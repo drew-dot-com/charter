@@ -190,7 +190,8 @@ costs the renter nothing: the price is the same with or without it.
   You do nothing to claim.
 - **How to check.** `GET /v1/referrals/<address>` is free and public. It answers `bps`, `hours`, `earned`,
   `paid`, `owed` (micro-USDC strings), `held`, and `payouts` (`amount`, `tx`, `at`, newest first, at most 50).
-  An address the door has never seen answers zeros. It never shows who the renters were. `held: true` means
+  An address the door has never seen answers zeros. `charter referral <0x address>` reads it from a shell
+  (no key file; `--json` prints the door's answer as is). It never shows who the renters were. `held: true` means
   payouts to that address are paused until the operator clears it.
 - **Your own address.** A renter may name its own address. That is the discount: it earns back its share.
 - **Homes.** A home's referrer is set at the home's first paid hour, from the lease that opened it, and no
