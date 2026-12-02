@@ -230,7 +230,7 @@ test('referral reads earnings with no key, in USDC', async () => {
   assert.equal(door.built[0]!.key, undefined);
 });
 
-test('referral --json prints the door's answer as is', async () => {
+test('referral --json prints the door answer as is', async () => {
   const referral = `0x${'1'.repeat(40)}`;
   const answer = {
     address: referral, bps: 1000, hours: 42, earned: '1500000', paid: '1000000', owed: '500000',
@@ -247,7 +247,7 @@ test('referral with a malformed address exits 1 before any request', async () =>
     const door = fakeDoor({ clock: { t: 0 } });
     const r = await cli(['referral', bad], {}, door);
     assert.equal(r.code, 1, bad);
-    assert.match(r.err, /--referral must be a 0x address/);
+    assert.match(r.err, /referral address must be a 0x address/);
     assert.deepEqual(door.calls, []);
     assert.deepEqual(door.built, []);
   }
