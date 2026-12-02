@@ -81,7 +81,7 @@ function required(v: string | undefined, flag: string): string {
 function referralOf(v: string | undefined): string | undefined {
   if (v === undefined) return undefined;
   if (!isAddress(v) || v.toLowerCase() === `0x${'0'.repeat(40)}`) {
-    throw new Error('--referral must be a 0x address on Base (a valid address, mixed case matching its checksum, not the zero address): nothing paid');
+    throw new Error('referral address must be a 0x address on Base (a valid address, mixed case matching its checksum, not the zero address): nothing paid');
   }
   return v;
 }
