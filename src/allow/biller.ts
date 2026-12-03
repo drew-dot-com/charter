@@ -197,6 +197,7 @@ class One {
     const bad = this.invalid();
     if (bad) return this.problem('allowance', `allowance ${this.id}: ${bad}; not acted on`);
     this.e = this.d.state.entries[this.id] ??= { allowanceId: this.id, creditMicro: '0' };
+    if (this.e.hoursPaid !== undefined && this.e.hoursPaid > this.hours) this.hours = this.e.hoursPaid;
 
     let st: Status;
     try {
@@ -215,6 +216,9 @@ class One {
     const endPending = this.e.ending !== undefined || stopping || this.d.stops.has(this.id) || st.isRevoked || st.isExpired;
     await this.settleTick(endPending);
     await this.settleOpen(endPending);
+    if (this.e.hoursPaid !== undefined && this.hours > (isCount(this.a.hoursPaid) ? this.a.hoursPaid : 0)) {
+      await this.post({ hoursPaid: this.hours, creditMicro: this.e.creditMicro });
+    }
     // An end already decided: finish it, and pay, open or pull nothing more.
     if (this.e.ending) return this.finish(this.e.ending, st);
 
@@ -368,6 +372,7 @@ class One {
       if (lease.paidIntervals > f.index) {
         this.spend(BigInt(f.micro));
         this.hours += 1;
+        this.e.hoursPaid = this.hours;
         delete this.e.tickInFlight;
         this.save();
         await this.post({ hoursPaid: this.hours, creditMicro: this.e.creditMicro });
@@ -394,6 +399,7 @@ class One {
     if (lease && lease.paidIntervals >= 1) {
       this.spend(BigInt(f.micro));
       this.hours += 1;
+      this.e.hoursPaid = this.hours;
       delete this.e.lapsedSince;
       delete this.e.openInFlight;
       this.save();
@@ -643,6 +649,7 @@ class One {
     if (a.status === 200) {
       this.spend(a.paid ?? tick);
       this.hours += 1;
+      this.e.hoursPaid = this.hours;
       this.readAgainAt(isObj(a.body) ? a.body.paidThrough : undefined, interval);
       this.save();
       await this.post({ hoursPaid: this.hours, creditMicro: this.e.creditMicro, ...(this.a.reason === PRICE_ROSE ? { reason: '' } : {}) });
@@ -692,6 +699,7 @@ class One {
     if (a.status === 200) {
       this.spend(a.paid ?? tick);
       this.hours += 1;
+      this.e.hoursPaid = this.hours;
       delete this.e.lapsedSince;
       this.readAgainAt(isObj(a.body) ? a.body.paidThrough : undefined, interval);
       this.save();

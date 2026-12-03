@@ -1157,3 +1157,21 @@ test('a closed home is not re-opened when its offer now asks more than was appro
   assert.equal(r.door.a(id).reason, 'price rose above what was approved');
   assert.ok(r.problems.some((p) => p.key === 'price' && /12000/.test(p.msg)));
 });
+
+test('hoursPaid is persisted locally and retried on the next cycle when the door POST fails', async () => {
+  const r = rig();
+  const { id } = r.door.home();
+  r.state.entries[id] = { allowanceId: id, creditMicro: '21000' };
+  let failPost = true;
+  r.door.onFund = (m, path) => (m === 'POST' && path === `/v1/biller/allowances/${id}` && failPost ? { status: 500, body: { error: 'door_down' } } : undefined);
+  await r.run();
+  assert.equal(r.door.tickPays().length, 1);
+  assert.equal(r.state.entries[id]?.hoursPaid, 1);
+  assert.equal(r.door.a(id).hoursPaid, 0);
+  // Next cycle: door is back, no new tick is due yet, but the persisted hoursPaid is synced to the door.
+  failPost = false;
+  r.clock.t += 60_000;
+  await r.run();
+  assert.equal(r.door.tickPays().length, 1);
+  assert.equal(r.door.a(id).hoursPaid, 1);
+});

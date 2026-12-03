@@ -16,6 +16,8 @@ export interface AllowEntry {
   allowanceId: string;
   /** USDC (decimal micro) pulled from the person's account and not yet paid out as ticks or refunded. */
   creditMicro: string;
+  /** Paid hours booked locally so a failed door POST is retried on the next cycle instead of lost. */
+  hoursPaid?: number;
   /** The permission's spend this period when the in-flight pull was sent (decimal micro). */
   periodSpentSeen?: string;
   /**
@@ -83,6 +85,7 @@ function check(s: unknown): string | undefined {
   for (const [id, e] of Object.entries(s.entries)) {
     if (!isObj(e) || e.allowanceId !== id) return `entry ${id}`;
     if (!isMicro(e.creditMicro)) return `entry ${id} creditMicro`;
+    if (e.hoursPaid !== undefined && !isCount(e.hoursPaid)) return `entry ${id} hoursPaid`;
     if (e.periodSpentSeen !== undefined && !isMicro(e.periodSpentSeen)) return `entry ${id} periodSpentSeen`;
     if (![e.lapsedSince, e.nextTryAt, e.nextReadAt].every(optTime)) return `entry ${id} times`;
     const p = e.pullInFlight;
