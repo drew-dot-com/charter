@@ -1157,3 +1157,14 @@ test('a closed home is not re-opened when its offer now asks more than was appro
   assert.equal(r.door.a(id).reason, 'price rose above what was approved');
   assert.ok(r.problems.some((p) => p.key === 'price' && /12000/.test(p.msg)));
 });
+
+test('reopen uses the lowered current offer price instead of the closed lease price', async () => {
+  const r = rig();
+  const { id } = r.door.home({ tickMicro: '10000' }, { state: 'closed', offer: { ...r.door.offer, tickPrice: '10000' } });
+  r.state.entries[id] = { allowanceId: id, creditMicro: '7000' };
+  r.chain.spent = 5_208_000n;
+  r.door.onGet = (path) => (path === '/v1/offers' ? { status: 200, body: [{ ...r.door.offer, tickPrice: '7000' }] } : undefined);
+  await r.run();
+  assert.equal(r.door.pays.filter((p) => p.path === '/v1/rent').length, 1);
+  assert.equal(r.credit(id), '0');
+});
