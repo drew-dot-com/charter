@@ -321,7 +321,7 @@ class One {
     if (!f) return;
 
     const micro = BigInt(f.micro);
-    const sentThisPeriod = f.periodEndsAt === undefined || f.periodEndsAt === st.periodEndsAt;
+    const sentThisPeriod = !st.isExpired && (f.periodEndsAt === undefined || f.periodEndsAt === st.periodEndsAt);
     if (sentThisPeriod) {
       const seen = BigInt(e.periodSpentSeen ?? '0');
       // Not on chain yet and young: it may still be pending, so nothing else is sent for this allowance.
