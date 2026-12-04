@@ -197,6 +197,8 @@ class One {
     const bad = this.invalid();
     if (bad) return this.problem('allowance', `allowance ${this.id}: ${bad}; not acted on`);
     this.e = this.d.state.entries[this.id] ??= { allowanceId: this.id, creditMicro: '0' };
+    if (this.e.hoursPaid !== undefined && this.e.hoursPaid > this.hours) this.hours = this.e.hoursPaid;
+    const hoursPaidAtStart = this.e.hoursPaid;
 
     let st: Status;
     try {
@@ -215,6 +217,16 @@ class One {
     const endPending = this.e.ending !== undefined || stopping || this.d.stops.has(this.id) || st.isRevoked || st.isExpired;
     await this.settleTick(endPending);
     await this.settleOpen(endPending);
+    const doorHours = isCount(this.a.hoursPaid) ? this.a.hoursPaid : 0;
+    const needsHoursSync = hoursPaidAtStart !== undefined && hoursPaidAtStart > doorHours;
+    const pending = this.e.doorSync;
+    if (needsHoursSync || pending) {
+      await this.post({
+        ...(pending?.leaseId !== undefined ? { leaseId: pending.leaseId } : {}),
+        ...(needsHoursSync ? { hoursPaid: this.hours, creditMicro: this.e.creditMicro } : {}),
+        ...(pending?.clearReason ? { reason: '' } : {}),
+      });
+    }
     // An end already decided: finish it, and pay, open or pull nothing more.
     if (this.e.ending) return this.finish(this.e.ending, st);
 
@@ -246,19 +258,43 @@ class One {
   private async post(patch: Record<string, unknown>): Promise<boolean> {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(patch)) if (v !== undefined && this.a[k] !== v) out[k] = v;
-    if (Object.keys(out).length === 0) return true;
+    if (Object.keys(out).length === 0) return this.clearDoorSync(patch);
     let r: Answer;
     try {
       r = await this.d.door.fund('POST', `/v1/biller/allowances/${this.id}`, out);
     } catch (e) {
+      this.rememberDoorSync(patch);
       this.problem('door', `allowance ${short(this.id)}: posting ${Object.keys(out).join(', ')}: ${errText(e)}; sent again next cycle`);
       return false;
     }
     if (r.status !== 200) {
+      this.rememberDoorSync(patch);
       this.problem('door', `allowance ${short(this.id)}: posting ${JSON.stringify(out)} answered ${r.status} ${errOf(r)}`);
       return false;
     }
     Object.assign(this.a, out);
+    return this.clearDoorSync(patch);
+  }
+
+  /** Retains metadata from a failed paid-hours POST for the next cycle's count resync. */
+  private rememberDoorSync(patch: Record<string, unknown>): void {
+    const pending = this.e.doorSync ?? {};
+    if (typeof patch.leaseId === 'string') pending.leaseId = patch.leaseId;
+    if (patch.reason === '') pending.clearReason = true;
+    if (Object.keys(pending).length > 0) {
+      this.e.doorSync = pending;
+      this.save();
+    }
+  }
+
+  /** Drops retained metadata once the door already has or accepts those fields. */
+  private clearDoorSync(patch: Record<string, unknown>): boolean {
+    const pending = this.e.doorSync;
+    if (!pending) return true;
+    if (typeof patch.leaseId === 'string' && patch.leaseId === pending.leaseId) delete pending.leaseId;
+    if (patch.reason === '') delete pending.clearReason;
+    if (Object.keys(pending).length === 0) delete this.e.doorSync;
+    this.save();
     return true;
   }
 
@@ -368,6 +404,7 @@ class One {
       if (lease.paidIntervals > f.index) {
         this.spend(BigInt(f.micro));
         this.hours += 1;
+        this.e.hoursPaid = this.hours;
         delete this.e.tickInFlight;
         this.save();
         await this.post({ hoursPaid: this.hours, creditMicro: this.e.creditMicro });
@@ -394,6 +431,7 @@ class One {
     if (lease && lease.paidIntervals >= 1) {
       this.spend(BigInt(f.micro));
       this.hours += 1;
+      this.e.hoursPaid = this.hours;
       delete this.e.lapsedSince;
       delete this.e.openInFlight;
       this.save();
@@ -643,6 +681,7 @@ class One {
     if (a.status === 200) {
       this.spend(a.paid ?? tick);
       this.hours += 1;
+      this.e.hoursPaid = this.hours;
       this.readAgainAt(isObj(a.body) ? a.body.paidThrough : undefined, interval);
       this.save();
       await this.post({ hoursPaid: this.hours, creditMicro: this.e.creditMicro, ...(this.a.reason === PRICE_ROSE ? { reason: '' } : {}) });
@@ -692,6 +731,7 @@ class One {
     if (a.status === 200) {
       this.spend(a.paid ?? tick);
       this.hours += 1;
+      this.e.hoursPaid = this.hours;
       delete this.e.lapsedSince;
       this.readAgainAt(isObj(a.body) ? a.body.paidThrough : undefined, interval);
       this.save();
