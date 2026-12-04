@@ -168,12 +168,19 @@ export function fileSpendBook(file: string, maxDay: bigint): SpendBook {
     spent: (d) => of(read(), d),
     reserve: (d, micro) =>
       locked(file, () => {
-        const next = of(read(), d) + micro;
+        const o = read();
+        if (Object.keys(o).some((k) => k > d)) return false;
+        const next = of(o, d) + micro;
         if (micro < 0n || next > maxDay) return false;
         write(d, next);
         return true;
       }),
-    release: (d, micro) => locked(file, () => write(d, of(read(), d) - micro)),
+    release: (d, micro) =>
+      locked(file, () => {
+        const o = read();
+        if (!(d in o)) return;
+        write(d, of(o, d) - micro);
+      }),
   };
 }
 

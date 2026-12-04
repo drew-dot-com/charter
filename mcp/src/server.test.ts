@@ -300,6 +300,20 @@ test('the spend book reserves within the cap as one step and survives a restart'
   assert.equal(existsSync(`${o.spendFile}.lock`), false);
 });
 
+test('releasing or reserving a prior UTC day never wipes today\'s spend total', () => {
+  const o = options();
+  const book = fileSpendBook(o.spendFile, 20_000n);
+  assert.equal(book.reserve('2026-11-18', 7000n), true);
+  assert.equal(book.reserve('2026-11-19', 15_000n), true);
+  // Call started before UTC midnight fails and releases yesterday's reservation after midnight.
+  book.release('2026-11-18', 7000n);
+  assert.equal(book.spent('2026-11-19'), 15_000n);
+  assert.equal(book.reserve('2026-11-19', 7000n), false, 'daily cap still holds');
+  // A stale reserve for a prior UTC day must not overwrite today's total either.
+  assert.equal(book.reserve('2026-11-18', 1000n), false);
+  assert.equal(book.spent('2026-11-19'), 15_000n);
+});
+
 test('a damaged spend book stops payments instead of counting as nothing spent', async () => {
   const o = options();
   for (const bad of ['garbage', '[]', '{"2026-11-18":7000}', '{"2026-11-18":"-5"}']) {
