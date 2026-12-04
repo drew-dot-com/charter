@@ -1,5 +1,5 @@
 #!/bin/bash
-# Base install for a public Charter host (hel1: Ubuntu 24.04 "noble", amd64), before
+# Base install for a public Charter host (hel1: Ubuntu 24.04 "noble", amd64 or arm64), before
 # install-home.sh. Run as root from a checkout of the repo:
 #   sudo HOST_NAME=<the DNS name of CHARTER_HOST_URL> bash deploy/host/install-host.sh
 # It installs, each from its vendor's signed apt repository:
@@ -35,8 +35,12 @@ set -euo pipefail
 # fingerprint is the release-signing ID published in the README of
 # github.com/anyone-protocol/ator-protocol ("Keys that can sign a release").
 # The sha256 values are the ones the repository's signed index gave on 2026-11-21.
+# anon ships one .deb per architecture, so its pin is per-arch (amd64/arm64);
+# anon-geoipdb is arch "all", so it keeps a single pin. The per-arch pin is
+# selected below, once the machine's architecture is known.
 ANON_VERSION=0.4.10.2-live-1~noble+1
-ANON_DEB_SHA256=0031cac5a51e394408af28433234be70ce37ffeaee5db7c3b82b6a4ef9991eb0
+ANON_DEB_SHA256_AMD64=0031cac5a51e394408af28433234be70ce37ffeaee5db7c3b82b6a4ef9991eb0
+ANON_DEB_SHA256_ARM64=bf0a7df492b998f093a019e90540037659dea1c2488389a60c71fa10ed8c9d12
 ANON_GEOIPDB_SHA256=0e9197056e468d3ad5db56fa5340ce9445a1dd5f2cf85e0ded46c151df98aa1d
 ANON_KEY_FPR=DC73B31AA1F797B180A87CBC7571AA42A0CBEFE9
 # Docker Release (CE deb), gVisor Authors, NodeSource (NSolid): primary key fingerprints.
@@ -59,8 +63,13 @@ die() { echo "install-host: $*" >&2; exit 1; }
 . /etc/os-release
 [ "${ID:-}" = ubuntu ] && [ "${VERSION_CODENAME:-}" = noble ] || die "made for Ubuntu 24.04 (noble), this is ${PRETTY_NAME:-unknown}"
 arch=$(dpkg --print-architecture)
-# The anon sha256 pins are for the amd64 .deb.
-[ "$arch" = amd64 ] || die "made for amd64, this is $arch"
+# The anon sha256 pin is per architecture: use the one the signed index gave
+# for this machine's .deb. Anything other than amd64/arm64 still dies here.
+case "$arch" in
+  amd64) ANON_DEB_SHA256=$ANON_DEB_SHA256_AMD64 ;;
+  arm64) ANON_DEB_SHA256=$ANON_DEB_SHA256_ARM64 ;;
+  *) die "made for amd64 or arm64, this is $arch" ;;
+esac
 # A DNS name (Caddy gets its certificate by name), lower case, at least one dot, no scheme, port or path.
 if [ -n "$HOST_NAME" ]; then
   [[ "$HOST_NAME" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] \
