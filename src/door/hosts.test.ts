@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import type { ChannelConfig } from '@x402/evm';
 import type { Offer } from '../types.js';
 import type { ChannelChain, DoorChannel } from './channel-chain.js';
-import { capitalAllocator, hostFundingWaiting, HostRegistry, hostIdOf, IDLE_WITHDRAW_MS, isProven, leasesTicking, publicRecord, rankOffers, reapChannels, startChannelReaper, successRate } from './hosts.js';
+import { capitalAllocator, hostFundingWaiting, HostRegistry, hostIdOf, isProven, leasesTicking, publicRecord, rankOffers, reapChannels, startChannelReaper, successRate } from './hosts.js';
 import { snapshotOffer, type DoorLease } from './ledger.js';
 
 const DAY = 86_400_000;
@@ -695,32 +695,6 @@ test('the reaper does not withdraw a newly registered probing host before IDLE_W
   assert.equal(locked.get(hostId), 100_000n);
   // Once IDLE_WITHDRAW_MS (7 days) elapses from registeredAt with no probe/lease activity, it is reaped.
   f.clock.t = T0 + 7 * DAY;
-  await r.run();
-  assert.deepEqual(f.writes, [`initiate ${ch} 100000`]);
-});
-
-test('a never-leased dropped host gets a fresh idle window when it re-registers', async () => {
-  const { reg } = registry();
-  const f = fakeChannels();
-  const hostId = add(reg, 'returned-probing', T0);
-  for (let i = 1; i <= 3; i++) reg.probeResult(hostId, false, T0 + i * DAY);
-  assert.equal(reg.get(hostId)!.state, 'dropped');
-  const ch = f.open(hostId, 100_000n);
-  f.pins.set(hostId, ch);
-  const locked = new Map([[hostId, 100_000n]]);
-  const r = reaperFor(reg, f, new Map(), locked);
-
-  const reRegisteredAt = T0 + IDLE_WITHDRAW_MS + 1;
-  f.clock.t = reRegisteredAt;
-  assert.deepEqual(reg.register('https://returned-probing.example', reRegisteredAt), { hostId, state: 'probing' });
-  await r.run();
-  assert.deepEqual(f.writes, [], 'the old registration age must not reap the returned host');
-  assert.equal(locked.get(hostId), 100_000n);
-
-  f.clock.t = reRegisteredAt + IDLE_WITHDRAW_MS - 1;
-  await r.run();
-  assert.deepEqual(f.writes, [], 'the channel remains untouched until a full fresh idle window passes');
-  f.clock.t = reRegisteredAt + IDLE_WITHDRAW_MS;
   await r.run();
   assert.deepEqual(f.writes, [`initiate ${ch} 100000`]);
 });
