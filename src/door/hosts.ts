@@ -71,6 +71,8 @@ export interface HostRecord {
   state: HostState;
   /** Epoch ms of the first registration. */
   registeredAt: number;
+  /** Epoch ms to use for idle withdrawal after a dropped host registers again. */
+  idleSinceAt?: number;
   /** Epoch ms the host last answered the door well: an offer fetched or a probe passed. */
   lastSeenAt?: number;
   offer?: Offer;
@@ -230,6 +232,7 @@ export class HostRegistry {
     if (r) {
       if (r.state === 'dropped' && r.operatorDroppedAt === undefined) {
         r.state = 'probing';
+        r.idleSinceAt = now;
         this.save();
       }
       return { hostId, state: r.state };
@@ -486,7 +489,7 @@ export async function reapChannels(d: ReaperDeps): Promise<void> {
   for (const r of hosts) {
     const channels = byHost.get(r.hostId)!;
     if (channels.length === 0) continue;
-    const last = d.lastLeaseAt(r.hostId) ?? r.registeredAt;
+    const last = d.lastLeaseAt(r.hostId) ?? r.idleSinceAt ?? r.registeredAt;
     const idle = d.now() - last >= IDLE_WITHDRAW_MS;
     const due = (r.state === 'dropped' && !d.ticking(r.hostId)) || idle;
     const pinned = await d.payer.pinnedChannel(r.hostId);
