@@ -182,6 +182,31 @@ test('I2: rent takes the first offer in the door\'s order it can use: never one 
   assert.ok(!door.calls.some((c) => c.startsWith('POST') || c.startsWith('PAY')));
 });
 
+test('rent --referral sends the referral in the open body; without it no field is sent', async () => {
+  const referral = `0x${'1'.repeat(40)}`;
+  const clock = { t: 1_000_000 };
+  const door = fakeDoor({ clock });
+  const r = await cli(['rent', '--urls', 'https://e.com', '--max-intervals', '1', '--referral', referral, '--json'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(door.calls.includes(`POST /v1/leases ${JSON.stringify({ offerId: `${HOST}:o1`, urls: ['https://e.com'], referral })}`), door.calls.join('\n'));
+  const plain = fakeDoor({ clock });
+  const r2 = await cli(['rent', '--urls', 'https://e.com', '--max-intervals', '1', '--json'], { CHARTER_KEY_FILE: keyFile() }, plain, clock);
+  assert.equal(r2.code, 0, r2.err);
+  assert.ok(!plain.calls.some((c) => c.includes('referral')), plain.calls.join('\n'));
+});
+
+test('rent with a bad --referral exits 1 and pays nothing', async () => {
+  for (const bad of ['0x123', `0x${'0'.repeat(40)}`, 'not-an-address']) {
+    const clock = { t: 1_000_000 };
+    const door = fakeDoor({ clock });
+    const r = await cli(['rent', '--urls', 'https://e.com', '--max-intervals', '1', '--referral', bad], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+    assert.equal(r.code, 1, bad);
+    assert.match(r.err, /--referral must be a 0x address/);
+    assert.deepEqual(door.calls, []);
+    assert.deepEqual(door.paid, []);
+  }
+});
+
 test('rent refuses an offer dearer than CHARTER_MAX_TICK before opening anything', async () => {
   const clock = { t: 1_000_000 };
   const door = fakeDoor({ clock });

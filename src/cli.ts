@@ -2,6 +2,7 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { isAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { doorClient, type DoorClient } from './fund/door-client.js';
 import { MAX_SCRIPT_BYTES, fetchJob, homeJob, HOME_IMAGES, isHomeImage, isScript, normalizeSshKeys, pythonJob } from './jobs.js';
@@ -16,7 +17,7 @@ const DEFAULT_MAX_TICK: Micro = 20_000n;
 
 const USAGE = `usage:
   charter offers [--door <url>]
-  charter rent [--offer <hostId>:<id>] (--urls <a,b> | --python <file.py> | --home <keys file> [--image <home image>]) --max-intervals <n> [--door <url>] [--json]
+  charter rent [--offer <hostId>:<id>] (--urls <a,b> | --python <file.py> | --home <keys file> [--image <home image>]) --max-intervals <n> [--referral <0x address>] [--door <url>] [--json]
   charter renew --lease <id> [--from <index>] --max-intervals <n> [--door <url>] [--json]
   charter status <leaseId> [--door <url>] [--json]
   charter address
@@ -72,6 +73,15 @@ function nonNegativeInt(v: string | undefined, flag: string): number {
 
 function required(v: string | undefined, flag: string): string {
   if (!v) throw new UsageError(`${flag} is required`);
+  return v;
+}
+
+/** The referral as the door reads it (parseReferral): a valid address, mixed case matching its checksum, not the zero address. Checked before anything is opened or paid. */
+function referralOf(v: string | undefined): string | undefined {
+  if (v === undefined) return undefined;
+  if (!isAddress(v) || v.toLowerCase() === `0x${'0'.repeat(40)}`) {
+    throw new Error('--referral must be a 0x address on Base (a valid address, mixed case matching its checksum, not the zero address): nothing paid');
+  }
   return v;
 }
 
@@ -266,11 +276,13 @@ async function rentCommand(rest: string[], env: Env, d: CliDeps): Promise<number
       home: { type: 'string' },
       image: { type: 'string' },
       'max-intervals': { type: 'string' },
+      referral: { type: 'string' },
       door: { type: 'string' },
       json: { type: 'boolean' },
     },
     strict: true,
   });
+  const referral = referralOf(values.referral);
   const job = jobOf(values);
   const maxIntervals = positiveInt(values['max-intervals'], '--max-intervals');
   const cap = maxTick(env);
@@ -279,7 +291,7 @@ async function rentCommand(rest: string[], env: Env, d: CliDeps): Promise<number
 
   const offer = pickOffer((await read(c, '/v1/offers')) as DoorOffer[], job, values.offer, cap);
   checkPrice(offer, cap);
-  const api = doorHostApi(c, offer.offerId);
+  const api = doorHostApi(c, offer.offerId, referral);
   const opts: RunLeaseOpts = { maxIntervals, now: d.now, sleep: d.sleep, onEvent: leaseProgress(d, values.json) };
   let r: RunLeaseResult;
   try {
