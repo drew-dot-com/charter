@@ -188,7 +188,7 @@ costs the renter nothing: the price is the same with or without it.
   at most 5 USDC a day in all by default; an address that does not fit gets part, and the rest the next day,
   if that part is at least 0.10 USDC; otherwise the address waits whole for the next day.
   You do nothing to claim.
-- **How to check.** `GET /v1/referrals/<address>` is free and public. It answers `bps`, `hours`, `earned`,
+- **How to check.** `GET /v1/referrals/<address>` (or `charter referral <address> [--json]`) is free and public. It answers `bps`, `hours`, `earned`,
   `paid`, `owed` (micro-USDC strings), `held`, and `payouts` (`amount`, `tx`, `at`, newest first, at most 50).
   An address the door has never seen answers zeros. It never shows who the renters were. `held: true` means
   payouts to that address are paused until the operator clears it.

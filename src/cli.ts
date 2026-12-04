@@ -3,6 +3,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { privateKeyToAccount } from 'viem/accounts';
+import { parseReferral } from './door/referrals.js';
 import { doorClient, type DoorClient } from './fund/door-client.js';
 import { MAX_SCRIPT_BYTES, fetchJob, homeJob, HOME_IMAGES, isHomeImage, isScript, normalizeSshKeys, pythonJob } from './jobs.js';
 import type { HomeAccess, JobSpec, Lease, Micro } from './types.js';
@@ -19,6 +20,7 @@ const USAGE = `usage:
   charter rent [--offer <hostId>:<id>] (--urls <a,b> | --python <file.py> | --home <keys file> [--image <home image>]) --max-intervals <n> [--door <url>] [--json]
   charter renew --lease <id> [--from <index>] --max-intervals <n> [--door <url>] [--json]
   charter status <leaseId> [--door <url>] [--json]
+  charter referral <address> [--door <url>] [--json]
   charter address
 the door is --door, else CHARTER_DOOR_URL, else ${DEFAULT_DOOR}
 rent and renew pay the door over x402 (exact USDC on Base) from the hex key in the file CHARTER_KEY_FILE, at most
@@ -367,6 +369,54 @@ async function statusCommand(rest: string[], env: Env, d: CliDeps): Promise<numb
   return 0;
 }
 
+interface ReferralStatus {
+  address: string;
+  bps: number;
+  hours: number;
+  earned: string;
+  paid: string;
+  owed: string;
+  held: boolean;
+  payouts: Array<{ amount: string; tx: string; at: number }>;
+}
+
+function formatBps(bps: number): string {
+  const whole = Math.floor(bps / 100);
+  const frac = (bps % 100).toString().padStart(2, '0').replace(/0+$/, '');
+  return frac ? `${whole}.${frac}%` : `${whole}%`;
+}
+
+async function referralCommand(rest: string[], env: Env, d: CliDeps): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args: rest,
+    options: { door: { type: 'string' }, json: { type: 'boolean' } },
+    allowPositionals: true,
+    strict: true,
+  });
+  if (positionals.length !== 1) throw new UsageError('referral takes <address>');
+  const address = parseReferral(positionals[0], []);
+  if (address === undefined || address === 'bad_referral') {
+    throw new UsageError('referral <address> must be a valid 0x address (mixed case must match its checksum, not the zero address)');
+  }
+  const c = await d.client({ doorUrl: doorUrl(values.door, env), maxTickMicro: maxTick(env) });
+  const r = (await read(c, `/v1/referrals/${encodeURIComponent(address)}`)) as ReferralStatus;
+  if (values.json) {
+    d.out(JSON.stringify(r));
+    return 0;
+  }
+  d.out(r.address);
+  d.out(`rate: ${formatBps(r.bps)} (${r.bps} bps)`);
+  d.out(`hours: ${r.hours}`);
+  d.out(`earned: ${formatUsdc(BigInt(r.earned))} USDC`);
+  d.out(`paid: ${formatUsdc(BigInt(r.paid))} USDC`);
+  d.out(`owed: ${formatUsdc(BigInt(r.owed))} USDC`);
+  if (r.held) d.out('payouts: held');
+  for (const p of r.payouts) {
+    d.out(`payout: ${formatUsdc(BigInt(p.amount))} USDC  ${p.tx}  ${new Date(p.at).toISOString()}`);
+  }
+  return 0;
+}
+
 function addressCommand(rest: string[], env: Env, d: CliDeps): number {
   parseArgs({ args: rest, options: {}, strict: true });
   d.out(privateKeyToAccount(keyFrom(env)).address);
@@ -395,6 +445,7 @@ export async function runCli(argv: string[], env: Env, deps: Partial<CliDeps> = 
     if (cmd === 'rent') return await rentCommand(rest, env, d);
     if (cmd === 'renew') return await renewCommand(rest, env, d);
     if (cmd === 'status') return await statusCommand(rest, env, d);
+    if (cmd === 'referral') return await referralCommand(rest, env, d);
     if (cmd === 'address') return addressCommand(rest, env, d);
     d.err(USAGE);
     return 2;
