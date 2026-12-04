@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { getAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { DEFAULT_DOOR, formatUsdc, runCli, sshLine, type CliDeps } from './cli.js';
 import type { Answer, DoorClient } from './fund/door-client.js';
@@ -261,4 +262,53 @@ test('with no CHARTER_MAX_TICK the cap is 0.02 USDC: rent pays up to 20000 a tic
   await cli(['rent', '--offer', `${HOST}:o1`, '--urls', 'https://e.com', '--max-intervals', '1', '--door', 'https://d.example'],
     { CHARTER_KEY_FILE: keyFile() }, door, clock);
   assert.equal(door.built[0]!.maxTickMicro, 20_000n);
+});
+
+test('rent --referral forwards a valid address (lower or checksummed) and omits it when absent', async () => {
+  const raw = '0xab5801a7d398351b8be11c439e05c5b3259aec9b';
+  const checksummed = getAddress(raw);
+  for (const input of [raw, checksummed]) {
+    const clock = { t: 1_000_000 };
+    const door = fakeDoor({ clock });
+    const r = await cli(
+      ['rent', '--offer', `${HOST}:o1`, '--urls', 'https://e.com', '--max-intervals', '1', '--referral', input],
+      { CHARTER_KEY_FILE: keyFile() },
+      door,
+      clock,
+    );
+    assert.equal(r.code, 0, r.err);
+    const post = door.calls.find((c) => c.startsWith('POST /v1/leases '));
+    assert.ok(post, 'expected POST /v1/leases');
+    assert.equal(JSON.parse(post.slice('POST /v1/leases '.length)).referral, raw);
+  }
+
+  const clock = { t: 1_000_000 };
+  const door = fakeDoor({ clock });
+  const r = await cli(
+    ['rent', '--offer', `${HOST}:o1`, '--urls', 'https://e.com', '--max-intervals', '1'],
+    { CHARTER_KEY_FILE: keyFile() },
+    door,
+    clock,
+  );
+  assert.equal(r.code, 0, r.err);
+  const post = door.calls.find((c) => c.startsWith('POST /v1/leases '))!;
+  assert.equal('referral' in JSON.parse(post.slice('POST /v1/leases '.length)), false);
+});
+
+test('rent --referral refuses malformed, bad-checksum, and zero addresses before touching the door', async () => {
+  const badChecksum = '0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B'.replace('A', 'a');
+  for (const bad of ['', 'not-an-address', '0x1234', badChecksum, `0x${'0'.repeat(40)}`]) {
+    const clock = { t: 1_000_000 };
+    const door = fakeDoor({ clock });
+    const r = await cli(
+      ['rent', '--offer', `${HOST}:o1`, '--urls', 'https://e.com', '--max-intervals', '1', '--referral', bad],
+      { CHARTER_KEY_FILE: keyFile() },
+      door,
+      clock,
+    );
+    assert.equal(r.code, 1, `expected exit 1 for ${JSON.stringify(bad)}`);
+    assert.match(r.err, /--referral must be a valid 0x address/);
+    assert.deepEqual(door.calls, []);
+    assert.deepEqual(door.built, []);
+  }
 });
