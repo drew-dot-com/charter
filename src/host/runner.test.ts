@@ -675,7 +675,7 @@ test('ensureHome makes the disk and volume once and refuses a new disk under the
   assert.deepEqual(t.calls.map((c) => c.args.join(' ')), [`volume inspect -f {{index .Options "device"}} ${vol}`]);
 
   // A second home takes the next port.
-  const other = homeIdOf(normalizeSshKeys(['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVy'])!);
+  const other = homeIdOf(normalizeSshKeys(['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH+5Xa19Jlvv6pYWZvtogKJnlgJAemUowB0YRufXZuwQ'])!);
   assert.equal((await t.r.ensureHome(other)).port, 22001);
 
   const low = await homeSetup(2 * GIB);
@@ -777,7 +777,7 @@ test('two concurrent ensureHome calls for one id make its disk once and agree on
 
 test('two concurrent ensureHome calls for new ids take different ports', async () => {
   const t = await homeSetup();
-  const other = homeIdOf(normalizeSshKeys(['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVy'])!);
+  const other = homeIdOf(normalizeSshKeys(['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH+5Xa19Jlvv6pYWZvtogKJnlgJAemUowB0YRufXZuwQ'])!);
   const [a, b] = await Promise.all([t.r.ensureHome(HOME_ID), t.r.ensureHome(other)]);
   assert.deepEqual([a.port, b.port], [22000, 22001]);
 });
