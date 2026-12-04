@@ -34,7 +34,7 @@ interface FakeDoor {
  * A door that lists `offers`, opens LEASE on POST /v1/leases, and keeps one lease whose host count starts at
  * `paidIntervals`. Each paid tick at the expected index counts one more and costs 7000.
  */
-function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; clock: { t: number } }): FakeDoor {
+function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; clock: { t: number }; referrals?: Record<string, unknown> }): FakeDoor {
   const calls: string[] = [];
   const paid: unknown[] = [];
   let count = o.paidIntervals ?? 0;
@@ -47,6 +47,7 @@ function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; clock: { t: n
     get: async (path) => {
       calls.push(`GET ${path}`);
       if (path === '/v1/offers') return ok(o.offers ?? [offer(`${HOST}:o1`)]);
+      if (path.startsWith('/v1/referrals/')) return ok(o.referrals?.[path.slice('/v1/referrals/'.length).toLowerCase()] ?? { address: path.slice('/v1/referrals/'.length).toLowerCase(), bps: 1000, hours: 0, earned: '0', paid: '0', owed: '0', held: false, payouts: [] });
       if (path === `/v1/leases/${LEASE}`) return ok({ lease: lease(), stopped: false, offer: offer(`${HOST}:o1`) });
       return { status: 404, body: { error: 'not_found' } };
     },
@@ -208,6 +209,56 @@ test('offers lists what the door lists, with no key', async () => {
   assert.match(r.out, new RegExp(`^${HOST}:o1  0\\.007 USDC per 3600s tick`));
   assert.match(r.out, /home 10 GiB, 1 of 2 free/);
   assert.equal(door.built[0]!.key, undefined);
+});
+
+test('referral reads earnings with no key, in USDC', async () => {
+  const referral = `0x${'1'.repeat(40)}`;
+  const answer = {
+    address: referral, bps: 1000, hours: 42, earned: '1500000', paid: '1000000', owed: '500000',
+    held: false, payouts: [{ amount: '1000000', tx: `0x${'ab'.repeat(32)}`, at: 1764600000000 }],
+  };
+  const door = fakeDoor({ clock: { t: 0 }, referrals: { [referral]: answer } });
+  const r = await cli(['referral', referral], {}, door);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /rate 10% \(1000 bps\)/);
+  assert.match(r.out, /hours 42/);
+  assert.match(r.out, /earned 1.5 USDC/);
+  assert.match(r.out, /paid 1 USDC/);
+  assert.match(r.out, /owed 0.5 USDC/);
+  assert.match(r.out, /payouts not held/);
+  assert.match(r.out, new RegExp(`payout 1 USDC 0x${'ab'.repeat(32)}`));
+  assert.equal(door.built[0]!.key, undefined);
+});
+
+test('referral --json prints the door answer as is', async () => {
+  const referral = `0x${'1'.repeat(40)}`;
+  const answer = {
+    address: referral, bps: 1000, hours: 42, earned: '1500000', paid: '1000000', owed: '500000',
+    held: true, payouts: [],
+  };
+  const door = fakeDoor({ clock: { t: 0 }, referrals: { [referral]: answer } });
+  const r = await cli(['referral', referral, '--json'], {}, door);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(JSON.parse(r.out), answer);
+});
+
+test('referral with a malformed address exits 1 before any request', async () => {
+  for (const bad of ['0x123', `0x${'0'.repeat(40)}`, 'not-an-address']) {
+    const door = fakeDoor({ clock: { t: 0 } });
+    const r = await cli(['referral', bad], {}, door);
+    assert.equal(r.code, 1, bad);
+    assert.match(r.err, /referral address must be a 0x address/);
+    assert.deepEqual(door.calls, []);
+    assert.deepEqual(door.built, []);
+  }
+});
+
+test('referral for an address the door never saw prints zeros, not an error', async () => {
+  const r = await cli(['referral', `0x${'2'.repeat(40)}`], {}, fakeDoor({ clock: { t: 0 } }));
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /earned 0 USDC/);
+  assert.match(r.out, /owed 0 USDC/);
+  assert.match(r.out, /no payouts yet/);
 });
 
 test('status reads the lease from the door, with no key', async () => {

@@ -2,6 +2,7 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { isAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { doorClient, type DoorClient } from './fund/door-client.js';
 import { MAX_SCRIPT_BYTES, fetchJob, homeJob, HOME_IMAGES, isHomeImage, isScript, normalizeSshKeys, pythonJob } from './jobs.js';
@@ -20,6 +21,7 @@ const USAGE = `usage:
   charter renew --lease <id> [--from <index>] --max-intervals <n> [--door <url>] [--json]
   charter status <leaseId> [--door <url>] [--json]
   charter address
+  charter referral <0x address> [--door <url>] [--json]
 the door is --door, else CHARTER_DOOR_URL, else ${DEFAULT_DOOR}
 rent and renew pay the door over x402 (exact USDC on Base) from the hex key in the file CHARTER_KEY_FILE, at most
   CHARTER_MAX_TICK micro-USDC a tick (default ${DEFAULT_MAX_TICK} = 0.02 USDC); address prints that key's address
@@ -72,6 +74,15 @@ function nonNegativeInt(v: string | undefined, flag: string): number {
 
 function required(v: string | undefined, flag: string): string {
   if (!v) throw new UsageError(`${flag} is required`);
+  return v;
+}
+
+/** A referral address as the door reads it: a valid address, mixed case matching its checksum, not the zero address. Checked before any request. */
+function referralOf(v: string | undefined): string | undefined {
+  if (v === undefined) return undefined;
+  if (!isAddress(v) || v.toLowerCase() === `0x${'0'.repeat(40)}`) {
+    throw new Error('referral address must be a 0x address on Base (a valid address, mixed case matching its checksum, not the zero address): nothing paid');
+  }
   return v;
 }
 
@@ -374,6 +385,50 @@ function addressCommand(rest: string[], env: Env, d: CliDeps): number {
 }
 
 /** Anything the TOON payer took: refused by name, before a command runs. */
+/** The door's answer to GET /v1/referrals/<address>: micro-USDC as decimal strings, held as a boolean. */
+interface ReferralAnswer {
+  address: string;
+  bps: number;
+  hours: number;
+  earned: string;
+  paid: string;
+  owed: string;
+  held: boolean;
+  payouts: Array<{ amount: string; tx: string; at: number }>;
+}
+
+/**
+ * `charter referral <address>`: what one referrer earned and was paid, from the door's free public read.
+ * No key file: it pays nothing. A malformed address exits 1 before any request; an address the door has
+ * never seen prints zeros, not an error. --json prints the door's answer as is.
+ */
+async function referralCommand(rest: string[], env: Env, d: CliDeps): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args: rest,
+    options: { door: { type: 'string' }, json: { type: 'boolean' } },
+    allowPositionals: true,
+    strict: true,
+  });
+  if (positionals.length !== 1) throw new UsageError('referral takes <0x address>');
+  const address = referralOf(positionals[0]);
+  const c = await d.client({ doorUrl: doorUrl(values.door, env), maxTickMicro: maxTick(env) });
+  const a = (await read(c, `/v1/referrals/${encodeURIComponent(address!)}`)) as ReferralAnswer;
+  if (values.json) {
+    d.out(JSON.stringify(a));
+    return 0;
+  }
+  d.out(`referral ${a.address}`);
+  d.out(`rate ${a.bps / 100}% (${a.bps} bps)`);
+  d.out(`hours ${a.hours}`);
+  d.out(`earned ${formatUsdc(BigInt(a.earned))} USDC`);
+  d.out(`paid ${formatUsdc(BigInt(a.paid))} USDC`);
+  d.out(`owed ${formatUsdc(BigInt(a.owed))} USDC`);
+  d.out(a.held ? 'payouts held' : 'payouts not held');
+  if (a.payouts.length === 0) d.out('no payouts yet');
+  for (const p of a.payouts) d.out(`payout ${formatUsdc(BigInt(p.amount))} USDC ${p.tx} ${new Date(p.at).toISOString()}`);
+  return 0;
+}
+
 function goneUse(argv: string[], env: Env): string | undefined {
   if (argv[0] === 'payer') return 'charter payer is gone: rent and renew pay the door from CHARTER_KEY_FILE';
   if (argv.some((a) => a === '--relay' || a.startsWith('--relay='))) return '--relay is gone: offers come from the door';
@@ -396,6 +451,7 @@ export async function runCli(argv: string[], env: Env, deps: Partial<CliDeps> = 
     if (cmd === 'renew') return await renewCommand(rest, env, d);
     if (cmd === 'status') return await statusCommand(rest, env, d);
     if (cmd === 'address') return addressCommand(rest, env, d);
+    if (cmd === 'referral') return await referralCommand(rest, env, d);
     d.err(USAGE);
     return 2;
   } catch (e) {
