@@ -1157,3 +1157,22 @@ test('a closed home is not re-opened when its offer now asks more than was appro
   assert.equal(r.door.a(id).reason, 'price rose above what was approved');
   assert.ok(r.problems.some((p) => p.key === 'price' && /12000/.test(p.msg)));
 });
+
+test('in-flight pull is not silently dropped when permission expires at period end', async () => {
+  const r = rig();
+  const { id } = r.door.home();
+  const periodEnd = r.chain.periodEndsAt;
+  r.state.entries[id] = {
+    allowanceId: id,
+    creditMicro: '0',
+    pullInFlight: { micro: '168000', at: T0 - 15 * 60_000, periodEndsAt: periodEnd },
+  };
+  r.chain.expired = true;
+  r.chain.spent = 0n;
+  r.chain.periodEndsAt = periodEnd;
+  await r.run();
+  assert.ok(
+    r.problems.some((p) => p.key === 'pull' && /168000/.test(p.msg)),
+    'must raise a pull problem instead of silently dropping pullInFlight on expired status',
+  );
+});
