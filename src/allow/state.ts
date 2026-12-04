@@ -18,6 +18,8 @@ export interface AllowEntry {
   creditMicro: string;
   /** Paid hours booked locally so a failed door POST is retried on the next cycle instead of lost. */
   hoursPaid?: number;
+  /** Door fields from a failed paid-hours POST that must be retried with the count. */
+  doorSync?: { leaseId?: string; clearReason?: true };
   /** The permission's spend this period when the in-flight pull was sent (decimal micro). */
   periodSpentSeen?: string;
   /**
@@ -86,6 +88,7 @@ function check(s: unknown): string | undefined {
     if (!isObj(e) || e.allowanceId !== id) return `entry ${id}`;
     if (!isMicro(e.creditMicro)) return `entry ${id} creditMicro`;
     if (e.hoursPaid !== undefined && !isCount(e.hoursPaid)) return `entry ${id} hoursPaid`;
+    if (e.doorSync !== undefined && (!isObj(e.doorSync) || Object.keys(e.doorSync).some((k) => !['leaseId', 'clearReason'].includes(k)) || (e.doorSync.leaseId !== undefined && typeof e.doorSync.leaseId !== 'string') || (e.doorSync.clearReason !== undefined && e.doorSync.clearReason !== true) || Object.keys(e.doorSync).length === 0)) return `entry ${id} doorSync`;
     if (e.periodSpentSeen !== undefined && !isMicro(e.periodSpentSeen)) return `entry ${id} periodSpentSeen`;
     if (![e.lapsedSince, e.nextTryAt, e.nextReadAt].every(optTime)) return `entry ${id} times`;
     const p = e.pullInFlight;

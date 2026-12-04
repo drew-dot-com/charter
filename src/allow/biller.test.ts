@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { ALLOWED_MOVES, LIVE_STATES, type AllowanceState, type SignedPermission } from '../door/allowances.js';
 import type { Answer, DoorClient } from '../fund/door-client.js';
-import { billablePrice, cycle, LAPSE_END_MS, pullNeed, SHORT_RETRY_MS, type BillerDeps } from './biller.js';
+import { billablePrice, cycle, LAPSE_END_MS, PRICE_ROSE, pullNeed, SHORT_RETRY_MS, type BillerDeps } from './biller.js';
 import { checkEncodable, inForce, judgeRevert, NotSent, Unencodable, type Chain } from './chain.js';
 import { loadState, saveState, type AllowState } from './state.js';
 
@@ -1174,4 +1174,58 @@ test('hoursPaid is persisted locally and retried on the next cycle when the door
   await r.run();
   assert.equal(r.door.tickPays().length, 1);
   assert.equal(r.door.a(id).hoursPaid, 1);
+});
+
+test('a failed settle-open POST retries its lease id and hoursPaid on the next cycle', async () => {
+  const r = rig();
+  const { id, homeId, leaseId: previousLeaseId } = r.door.home({ creditMicro: '21000' });
+  r.door.a(id).leaseId = previousLeaseId;
+  const leaseId = hex();
+  r.door.homes.get(homeId)!.leaseId = leaseId;
+  r.door.leases.set(leaseId, { state: 'running', paidIntervals: 1, paidThrough: r.clock.t + DAY });
+  r.state.entries[id] = {
+    allowanceId: id,
+    creditMicro: '21000',
+    hoursPaid: 0,
+    openInFlight: { offerId: OFFER, prevLeaseId: previousLeaseId, micro: '7000', at: T0 - 60_000 },
+  };
+  let failPost = true;
+  r.door.onFund = (m, path) => (m === 'POST' && path === `/v1/biller/allowances/${id}` && failPost ? { status: 500, body: { error: 'door_down' } } : undefined);
+
+  await r.run();
+  assert.equal(r.door.a(id).hoursPaid, 0);
+  assert.equal(r.door.a(id).leaseId, previousLeaseId);
+  assert.deepEqual(r.state.entries[id]?.doorSync, { leaseId });
+
+  failPost = false;
+  r.clock.t += 60_000;
+  await r.run();
+  assert.equal(r.door.a(id).hoursPaid, 1);
+  assert.equal(r.door.a(id).leaseId, leaseId);
+  assert.equal(r.state.entries[id]?.doorSync, undefined);
+});
+
+test('a failed reopen POST retries leaseId, hoursPaid, and clearing the price-rose reason on the next cycle', async () => {
+  const r = rig();
+  const { id, leaseId: previousLeaseId } = r.door.home({ reason: PRICE_ROSE, creditMicro: '21000' }, { state: 'closed' });
+  r.door.a(id).leaseId = previousLeaseId;
+  r.state.entries[id] = { allowanceId: id, creditMicro: '21000', hoursPaid: 0 };
+  let failPost = true;
+  r.door.onFund = (m, path) => (m === 'POST' && path === `/v1/biller/allowances/${id}` && failPost ? { status: 500, body: { error: 'door_down' } } : undefined);
+
+  await r.run();
+  assert.equal(r.door.a(id).reason, PRICE_ROSE);
+  assert.equal(r.door.a(id).hoursPaid, 0);
+  assert.equal(r.door.a(id).leaseId, previousLeaseId);
+  const newLeaseId = r.state.entries[id]?.doorSync?.leaseId;
+  assert.ok(newLeaseId && newLeaseId !== previousLeaseId);
+  assert.equal(r.state.entries[id]?.doorSync?.clearReason, true);
+
+  failPost = false;
+  r.clock.t += 60_000;
+  await r.run();
+  assert.equal(r.door.a(id).reason, '');
+  assert.equal(r.door.a(id).hoursPaid, 1);
+  assert.equal(r.door.a(id).leaseId, newLeaseId);
+  assert.equal(r.state.entries[id]?.doorSync, undefined);
 });
