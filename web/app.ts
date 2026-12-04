@@ -56,6 +56,8 @@ const CLOSE_REASON: Record<string, string> = {
   host_restart: 'The host restarted, so the lease closed.',
   busy: 'The machine is busy with another lease. Nothing is owed. Try again later.',
   home_in_use: 'This home already has a lease. Nothing is owed.',
+  proof_required: 'This home is claimed by a key proof: opening it needs a signature from one of its SSH private keys, which this page cannot make. Open it with the charter CLI or MCP server from a machine that holds the key. Nothing is owed.',
+  bad_proof: 'The key proof for this home was refused. Nothing is owed. Try again.',
 };
 
 // ---------------------------------------------------------------------------
@@ -437,7 +439,7 @@ function rentForm(o: PublicOffer, close: () => void): HTMLElement {
   const label = el('label');
   label.htmlFor = area.id;
   const homeNotes = el('div', undefined,
-    el('p', 'note', 'The same keys open the same disk later. Anyone with your public keys can open your home and hold it, though not enter it.'),
+    el('p', 'note', 'The same keys open the same disk later. Until the home is claimed with a key proof (the charter CLI and MCP server sign one automatically), anyone with your public keys can open your home and hold it, though not enter it. A claimed home opens only for its key holder.'),
     el('p', 'note', 'The host\'s operator can read your disk. Keep secrets elsewhere or encrypt them.'));
   const show = (m: JobMode) => {
     drafts[mode] = area.value;

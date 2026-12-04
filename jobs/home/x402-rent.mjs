@@ -21,9 +21,10 @@
 // public pin from Pinata, a third party: the file is readable by anyone for twelve months, Charter never sees
 // it, and the wallet above pays (0.10 USDC per GiB, floor 0.001). CHARTER_X402_MAX_PIN: the most one pin may
 // cost, micro-USDC (default 10000 = 0.01 USDC, about 100 MiB). Receipts are kept in ~/.charter/receipts.
+import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -282,6 +283,42 @@ function flags(argv) {
   return out;
 }
 
+const SSH_LINE = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) ([A-Za-z0-9+/]+={0,2})/;
+
+/**
+ * A proof of key possession for opening a home: the door's challenge signed by a private key whose
+ * public half is one of `sshKeys` (CHARTER_SSH_KEY_FILE names the key file; else ~/.ssh is scanned).
+ * Undefined when no key is at hand.
+ */
+export async function homeProof(door, sshKeys, env) {
+  const wanted = new Set(sshKeys.map((l) => SSH_LINE.exec(l.trim())?.slice(1, 3).join(' ')).filter(Boolean));
+  let keyFile = env.CHARTER_SSH_KEY_FILE?.trim() || undefined;
+  if (!keyFile) {
+    const sshDir = join(homedir(), '.ssh');
+    for (const name of readdirSync(sshDir)) {
+      if (!name.endsWith('.pub')) continue;
+      const m = SSH_LINE.exec(readFileSync(join(sshDir, name), 'utf8').trim());
+      if (m && wanted.has(`${m[1]} ${m[2]}`)) {
+        keyFile = join(sshDir, name.slice(0, -4));
+        break;
+      }
+    }
+  }
+  if (!keyFile) return undefined;
+  const res = await fetch(`${door}/v1/homes/challenge`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sshKeys }) });
+  const ch = await body(res);
+  if (res.status !== 200 || typeof ch?.nonce !== 'string' || typeof ch?.message !== 'string') return undefined;
+  const dir = mkdtempSync(join(tmpdir(), 'charter-proof-'));
+  try {
+    const file = join(dir, 'message');
+    writeFileSync(file, ch.message);
+    execFileSync('ssh-keygen', ['-Y', 'sign', '-f', keyFile, '-n', 'charter-home', file], { stdio: 'pipe' });
+    return { nonce: ch.nonce, signature: readFileSync(`${file}.sig`, 'utf8') };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 export async function main(argv, env) {
   const [cmd, ...rest] = argv;
   // `receipt` and `pin` take one file before their flags.
@@ -406,7 +443,10 @@ export async function main(argv, env) {
   if (cmd === 'open') {
     if (!f.keys) throw new Error('open needs --keys <file of SSH public keys, one a line>');
     const sshKeys = readFileSync(f.keys, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean);
-    const home = { sshKeys, ...(f.image ? { image: f.image } : {}) };
+    // A key proof when a matching private key is at hand (CHARTER_SSH_KEY_FILE, else ~/.ssh): it claims
+    // the home. Inside a box there is none, and an unclaimed home still opens.
+    const proof = await homeProof(door, sshKeys, env).catch(() => undefined);
+    const home = { sshKeys, ...(f.image ? { image: f.image } : {}), ...(proof ? { proof } : {}) };
     const r = await pay('/v1/rent', { home, ...(f.offer ? { offerId: f.offer } : {}) });
     if (r.status !== 200) {
       console.error(`open refused ${r.status}: ${JSON.stringify(r.body)}${r.reason ? ` (${r.reason})` : ''}. A non-2xx never settles.${r.body?.leaseId ? ` The lease ${r.body.leaseId} exists unpaid: pay index 0 within 90 s or let it lapse.` : ''}`);

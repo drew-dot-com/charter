@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { existsSync, mkdtempSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -24,7 +25,30 @@ const ALLOW = '0x' + '6f'.repeat(20);
 const PAY_TO = '0x' + '2'.repeat(40);
 const CLAIM_KEY = ('0x' + 'ab'.repeat(32)) as `0x${string}`;
 const URLS = ['https://example.com/a'];
-const KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@host';
+const str = (b: Buffer): Buffer => {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(b.length);
+  return Buffer.concat([len, b]);
+};
+/** The home owner's keypair: rents sign a key proof with it, as the CLI does. */
+const OWNER = (() => {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const jwk = publicKey.export({ format: 'jwk' }) as Record<string, string>;
+  const blob = Buffer.concat([str(Buffer.from('ssh-ed25519')), str(Buffer.from(jwk.x!, 'base64url'))]);
+  return {
+    line: `ssh-ed25519 ${blob.toString('base64')}`,
+    signMessage: (message: string): string => {
+      const digest = createHash('sha256').update(message, 'utf8').digest();
+      const signed = Buffer.concat([Buffer.from('SSHSIG'), str(Buffer.from('charter-home')), str(Buffer.alloc(0)), str(Buffer.from('sha256')), str(digest)]);
+      const sigBlob = Buffer.concat([str(Buffer.from('ssh-ed25519')), str(sign(null, signed, privateKey as KeyObject))]);
+      const version = Buffer.alloc(4);
+      version.writeUInt32BE(1);
+      const raw = Buffer.concat([Buffer.from('SSHSIG'), version, str(blob), str(Buffer.from('charter-home')), str(Buffer.alloc(0)), str(Buffer.from('sha256')), str(sigBlob)]);
+      return `-----BEGIN SSH SIGNATURE-----\n${raw.toString('base64').replace(/.{70}/g, '$&\n')}\n-----END SSH SIGNATURE-----\n`;
+    },
+  };
+})();
+const KEY = OWNER.line;
 const HOME = homeIdOf(normalizeSshKeys([KEY])!);
 /** One hour at 7000 micro-USDC, running fetch jobs and homes. */
 const OFFER: Offer = { ...HOURLY, images: ['charter-job-fetch', 'charter-home'], home: { diskGiB: 10, retentionDays: 30, slots: 2 } };
@@ -104,12 +128,17 @@ async function start(o: Opts = {}) {
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const post = (path: string, body: unknown, payer = PAYER) =>
     fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-test-payer': payer }, body: JSON.stringify(body) });
+  /** A fresh key proof for the owner's home. */
+  const proof = async (): Promise<{ nonce: string; signature: string }> => {
+    const ch = (await (await post('/v1/homes/challenge', { sshKeys: [KEY] })).json()) as { nonce: string; message: string };
+    return { nonce: ch.nonce, signature: OWNER.signMessage(ch.message) };
+  };
   return {
-    base, dir, ledger, store, log, storeFile, host, settle, post,
+    base, dir, ledger, store, log, storeFile, host, settle, post, proof,
     get: (path: string) => fetch(base + path),
     close: () => void server.close(),
     rent: (b: Record<string, unknown>, payer?: string) => post('/v1/rent', { offerId: OFFER_ID, urls: URLS, ...b }, payer),
-    rentHome: (b: Record<string, unknown> = {}, payer?: string) => post('/v1/rent', { home: { sshKeys: [KEY] }, ...b }, payer),
+    rentHome: async (b: Record<string, unknown> = {}, payer?: string) => post('/v1/rent', { home: { sshKeys: [KEY], proof: await proof() }, ...b }, payer),
     tick: (leaseId: string, index: number, payer?: string) => post(`/v1/leases/${leaseId}/ticks`, { index }, payer),
   };
 }
@@ -223,7 +252,7 @@ test('referral: null is the same as none, on rent and on open', async () => {
 
 test('an open with a referral and no paid hour creates no store entry', async () => {
   await withDoor({}, async (d) => {
-    const o = await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: [KEY] }, referral: A });
+    const o = await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: [KEY], proof: await d.proof() }, referral: A });
     assert.equal(o.status, 200);
     const j = (await o.json()) as { leaseId: string; referral?: string };
     assert.equal(j.referral, A, 'echoes who will earn');
@@ -283,7 +312,7 @@ test('a tick whose settle fails accrues nothing', async () => {
   });
 });
 
-test('a home is bound to the referral of its first paid hour, and every later hour earns for it', async () => {
+test('a home is bound to the referral of its first proved paid hour, and every later hour earns for it', async () => {
   await withDoor({}, async (d) => {
     const first = (await (await d.rentHome({ referral: A })).json()) as { leaseId: string; referral?: string };
     assert.equal(first.referral, A);
@@ -301,42 +330,46 @@ test('a home is bound to the referral of its first paid hour, and every later ho
   });
 });
 
-test('a home with a paid hour and no binding cannot be bound by a request; an operator binding earns from then on', async () => {
+test('an unproved paid hour binds nothing and does not block a later proved binding; an operator binding earns from then on', async () => {
   await withDoor({}, async (d) => {
-    assert.equal((await d.rentHome()).status, 200);
-    const r = await d.rentHome({ referral: A });
-    assert.equal(r.status, 200);
-    const j = (await r.json()) as { leaseId: string; referral?: string };
-    assert.equal('referral' in j, false);
+    // Unproved (web-style) rent naming a referral: no echo, no binding, no accrual.
+    const unproved = await d.post('/v1/rent', { home: { sshKeys: [KEY] }, referral: A });
+    assert.equal(unproved.status, 200);
+    const uj = (await unproved.json()) as { leaseId: string; referral?: string };
+    assert.equal('referral' in uj, false);
     assert.equal(d.store.homeReferrer(HOME), undefined);
     assert.equal(d.store.get(A), undefined);
+    // The key holder's proved hour binds, though the home already has a paid hour.
+    const r = await d.rentHome({ referral: B });
+    assert.equal(r.status, 200);
+    const j = (await r.json()) as { leaseId: string; referral?: string };
+    assert.equal(j.referral, B);
+    assert.equal(d.store.homeReferrer(HOME), B);
+    assert.equal(d.store.get(B)!.earned, 700n);
+    // An operator binding still overrides for later hours.
     d.store.setHome(HOME, A);
     assert.equal((await d.tick(j.leaseId, 1)).status, 200);
     assert.equal(d.store.get(A)!.earned, 700n);
   });
 });
 
-test('a paid hour scans the ledger for the home\'s first paid hour only when the lease names a referral and the home is unbound', async () => {
+test('a tick on an unproved lease accrues to the bound address; binding needs a proved lease', async () => {
   await withDoor({}, async (d) => {
     const plain = (await (await d.rentHome()).json()) as { leaseId: string };
-    let scans = 0;
-    const scan = d.ledger.homeHasPaidHour.bind(d.ledger);
-    d.ledger.homeHasPaidHour = (h: string) => (scans++, scan(h));
     assert.equal((await d.tick(plain.leaseId, 1)).status, 200);
-    assert.equal(scans, 0, 'no referral on the lease: no scan');
+    assert.equal(d.store.get(A), undefined, 'nothing bound yet: nothing accrues');
     d.store.setHome(HOME, A);
     const named = (await (await d.rentHome({ referral: B })).json()) as { leaseId: string };
-    scans = 0;
     assert.equal((await d.tick(named.leaseId, 1)).status, 200);
-    assert.equal(scans, 0, 'a bound home: no scan');
-    assert.equal(d.store.get(A)!.earned, 1400n);
+    assert.equal(d.store.get(A)!.earned, 1400n, 'the rent hour and the tick both earn for the bound address');
+    assert.equal(d.store.get(B), undefined);
   });
 });
 
 test('two leases of a new home opened before either is paid: one binding, both hours accrue to it', async () => {
   await withDoor({}, async (d) => {
-    const a = (await (await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: [KEY] }, referral: A })).json()) as { leaseId: string; referral?: string };
-    const b = (await (await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: [KEY] }, referral: B })).json()) as { leaseId: string; referral?: string };
+    const a = (await (await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: [KEY], proof: await d.proof() }, referral: A })).json()) as { leaseId: string; referral?: string };
+    const b = (await (await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: [KEY], proof: await d.proof() }, referral: B })).json()) as { leaseId: string; referral?: string };
     assert.equal(a.referral, A);
     assert.equal(b.referral, B);
     assert.equal((await d.tick(a.leaseId, 0)).status, 200);

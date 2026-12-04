@@ -155,6 +155,8 @@ export function rankOffers(list: Offer[], registry: HostRegistry, o: { home?: bo
 interface Stored {
   hosts: HostRecord[];
   homes: Record<string, string>;
+  /** Homes claimed by a key proof (or a fund/biller open): opens of these need a proof. Absent in older files. */
+  claimed?: string[];
   firstProbes: { day: string; count: number };
 }
 
@@ -171,6 +173,8 @@ export class HostRegistry {
   private readonly hosts = new Map<string, HostRecord>();
   /** homeId to the hostId that holds its disk. */
   private readonly homes = new Map<string, string>();
+  /** Homes a key holder has claimed with a proof: opening one needs a proof from then on. */
+  private readonly claimed = new Set<string>();
   private firstProbes = { day: '', count: 0 };
   private dropsSeen = '';
 
@@ -185,6 +189,7 @@ export class HostRegistry {
     const s = fromJson(raw) as Stored;
     for (const r of s.hosts) this.hosts.set(r.hostId, r);
     for (const [home, host] of Object.entries(s.homes)) this.homes.set(home, host);
+    for (const home of s.claimed ?? []) this.claimed.add(home);
     this.firstProbes = s.firstProbes;
   }
 
@@ -339,6 +344,17 @@ export class HostRegistry {
     this.save();
   }
 
+  /** True once a key holder has claimed the home with a proof (or the fund/biller opened it for them). */
+  homeClaimed(homeId: string): boolean {
+    return this.claimed.has(homeId);
+  }
+
+  claimHome(homeId: string): void {
+    if (this.claimed.has(homeId)) return;
+    this.claimed.add(homeId);
+    this.save();
+  }
+
   /** First probes (of a host in `probing`) started in the UTC day of `now`. */
   firstProbesToday(now: number): number {
     return this.firstProbes.day === utcDay(now) ? this.firstProbes.count : 0;
@@ -379,7 +395,7 @@ export class HostRegistry {
   }
 
   private save(): void {
-    const s: Stored = { hosts: [...this.hosts.values()], homes: Object.fromEntries(this.homes), firstProbes: this.firstProbes };
+    const s: Stored = { hosts: [...this.hosts.values()], homes: Object.fromEntries(this.homes), claimed: [...this.claimed], firstProbes: this.firstProbes };
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
     const tmp = `${this.file}.tmp`;
     writeFileSync(tmp, toJson(s), { mode: 0o600 });

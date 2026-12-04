@@ -62,6 +62,8 @@ export interface Deps {
    * Undefined when the server has no wallet.
    */
   pay?: (path: string, json: unknown, limit: bigint) => Promise<Answer>;
+  /** A proof of key possession for opening a home, when this server can sign one (a private key in ~/.ssh). */
+  homeProof?: (sshKeys: string[]) => Promise<{ nonce: string; signature: string } | undefined>;
   now(): number;
   sleep(ms: number): Promise<void>;
   spend: SpendBook;
@@ -203,7 +205,11 @@ function refusal(what: string, r: Answer): Error {
           ? 'the referral address was refused by the door (it must be a 0x address with a valid checksum; check the capitals or use all lower case)'
           : error === 'payer_blocked'
             ? 'this wallet is blocked by the door because an earlier payment from it failed to settle'
-            : error;
+            : error === 'proof_required'
+              ? 'this home is claimed by a key proof: opening it needs a signature from one of its SSH private keys, and this server could not sign one (no matching key in ~/.ssh). Open it from a machine that holds the key (the charter CLI signs automatically)'
+              : error === 'bad_proof'
+                ? 'the key proof for this home was refused (it expired or did not verify); try again'
+                : error;
   const unpaid = r.body?.leaseId ? ` The lease ${r.body.leaseId} exists unpaid and lapses by itself in 90 seconds.` : '';
   return new Error(`${what} was refused: ${why}. A refused call never settles, so nothing was charged.${unpaid}`);
 }
@@ -233,7 +239,14 @@ export async function rent(d: Deps, job: Job, referral?: string | null): Promise
   if (cost > d.maxHour) {
     throw new CapError(`one interval costs ${microToUsdc(cost)} USDC, over this server's cap of ${microToUsdc(d.maxHour)} (CHARTER_MAX_USDC_PER_HOUR). Nothing was paid.`);
   }
-  const r = await capped(d, cost, (limit) => pay('/v1/rent', { ...job, offerId: offer.offerId, ...(ref ? { referral: ref } : {}) }, limit));
+  // A home opens with a key proof when this server can sign one: it claims the home, and a claimed
+  // home opens for nobody else.
+  let body: unknown = { ...job, offerId: offer.offerId, ...(ref ? { referral: ref } : {}) };
+  if ('home' in job && d.homeProof) {
+    const proof = await d.homeProof(job.home.sshKeys);
+    if (proof) body = { ...job, home: { ...job.home, proof }, offerId: offer.offerId, ...(ref ? { referral: ref } : {}) };
+  }
+  const r = await capped(d, cost, (limit) => pay('/v1/rent', body, limit));
   if (r.status !== 200 || !LEASE_ID.test(String(r.body?.leaseId))) throw refusal('the rent', r);
   return {
     leaseId: r.body.leaseId,
