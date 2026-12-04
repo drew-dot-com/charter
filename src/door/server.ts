@@ -391,7 +391,7 @@ export function doorApp(deps: DoorDeps): express.Express {
   const outcome = (id: string, kind: LeaseOutcome): void => {
     const hostId = ledger.get(id)?.offer.hostId;
     if (!hostId || !registry.get(hostId) || !ledger.outcome(id, kind)) return;
-    if (kind === 'finished') registry.leaseFinished(hostId, ledger.get(id)!.ticksPaidToHost);
+    if (kind === 'finished') registry.leaseFinished(hostId, ledger.get(id)!.ticksPaidToHost, ledger.get(id)!.payer);
     else registry.leaseHostFailed(hostId, now());
   };
   /** A status the host just answered: kept for reads, and what it says of the host told to the registry. */

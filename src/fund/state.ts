@@ -36,6 +36,17 @@ export interface FundGrant {
   nextReadAt?: number;
   renewedByGrantee?: boolean;
   /**
+   * Epoch ms of the last sign the grantee is using the home that the fund can see: a tick the grantee
+   * paid itself, or the lease's output parts or container restarts going up. Absent until the first
+   * fund-paid hour. The idle gate in the paymaster reads it; in-container use the door cannot see
+   * (SSH, an agent running) does not move it.
+   */
+  lastActivityAt?: number;
+  /** The lease's outputParts at the last read, so a rise counts as activity. */
+  seenOutputParts?: number;
+  /** The lease's restarts at the last read, so a rise counts as activity. */
+  seenRestarts?: number;
+  /**
    * An open (or the re-open) sent whose outcome is not known yet: set and saved before `POST /v1/rent`,
    * cleared on a definite answer. While it is set, any retry goes to the same offer only, so the host's
    * one-home-per-key-set check (`home_in_use`) stops a second home.
@@ -94,7 +105,9 @@ function check(s: unknown): string | undefined {
     if (!isCount(g.fundTicks) || typeof g.reopened !== 'boolean') return `grant ${id} counts`;
     if (g.leaseId !== undefined && typeof g.leaseId !== 'string') return `grant ${id} leaseId`;
     if (g.leaseTicks !== undefined && !isCount(g.leaseTicks)) return `grant ${id} leaseTicks`;
-    if (![g.lastPaidAt, g.endedAt, g.watchUntil, g.backoffUntil, g.nextReadAt, g.openUnknown].every(isTime)) return `grant ${id} times`;
+    if (![g.lastPaidAt, g.endedAt, g.watchUntil, g.backoffUntil, g.nextReadAt, g.openUnknown, g.lastActivityAt].every(isTime)) return `grant ${id} times`;
+    if (g.seenOutputParts !== undefined && !isCount(g.seenOutputParts)) return `grant ${id} seenOutputParts`;
+    if (g.seenRestarts !== undefined && !isCount(g.seenRestarts)) return `grant ${id} seenRestarts`;
     const o = g.opening;
     if (o !== undefined && !(isObj(o) && typeof o.offerId === 'string' && typeof o.at === 'number' && Number.isFinite(o.at))) return `grant ${id} opening`;
     if (g.offerId !== undefined && typeof g.offerId !== 'string') return `grant ${id} offerId`;

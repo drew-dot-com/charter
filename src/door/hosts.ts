@@ -33,6 +33,9 @@ export const DROP_AFTER_FAILED_PROBES = 3;
 /** Host-side lease failures in a row that hide a listed host until its next probe passes. */
 export const HIDE_AFTER_HOST_FAILURES = 2;
 
+/** Distinct finished-lease payers kept per host; past this the count saturates (it only feeds a >= check). */
+export const FINISHED_PAYERS_CAP = 128;
+
 /**
  * The canonical form of a host URL, or null when the door will not take it: `https:` only, no userinfo,
  * query, fragment or path (the door calls `/v1/...` at the host's root); lowercase host without a trailing dot;
@@ -91,6 +94,12 @@ export interface HostRecord {
     lastFailedAt?: number;
   };
   leases: { opened: number; finished: number; hostFailed: number; consecutiveHostFailed: number };
+  /**
+   * Distinct payer addresses (lowercase) of this host's finished leases, capped at FINISHED_PAYERS_CAP.
+   * Self-rented leases share one payer, so the count tells real demand from a host renting itself.
+   * Absent on records written before the field existed.
+   */
+  finishedPayers?: string[];
   intervalsPaid: number;
   /** A paid home lease on this host reached `running` with access published. */
   homeTested: boolean;
@@ -122,6 +131,7 @@ export function publicRecord(r: HostRecord, fundingWaiting = false) {
   return {
     probesPassed: r.probes.passed,
     leasesFinished: r.leases.finished,
+    ...(r.finishedPayers ? { leasesFinishedDistinctPayers: r.finishedPayers.length } : {}),
     successRate: successRate(r),
     new: isNewHost(r),
     ...(r.probes.lastFailedAt === undefined ? {} : { lastProbeFailedAt: r.probes.lastFailedAt }),
@@ -245,6 +255,7 @@ export class HostRegistry {
       hostId, url: n, state: 'probing', registeredAt: now,
       probes: { passed: 0, failed: 0, consecutiveFailed: 0 },
       leases: { opened: 0, finished: 0, hostFailed: 0, consecutiveHostFailed: 0 },
+      finishedPayers: [],
       intervalsPaid: 0, homeTested: false,
     });
     this.save();
@@ -298,12 +309,17 @@ export class HostRegistry {
     this.update(hostId, (r) => void r.leases.opened++);
   }
 
-  /** A lease ended `done` or `max_intervals`, after `intervals` paid ticks. */
-  leaseFinished(hostId: string, intervals: number): void {
+  /** A lease ended `done` or `max_intervals`, after `intervals` paid ticks. `payer` is the lease's x402 payer, when the payment carried one. */
+  leaseFinished(hostId: string, intervals: number, payer?: string): void {
     this.update(hostId, (r) => {
       r.leases.finished++;
       r.leases.consecutiveHostFailed = 0;
       r.intervalsPaid += intervals;
+      const who = typeof payer === 'string' ? payer.toLowerCase() : '';
+      if (who) {
+        r.finishedPayers ??= [];
+        if (!r.finishedPayers.includes(who) && r.finishedPayers.length < FINISHED_PAYERS_CAP) r.finishedPayers.push(who);
+      }
     });
   }
 

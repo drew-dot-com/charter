@@ -376,9 +376,24 @@ test('publicRecord: what a renter sees of a host', () => {
   const id = withRecord(reg, 'a', 2, 0);
   reg.probeResult(id, false, T0 + DAY);
   reg.probeResult(id, true, T0 + 2 * DAY);
-  assert.deepEqual(publicRecord(reg.get(id)!), { probesPassed: 2, leasesFinished: 2, successRate: 1, new: false, lastProbeFailedAt: T0 + DAY });
+  assert.deepEqual(publicRecord(reg.get(id)!), { probesPassed: 2, leasesFinished: 2, leasesFinishedDistinctPayers: 0, successRate: 1, new: false, lastProbeFailedAt: T0 + DAY });
   const fresh = withRecord(reg, 'b', 0, 0);
-  assert.deepEqual(publicRecord(reg.get(fresh)!, true), { probesPassed: 1, leasesFinished: 0, successRate: 1, new: true, funding: 'waiting' });
+  assert.deepEqual(publicRecord(reg.get(fresh)!, true), { probesPassed: 1, leasesFinished: 0, leasesFinishedDistinctPayers: 0, successRate: 1, new: true, funding: 'waiting' });
+});
+
+test('leaseFinished records distinct payers; self-rented leases share one', () => {
+  const { reg } = registry();
+  const id = add(reg, 'a');
+  const self = '0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+  for (let i = 0; i < 5; i++) reg.leaseFinished(id, 1, self);
+  assert.equal(publicRecord(reg.get(id)!).leasesFinished, 5);
+  assert.equal(publicRecord(reg.get(id)!).leasesFinishedDistinctPayers, 1, 'five leases, one payer');
+  reg.leaseFinished(id, 1, '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+  reg.leaseFinished(id, 1, '0xBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB');
+  assert.equal(publicRecord(reg.get(id)!).leasesFinishedDistinctPayers, 2, 'case does not mint a payer');
+  reg.leaseFinished(id, 1);
+  assert.equal(publicRecord(reg.get(id)!).leasesFinishedDistinctPayers, 2, 'a lease with no payer adds none');
+  assert.equal(publicRecord(reg.get(id)!).leasesFinished, 8);
 });
 
 test('hostFundingWaiting: a proven host with nothing locked that the allocator refuses', () => {
