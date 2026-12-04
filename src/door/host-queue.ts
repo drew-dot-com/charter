@@ -10,8 +10,8 @@ interface Waiting {
 
 /** Earliest deadline first, calls with no deadline last; first in, first out within one deadline. */
 function before(a: Waiting, b: Waiting): boolean {
-  const da = a.deadline ?? Number.POSITIVE_INFINITY;
-  const db = b.deadline ?? Number.POSITIVE_INFINITY;
+  const da = a.deadline !== undefined && !Number.isNaN(a.deadline) ? a.deadline : Number.POSITIVE_INFINITY;
+  const db = b.deadline !== undefined && !Number.isNaN(b.deadline) ? b.deadline : Number.POSITIVE_INFINITY;
   return da !== db ? da < db : a.seq < b.seq;
 }
 
@@ -58,7 +58,7 @@ export class HostQueue {
     const list = this.waiting.get(hostId);
     while (!this.busy.has(hostId) && list && list.length > 0) {
       const w = list.shift()!;
-      if (w.deadline !== undefined && w.deadline - w.now() < MIN_SEND_MS) {
+      if (w.deadline !== undefined && (Number.isNaN(w.deadline) || w.deadline - w.now() < MIN_SEND_MS)) {
         w.refuse(new DeadlinePassedError());
         continue;
       }

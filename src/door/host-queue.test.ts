@@ -89,3 +89,13 @@ test('a call whose deadline passed in the queue rejects DeadlinePassedError and 
   // Already too close on arrival, with nothing ahead of it: refused the same way.
   await assert.rejects(q.run('h', t + MIN_SEND_MS - 1, async () => 'x', now), (e: unknown) => e instanceof DeadlinePassedError);
 });
+
+test('a call with a NaN deadline fails closed with DeadlinePassedError and never runs', async () => {
+  const q = new HostQueue();
+  let ran = false;
+  await assert.rejects(
+    q.run('h', Number.NaN, async () => { ran = true; return 'x'; }, () => 1_000_000),
+    (e: unknown) => e instanceof DeadlinePassedError,
+  );
+  assert.equal(ran, false);
+});
