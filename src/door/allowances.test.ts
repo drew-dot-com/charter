@@ -129,6 +129,9 @@ test('validatePermission refuses', () => {
   bad(withPerm({ allowance: '5039999' }), 'allowance');
   assert.equal(validatePermission(withPerm({ allowance: '5040000' }), o()).ok, true);
   bad(withPerm({ end: 1000 }), 'end');
+  bad(withPerm({ start: 1_700_000_300, end: 1_700_000_300 }), 'end');
+  bad(withPerm({ start: 1_700_000_300, end: 1_700_000_200 }), 'end');
+  assert.equal(validatePermission(withPerm({ start: 1_700_000_300, end: 1_700_000_301 }), o()).ok, true);
   bad(withPerm({}, { signature: 'zz' }), 'signature');
   bad(withPerm({}, { signature: '0x' }), 'signature');
   bad(withPerm({ account: 'nope' }), 'account');
