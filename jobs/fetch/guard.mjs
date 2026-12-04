@@ -86,35 +86,49 @@ export function isBlockedHostname(host) {
 }
 
 /**
- * Decide whether `url` may be requested. Returns { ok: true } or { ok: false, host, reason }.
- * Resolves every address of a hostname and blocks if any is blocked.
+ * Resolve `url`'s host and check every answer. Returns { ok: true, addresses } with the
+ * addresses that were checked, or { ok: false, host, reason }. A caller that connects must
+ * connect to `addresses` only: resolving again at connect time lets a TTL-0 name answer
+ * public here and private there (DNS rebinding).
  * `lookupFailure` says what to do when DNS fails locally: 'block' (default), or 'allow'
- * when a proxy resolves names itself (for example onion addresses).
+ * when a proxy resolves names itself (for example onion addresses); an allowed failure
+ * carries no addresses, so the caller cannot pin and must let the proxy resolve.
  */
-export async function checkUrl(url, { lookup = dnsLookup, lookupFailure = 'block' } = {}) {
+export async function resolveChecked(url, { lookup = dnsLookup, lookupFailure = 'block' } = {}) {
   let u;
   try {
     u = new URL(url);
   } catch {
     return { ok: false, host: url, reason: 'bad url' };
   }
-  if (u.protocol === 'data:' || u.protocol === 'blob:' || u.protocol === 'about:') return { ok: true };
+  if (u.protocol === 'data:' || u.protocol === 'blob:' || u.protocol === 'about:') return { ok: true, addresses: [] };
   if (u.protocol !== 'http:' && u.protocol !== 'https:') {
     return { ok: false, host: u.protocol, reason: 'scheme' };
   }
   const host = cleanHost(u.hostname);
   if (isBlockedHostname(host)) return { ok: false, host, reason: 'blocked name' };
   if (isIP(host)) {
-    return isBlockedAddress(host) ? { ok: false, host, reason: 'blocked address' } : { ok: true };
+    return isBlockedAddress(host) ? { ok: false, host, reason: 'blocked address' } : { ok: true, addresses: [{ address: host, family: isIP(host) }] };
   }
   let addrs;
   try {
     addrs = await lookup(host, { all: true });
   } catch {
-    return lookupFailure === 'allow' ? { ok: true } : { ok: false, host, reason: 'lookup failed' };
+    return lookupFailure === 'allow' ? { ok: true, addresses: [] } : { ok: false, host, reason: 'lookup failed' };
   }
   if (addrs.length === 0 || addrs.some((a) => isBlockedAddress(a.address))) {
     return { ok: false, host, reason: 'blocked address' };
   }
-  return { ok: true };
+  return { ok: true, addresses: addrs.map((a) => ({ address: a.address, family: a.family ?? isIP(a.address) })) };
+}
+
+/**
+ * Decide whether `url` may be requested. Returns { ok: true } or { ok: false, host, reason }.
+ * Resolves every address of a hostname and blocks if any is blocked.
+ * `lookupFailure` says what to do when DNS fails locally: 'block' (default), or 'allow'
+ * when a proxy resolves names itself (for example onion addresses).
+ */
+export async function checkUrl(url, opts = {}) {
+  const r = await resolveChecked(url, opts);
+  return r.ok ? { ok: true } : r;
 }

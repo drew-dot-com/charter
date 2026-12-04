@@ -3,7 +3,8 @@
 // On failure: /out/error.txt and exit 2.
 import { chromium } from 'playwright';
 import { writeFile } from 'node:fs/promises';
-import { checkUrl } from './guard.mjs';
+import { checkUrl, resolveChecked } from './guard.mjs';
+import { fetchPinned } from './pinned-fetch.mjs';
 import { chromiumArgs } from './launch.mjs';
 
 const MAX_URLS = 5;
@@ -49,23 +50,11 @@ async function main() {
     // re-entering route handlers, so the handler fetches each request itself with
     // redirects off and checks every hop before anything is fulfilled.
     // When a proxy resolves names itself, a local DNS miss is not a reason to refuse.
+    // Without a proxy the fetch connects only to the addresses the guard checked
+    // (pinned-fetch.mjs): resolving again at connect time would let a TTL-0 name
+    // answer public to the guard and private to the connection (DNS rebinding).
+    // Verdicts are not cached: every request is resolved and checked afresh.
     const lookupFailure = proxy ? 'allow' : 'block';
-    const decisions = new Map();
-    const verdictFor = async (url) => {
-      let key;
-      try {
-        const u = new URL(url);
-        key = `${u.protocol}//${u.host}`;
-      } catch {
-        return { ok: false, host: url, reason: 'bad url' };
-      }
-      let verdict = decisions.get(key);
-      if (!verdict) {
-        verdict = await checkUrl(url, { lookupFailure });
-        decisions.set(key, verdict);
-      }
-      return verdict;
-    };
 
     let blockedNavigation; // host that stopped the top-level navigation
     let pendingRedirect; // next hop of a top-level redirect, followed by navigate()
@@ -74,19 +63,42 @@ async function main() {
       const isMain = request.isNavigationRequest() && request.frame().parentFrame() === null;
       let url = request.url();
       for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-        const verdict = await verdictFor(url);
+        const verdict = await resolveChecked(url, { lookupFailure });
         if (!verdict.ok) {
           if (isMain) blockedNavigation ??= verdict.host;
           return route.abort('blockedbyclient');
         }
-        let response;
+        let status;
+        let headers;
+        let body;
         try {
-          response = await route.fetch({ url, maxRedirects: 0 });
+          if (!proxy && verdict.addresses.length > 0) {
+            const r = await fetchPinned(url, {
+              addresses: verdict.addresses,
+              method: request.method(),
+              headers: request.headers(),
+              body: request.postDataBuffer() ?? undefined,
+              timeoutMs: NAV_TIMEOUT_MS,
+            });
+            status = r.status;
+            headers = r.headers;
+            body = r.body;
+            // Hop-by-hop headers describe the connection Node made, not the answer.
+            delete headers['transfer-encoding'];
+            delete headers.connection;
+          } else {
+            // A proxy resolves names itself, so there is nothing local to pin to; the
+            // guard above still refuses names that resolve inward locally.
+            const response = await route.fetch({ url, maxRedirects: 0 });
+            status = response.status();
+            headers = response.headers();
+            body = await response.body();
+          }
         } catch {
           return route.abort('failed');
         }
-        const location = response.headers()['location'];
-        if (location && response.status() >= 300 && response.status() < 400) {
+        const location = headers.location;
+        if (location && status >= 300 && status < 400) {
           const next = new URL(location, url).href;
           if (isMain) {
             pendingRedirect = next;
@@ -95,14 +107,16 @@ async function main() {
           url = next;
           continue;
         }
-        return route.fulfill({ response });
+        return route.fulfill({ status, headers, body });
       }
       return route.abort('failed');
     });
 
-    // context.route does not see WebSockets; apply the same verdict to them.
+    // context.route does not see WebSockets; apply the same check to them. The socket
+    // itself is connected by Chromium, which resolves again, so a rebinding name can
+    // still flip between this check and the connect; HTTP above is pinned.
     await context.routeWebSocket('**/*', async (ws) => {
-      const verdict = await verdictFor(ws.url().replace(/^ws/i, 'http'));
+      const verdict = await checkUrl(ws.url().replace(/^ws/i, 'http'), { lookupFailure });
       if (!verdict.ok) return ws.close({ code: 1008, reason: 'blocked' });
       ws.connectToServer();
     });
