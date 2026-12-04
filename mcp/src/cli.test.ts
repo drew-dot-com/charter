@@ -60,14 +60,50 @@ test('each command calls its action with what was typed and prints one JSON docu
   assert.deepEqual(t.calls, [
     ['offers'],
     ['wallet'],
-    ['runPython', 'print(1)', undefined],
-    ['runPython', 'print(2)', 120],
-    ['fetchPages', ['https://a.example', 'https://b.example'], 200],
-    ['rentHome', ['ssh-ed25519 AAAA one', 'ssh-ed25519 BBBB two'], undefined],
-    ['rentHome', ['ssh-ed25519 AAAA one', 'ssh-ed25519 BBBB two'], 'charter-hermes'],
+    ['runPython', 'print(1)', undefined, undefined],
+    ['runPython', 'print(2)', 120, undefined],
+    ['fetchPages', ['https://a.example', 'https://b.example'], 200, undefined],
+    ['rentHome', ['ssh-ed25519 AAAA one', 'ssh-ed25519 BBBB two'], undefined, undefined],
+    ['rentHome', ['ssh-ed25519 AAAA one', 'ssh-ed25519 BBBB two'], 'charter-hermes', undefined],
     ['lease', ID],
     ['extend', ID, 3],
   ]);
+});
+
+test('--referral on run-python, fetch and rent-home reaches the same action the MCP tool calls', async () => {
+  const referral = `0x${'2'.repeat(40)}`;
+  const t = io({ 'job.py': 'print(1)', 'keys.pub': 'ssh-ed25519 AAAA one\n' });
+  for (const argv of [
+    ['run-python', 'job.py', '--referral', referral],
+    ['fetch', 'https://a.example', '--referral', referral],
+    ['rent-home', 'keys.pub', '--referral', referral],
+  ]) {
+    const r = await cli(argv, t.i);
+    assert.equal(r.code, 0, r.out);
+  }
+  assert.deepEqual(t.calls, [
+    ['runPython', 'print(1)', undefined, referral],
+    ['fetchPages', ['https://a.example'], undefined, referral],
+    ['rentHome', ['ssh-ed25519 AAAA one'], undefined, referral],
+  ]);
+  assert.match(USAGE, /run-python[^\n]*--referral <0x address>/);
+  assert.match(USAGE, /fetch[^\n]*--referral <0x address>/);
+  assert.match(USAGE, /rent-home[^\n]*--referral <0x address>/);
+});
+
+test('a refused --referral pays nothing: exit 1 before any action runs', async () => {
+  const t = io({ 'job.py': 'print(1)', 'keys.pub': 'ssh-ed25519 AAAA one\n' });
+  for (const argv of [
+    ['run-python', 'job.py', '--referral', '0x123'],
+    ['fetch', 'https://a.example', '--referral', 'not-an-address'],
+    ['rent-home', 'keys.pub', '--referral', '1234'],
+  ]) {
+    const r = await cli(argv, t.i);
+    assert.equal(r.code, 1, argv.join(' '));
+    assert.match(JSON.parse(r.out).error, /the referral must be a 0x address/);
+  }
+  assert.deepEqual(t.calls, []);
+  assert.equal(t.made(), 0);
 });
 
 test('a command typed wrong is refused with exit 2 before any action runs', async () => {
