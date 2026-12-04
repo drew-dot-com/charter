@@ -7,9 +7,10 @@
  *
  * stdout belongs to the MCP transport; every log line here goes to stderr.
  */
+import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -307,9 +308,48 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
     return out;
   };
 
+  // A home proof: the door's challenge signed by a private key in ~/.ssh whose public half is one
+  // of the home's keys. Undefined when no key here matches (an unclaimed home still opens).
+  const SSH_LINE = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) ([A-Za-z0-9+/]+={0,2})/;
+  const homeProof = async (sshKeys: string[]): Promise<{ nonce: string; signature: string } | undefined> => {
+    const wanted = new Set(sshKeys.map((l) => SSH_LINE.exec(l.trim())?.slice(1, 3).join(' ')).filter(Boolean));
+    const sshDir = join(homedir(), '.ssh');
+    let keyFile: string | undefined;
+    try {
+      for (const name of readdirSync(sshDir)) {
+        if (!name.endsWith('.pub')) continue;
+        const m = SSH_LINE.exec(readFileSync(join(sshDir, name), 'utf8').trim());
+        if (m && wanted.has(`${m[1]} ${m[2]}`)) {
+          keyFile = join(sshDir, name.slice(0, -4));
+          break;
+        }
+      }
+    } catch {
+      return undefined;
+    }
+    if (!keyFile) return undefined;
+    const a = await post('/v1/homes/challenge', { sshKeys });
+    const { nonce, message } = (a.body ?? {}) as { nonce?: unknown; message?: unknown };
+    if (a.status !== 200 || typeof nonce !== 'string' || typeof message !== 'string') return undefined;
+    const dir = mkdtempSync(join(tmpdir(), 'charter-proof-'));
+    try {
+      const file = join(dir, 'message');
+      writeFileSync(file, message);
+      const ok = await new Promise<boolean>((resolve) => {
+        execFile('ssh-keygen', ['-Y', 'sign', '-f', keyFile, '-n', 'charter-home', file], (e) => resolve(!e));
+      });
+      return ok ? { nonce, signature: readFileSync(`${file}.sig`, 'utf8') } : undefined;
+    } catch {
+      return undefined;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
   const deps: Deps = {
     get,
     post,
+    homeProof,
     ...(account ? { pay } : {}),
     now: Date.now,
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),

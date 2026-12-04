@@ -4,6 +4,7 @@ import type { Answer, DoorClient } from '../fund/door-client.js';
 import { FETCH_IMAGE, PYTHON_IMAGE, isHomeImage } from '../jobs.js';
 import type { JobSpec, Lease, Micro } from '../types.js';
 import { HostError, type HostApi, type OpenResult, type OutputPart, type TickResult } from './host-api.js';
+import type { HomeProof } from './home-proof.js';
 import type { LeaseOffer } from './run-lease.js';
 
 /** The most output parts the door serves of one lease. */
@@ -68,7 +69,7 @@ const leasePath = (leaseId: string) => `/v1/leases/${encodeURIComponent(leaseId)
  * the paid POST /v1/leases/:id/ticks, `status` GET /v1/leases/:id, output its parts. A non-2xx answer throws
  * HostError with the door's error. `spent()` sums what 2xx ticks signed (an `exact` payment settles only then).
  */
-export function doorHostApi(c: DoorClient, offerId?: string): HostApi {
+export function doorHostApi(c: DoorClient, offerId?: string, opts: { homeProof?: (sshKeys: string[]) => Promise<HomeProof | undefined> } = {}): HostApi {
   let spent: Micro = 0n;
 
   const read = async (path: string): Promise<any> => {
@@ -85,7 +86,14 @@ export function doorHostApi(c: DoorClient, offerId?: string): HostApi {
   return {
     open: async (job) => {
       if (offerId === undefined) throw new Error('opening a lease needs an offer id');
-      const a = await c.post('/v1/leases', { offerId, ...bodyOf(job) });
+      let body = bodyOf(job);
+      // A home opens with a key proof when this machine can sign one: it claims the home.
+      if (isHomeImage(job.image) && opts.homeProof) {
+        const keys = (job.args.SSH_KEYS ?? '').split('\n').filter(Boolean);
+        const proof = await opts.homeProof(keys);
+        if (proof) body = { home: { ...(body.home as Record<string, unknown>), proof } };
+      }
+      const a = await c.post('/v1/leases', { offerId, ...body });
       if (!ok(a)) throw hostErrorOf(a);
       const r = a.body as OpenResult;
       // A home opens on the host that holds its disk, whatever offer was named: read which one, before paying.

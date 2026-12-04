@@ -7,6 +7,7 @@ import { doorClient, type DoorClient } from './fund/door-client.js';
 import { MAX_SCRIPT_BYTES, fetchJob, homeJob, HOME_IMAGES, isHomeImage, isScript, normalizeSshKeys, pythonJob } from './jobs.js';
 import type { HomeAccess, JobSpec, Lease, Micro } from './types.js';
 import { DoorOfferMovedError, doorHostApi, leaseOfferOf, type DoorOffer } from './tenant/door-host-api.js';
+import { homeProofFor } from './tenant/home-proof.js';
 import { FromMismatchError, continueLease, runLease, type LeaseEvent, type RunLeaseOpts, type RunLeaseResult } from './tenant/run-lease.js';
 
 /** The door the CLI talks to unless --door or CHARTER_DOOR_URL names another. */
@@ -279,7 +280,7 @@ async function rentCommand(rest: string[], env: Env, d: CliDeps): Promise<number
 
   const offer = pickOffer((await read(c, '/v1/offers')) as DoorOffer[], job, values.offer, cap);
   checkPrice(offer, cap);
-  const api = doorHostApi(c, offer.offerId);
+  const api = doorHostApi(c, offer.offerId, { homeProof: (keys) => homeProofFor((p, j) => c.post(p, j), keys) });
   const opts: RunLeaseOpts = { maxIntervals, now: d.now, sleep: d.sleep, onEvent: leaseProgress(d, values.json) };
   let r: RunLeaseResult;
   try {

@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { HostError, type HostApi, type OpenResult } from '../tenant/host-api.js';
-import { JOB_IMAGES, homeIdOf, isHomeImage, jobFromBody } from '../jobs.js';
+import { JOB_IMAGES, homeIdOf, isHomeImage, jobFromBody, normalizeSshKeys } from '../jobs.js';
+import { proofMessage, verifyHomeProof } from '../ssh-proof.js';
 import { ALLOWED_MOVES as ALLOWANCE_MOVES, KEEP_HOME_FROM_HOURS, BadMove as AllowanceBadMove, LIVE_STATES as ALLOWANCE_LIVE, billerView, personMessage, ownerView as allowanceOwnerView, pageView as allowancePageView, validatePermission, validateRequest as validateAllowanceRequest, type AllowanceState, type AllowanceStore, type EndReason } from './allowances.js';
 import { mountMcp } from './mcp.js';
 import { ALLOWED_MOVES, BadMove, ownerView, publicView, readFundPublic, validatePitch, type Grant, type GrantState, type GrantStore } from './grants.js';
@@ -261,6 +262,35 @@ export function doorApp(deps: DoorDeps): express.Express {
   const homeOf = (job: JobSpec | null): string | undefined =>
     job && isHomeImage(job.image) ? homeIdOf((job.args.SSH_KEYS ?? '').split('\n')) : undefined;
 
+  /**
+   * Home-proof challenges: nonce -> home + expiry. A home's id is a hash of its public keys, which are
+   * public, so opening a claimed home takes a signature by a private key for one of them (ssh-proof.ts).
+   * Single-use (consumed on any verification attempt), five minutes.
+   */
+  const challenges = new Map<string, { homeId: string; expiresAt: number }>();
+  const CHALLENGE_TTL_MS = 5 * 60_000;
+  /** The `home.proof` a rent/leases body carries ({ nonce, signature }), or undefined when none is presented. */
+  const proofOf = (body: unknown): { nonce: string; signature: string } | undefined => {
+    const proof = (body as { home?: { proof?: unknown } } | null)?.home?.proof;
+    if (typeof proof !== 'object' || proof === null) return undefined;
+    const { nonce, signature } = proof as { nonce?: unknown; signature?: unknown };
+    return typeof nonce === 'string' && typeof signature === 'string' ? { nonce, signature } : undefined;
+  };
+  /** Consumes the challenge and verifies the presented proof: 'ok', 'bad' (presented, invalid), 'none'. */
+  const checkProof = (job: JobSpec | null, body: unknown): 'ok' | 'bad' | 'none' => {
+    const proof = proofOf(body);
+    if (!proof) return 'none';
+    const homeId = homeOf(job);
+    const ch = challenges.get(proof.nonce);
+    challenges.delete(proof.nonce);
+    if (!job || homeId === undefined || !ch || ch.homeId !== homeId || ch.expiresAt <= now()) return 'bad';
+    const keys = (job.args.SSH_KEYS ?? '').split('\n').filter(Boolean);
+    return verifyHomeProof(keys, homeId, proof.nonce, proof.signature) ? 'ok' : 'bad';
+  };
+  /** The fund's and the allowance biller's wallets open homes for their key holders; they need no proof. */
+  const exemptPayer = (payer: string | undefined): boolean =>
+    payer !== undefined && (payer.toLowerCase() === deps.fundAddress?.toLowerCase() || payer.toLowerCase() === deps.allowAddress?.toLowerCase());
+
   const referralFailed = (e: unknown): void => console.error(`charter-door referral accrual failed: ${e instanceof Error ? e.message : String(e)}`);
   /** Addresses a renter may not name as its referral: the door's own payer and pay-to, and the fund's. */
   const notReferrals = [deps.payer, deps.x402 === 'free-for-tests' ? undefined : deps.x402.payTo, deps.fundAddress].map((a) => a?.toLowerCase());
@@ -269,13 +299,13 @@ export function doorApp(deps: DoorDeps): express.Express {
     parseReferral(typeof body === 'object' && body !== null ? (body as { referral?: unknown }).referral : undefined, notReferrals);
   /**
    * Who a lease opened now will earn for. Not a home: the address named. A home: the address it is bound to,
-   * else the one named while the home has no paid hour (its first paid hour binds it), else nobody. Only an
-   * echo: a read that throws is logged and answers nobody, never failing the open.
+   * else the one named when this open proved key possession (a proved first paid hour binds it), else nobody.
+   * Only an echo: a read that throws is logged and answers nobody, never failing the open.
    */
-  const earnerAtOpen = (homeId: string | undefined, named: string | undefined): string | undefined => {
+  const earnerAtOpen = (homeId: string | undefined, named: string | undefined, proved: boolean): string | undefined => {
     if (homeId === undefined || !deps.referrals) return named;
     try {
-      return deps.referrals.store.homeReferrer(homeId) ?? (ledger.homeHasPaidHour(homeId) ? undefined : named);
+      return deps.referrals.store.homeReferrer(homeId) ?? (proved ? named : undefined);
     } catch (e) {
       referralFailed(e);
       return undefined;
@@ -313,11 +343,13 @@ export function doorApp(deps: DoorDeps): express.Express {
    * Also 'home_host_gone' when a listed holder lists nothing open. Undefined for a home no host holds yet, or a
    * job that is not a home.
    */
-  const pinnedOffer = (open: Offer[], job: JobSpec | null, named?: Offer): Offer | 'home_host_gone' | 'image_not_offered' | undefined => {
+  const pinnedOffer = (open: Offer[], job: JobSpec | null, named?: Offer, moveHome = false): Offer | 'home_host_gone' | 'image_not_offered' | undefined => {
     const homeId = homeOf(job);
     const hostId = homeId === undefined ? undefined : registry.homeHost(homeId);
     if (!job || hostId === undefined) return undefined;
     if (named?.hostId === hostId) return named;
+    // A presented proof (verified before anything opens) lets the key holder move the home to a named host.
+    if (moveHome && named) return named;
     const holder = registry.get(hostId)?.state;
     if (holder === undefined || holder === 'dropped') return named ?? 'home_host_gone';
     if (holder !== 'listed') return 'home_host_gone';
@@ -344,7 +376,7 @@ export function doorApp(deps: DoorDeps): express.Express {
       if (!named) return 'not_found';
       if (job && !named.images.includes(job.image)) return 'image_not_offered';
     }
-    const pinned = pinnedOffer(open, job, named);
+    const pinned = pinnedOffer(open, job, named, proofOf(body) !== undefined);
     if (typeof pinned === 'string') return pinned;
     if (pinned) return { offer: pinned, job };
     if (named) return { offer: named, job };
@@ -784,6 +816,23 @@ export function doorApp(deps: DoorDeps): express.Express {
     res.json(rows);
   });
 
+  /**
+   * A home-proof challenge: sign `message` with a private key for one of `sshKeys`
+   * (`ssh-keygen -Y sign -n charter-home`) and present it as `home.proof` when opening.
+   * `claimed` says whether the home already needs one.
+   */
+  app.post('/v1/homes/challenge', (req, res) => {
+    if (!allowOpen(req.ip ?? 'unknown')) return void res.status(429).json({ error: 'rate_limited' });
+    const keys = normalizeSshKeys((req.body as { sshKeys?: unknown } | undefined)?.sshKeys);
+    if (!keys) return void res.status(400).json({ error: 'bad_request' });
+    const homeId = homeIdOf(keys);
+    const nonce = randomBytes(32).toString('hex');
+    const expiresAt = now() + CHALLENGE_TTL_MS;
+    challenges.set(nonce, { homeId, expiresAt });
+    if (challenges.size > 1000) for (const [n, c] of challenges) if (c.expiresAt <= now()) challenges.delete(n);
+    res.json({ homeId, claimed: registry.homeClaimed(homeId), nonce, expiresAt, message: proofMessage(homeId, nonce) });
+  });
+
   app.post('/v1/leases', async (req, res) => {
     if (!allowOpen(req.ip ?? 'unknown')) return void res.status(429).json({ error: 'rate_limited' });
     const body = (typeof req.body === 'object' && req.body !== null ? req.body : {}) as { offerId?: unknown; urls?: unknown; python?: unknown; home?: unknown }; // home: { sshKeys, image? }
@@ -801,10 +850,16 @@ export function doorApp(deps: DoorDeps): express.Express {
     let offer = findOfferExact(list.filter((o) => trusted(o) && listed(o.hostId)), offerId);
     if (!offer || offer.expiresAt <= now()) return void res.status(404).json({ error: 'not_found' });
     if (!offer.images.includes(job.image)) return void res.status(400).json({ error: 'image_not_offered' });
-    const pinned = pinnedOffer(rentable(list), job, offer);
+    const pinned = pinnedOffer(rentable(list), job, offer, proofOf(body) !== undefined);
     if (pinned === 'home_host_gone') return void res.status(409).json({ error: pinned });
     if (pinned === 'image_not_offered') return void res.status(400).json({ error: pinned });
     if (pinned) offer = pinned;
+    // A claimed home opens only for its key holder. A presented proof that fails is refused outright.
+    const homeId = homeOf(job);
+    const proof = checkProof(job, body);
+    if (proof === 'bad') return void res.status(403).json({ error: 'bad_proof' });
+    if (homeId !== undefined && proof !== 'ok' && registry.homeClaimed(homeId)) return void res.status(403).json({ error: 'proof_required' });
+    const proved = proof === 'ok';
     // Door-wide: an open costs the door and no renter pays for it.
     if (overCap() || !allowDoorOpen('door')) return void res.status(503).json({ error: 'capacity' });
 
@@ -812,10 +867,10 @@ export function doorApp(deps: DoorDeps): express.Express {
       const api = deps.api(offer);
       const r = await unpaid(api, () => api.open(job));
       if (!LEASE_ID.test(r.leaseId) || ledger.get(r.leaseId)) return void res.status(502).json({ error: 'bad_host_answer' });
-      const homeId = homeOf(job);
-      ledger.open({ leaseId: r.leaseId, offerId: offerIdOf(offer), createdAt: now(), offer: snapshotOffer(offer), fee: fee.toString(), ...(homeId ? { homeId } : {}), image: job.image, ...(named ? { referral: named } : {}) });
+      ledger.open({ leaseId: r.leaseId, offerId: offerIdOf(offer), createdAt: now(), offer: snapshotOffer(offer), fee: fee.toString(), ...(homeId ? { homeId } : {}), ...(proved ? { proved: true } : {}), image: job.image, ...(named ? { referral: named } : {}) });
+      if (proved && homeId) registry.claimHome(homeId);
       opened(r, offer);
-      const earner = earnerAtOpen(homeId, named);
+      const earner = earnerAtOpen(homeId, named, proved);
       res.json({
         leaseId: r.leaseId,
         state: r.state,
@@ -914,12 +969,13 @@ export function doorApp(deps: DoorDeps): express.Express {
       if (!failure && res.statusCode >= 200 && res.statusCode < 300) {
         const payer = res.locals.payer as string | undefined;
         // Referral code only reads what was booked: whatever it throws, the hour is booked as before. The scan
-        // for the home's first paid hour matters only when this hour could bind it: a named referral, an unbound home.
+        // for a binding matters only when this hour could bind the home: a named referral, an unbound home, a
+        // lease that proved key possession.
         let first = false;
         try {
           const rec = deps.referrals ? ledger.get(paid.leaseId) : undefined;
           const homeId = rec?.homeId;
-          first = homeId !== undefined && rec?.referral !== undefined && deps.referrals!.store.homeReferrer(homeId) === undefined && !ledger.homeHasPaidHour(homeId);
+          first = homeId !== undefined && rec?.referral !== undefined && rec?.proved === true && deps.referrals!.store.homeReferrer(homeId) === undefined;
         } catch (e) {
           referralFailed(e);
         }
@@ -1010,9 +1066,16 @@ export function doorApp(deps: DoorDeps): express.Express {
         return void res.status(409).json({ error: 'duplicate', ...extra });
       }
       ledger.hostTick(id, now());
-      // A home's disk is on the host its first paid tick reached: renewals and re-opens go there.
+      // A home's disk is on the host its first paid tick reached: renewals and re-opens go there. The pin
+      // moves only for a lease that proved key possession, or when the holder is gone (recovery).
       const rec = ledger.get(id)!;
-      if (rec.homeId && rec.ticksPaidToHost === 1 && registry.homeHost(rec.homeId) !== offer.hostId) registry.setHomeHost(rec.homeId, offer.hostId);
+      if (rec.homeId && rec.ticksPaidToHost === 1) {
+        const holder = registry.homeHost(rec.homeId);
+        if (holder !== offer.hostId) {
+          const holderState = holder === undefined ? undefined : registry.get(holder)?.state;
+          if (holder === undefined || rec.proved || holderState === undefined || holderState === 'dropped') registry.setHomeHost(rec.homeId, offer.hostId);
+        }
+      }
       res.locals.hostPaid = { leaseId: id, price: offer.tickPrice };
       res.status(200).json(answer(t));
     } catch (e) {
@@ -1082,7 +1145,12 @@ export function doorApp(deps: DoorDeps): express.Express {
     if (overCap()) return void res.status(503).json({ error: 'capacity' });
     if (challenge) {
       if (typeof body === 'object' && body !== null) rentPicks.set(body, offer);
-      return void (await gate(req, res, () => void res.status(402).json({ error: 'payment_required' })));
+      // Tell the renter before it pays that this home needs a key proof (the fund/biller are exempt, but
+      // the payer is not known until the paid request, so this is a hint, never a refusal).
+      const homeId = homeOf(job);
+      const proofNeeded = homeId !== undefined && registry.homeClaimed(homeId) && proofOf(body) === undefined;
+      if (proofNeeded) res.setHeader('x-charter-proof-required', '1');
+      return void (await gate(req, res, () => void res.status(402).json({ error: 'payment_required', ...(proofNeeded ? { proof_required: true } : {}) })));
     }
     // Door-wide: an open costs the door and no renter pays for it unless the tick settles.
     if (!allowDoorOpen('door')) return void res.status(503).json({ error: 'capacity' });
@@ -1125,9 +1193,22 @@ export function doorApp(deps: DoorDeps): express.Express {
     if (res.locals.leaseId !== undefined) ticking.delete(res.locals.leaseId as string);
   });
 
-  const rent: express.RequestHandler = async (_req, res) => {
+  const rent: express.RequestHandler = async (req, res) => {
     const offer = res.locals.offer as Offer;
     const job = res.locals.job as JobSpec;
+    // A claimed home opens only for its key holder; the fund/biller open for theirs. A presented proof
+    // that fails is refused outright (its challenge is spent either way). Checked here, where the payer
+    // is known in every mode, and before verified() so a refused proof does not spend the authorization.
+    const homeId = homeOf(job);
+    let proved = exemptPayer(res.locals.payer as string | undefined);
+    if (homeId !== undefined) {
+      const proof = checkProof(job, req.body);
+      if (!proved) {
+        if (proof === 'bad') return void res.status(403).json({ error: 'bad_proof' });
+        if (proof !== 'ok' && registry.homeClaimed(homeId)) return void res.status(403).json({ error: 'proof_required' });
+        proved = proof === 'ok';
+      }
+    }
     if (!verified(res)) return;
     const api = deps.api(offer);
     let r: OpenResult;
@@ -1138,10 +1219,10 @@ export function doorApp(deps: DoorDeps): express.Express {
     }
     if (!LEASE_ID.test(r.leaseId) || ledger.get(r.leaseId)) return void res.status(502).json({ error: 'bad_host_answer' });
     const leaseId = r.leaseId;
-    const homeId = homeOf(job);
     const named = res.locals.referral as string | undefined;
-    ledger.open({ leaseId, offerId: offerIdOf(offer), createdAt: now(), offer: snapshotOffer(offer), fee: fee.toString(), ...(homeId ? { homeId } : {}), image: job.image, ...(named ? { referral: named } : {}) });
-    const earner = earnerAtOpen(homeId, named);
+    ledger.open({ leaseId, offerId: offerIdOf(offer), createdAt: now(), offer: snapshotOffer(offer), fee: fee.toString(), ...(homeId ? { homeId } : {}), ...(proved ? { proved: true } : {}), image: job.image, ...(named ? { referral: named } : {}) });
+    if (proved && homeId) registry.claimHome(homeId);
+    const earner = earnerAtOpen(homeId, named, proved);
     opened(r, offer);
     res.locals.leaseId = leaseId;
     // The tick route waits for this one: the lease is the rent's until it answers.

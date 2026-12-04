@@ -113,7 +113,7 @@ export function openApiDoc(prices: Micro[], max: Micro, usd: (m: Micro) => strin
             ),
             '400': error('The body is not a job or a home, or the offer does not run that image.'),
             '402': { description: 'Payment Required: one interval, exact first or batch-settlement, USDC on Base.' },
-            '403': error('payer_blocked: this payer cost the door a failed settlement in the last 24 hours.'),
+            '403': error('payer_blocked: this payer cost the door a failed settlement in the last 24 hours. proof_required: this home is claimed by a key proof (POST /v1/homes/challenge); bad_proof: the presented proof did not verify.'),
             '404': error('No listed offer for this body.'),
             '409': error('payment_reused, busy, channel_withdrawing, or home_host_gone: the host that holds this home\'s disk is not listed.'),
             '429': error('rate_limited'),
@@ -182,6 +182,41 @@ export function openApiDoc(prices: Micro[], max: Micro, usd: (m: Micro) => strin
           },
         },
       },
+      '/v1/homes/challenge': {
+        post: {
+          operationId: 'homeChallenge',
+          summary: 'A key-proof challenge for a home: sign `message` with a private key for one of sshKeys (ssh-keygen -Y sign -n charter-home) and present it as home.proof when opening',
+          tags: ['Compute'],
+          security: [],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: { sshKeys: { type: 'array', items: { type: 'string' }, description: 'The home\'s SSH public keys, 1 to 8.' } },
+                  required: ['sshKeys'],
+                },
+              },
+            },
+          },
+          responses: {
+            '200': json({
+              type: 'object',
+              properties: {
+                homeId: { type: 'string' },
+                claimed: { type: 'boolean', description: 'The home is claimed: opening it needs a proof.' },
+                nonce: { type: 'string', description: 'Single-use, five minutes.' },
+                expiresAt: { type: 'integer' },
+                message: { type: 'string', description: 'What to sign: charter-home:<homeId>:<nonce>.' },
+              },
+              required: ['homeId', 'claimed', 'nonce', 'expiresAt', 'message'],
+            }),
+            '400': error('bad_request'),
+            '429': error('rate_limited'),
+          },
+        },
+      },
       '/v1/leases': {
         post: {
           operationId: 'openLease',
@@ -189,7 +224,10 @@ export function openApiDoc(prices: Micro[], max: Micro, usd: (m: Micro) => strin
           tags: ['Compute'],
           security: [],
           requestBody: { required: true, content: { 'application/json': { schema: { ...RENT_BODY, required: ['offerId'] } } } },
-          responses: { '200': json({ type: 'object', properties: { leaseId: { type: 'string' }, state: { type: 'string' }, referral: { type: 'string', description: 'The address earning a share of this lease, when one is.' } } }) },
+          responses: {
+            '200': json({ type: 'object', properties: { leaseId: { type: 'string' }, state: { type: 'string' }, referral: { type: 'string', description: 'The address earning a share of this lease, when one is.' } } }),
+            '403': error('proof_required: this home is claimed by a key proof (POST /v1/homes/challenge); bad_proof: the presented proof did not verify.'),
+          },
         },
       },
       '/v1/leases/{leaseId}': {

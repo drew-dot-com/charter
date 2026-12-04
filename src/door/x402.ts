@@ -31,6 +31,12 @@ export const RENT_INPUT_SCHEMA = {
       properties: {
         sshKeys: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'string' } },
         image: { type: 'string', enum: ['charter-home', 'charter-hermes'] },
+        proof: {
+          type: 'object',
+          description: 'A key proof: the nonce from POST /v1/homes/challenge and an OpenSSH signature (ssh-keygen -Y sign -n charter-home) of its message by a private key for one of sshKeys. Claims the home; a claimed home opens only with one.',
+          properties: { nonce: { type: 'string' }, signature: { type: 'string' } },
+          required: ['nonce', 'signature'],
+        },
       },
       required: ['sshKeys'],
     },

@@ -70,6 +70,8 @@ export interface DoorLease {
   fee?: string;
   /** A home lease: the home's id (homeIdOf its keys). */
   homeId?: string;
+  /** A home lease opened with a verified key proof (or by the fund/biller for the key holder): it may claim, pin and bind. */
+  proved?: boolean;
   /** The image of the job the lease was opened with: what a receipt names. Absent on a lease opened before the ledger kept it. */
   image?: string;
   /** The address named at open, lower case. */
@@ -201,7 +203,7 @@ export class DoorLedger {
     return [...this.leases.values()].map((l) => ({ ...l }));
   }
 
-  open(o: { leaseId: string; offerId: string; createdAt: number; offer: OfferSnapshot; fee?: string; homeId?: string; image?: string; referral?: string }): void {
+  open(o: { leaseId: string; offerId: string; createdAt: number; offer: OfferSnapshot; fee?: string; homeId?: string; proved?: boolean; image?: string; referral?: string }): void {
     const { referral, ...rest } = o;
     this.leases.set(o.leaseId, {
       ...rest,
