@@ -1,5 +1,5 @@
 // The offers the door lists: each listed host's own `GET /v1/offer`, kept fresh.
-import { offerFromJson } from '../offer.js';
+import { MAX_INTERVAL_SECONDS, offerFromJson } from '../offer.js';
 import type { Offer } from '../types.js';
 import { hostIdOf, normalizeHostUrl, type HostRegistry } from './hosts.js';
 
@@ -9,7 +9,7 @@ export const OFFER_REFRESH_MS = 60_000;
 export const OFFER_KEEP_MS = 10 * 60_000;
 
 /** Why the door refuses a host's offer. */
-export type OfferRefusal = `status_${number}` | 'pay_to' | 'unparseable' | 'url_mismatch' | 'open_price' | 'status_price';
+export type OfferRefusal = `status_${number}` | 'pay_to' | 'unparseable' | 'url_mismatch' | 'open_price' | 'status_price' | 'interval';
 
 /**
  * A host's offer from `GET {url}/v1/offer`, where `url` is the host's normalized URL, or why it is refused: a
@@ -28,6 +28,10 @@ export async function checkHostOffer(url: string, f: typeof fetch): Promise<Offe
   }
   const payTo = (raw as { payTo?: unknown } | null)?.payTo;
   if (typeof payTo !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(payTo)) return { refused: 'pay_to' };
+  // Named before the parse so the refusal says why: an interval past a day would stretch the door's
+  // claim idle window (twice the longest lease interval) without bound.
+  const interval = (raw as { intervalSeconds?: unknown } | null)?.intervalSeconds;
+  if (typeof interval === 'number' && interval > MAX_INTERVAL_SECONDS) return { refused: 'interval' };
   const o = offerFromJson(text);
   if (!o) return { refused: 'unparseable' };
   if (normalizeHostUrl(o.url) !== url || o.hostId !== hostIdOf(url)) return { refused: 'url_mismatch' };
