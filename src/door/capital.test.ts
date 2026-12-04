@@ -53,3 +53,12 @@ test('R10: a host whose deposits are mostly charged still gets a top-up, and the
   assert.equal(atRisk(a), 0n);
 });
 
+test('deposited and withdrawn reject negative amounts without mutating state', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'capital-')), 'capital.json');
+  const book = new CapitalBook(file);
+  book.deposited(A, 100_000n);
+  assert.throws(() => book.deposited(A, -50_000n), RangeError);
+  assert.throws(() => book.withdrawn(A, -50_000n), RangeError);
+  assert.equal(book.locked(A), 100_000n);
+});
+
