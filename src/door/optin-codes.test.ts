@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OPTIN_CODES_FILE, OptinCodes, optinCodeOf, optinHash, optinKey, parseXHandle, socialView } from './optin-codes.js';
@@ -69,4 +69,24 @@ test('a handle setting drops a leading @, and refuses anything that is not a han
   assert.equal(parseXHandle('@charterhomedev', 'X'), 'charterhomedev');
   assert.throws(() => parseXHandle('not a handle', 'X'), /X must be an X handle/);
   assert.throws(() => parseXHandle('a'.repeat(16), 'X'), /X must be an X handle/);
+});
+
+test('a torn trailing line without a newline does not glue onto the next appended hash', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'optin-')), OPTIN_CODES_FILE);
+  writeFileSync(file, '{"kind":"lease","id":"L0"');
+  const a = new OptinCodes(file, KEY);
+  const code = a.codeFor('lease', 'L1');
+  const parsed = readFileSync(file, 'utf8')
+    .split('\n')
+    .flatMap((l) => {
+      try {
+        return [JSON.parse(l) as { kind: string; id: string; hash: string }];
+      } catch {
+        return [];
+      }
+    });
+  assert.deepEqual(parsed, [{ kind: 'lease', id: 'L1', hash: optinHash(code) }]);
+  const b = new OptinCodes(file, KEY);
+  b.codeFor('lease', 'L1');
+  assert.equal(readFileSync(file, 'utf8').split('\n').filter((l) => l.includes('"L1"')).length, 1);
 });

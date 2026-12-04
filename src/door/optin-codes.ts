@@ -54,10 +54,19 @@ export class OptinCodes {
     }
     for (const line of text.split('\n')) {
       try {
-        const r = JSON.parse(line) as { kind?: unknown; id?: unknown };
-        if (typeof r.kind === 'string' && typeof r.id === 'string') this.served.add(`${r.kind}:${r.id}`);
+        const r = JSON.parse(line) as { kind?: unknown; id?: unknown } | null;
+        if (r !== null && typeof r === 'object' && typeof r.kind === 'string' && typeof r.id === 'string') {
+          this.served.add(`${r.kind}:${r.id}`);
+        }
       } catch {
         // a blank or torn line
+      }
+    }
+    if (text.length > 0 && !text.endsWith('\n')) {
+      try {
+        appendFileSync(file, '\n');
+      } catch (e) {
+        console.error(`charter-door opt-in codes: append failed: ${(e as Error).message}`);
       }
     }
   }
