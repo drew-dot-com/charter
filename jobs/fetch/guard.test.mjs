@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isBlockedAddress, isBlockedHostname, checkUrl } from './guard.mjs';
+import { isBlockedAddress, isBlockedHostname, checkUrl, resolveChecked } from './guard.mjs';
 
 test('blocks loopback, private, link-local, CGNAT and unspecified IPv4', () => {
   for (const a of [
@@ -84,4 +84,25 @@ test('checkUrl refuses other schemes but lets data and about through', async () 
   assert.equal((await checkUrl('ftp://example.com/', { lookup })).ok, false);
   assert.equal((await checkUrl('data:text/plain,hi', { lookup })).ok, true);
   assert.equal((await checkUrl('about:blank', { lookup })).ok, true);
+});
+
+test('resolveChecked returns the checked addresses so the caller can pin the connection', async () => {
+  const lookup = resolver({ 'example.com': ['93.184.216.34', '2606:2800:220:1:248:1893:25c8:1946'] });
+  const r = await resolveChecked('https://example.com/x', { lookup });
+  assert.deepEqual(r, {
+    ok: true,
+    addresses: [
+      { address: '93.184.216.34', family: 4 },
+      { address: '2606:2800:220:1:248:1893:25c8:1946', family: 6 },
+    ],
+  });
+  const lit = await resolveChecked('http://93.184.216.34/', { lookup });
+  assert.deepEqual(lit, { ok: true, addresses: [{ address: '93.184.216.34', family: 4 }] });
+});
+
+test('resolveChecked blocks a rebinding answer set and an allowed lookup failure carries no addresses', async () => {
+  const lookup = resolver({ 'rebind.test': ['169.254.169.254'] });
+  assert.equal((await resolveChecked('http://rebind.test/', { lookup })).ok, false);
+  const miss = await resolveChecked('http://abc.onion/', { lookup: resolver({}), lookupFailure: 'allow' });
+  assert.deepEqual(miss, { ok: true, addresses: [] }, 'nothing to pin: the proxy resolves');
 });
