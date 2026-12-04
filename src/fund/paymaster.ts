@@ -22,6 +22,10 @@ const READ_EVERY_MS = 3_600_000;
 export const HOME_USED_REASON = 'This home has had a grant before.';
 /** A pitch whose judge call failed this many times (not counting an unavailable API) is declined as unreadable. */
 export const MAX_JUDGE_TRIES = 3;
+/** Fund-paid hours a grant gets before the idle gate can stop its ticks: time to move in and start. */
+export const GRANT_IDLE_GRACE_TICKS = 72;
+/** No grantee activity the fund can see for this long (past the grace) and the fund stops paying ticks. */
+export const GRANT_IDLE_MS = 7 * 86_400_000;
 
 const ID = /^[0-9a-f]{32}$/;
 const IMAGES = ['charter-home', 'charter-hermes'];
@@ -63,6 +67,17 @@ export function tickDue(lease: { state: string; paidThrough?: number }, interval
   return lease.paidThrough - (intervalSeconds * 1000) / 2 <= now;
 }
 
+/**
+ * A grant past its grace hours with no grantee activity the fund can see inside the idle window.
+ * Activity is a tick the grantee paid itself, or the lease's output parts or container restarts going
+ * up (see `tend`). Use inside the container (SSH, a running agent) is not visible to the fund and
+ * does not count; a home used only that way reads as idle here.
+ */
+export function idleGrant(g: { fundTicks: number; lastActivityAt?: number }, now: number): boolean {
+  if (g.fundTicks < GRANT_IDLE_GRACE_TICKS) return false;
+  return typeof g.lastActivityAt !== 'number' || now - g.lastActivityAt > GRANT_IDLE_MS;
+}
+
 // ---- what the door says ----
 
 /**
@@ -82,7 +97,7 @@ interface Offer {
   tick: bigint;
   free: number;
   /** The door's public record of the host (`/v1/offers`); absent when the door sent none. */
-  record?: { leasesFinished: number; lastProbeFailedAt?: number; funding?: string };
+  record?: { leasesFinished: number; leasesFinishedDistinctPayers?: number; lastProbeFailedAt?: number; funding?: string };
 }
 
 /** A failed probe this recent keeps a host out of new grants. */
@@ -97,14 +112,20 @@ export const NO_ROOM_HOST = 'no host with a record has room for another grant ho
 /** The host part of an offerId (`<hostId>:<id>`). */
 const hostOfOffer = (offerId: string): string => offerId.split(':')[0]!;
 
-/** A host a new grant may open on: at least `minLeases` finished leases and no failed probe in the last 7 days. */
+/**
+ * A host a new grant may open on: at least `minLeases` finished leases, no failed probe in the last
+ * 7 days, and — when the door reports it — those finished leases paid by at least `minLeases` distinct
+ * payers, so a host renting itself does not qualify. A door that reports no distinct-payer count (an
+ * older door) is judged on the finished count alone.
+ */
 export function grantEligible(
-  o: { record?: { leasesFinished: number; lastProbeFailedAt?: number } },
+  o: { record?: { leasesFinished: number; leasesFinishedDistinctPayers?: number; lastProbeFailedAt?: number } },
   now: number,
   minLeases: number,
 ): boolean {
   const r = o.record;
   if (!r || !isCount(r.leasesFinished) || r.leasesFinished < minLeases) return false;
+  if (r.leasesFinishedDistinctPayers !== undefined && (!isCount(r.leasesFinishedDistinctPayers) || r.leasesFinishedDistinctPayers < minLeases)) return false;
   if (typeof r.lastProbeFailedAt === 'number' && now - r.lastProbeFailedAt < GRANT_PROBE_FAIL_MS) return false;
   return true;
 }
@@ -127,6 +148,7 @@ function readOffer(o: unknown): Offer | undefined {
   if (isObj(r) && isCount(r.leasesFinished)) {
     out.record = {
       leasesFinished: r.leasesFinished,
+      ...(isCount(r.leasesFinishedDistinctPayers) ? { leasesFinishedDistinctPayers: r.leasesFinishedDistinctPayers } : {}),
       ...(typeof r.lastProbeFailedAt === 'number' && Number.isFinite(r.lastProbeFailedAt) ? { lastProbeFailedAt: r.lastProbeFailedAt } : {}),
       ...(typeof r.funding === 'string' ? { funding: r.funding } : {}),
     };
@@ -544,6 +566,8 @@ class Pass {
     g.fundTicks += 1;
     g.leaseTicks = (g.leaseTicks ?? 0) + 1;
     g.lastPaidAt = this.t;
+    // The idle clock starts at the first fund-paid hour; later activity moves it (see `tend`).
+    g.lastActivityAt ??= this.t;
     delete g.backoffUntil;
     this.addSpend(g, price);
     const patch: DoorPatch = { ...extra, paidHours: g.fundTicks };
@@ -700,6 +724,20 @@ class Pass {
       this.d.save();
     }
 
+    // Signs the grantee is using the home that the fund can see: a tick it paid itself (the host's
+    // count past the fund's), or the lease's output parts or container restarts going up.
+    const parts = isCount(lease.outputParts) ? lease.outputParts : undefined;
+    const restarts = isCount(lease.restarts) ? lease.restarts : undefined;
+    if (
+      paid > (g.leaseTicks ?? g.fundTicks) ||
+      (parts !== undefined && parts > (g.seenOutputParts ?? 0)) ||
+      (restarts !== undefined && restarts > (g.seenRestarts ?? 0))
+    ) {
+      g.lastActivityAt = this.t;
+    }
+    if (parts !== undefined) g.seenOutputParts = parts;
+    if (restarts !== undefined) g.seenRestarts = restarts;
+
     if (paid > (g.leaseTicks ?? g.fundTicks) && !g.renewedByGrantee) {
       g.renewedByGrantee = true;
       await this.change(g, { renewedByGrantee: true });
@@ -723,6 +761,11 @@ class Pass {
       this.readAgainAt(g, lease.paidThrough, offer.intervalSeconds);
       this.d.save();
       return;
+    }
+    if (idleGrant(g, this.t)) {
+      g.nextReadAt = this.t + READ_EVERY_MS;
+      this.d.save();
+      return this.problem('idle', `grant ${short(g.grantId)}: no grantee activity the fund can see in ${Math.round(GRANT_IDLE_MS / 86_400_000)} days; tick ${paid} not paid`);
     }
     if (!dayCapOk(this.spent(g), 1, offer.tick, offer.tick)) {
       g.nextReadAt = this.t + BACKOFF_MS;

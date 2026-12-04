@@ -68,7 +68,7 @@ test('register then probe pass lists the host in /v1/offers with record.new true
     assert.deepEqual(r.body, { hostId: hostIdOf(url), state: 'probing' });
     assert.deepEqual(await d.get('/v1/offers'), [], 'not listed before a probe passes');
     assert.deepEqual(await d.get('/v1/hosts'), [{
-      hostId: hostIdOf(url), url, state: 'probing', record: { probesPassed: 0, leasesFinished: 0, successRate: 1, new: true },
+      hostId: hostIdOf(url), url, state: 'probing', record: { probesPassed: 0, leasesFinished: 0, leasesFinishedDistinctPayers: 0, successRate: 1, new: true },
     }]);
 
     d.registry.probeResult(hostIdOf(url), true, d.clock.t);
@@ -77,7 +77,7 @@ test('register then probe pass lists the host in /v1/offers with record.new true
     assert.equal(list.length, 1);
     assert.equal(list[0]!.offerId, `${hostIdOf(url)}:${OFFER.id}`);
     assert.equal(list[0]!.operator, 'independent');
-    assert.deepEqual(list[0]!.record, { probesPassed: 1, leasesFinished: 0, successRate: 1, new: true });
+    assert.deepEqual(list[0]!.record, { probesPassed: 1, leasesFinished: 0, leasesFinishedDistinctPayers: 0, successRate: 1, new: true });
     assert.equal(list[0]!.tickPrice, OFFER.tickPrice.toString());
     assert.equal(((await d.get('/v1/hosts')) as Array<{ state: string }>)[0]!.state, 'listed');
   } finally {

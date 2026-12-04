@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { ALLOWED_MOVES, type GrantState } from '../door/grants.js';
 import type { Answer, DoorClient } from './door-client.js';
 import type { PitchIn, Verdict } from './judge.js';
-import { commitmentOk, cycle, dayCapOk, grantEligible, HOME_USED_REASON, makeJudgeOne, MAX_JUDGE_TRIES, MAX_TICK_MICRO, tickDue } from './paymaster.js';
+import { commitmentOk, cycle, dayCapOk, grantEligible, GRANT_IDLE_GRACE_TICKS, GRANT_IDLE_MS, HOME_USED_REASON, idleGrant, makeJudgeOne, MAX_JUDGE_TRIES, MAX_TICK_MICRO, tickDue } from './paymaster.js';
 import { writeFileSync } from 'node:fs';
 import { emptyState, loadState, saveState, type FundState } from './state.js';
 
@@ -531,6 +531,8 @@ test('a grant pays 720 ticks then completes', async () => {
   const { id, leaseId } = await opened(r);
   for (let h = 1; h < 720; h++) {
     r.clock.t += HOUR;
+    // An active home: its output keeps growing, so the idle gate never fires.
+    (r.door.lease(leaseId) as any).outputParts = h;
     await r.run();
   }
   const g = r.door.g(id);
@@ -549,6 +551,30 @@ test('a grant pays 720 ticks then completes', async () => {
     await r.run();
   }
   assert.equal(r.door.pays.length, 720, 'nothing after hour 720');
+});
+
+test('an idle grant home stops being paid after the grace; a grantee tick restarts payment', async () => {
+  const r = rig();
+  const { id, leaseId } = await opened(r);
+  const rec = r.state.grants[id]!;
+  // Past the grace with no activity since the open: the fund paid the grace hours, the host counts them.
+  rec.fundTicks = GRANT_IDLE_GRACE_TICKS;
+  rec.leaseTicks = GRANT_IDLE_GRACE_TICKS;
+  r.door.lease(leaseId).paidIntervals = GRANT_IDLE_GRACE_TICKS;
+  r.clock.t += GRANT_IDLE_MS + HOUR;
+  r.door.lease(leaseId).paidThrough = r.clock.t;
+  rec.nextReadAt = 0;
+  const before = r.door.paid().length;
+  await r.run();
+  assert.equal(r.door.paid().length, before, 'idle: no tick paid');
+  assert.ok(r.problems.some((p) => p.key === 'idle'), 'the idle stop is reported');
+  // The grantee pays a tick itself: activity the fund can see. The next due tick is paid again.
+  r.door.granteeTick(leaseId);
+  r.door.lease(leaseId).paidThrough = r.clock.t;
+  rec.nextReadAt = 0;
+  await r.run();
+  assert.ok(r.door.paid().some((p) => p.path === `/v1/leases/${leaseId}/ticks`), 'activity seen: the fund pays again');
+  assert.equal(rec.renewedByGrantee, true);
 });
 
 test('a tick is paid only when due', async () => {
@@ -950,6 +976,18 @@ test('grantEligible: 5 leases and no probe failure in 7 days', () => {
   assert.equal(grantEligible({ record: { leasesFinished: 5 } }, T0, 5), true);
   assert.equal(grantEligible({ record: { leasesFinished: 5, lastProbeFailedAt: T0 - 7 * DAY + 1 } }, T0, 5), false);
   assert.equal(grantEligible({ record: { leasesFinished: 5, lastProbeFailedAt: T0 - 7 * DAY } }, T0, 5), true);
+  // When the door reports distinct payers, self-rented leases do not qualify a host.
+  assert.equal(grantEligible({ record: { leasesFinished: 5, leasesFinishedDistinctPayers: 1 } }, T0, 5), false, 'five leases, one payer');
+  assert.equal(grantEligible({ record: { leasesFinished: 9, leasesFinishedDistinctPayers: 4 } }, T0, 5), false);
+  assert.equal(grantEligible({ record: { leasesFinished: 5, leasesFinishedDistinctPayers: 5 } }, T0, 5), true);
+  assert.equal(grantEligible({ record: { leasesFinished: 5, leasesFinishedDistinctPayers: Number.NaN } }, T0, 5), false, 'a broken count is not five payers');
+});
+
+test('idleGrant: grace hours first, then the idle window', () => {
+  assert.equal(idleGrant({ fundTicks: GRANT_IDLE_GRACE_TICKS - 1 }, T0), false, 'inside the grace, no activity needed');
+  assert.equal(idleGrant({ fundTicks: GRANT_IDLE_GRACE_TICKS, lastActivityAt: T0 }, T0 + GRANT_IDLE_MS), false, 'activity at the window edge still counts');
+  assert.equal(idleGrant({ fundTicks: GRANT_IDLE_GRACE_TICKS, lastActivityAt: T0 }, T0 + GRANT_IDLE_MS + 1), true);
+  assert.equal(idleGrant({ fundTicks: GRANT_IDLE_GRACE_TICKS }, T0), true, 'no activity on record past the grace is idle');
 });
 
 test('a host with 4 finished leases is skipped', async () => {
