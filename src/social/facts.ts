@@ -108,7 +108,12 @@ export function buildFactSheet(input: { event?: SocialEvent; src: Sources; offer
 
   const excluded = input.excludePayers;
   const grantLeases = new Set(src.grants.map((g) => g.leaseId).filter((x): x is string => !!x));
-  const running = src.leases.filter((l) => (grantLeases.has(l.leaseId) || !l.payer || !excluded.has(l.payer.toLowerCase())) && !l.stopped && l.lastTickAt !== undefined && now - l.lastTickAt <= 2 * l.offer.intervalSeconds * 1000).length;
+  // A row with no offer snapshot cannot say when its last tick was: it is not running, not a crash.
+  // readSources only checks leaseId, and secondsPaid already treats a missing offer as 0.
+  const running = src.leases.filter((l) => {
+    const iv = Number(l.offer?.intervalSeconds);
+    return (grantLeases.has(l.leaseId) || !l.payer || !excluded.has(l.payer.toLowerCase())) && !l.stopped && l.lastTickAt !== undefined && Number.isFinite(iv) && iv > 0 && now - l.lastTickAt <= 2 * iv * 1000;
+  }).length;
   const outsideHours = outsideHoursPaid(src, excluded);
   const hostsListed = src.hosts.filter((h) => h.state === 'listed').length;
   const grantsApproved = src.grants.filter((g) => g.state !== 'queued' && g.state !== 'declined').length;
