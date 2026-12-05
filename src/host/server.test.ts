@@ -50,12 +50,13 @@ const DOOR = privateKeyToAccount(('0x' + '11'.repeat(32)) as `0x${string}`);
  * the door calls them: signed. `post` and `get` take the handler's short names (`/open`, `/tick` with the lease
  * id in the body, `/leases/...`) and send them to the app's routes.
  */
-async function setup(over: Partial<Runner> = {}, maxLeases?: number, maxHomes?: number, homes?: HomeStore, log: (m: string) => void = () => undefined) {
+async function setup(over: Partial<Runner> = {}, maxLeases?: number, maxHomes?: number, homes?: HomeStore, log: (m: string) => void = () => undefined, published?: Set<string>) {
   const store = new LeaseStore();
   const { r, calls } = fakeRunner(over);
   const app = hostHttpApp({
     store, runner: r, offer: OFFER, now: () => T0, log,
     ...(homes ? { homes } : {}),
+    ...(published ? { published } : {}),
     ...(maxLeases === undefined ? {} : { maxLeases }),
     ...(maxHomes === undefined ? {} : { maxHomes }),
     door: () => DOOR.address, origin: () => ORIGIN, tickGate: stubGate(() => OFFER.tickPrice), offerJson: () => ({}),
@@ -606,6 +607,33 @@ test('a full home port range closes the open boot_failed and says so', async () 
     assert.equal(r.body.state, 'closed');
     assert.equal(r.body.closedReason, 'boot_failed');
     assert.match(r.body.error, /home port range .* is full/);
+  } finally {
+    u.done();
+  }
+});
+
+test('tick 0 records successful publishHome in deps.published and leaves it absent on failure', async () => {
+  const publishedOk = new Set<string>();
+  const t = await setup(homeRunner([]), 5, 1, undefined, () => undefined, publishedOk);
+  try {
+    const leaseId = (await t.post(t.urls.open, '/open', { job: HOME })).body.leaseId as string;
+    const r = await t.post(t.urls.tick, '/tick', { leaseId, index: 0 });
+    assert.equal(r.status, 200);
+    assert.equal(publishedOk.has(HOME_ID), true);
+  } finally {
+    t.done();
+  }
+
+  const publishedFail = new Set<string>();
+  const u = await setup(
+    homeRunner([], { publishHome: async () => { throw new Error('tor down'); } }),
+    5, 1, undefined, () => undefined, publishedFail,
+  );
+  try {
+    const leaseId = (await u.post(u.urls.open, '/open', { job: HOME })).body.leaseId as string;
+    const r = await u.post(u.urls.tick, '/tick', { leaseId, index: 0 });
+    assert.equal(r.status, 200);
+    assert.equal(publishedFail.has(HOME_ID), false);
   } finally {
     u.done();
   }

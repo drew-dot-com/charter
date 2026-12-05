@@ -173,6 +173,7 @@ export function tickHandler(deps: HostDeps): express.RequestHandler {
         // The box is running; a later window tick retries a failed publish.
         try {
           await runner.publishHome(homeId);
+          deps.published?.add(homeId);
         } catch (e) {
           log(`home ${homeId}: onion not published: ${String(e)}`);
         }
