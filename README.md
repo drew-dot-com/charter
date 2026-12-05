@@ -93,6 +93,7 @@ From a shell, with the `charter` CLI (`npm ci && npm run build && npm install -g
 charter offers
 CHARTER_KEY_FILE=~/.charter/payer.key charter rent --python job.py --max-intervals 1 --json
 charter status <leaseId>
+charter referral <0x address> [--door <url>] [--json]
 ```
 
 `CHARTER_KEY_FILE` names a file holding one Base private key in hex; `charter address` prints its

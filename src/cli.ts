@@ -2,6 +2,7 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { isAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { doorClient, type DoorClient } from './fund/door-client.js';
 import { MAX_SCRIPT_BYTES, fetchJob, homeJob, HOME_IMAGES, isHomeImage, isScript, normalizeSshKeys, pythonJob } from './jobs.js';
@@ -20,6 +21,7 @@ const USAGE = `usage:
   charter renew --lease <id> [--from <index>] --max-intervals <n> [--door <url>] [--json]
   charter status <leaseId> [--door <url>] [--json]
   charter address
+  charter referral <0x address> [--door <url>] [--json]
 the door is --door, else CHARTER_DOOR_URL, else ${DEFAULT_DOOR}
 rent and renew pay the door over x402 (exact USDC on Base) from the hex key in the file CHARTER_KEY_FILE, at most
   CHARTER_MAX_TICK micro-USDC a tick (default ${DEFAULT_MAX_TICK} = 0.02 USDC); address prints that key's address
@@ -382,6 +384,89 @@ function goneUse(argv: string[], env: Env): string | undefined {
   return undefined;
 }
 
+interface ReferralPayout {
+  amount: string;
+  tx: string;
+  at: number;
+}
+
+interface ReferralResponse {
+  address?: string;
+  bps?: number;
+  hours?: number;
+  earned?: string;
+  paid?: string;
+  owed?: string;
+  held?: boolean;
+  payouts?: ReferralPayout[];
+}
+
+function parseMicroBigInt(raw: unknown): bigint {
+  if (typeof raw === "bigint") return raw;
+  if (typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0) return BigInt(raw);
+  if (typeof raw === "string" && /^[0-9]+$/.test(raw.trim())) return BigInt(raw.trim());
+  return 0n;
+}
+
+function formatBpsRate(bps: number): string {
+  const pct = (bps / 100).toFixed(2).replace(/\.?0+$/, "");
+  return `${pct}% (${bps} bps)`;
+}
+
+async function referralCommand(rest: string[], env: Env, d: CliDeps): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args: rest,
+    options: { door: { type: "string" }, json: { type: "boolean" } },
+    allowPositionals: true,
+    strict: true,
+  });
+  if (positionals.length !== 1) {
+    throw new UsageError("referral takes <0x address>");
+  }
+  const addr = positionals[0]!;
+  const zeroAddr = "0x" + "0".repeat(40);
+  if (!isAddress(addr) || addr.toLowerCase() === zeroAddr) {
+    d.err(`invalid referral address: ${addr}`);
+    return 1;
+  }
+
+  const c = await d.client({ doorUrl: doorUrl(values.door, env), maxTickMicro: maxTick(env) });
+  const path = `/v1/referrals/${encodeURIComponent(addr.toLowerCase())}`;
+  const data = (await read(c, path)) as ReferralResponse;
+
+  if (values.json) {
+    d.out(JSON.stringify(data));
+    return 0;
+  }
+
+  const bps = typeof data.bps === "number" && Number.isFinite(data.bps) ? data.bps : 0;
+  const hours = typeof data.hours === "number" && Number.isFinite(data.hours) ? data.hours : 0;
+  const earned = formatUsdc(parseMicroBigInt(data.earned));
+  const paid = formatUsdc(parseMicroBigInt(data.paid));
+  const owed = formatUsdc(parseMicroBigInt(data.owed));
+  const held = Boolean(data.held);
+  const payouts = Array.isArray(data.payouts) ? data.payouts : [];
+
+  d.out(`address: ${data.address ?? addr.toLowerCase()}`);
+  d.out(`rate: ${formatBpsRate(bps)}`);
+  d.out(`hours: ${hours}`);
+  d.out(`earned: ${earned} USDC`);
+  d.out(`paid: ${paid} USDC`);
+  d.out(`owed: ${owed} USDC`);
+  d.out(`held: ${held ? "yes" : "no"}`);
+  if (payouts.length === 0) {
+    d.out("payouts: none");
+  } else {
+    d.out(`payouts (${payouts.length}):`);
+    for (const p of payouts) {
+      const amt = formatUsdc(parseMicroBigInt(p.amount));
+      const atStr = typeof p.at === "number" ? new Date(p.at).toISOString() : "";
+      d.out(`  ${amt} USDC  tx:${p.tx}${atStr ? `  at:${atStr}` : ""}`);
+    }
+  }
+  return 0;
+}
+
 export async function runCli(argv: string[], env: Env, deps: Partial<CliDeps> = {}): Promise<number> {
   const d: CliDeps = { ...defaultDeps, ...deps };
   const [cmd, ...rest] = argv;
@@ -396,6 +481,7 @@ export async function runCli(argv: string[], env: Env, deps: Partial<CliDeps> = 
     if (cmd === 'renew') return await renewCommand(rest, env, d);
     if (cmd === 'status') return await statusCommand(rest, env, d);
     if (cmd === 'address') return addressCommand(rest, env, d);
+    if (cmd === 'referral') return await referralCommand(rest, env, d);
     d.err(USAGE);
     return 2;
   } catch (e) {
