@@ -173,7 +173,16 @@ export function fileSpendBook(file: string, maxDay: bigint): SpendBook {
         write(d, next);
         return true;
       }),
-    release: (d, micro) => locked(file, () => write(d, of(read(), d) - micro)),
+    release: (d, micro) =>
+      locked(file, () => {
+        const o = read();
+        // A reservation from a day that is no longer in the book (a pay that
+        // straddled UTC midnight) must not rewrite the file: `write` keeps
+        // only the given day, so releasing a stale day would erase the new
+        // day's spend and reopen its cap.
+        if (!(d in o)) return;
+        write(d, of(o, d) - micro);
+      }),
   };
 }
 
@@ -264,6 +273,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
   const pay = async (path: string, json: unknown, limit: bigint): Promise<Answer> => {
     let signed = false;
     let res: Response;
+    let parsed: any;
     try {
       const to = await payTo();
       // One client a call, so each signs at most what this call reserved (and never over the hourly cap).
@@ -275,6 +285,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
         },
       );
       res = await paidFetch(`${o.door}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...agent }, body: JSON.stringify(json) });
+      parsed = await body(res);
     } catch (e) {
       log(`paid call ${path} failed ${signed ? 'after' : 'before'} a payment was signed: ${String((e as Error)?.message ?? e).slice(0, 160)}`);
       throw new PayError(
@@ -282,7 +293,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
         signed,
       );
     }
-    const out: Answer = { status: res.status, body: await body(res), signed };
+    const out: Answer = { status: res.status, body: parsed, signed };
     const receipt = res.headers.get('payment-response');
     if (receipt) {
       try {

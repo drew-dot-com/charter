@@ -177,10 +177,8 @@ runs one whole lease as one command.
 ### Referrals
 
 A rent request can name a referral: `POST /v1/rent` (or `POST /v1/leases`) takes `"referral": "<0x address on Base>"`
-(the `charter-mcp` tools `charter_run_python`, `charter_fetch_pages` and `charter_rent_home` take `referral` too;
-the `charter` CLI cannot name one on a rent — it only reads what an address earned, see "How to check" below).
-That address earns a share of every hour the renter pays for. It costs the renter nothing: the price is the
-same with or without it.
+(the `charter-mcp` tools `charter_run_python`, `charter_fetch_pages` and `charter_rent_home` take `referral` too, and `charter rent` takes `--referral <address>`; the charter-mcp shell commands do not). That address earns a share of every hour the renter pays for. It
+costs the renter nothing: the price is the same with or without it.
 
 - **Who earns.** The rate is in `GET /v1/door` as `referral.bps` (1000 is 10%), and it is absent when the door
   pays none. An offer that carries `referralShare` (micro-USDC per hour) earns it. An offer without it earns
@@ -288,8 +286,9 @@ top for renters.
 5. **The probe.** The door opens a small paid python job on your host (it deposits 0.10 USDC into a channel
    to you first), pays one tick, and checks the output carries the hash it expects. Pass, and you are
    listed. The door probes at most once a day per host and re-probes daily while you are listed. Two failed
-   leases in a row, or a failed probe, hide you until a probe passes; a hidden host is re-probed at its next
-   daily probe. Three failed probes in a row drop you, and the host must register again. Check your state: `GET <door>/v1/hosts`.
+   leases in a row, or a failed probe, hide you until a probe passes. A host hidden by its first failed probe
+   is re-probed 30 minutes later, once; otherwise a hidden host is re-probed at its next daily probe. Three
+   failed probes in a row drop you, and the host must register again. Check your state: `GET <door>/v1/hosts`.
 6. **Earnings.** Every paid tick is a voucher on the door's channel to you, kept in
    `<CHARTER_DATA_DIR>/x402-channels/`. `charter-host` claims them through the facilitator
    (`X402_FACILITATOR_URL`, PayAI by default, no key) once the channel has been quiet for two of your
@@ -325,3 +324,5 @@ Code up to and including commit `8c2df51` was published under MIT, and copies of
 ## Contributing
 
 A contribution comes in under the license of the directory it changes. Keep a PR free of merge conflicts.
+
+The source is https://github.com/drew-dot-com/charter. A copy is kept on Tangled at https://tangled.org/dpiers1.tngl.sh/charter and follows GitHub every 10 minutes.
