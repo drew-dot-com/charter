@@ -516,6 +516,40 @@ test('a tick whose answer was lost is counted once the host shows it', async () 
   assert.equal(r.door.tickPays().length, 1);
 });
 
+test('a readable lease that has not counted a young tick in flight keeps the record and pays nothing more', async () => {
+  const r = rig();
+  const { id, leaseId } = r.door.home();
+  r.state.entries[id] = { allowanceId: id, creditMicro: '21000', tickInFlight: { leaseId, index: 3, micro: '7000', at: T0 - 60_000 } };
+  // The lease reads fine but still shows paidIntervals 3: the tick was sent through the door's per-host
+  // queue and this unqueued read overtook it, so it may still land.
+  await r.run();
+  assert.ok(r.state.entries[id]?.tickInFlight, 'kept while young');
+  assert.equal(r.credit(id), '21000');
+  assert.equal(r.door.pays.length, 0);
+  assert.ok(r.problems.some((p) => p.key === 'tick' && /has not counted/.test(p.msg)));
+  // The tick lands: the next cycle counts it, and nothing more is due yet.
+  r.door.leases.get(leaseId)!.paidIntervals = 4;
+  r.door.leases.get(leaseId)!.paidThrough = T0 + HOUR + 10 * 60_000;
+  r.clock.t += 60_000;
+  await r.run();
+  assert.equal(r.state.entries[id]?.tickInFlight, undefined);
+  assert.equal(r.credit(id), '14000');
+  assert.equal(r.door.a(id).hoursPaid, 1);
+  assert.equal(r.door.tickPays().length, 0);
+});
+
+test('an hour-old tick in flight on a readable lease that never counted it is booked as spent', async () => {
+  const r = rig();
+  const { id, leaseId } = r.door.home();
+  r.state.entries[id] = { allowanceId: id, creditMicro: '21000', tickInFlight: { leaseId, index: 3, micro: '7000', at: T0 - HOUR - 1 } };
+  await r.run();
+  assert.equal(r.state.entries[id]?.tickInFlight, undefined);
+  assert.ok(r.problems.some((p) => p.key === 'tick' && /booked as spent/.test(p.msg)));
+  // The lost hour is booked, and the cycle goes on to pay the tick that is still due.
+  assert.equal(r.door.tickPays().length, 1);
+  assert.equal(r.credit(id), '7000');
+});
+
 test('spent_for_period when the permission has less than a tick left', async () => {
   const r = rig();
   const { id } = r.door.home();
@@ -662,6 +696,42 @@ test('re-opens a closed home on its own offer only', async () => {
   assert.equal(r.door.a(id).hoursPaid, 1);
   assert.equal(r.state.entries[id]?.lapsedSince, undefined);
   assert.deepEqual(JSON.parse(r.door.savedAtPay[0]!).entries[id].openInFlight.offerId, OFFER);
+});
+
+test('a home that shows no paid lease yet for a young re-open in flight keeps the record and opens nothing more', async () => {
+  const r = rig();
+  const { id, homeId, leaseId } = r.door.home({}, { state: 'closed' });
+  r.state.entries[id] = { allowanceId: id, creditMicro: '21000', openInFlight: { offerId: OFFER, prevLeaseId: leaseId, micro: '7000', at: T0 - 60_000 } };
+  // The home still names the old lease: the re-open was sent through the door's per-host queue and this
+  // unqueued read overtook it, so it may still land.
+  await r.run();
+  assert.ok(r.state.entries[id]?.openInFlight, 'kept while young');
+  assert.equal(r.credit(id), '21000');
+  assert.equal(r.door.pays.length, 0);
+  assert.ok(r.problems.some((p) => p.key === 'open' && /no paid lease yet/.test(p.msg)));
+  // The re-open lands: the home names a new lease with a paid interval, and the next cycle counts it.
+  const newLease = hex();
+  r.door.leases.set(newLease, { state: 'running', paidIntervals: 1, paidThrough: T0 + HOUR + 10 * 60_000 });
+  r.door.homes.get(homeId)!.leaseId = newLease;
+  r.clock.t += 60_000;
+  await r.run();
+  assert.equal(r.state.entries[id]?.openInFlight, undefined);
+  assert.equal(r.credit(id), '14000');
+  assert.equal(r.door.a(id).leaseId, newLease);
+  assert.equal(r.door.a(id).hoursPaid, 1);
+  assert.equal(r.door.pays.length, 0);
+});
+
+test('an hour-old re-open in flight on a home that still shows no paid lease is booked as spent', async () => {
+  const r = rig();
+  const { id, leaseId } = r.door.home({}, { state: 'closed' });
+  r.state.entries[id] = { allowanceId: id, creditMicro: '21000', openInFlight: { offerId: OFFER, prevLeaseId: leaseId, micro: '7000', at: T0 - HOUR - 1 } };
+  await r.run();
+  assert.equal(r.state.entries[id]?.openInFlight, undefined);
+  assert.ok(r.problems.some((p) => p.key === 'open' && /booked as spent/.test(p.msg)));
+  // The lost open is booked, and the cycle goes on to re-open the closed home.
+  assert.equal(r.door.pays.filter((p) => p.path === '/v1/rent').length, 1);
+  assert.equal(r.credit(id), '7000');
 });
 
 test('a re-open pulls first when credit is short of a tick', async () => {
