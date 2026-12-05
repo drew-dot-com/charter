@@ -213,8 +213,20 @@ class One {
     // An end is pending: a send whose answer was lost and cannot be read back is given up rather than holding
     // the end up (a dead host or an exhausted read budget would otherwise wedge the stop for good).
     const endPending = this.e.ending !== undefined || stopping || this.d.stops.has(this.id) || st.isRevoked || st.isExpired;
-    await this.settleTick(endPending);
-    await this.settleOpen(endPending);
+    const tick = this.e.tickInFlight;
+    if ((await this.settleTick(endPending)) && tick) {
+      return this.problem(
+        'tick',
+        `allowance ${short(this.id)}: a tick of ${tick.micro} micro-USDC sent at ${new Date(tick.at ?? this.t).toISOString()} got no answer and the lease has not counted it yet; nothing more until it is, or until ${IN_FLIGHT_GIVE_UP_MS / 60_000} minutes pass`,
+      );
+    }
+    const open = this.e.openInFlight;
+    if ((await this.settleOpen(endPending)) && open) {
+      return this.problem(
+        'open',
+        `allowance ${short(this.id)}: a re-open of ${open.micro} micro-USDC sent at ${new Date(open.at).toISOString()} got no answer and the home has no paid lease yet; nothing more until it is, or until ${IN_FLIGHT_GIVE_UP_MS / 60_000} minutes pass`,
+      );
+    }
     // An end already decided: finish it, and pay, open or pull nothing more.
     if (this.e.ending) return this.finish(this.e.ending, st);
 
@@ -353,17 +365,29 @@ class One {
     return true;
   }
 
-  /** A tick sent last time whose answer never came: counted once the host's count passed its index. */
-  private async settleTick(endPending: boolean): Promise<void> {
+  /**
+   * A tick sent last time whose answer never came: counted once the host's count passes its index. The lease
+   * read is unqueued while the tick went through the door's per-host queue, so a lease that reads as not yet
+   * counted may still count it: while the tick is young the record is kept and nothing more is sent for this
+   * allowance, and only after IN_FLIGHT_GIVE_UP_MS (or when an end is pending) is it booked as spent, as an
+   * unreadable lease's is. A record without `at` (written before the field existed) is stamped with the time
+   * it is first seen, so it gets one hour from then instead of waiting forever. True when a young tick is
+   * still waiting to be counted.
+   */
+  private async settleTick(endPending: boolean): Promise<boolean> {
     const f = this.e.tickInFlight;
-    if (!f) return;
+    if (!f) return false;
+    if (f.at === undefined) {
+      f.at = this.t;
+      this.save();
+    }
     if (ID.test(f.leaseId)) {
       let lease: Record<string, any>;
       try {
         ({ lease } = await this.readLease(f.leaseId));
       } catch (e) {
         if (this.unreadable('tick', f.micro, f.at, endPending, e)) await this.post({ creditMicro: this.e.creditMicro });
-        return;
+        return false;
       }
       if (lease.paidIntervals > f.index) {
         this.spend(BigInt(f.micro));
@@ -371,17 +395,34 @@ class One {
         delete this.e.tickInFlight;
         this.save();
         await this.post({ hoursPaid: this.hours, creditMicro: this.e.creditMicro });
-        return;
+        return false;
       }
+      if (!endPending && (f.at === undefined || this.t - f.at < IN_FLIGHT_GIVE_UP_MS)) return true;
+      this.spend(BigInt(f.micro));
+      delete this.e.tickInFlight;
+      this.save();
+      this.problem(
+        'tick',
+        `allowance ${short(this.id)}: a tick of ${f.micro} micro-USDC got no answer and the lease still has not counted it after an hour; booked as spent`,
+      );
+      await this.post({ creditMicro: this.e.creditMicro });
+      return false;
     }
     delete this.e.tickInFlight;
     this.save();
+    return false;
   }
 
-  /** A re-open sent last time whose answer never came: counted when the home's newest lease is a new, paid one. */
-  private async settleOpen(endPending: boolean): Promise<void> {
+  /**
+   * A re-open sent last time whose answer never came: counted when the home's newest lease is a new, paid one.
+   * A home that still shows no paid lease may still get one: the re-open went through the door's per-host
+   * queue while this read is unqueued. While it is young the record is kept and nothing more is sent for
+   * this allowance, and only after IN_FLIGHT_GIVE_UP_MS (or when an end is pending) is it booked as spent, as
+   * an unreadable home's is. True when a young re-open is still waiting for its lease.
+   */
+  private async settleOpen(endPending: boolean): Promise<boolean> {
     const f = this.e.openInFlight;
-    if (!f) return;
+    if (!f) return false;
     let h: Home;
     let lease: Record<string, any> | undefined;
     try {
@@ -389,7 +430,7 @@ class One {
       if (h.leaseId !== null && h.leaseId !== f.prevLeaseId) ({ lease } = await this.readLease(h.leaseId));
     } catch (e) {
       if (this.unreadable('open', f.micro, f.at, endPending, e)) await this.post({ creditMicro: this.e.creditMicro });
-      return;
+      return false;
     }
     if (lease && lease.paidIntervals >= 1) {
       this.spend(BigInt(f.micro));
@@ -398,10 +439,18 @@ class One {
       delete this.e.openInFlight;
       this.save();
       await this.post({ leaseId: h.leaseId, hoursPaid: this.hours, creditMicro: this.e.creditMicro });
-      return;
+      return false;
     }
+    if (!endPending && this.t - f.at < IN_FLIGHT_GIVE_UP_MS) return true;
+    this.spend(BigInt(f.micro));
     delete this.e.openInFlight;
     this.save();
+    this.problem(
+      'open',
+      `allowance ${short(this.id)}: a re-open of ${f.micro} micro-USDC got no answer and the home still has no paid lease after an hour; booked as spent`,
+    );
+    await this.post({ creditMicro: this.e.creditMicro });
+    return false;
   }
 
   /**
