@@ -48,10 +48,37 @@ test('an entry names the path, status and agent, and nothing that identifies the
   assert.ok(!line.includes('some/page'));
 });
 
+test('a lease id in the path is redacted to :id, other segments are kept', async () => {
+  const got: RequestEntry[] = [];
+  const lease = '0123456789abcdef0123456789abcdef';
+  const longHex = '0123456789abcdef'.repeat(4);
+  await serve((e) => got.push(e), async (base) => {
+    await fetch(`${base}/v1/leases/${lease}/receipt`);
+    await fetch(`${base}/v1/leases/${lease}/ticks`, { method: 'POST' });
+    await fetch(`${base}/v1/leases/${lease}/output/0`);
+    await fetch(`${base}/v1/leases/${longHex}/receipt`);
+    await fetch(`${base}/v1/leases/${lease.toUpperCase()}/receipt`);
+    await fetch(`${base}/v1/offers`);
+    await fetch(`${base}/v1/hosts/abcdef0123456789`);
+    await settle(got, 7);
+  });
+  assert.deepEqual(got.map((e) => e.p), [
+    '/v1/leases/:id/receipt',
+    '/v1/leases/:id/ticks',
+    '/v1/leases/:id/output/0',
+    '/v1/leases/:id/receipt',
+    '/v1/leases/:id/receipt',
+    '/v1/offers',
+    '/v1/hosts/abcdef0123456789',
+  ]);
+  assert.ok(!got.some((e) => e.p.includes(lease) || e.p.includes(lease.toUpperCase()) || e.p.includes(longHex)));
+});
+
 test('long paths and agents are cut, a bare request has no agent or referrer, and a bad referrer is dropped', async () => {
   const got: RequestEntry[] = [];
   await serve((e) => got.push(e), async (base) => {
-    await fetch(`${base}/${'a'.repeat(MAX_PATH + 50)}`, { headers: { 'user-agent': 'b'.repeat(MAX_UA + 50), referer: 'not a url' } });
+    // 'x', not 'a': a run of 'a' is hex, so a segment that long redacts to ':id' instead of being cut.
+    await fetch(`${base}/${'x'.repeat(MAX_PATH + 50)}`, { headers: { 'user-agent': 'b'.repeat(MAX_UA + 50), referer: 'not a url' } });
     await settle(got, 1);
   });
   assert.equal(got[0]!.p.length, MAX_PATH);

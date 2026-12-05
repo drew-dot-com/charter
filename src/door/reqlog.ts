@@ -4,7 +4,9 @@ import type { NextFunction, Request, Response } from 'express';
 /**
  * One line per request, so the operator can see whether an index or an agent ever reaches the door.
  * Deliberately not here: the client IP, the query string, the body, and every header but the user agent
- * and the referrer's host.
+ * and the referrer's host. A lease id is also never written out: it travels in the path
+ * (GET /v1/leases/:id, ticks, receipt, output) and is what reads a lease, so a long hex path
+ * segment is logged as `:id` instead.
  */
 export interface RequestEntry {
   /** ISO time the response finished. */
@@ -38,12 +40,23 @@ function refererHost(h: string | undefined): string | undefined {
   }
 }
 
+/** A lease id is 32 hex (`LEASE_ID` in server.ts); anything that long is treated as one, in either case — an uppercase id lowercases back to the same bearer. */
+const LONG_HEX_SEGMENT = /^[0-9a-f]{32,}$/i;
+
+/** Replace a long hex path segment with `:id`, so a lease id never lands in the log. */
+export function redactPath(p: string): string {
+  return p
+    .split('/')
+    .map((seg) => (LONG_HEX_SEGMENT.test(seg) ? ':id' : seg))
+    .join('/');
+}
+
 /** Express middleware: hands `sink` one entry when each response finishes. A failing sink never touches the request. */
 export function logRequests(sink: RequestSink, now: () => number = Date.now) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const start = now();
     // `req.path` is rewritten inside a mounted router, so it is read here, before any route runs.
-    const p = req.path.slice(0, MAX_PATH);
+    const p = redactPath(req.path).slice(0, MAX_PATH);
     res.once('finish', () => {
       const end = now();
       const ua = req.get('user-agent')?.slice(0, MAX_UA);
