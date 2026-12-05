@@ -139,6 +139,20 @@ test('leases running leaves out first-party and probe payers but counts grant le
   assert.match(byId['totals:running'], /\b2\b/);
 });
 
+test('a lease row with no offer snapshot is not running and does not crash the fact sheet', () => {
+  const s = src({
+    leases: [
+      lease({ leaseId: 'A' }),
+      // readSources only checks leaseId, so a row like this reaches the fact sheet as-is.
+      lease({ leaseId: 'B', offer: undefined }),
+      lease({ leaseId: 'C', offer: { intervalSeconds: undefined } }),
+    ],
+  });
+  const sheet = buildFactSheet({ event: undefined, src: s, offers, factsMd: '', optins: none, siteUrl: 'u', now: NOW, excludePayers: new Set() });
+  const byId = Object.fromEntries(sheet.facts.map((f) => [f.id, f.text]));
+  assert.match(byId['totals:running'], /\b1\b/);
+});
+
 const sheetFor = (os: OfferLite[], s: Sources = src()) => buildFactSheet({ event: undefined, src: s, offers: os, factsMd: '', optins: none, siteUrl: 'u', now: NOW, excludePayers: new Set() });
 
 test('price is per hour even when the interval is not an hour, and non-home offers are not homes', () => {
