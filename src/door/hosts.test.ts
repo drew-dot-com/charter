@@ -207,6 +207,29 @@ test('records come back as copies', () => {
   assert.equal(reg.get(id)!.state, 'probing');
 });
 
+test('in-flight probeResult cannot resurrect an operator-dropped host', () => {
+  const { reg, file } = registry();
+  const a = add(reg, 'a');
+  const b = add(reg, 'b');
+  const c = add(reg, 'c');
+
+  HostRegistry.drop(file, a, T0 + 5);
+  assert.equal(reg.get(a)!.state, 'dropped');
+  reg.probeResult(a, true, T0 + 10);
+  assert.equal(reg.get(a)!.state, 'dropped');
+
+  HostRegistry.drop(file, b, T0 + 5);
+  assert.equal(reg.get(b)!.state, 'dropped');
+  reg.probeResult(b, false, T0 + 10);
+  assert.equal(reg.get(b)!.state, 'dropped');
+
+  // Drop applied without a preceding read before probeResult finishes.
+  HostRegistry.drop(file, c, T0 + 5);
+  reg.probeResult(c, true, T0 + 10);
+  assert.equal(reg.get(c)!.state, 'dropped');
+  assert.equal(new HostRegistry(file).get(c)!.state, 'dropped');
+});
+
 test('the registry survives a reload from disk, offer prices included', () => {
   const { reg, file } = registry();
   const a = add(reg, 'a');

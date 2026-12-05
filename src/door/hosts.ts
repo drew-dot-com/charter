@@ -283,13 +283,15 @@ export class HostRegistry {
         p.passed++;
         p.consecutiveFailed = 0;
         r.leases.consecutiveHostFailed = 0;
-        r.state = 'listed';
+        if (r.operatorDroppedAt === undefined) r.state = 'listed';
         r.lastSeenAt = now;
       } else {
         p.failed++;
         p.consecutiveFailed++;
         p.lastFailedAt = now;
-        r.state = p.consecutiveFailed >= DROP_AFTER_FAILED_PROBES ? 'dropped' : 'hidden';
+        if (r.operatorDroppedAt === undefined) {
+          r.state = p.consecutiveFailed >= DROP_AFTER_FAILED_PROBES ? 'dropped' : 'hidden';
+        }
       }
     });
   }
@@ -372,6 +374,7 @@ export class HostRegistry {
   }
 
   private update(hostId: string, fn: (r: HostRecord) => void): void {
+    this.refreshDrops();
     const r = this.hosts.get(hostId);
     if (!r) throw new Error(`no host ${hostId}`);
     fn(r);
