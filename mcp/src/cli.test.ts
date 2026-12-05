@@ -4,6 +4,7 @@ import { cli, USAGE, type CliIo } from './cli.js';
 import type { Actions } from './server.js';
 
 const ID = 'e'.repeat(32);
+const REF = '0x' + 'ab'.repeat(20);
 
 /** Actions that record what they were asked and answer with it. */
 function io(files: Record<string, string> = {}, stdin = '') {
@@ -55,16 +56,24 @@ test('each command calls its action with what was typed and prints one JSON docu
   await run('fetch', 'https://a.example', 'https://b.example', '--wait', '200');
   await run('rent-home', 'keys.pub');
   await run('rent-home', 'keys.pub', '--image', 'charter-hermes');
+  await run('run-python', 'job.py', '--referral', REF);
+  await run('fetch', 'https://a.example', '--referral', REF);
+  await run('rent-home', 'keys.pub', '--referral', REF);
+  await run('rent-home', 'keys.pub', '--image', 'charter-hermes', '--referral', REF);
   await run('lease', ID);
   await run('extend', ID, '3');
   assert.deepEqual(t.calls, [
     ['offers'],
     ['wallet'],
-    ['runPython', 'print(1)', undefined],
-    ['runPython', 'print(2)', 120],
-    ['fetchPages', ['https://a.example', 'https://b.example'], 200],
-    ['rentHome', ['ssh-ed25519 AAAA one', 'ssh-ed25519 BBBB two'], undefined],
-    ['rentHome', ['ssh-ed25519 AAAA one', 'ssh-ed25519 BBBB two'], 'charter-hermes'],
+    ['runPython', 'print(1)', undefined, undefined],
+    ['runPython', 'print(2)', 120, undefined],
+    ['fetchPages', ['https://a.example', 'https://b.example'], 200, undefined],
+    ['rentHome', ['ssh-ed25519 AAAA one', 'ssh-ed25519 BBBB two'], undefined, undefined],
+    ['rentHome', ['ssh-ed25519 AAAA one', 'ssh-ed25519 BBBB two'], 'charter-hermes', undefined],
+    ['runPython', 'print(1)', undefined, REF],
+    ['fetchPages', ['https://a.example'], undefined, REF],
+    ['rentHome', ['ssh-ed25519 AAAA one', 'ssh-ed25519 BBBB two'], undefined, REF],
+    ['rentHome', ['ssh-ed25519 AAAA one', 'ssh-ed25519 BBBB two'], 'charter-hermes', REF],
     ['lease', ID],
     ['extend', ID, 3],
   ]);
@@ -81,6 +90,7 @@ test('a command typed wrong is refused with exit 2 before any action runs', asyn
     ['run-python', 'job.py', '--wait'],
     ['run-python', 'job.py', '--wait', 'soon'],
     ['run-python', 'job.py', '--pay', 'more'],
+    ['run-python', 'job.py', '--referral'],
     ['fetch'],
     ['rent-home'],
     ['lease'],

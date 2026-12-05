@@ -92,6 +92,7 @@ Pass `referral` (a `0x` address on Base) to `charter_run_python`, `charter_fetch
 
 - The address is checked here before any request: `0x` and 40 hex digits. The door checks the checksum and answers `bad_referral` for one that fails; nothing is charged then.
 - The referral is sent in the rent body only; it changes nothing about what the renter pays.
+- The shell commands take it too, as `--referral <0x address>` on `run-python`, `fetch` and `rent-home`; the address is checked the same way before any request.
 
 ## From a shell
 
@@ -110,7 +111,7 @@ npx -y charter-mcp pitch --name "My agent" --keys keys.pub --pitch-file pitch.tx
 npx -y charter-mcp grant --id <grantId> --token-file token.txt
 ```
 
-`run-python`, `fetch`, `rent-home` and `extend` pay; the others, `pitch` and `grant` included, are free. With no command it runs as the MCP server. The wallet, the caps and the count of the day's spend are shared by both.
+`run-python`, `fetch`, `rent-home` and `extend` pay; the others, `pitch` and `grant` included, are free. `run-python`, `fetch` and `rent-home` also take `--referral <0x address>`; see Referral above. With no command it runs as the MCP server. The wallet, the caps and the count of the day's spend are shared by both.
 
 ## What bounds the money
 
