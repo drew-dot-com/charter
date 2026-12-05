@@ -613,11 +613,11 @@ export function doorApp(deps: DoorDeps): express.Express {
     const allowToken = deps.allowToken;
     const pageUrl = deps.allowPageUrl ?? 'https://charterhome.dev/allow';
     const ENDS: readonly string[] = ['cancelled', 'stopped', 'home_gone', 'operator'];
-    /** The home's newest lease on the host that holds its disk. A newer lease may be an unpaid open
-     *  elsewhere, and the biller never pays or opens on another host, so no price comes from one. */
+    /** The home's newest paid lease on the host that holds its disk. An unpaid open (here or elsewhere)
+     *  never owns the home or sets its price. */
     const ownLease = (homeId: string) => {
       const holder = registry.homeHost(homeId);
-      return holder === undefined ? undefined : ledger.all().filter((l) => l.homeId === homeId && l.offerId.startsWith(`${holder}:`)).sort((a, b) => b.createdAt - a.createdAt)[0];
+      return holder === undefined ? undefined : ledger.all().filter((l) => l.homeId === homeId && l.ticksPaidByRenter > 0 && l.offerId.startsWith(`${holder}:`)).sort((a, b) => b.createdAt - a.createdAt)[0];
     };
 
     app.post('/v1/allowances', (req, res) => {
@@ -852,7 +852,15 @@ export function doorApp(deps: DoorDeps): express.Express {
     if (payment === undefined) return;
     ticking.add(id);
     // The one check that reads a file comes after the claim on the lease, which `ticking` holds meanwhile.
-    if (payment !== 'none' && payment.kind === 'batch' && (await withdrawing(payment.channelId))) {
+    let withdrawn = false;
+    try {
+      withdrawn = payment !== 'none' && payment.kind === 'batch' && (await withdrawing(payment.channelId));
+    } catch (e) {
+      // An unreadable channel record must not leave this lease stuck at 409 busy.
+      ticking.delete(id);
+      throw e;
+    }
+    if (withdrawn) {
       ticking.delete(id);
       return void res.status(409).json({ error: 'channel_withdrawing' });
     }

@@ -300,6 +300,18 @@ test('the spend book reserves within the cap as one step and survives a restart'
   assert.equal(existsSync(`${o.spendFile}.lock`), false);
 });
 
+test('releasing a reservation from a day no longer in the book leaves the new day untouched', () => {
+  const o = options();
+  const book = fileSpendBook(o.spendFile, 20_000n);
+  assert.equal(book.reserve('2026-11-18', 7000n), true);
+  assert.equal(book.reserve('2026-11-19', 7000n), true);
+  // The day-1 reservation was for a pay that straddled UTC midnight; the
+  // release must not rewrite the file and erase the new day's spend.
+  book.release('2026-11-18', 7000n);
+  assert.equal(book.spent('2026-11-19'), 7000n);
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(o.spendFile, 'utf8'))), ['2026-11-19']);
+});
+
 test('a damaged spend book stops payments instead of counting as nothing spent', async () => {
   const o = options();
   for (const bad of ['garbage', '[]', '{"2026-11-18":7000}', '{"2026-11-18":"-5"}']) {
@@ -575,4 +587,25 @@ test('a day of a home at 0.012 an hour fits the default day cap', () => {
   for (let h = 0; h < 24; h++) assert.equal(book.reserve('2026-11-27', 12_000n), true, `hour ${h}`);
   assert.equal(book.spent('2026-11-27'), 288_000n);
   assert.equal(book.reserve('2026-11-27', 250_000n), false, 'past 0.50 a day is refused');
+});
+
+test('a body read error in pay() wraps as PayError and releases spend when nothing was signed', async () => {
+  const brokenBody = () => {
+    const res = new Response('', { status: 500 });
+    res.text = () => Promise.reject(new Error('socket reset while reading body'));
+    return res;
+  };
+  const unsigned = options();
+  const d1 = door({ '/v1/offers': [OFFER] }, { post: brokenBody });
+  const r1 = await (await connect(unsigned, d1.fetchFn)).call('charter_run_python', { script: 'x' });
+  assert.equal(r1.isError, true);
+  assert.match(r1.text, /socket reset while reading body.*No payment was signed; nothing was charged/s);
+  assert.equal(fileSpendBook(unsigned.spendFile, unsigned.maxDay).spent(today()), 0n);
+
+  const signed = options();
+  const d2 = door({ '/v1/offers': [OFFER] }, { onPaid: brokenBody });
+  const r2 = await (await connect(signed, d2.fetchFn)).call('charter_run_python', { script: 'x' });
+  assert.equal(r2.isError, true);
+  assert.match(r2.text, /socket reset while reading body.*A signed payment had left, so it is counted against the day/s);
+  assert.equal(fileSpendBook(signed.spendFile, signed.maxDay).spent(today()), 7000n);
 });

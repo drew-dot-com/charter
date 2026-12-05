@@ -2,7 +2,9 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { isAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
+import { parseReferral } from './door/referrals.js';
 import { doorClient, type DoorClient } from './fund/door-client.js';
 import { MAX_SCRIPT_BYTES, fetchJob, homeJob, HOME_IMAGES, isHomeImage, isScript, normalizeSshKeys, pythonJob } from './jobs.js';
 import type { HomeAccess, JobSpec, Lease, Micro } from './types.js';
@@ -16,9 +18,10 @@ const DEFAULT_MAX_TICK: Micro = 20_000n;
 
 const USAGE = `usage:
   charter offers [--door <url>]
-  charter rent [--offer <hostId>:<id>] (--urls <a,b> | --python <file.py> | --home <keys file> [--image <home image>]) --max-intervals <n> [--door <url>] [--json]
+  charter rent [--offer <hostId>:<id>] (--urls <a,b> | --python <file.py> | --home <keys file> [--image <home image>]) --max-intervals <n> [--referral <address>] [--door <url>] [--json]
   charter renew --lease <id> [--from <index>] --max-intervals <n> [--door <url>] [--json]
   charter status <leaseId> [--door <url>] [--json]
+  charter referral <address> [--door <url>] [--json]
   charter address
 the door is --door, else CHARTER_DOOR_URL, else ${DEFAULT_DOOR}
 rent and renew pay the door over x402 (exact USDC on Base) from the hex key in the file CHARTER_KEY_FILE, at most
@@ -183,6 +186,7 @@ async function read(c: DoorClient, path: string): Promise<any> {
 }
 
 const leasePath = (leaseId: string) => `/v1/leases/${encodeURIComponent(leaseId)}`;
+const referralPath = (address: string) => `/v1/referrals/${encodeURIComponent(address)}`;
 
 /** Refuses an offer dearer than the cap before anything is opened or paid. */
 function checkPrice(o: DoorOffer, cap: Micro): void {
@@ -266,11 +270,16 @@ async function rentCommand(rest: string[], env: Env, d: CliDeps): Promise<number
       home: { type: 'string' },
       image: { type: 'string' },
       'max-intervals': { type: 'string' },
+      referral: { type: 'string' },
       door: { type: 'string' },
       json: { type: 'boolean' },
     },
     strict: true,
   });
+  const referral = values.referral === undefined ? undefined : parseReferral(values.referral, []);
+  if (referral === 'bad_referral') {
+    throw new Error(`--referral ${values.referral} is not a referral address: a 0x address whose capitals match its checksum, and not the zero address; nothing was paid`);
+  }
   const job = jobOf(values);
   const maxIntervals = positiveInt(values['max-intervals'], '--max-intervals');
   const cap = maxTick(env);
@@ -279,7 +288,7 @@ async function rentCommand(rest: string[], env: Env, d: CliDeps): Promise<number
 
   const offer = pickOffer((await read(c, '/v1/offers')) as DoorOffer[], job, values.offer, cap);
   checkPrice(offer, cap);
-  const api = doorHostApi(c, offer.offerId);
+  const api = doorHostApi(c, offer.offerId, referral);
   const opts: RunLeaseOpts = { maxIntervals, now: d.now, sleep: d.sleep, onEvent: leaseProgress(d, values.json) };
   let r: RunLeaseResult;
   try {
@@ -367,6 +376,54 @@ async function statusCommand(rest: string[], env: Env, d: CliDeps): Promise<numb
   return 0;
 }
 
+/** What GET /v1/referrals/<address> answers: amounts are micro-USDC strings, payouts newest first. */
+interface ReferralAnswer {
+  address: string;
+  bps: number;
+  hours: number;
+  earned: string;
+  paid: string;
+  owed: string;
+  held: boolean;
+  payouts: Array<{ amount: string; tx: string; at: number }>;
+}
+
+/**
+ * `charter referral <address>`: what one address earned from the referrals it is named on. Needs no key file:
+ * it pays nothing. A malformed address exits 1 before any request; an address the door never saw prints zeros.
+ */
+async function referralCommand(rest: string[], env: Env, d: CliDeps): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args: rest,
+    options: { door: { type: 'string' }, json: { type: 'boolean' } },
+    allowPositionals: true,
+    strict: true,
+  });
+  if (positionals.length !== 1) throw new UsageError('referral takes <address>');
+  const address = positionals[0]!;
+  if (!isAddress(address) || address.toLowerCase() === '0x' + '0'.repeat(40)) {
+    throw new Error(`${address} is not a referral address: 0x plus 40 hex, and a mixed-case one must match its checksum`);
+  }
+  const c = await d.client({ doorUrl: doorUrl(values.door, env), maxTickMicro: maxTick(env) });
+  const a = (await read(c, referralPath(address))) as ReferralAnswer;
+  if (values.json) {
+    d.out(JSON.stringify(a));
+    return 0;
+  }
+  d.out(`referral ${a.address}`);
+  d.out(`rate ${a.bps} bps`);
+  d.out(`hours ${a.hours}`);
+  d.out(`earned ${formatUsdc(BigInt(a.earned))} USDC`);
+  d.out(`paid ${formatUsdc(BigInt(a.paid))} USDC`);
+  d.out(`owed ${formatUsdc(BigInt(a.owed))} USDC`);
+  d.out(a.held ? 'payouts held' : 'payouts not held');
+  if (a.payouts.length === 0) d.out('no payouts');
+  for (const p of a.payouts) {
+    d.out(`payout ${formatUsdc(BigInt(p.amount))} USDC ${p.tx} ${new Date(p.at).toISOString()}`);
+  }
+  return 0;
+}
+
 function addressCommand(rest: string[], env: Env, d: CliDeps): number {
   parseArgs({ args: rest, options: {}, strict: true });
   d.out(privateKeyToAccount(keyFrom(env)).address);
@@ -395,6 +452,7 @@ export async function runCli(argv: string[], env: Env, deps: Partial<CliDeps> = 
     if (cmd === 'rent') return await rentCommand(rest, env, d);
     if (cmd === 'renew') return await renewCommand(rest, env, d);
     if (cmd === 'status') return await statusCommand(rest, env, d);
+    if (cmd === 'referral') return await referralCommand(rest, env, d);
     if (cmd === 'address') return addressCommand(rest, env, d);
     d.err(USAGE);
     return 2;
