@@ -32,7 +32,9 @@ export interface AllowEntry {
    * A tick sent whose answer has not come: counted once the host's paidIntervals passes `index`. `at` is when
    * it was sent: a record older than an hour or with an end pending is dropped and booked as spent (the
    * person bears at most that one tick, never the pool), whether the lease cannot be read or reads as not yet
-   * counted; a younger one is kept and nothing more is sent until the host counts it.
+   * counted; a younger one is kept and nothing more is sent until the host counts it. A record without `at`
+   * (written before the field existed) is stamped with the time it is first seen, so it gets one hour from
+   * then instead of waiting forever.
    */
   tickInFlight?: { leaseId: string; index: number; micro: string; at?: number };
   /**

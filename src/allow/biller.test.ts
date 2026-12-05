@@ -550,6 +550,24 @@ test('an hour-old tick in flight on a readable lease that never counted it is bo
   assert.equal(r.credit(id), '7000');
 });
 
+test('a tick in flight written without at is stamped on first sight instead of waiting forever', async () => {
+  const r = rig();
+  const { id, leaseId } = r.door.home();
+  // A legacy record: `at` was never written (still valid per state.ts), so it has no age to judge by.
+  r.state.entries[id] = { allowanceId: id, creditMicro: '21000', tickInFlight: { leaseId, index: 3, micro: '7000' } };
+  await r.run();
+  assert.deepEqual(r.state.entries[id]?.tickInFlight, { leaseId, index: 3, micro: '7000', at: T0 });
+  assert.equal(r.credit(id), '21000');
+  assert.equal(r.door.pays.length, 0);
+  // An hour after the stamp it is given up, like any hour-old tick the lease never counted.
+  r.clock.t += HOUR + 1;
+  await r.run();
+  assert.equal(r.state.entries[id]?.tickInFlight, undefined);
+  assert.ok(r.problems.some((p) => p.key === 'tick' && /booked as spent/.test(p.msg)));
+  assert.equal(r.door.tickPays().length, 1);
+  assert.equal(r.credit(id), '7000');
+});
+
 test('spent_for_period when the permission has less than a tick left', async () => {
   const r = rig();
   const { id } = r.door.home();

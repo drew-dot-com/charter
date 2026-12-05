@@ -370,11 +370,17 @@ class One {
    * read is unqueued while the tick went through the door's per-host queue, so a lease that reads as not yet
    * counted may still count it: while the tick is young the record is kept and nothing more is sent for this
    * allowance, and only after IN_FLIGHT_GIVE_UP_MS (or when an end is pending) is it booked as spent, as an
-   * unreadable lease's is. True when a young tick is still waiting to be counted.
+   * unreadable lease's is. A record without `at` (written before the field existed) is stamped with the time
+   * it is first seen, so it gets one hour from then instead of waiting forever. True when a young tick is
+   * still waiting to be counted.
    */
   private async settleTick(endPending: boolean): Promise<boolean> {
     const f = this.e.tickInFlight;
     if (!f) return false;
+    if (f.at === undefined) {
+      f.at = this.t;
+      this.save();
+    }
     if (ID.test(f.leaseId)) {
       let lease: Record<string, any>;
       try {
