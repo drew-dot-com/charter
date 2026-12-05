@@ -67,15 +67,17 @@ test('offer validation refuses intervalSeconds past a day: offerFromJson is null
   const checked = await checkHostOffer(normalizeHostUrl(url)!, fetchStub as typeof fetch);
   assert.deepEqual(checked, { refused: 'interval' }, 'checkHostOffer refuses it by name');
 
-  // The boundary itself is a well-formed offer.
+  // The boundary itself is a well-formed offer, but the door lists only an hourly tick.
   const atCap = { ...offer, intervalSeconds: MAX_INTERVAL_SECONDS };
   assert.equal(offerFromJson(offerToJson(atCap))!.intervalSeconds, MAX_INTERVAL_SECONDS);
   const fetchCap = async () => new Response(offerToJson(atCap), { status: 200, headers: { 'content-type': 'application/json' } });
   const checkedCap = await checkHostOffer(normalizeHostUrl(url)!, fetchCap as typeof fetch);
-  assert.ok(!('refused' in checkedCap), 'a day-long interval is accepted');
+  assert.deepEqual(checkedCap, { refused: 'interval' }, 'a day-long interval parses but is not listed: a listed tick is one hour');
+  const fetchHour = async () => new Response(offerToJson({ ...offer, intervalSeconds: 3600 }), { status: 200, headers: { 'content-type': 'application/json' } });
+  assert.ok(!('refused' in (await checkHostOffer(normalizeHostUrl(url)!, fetchHour as typeof fetch))), 'an hourly interval is accepted');
 });
 
-test('the probe alone would tolerate intervalSeconds 10^9 (its wait is capped) — the offer refusal above is what keeps such a host unlisted', async () => {
+test('the probe alone would tolerate intervalSeconds 10^9 (its wait is capped): the offer refusal above is what keeps such a host unlisted', async () => {
   assert.equal(PROBE_MAX_WAIT_MS, 300_000);
   assert.equal(Math.min(POISON * 1000, PROBE_MAX_WAIT_MS), PROBE_MAX_WAIT_MS, 'the probe wait is capped, so a huge interval does not stall it');
   const nonce = 'ab'.repeat(16); // a probe nonce is 16 to 128 lowercase hex digits
