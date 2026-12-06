@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdtempSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AllowanceStore, BadMove, EXPIRE_MS, billerView, ownerView, pageView, permissionKey, validatePermission, validateRequest } from './allowances.js';
@@ -222,4 +222,17 @@ test('permissionHolder finds the allowance that ever stored a permission, by acc
   assert.equal(s.permissionHolder(ACCOUNT, '0x1'), a.allowanceId);
   assert.equal(new AllowanceStore(file, () => 1).permissionHolder(ACCOUNT, '0x1'), a.allowanceId);
   assert.equal(permissionKey('0xAB', '0x0a'), permissionKey('0xab', '0xA'));
+});
+
+test('add and update do not mutate in-memory state when persisting to disk fails', () => {
+  const { s, file } = store();
+  const a = s.add(req(), 'tok-1');
+  rmSync(file);
+  mkdirSync(file);
+
+  assert.throws(() => s.add(req(), 'tok-2'));
+  assert.equal(s.all().length, 1);
+
+  assert.throws(() => s.update(a.allowanceId, { state: 'approved' }));
+  assert.equal(s.get(a.allowanceId)!.state, 'waiting');
 });

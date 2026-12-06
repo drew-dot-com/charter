@@ -196,8 +196,8 @@ export class AllowanceStore {
       updatedAt: t,
       hoursPaid: 0,
     };
-    this.items.set(a.allowanceId, a);
     this.append(a);
+    this.items.set(a.allowanceId, a);
     return { ...a };
   }
 
@@ -231,8 +231,8 @@ export class AllowanceStore {
     const next: Allowance = { ...cur };
     for (const [k, v] of Object.entries(patch)) if (v !== undefined) (next as unknown as Record<string, unknown>)[k] = v;
     next.updatedAt = this.now();
-    this.items.set(id, next);
     this.append(next);
+    this.items.set(id, next);
     return { ...next };
   }
 
