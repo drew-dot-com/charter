@@ -125,7 +125,9 @@ test('the payment policy signs only exact USDC on Base to the door payee, at or 
 
 // ---- receipt and pin ----
 
-import { mkdtempSync, mkdirSync as mkdir, readFileSync as readFile, statSync, writeFileSync as writeFile } from 'node:fs';
+import { mkdtempSync, mkdirSync as mkdir, readFileSync as readFile, readdirSync, statSync, writeFileSync as writeFile } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -269,4 +271,47 @@ test('the default hour cap is 0.02 USDC: 20000 is signed, 20001 is not', () => {
   const req = (amount) => ({ scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAYEE, amount });
   assert.equal(policy(2, [req('20000')]).length, 1);
   assert.equal(policy(2, [req('20001')]).length, 0);
+});
+
+/** One `charter-x402 address` run against a key file, as a separate process. */
+function addressRun(keyFile) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(process.execPath, [fileURLToPath(new URL('./x402-rent.mjs', import.meta.url)), 'address'], {
+      env: { ...process.env, CHARTER_X402_KEY_FILE: keyFile },
+    });
+    let stdout = '';
+    let stderr = '';
+    p.stdout.on('data', (d) => void (stdout += d));
+    p.stderr.on('data', (d) => void (stderr += d));
+    p.on('error', reject);
+    p.on('close', (code) => resolve({ code, stdout, stderr }));
+  });
+}
+
+test('an empty key file left by an interrupted first run says so, instead of the generic key error', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'x402key-'));
+  const keyFile = join(dir, 'x402.key');
+  writeFile(keyFile, '');
+  const r = await addressRun(keyFile);
+  assert.equal(r.code, 1, r.stderr);
+  assert.match(r.stderr, /holds no key: an interrupted first run left it empty/);
+  assert.equal(readFile(keyFile, 'utf8'), '');
+});
+
+test('address runs starting at the same moment on a fresh home share the one key', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'x402key-'));
+  const keyFile = join(dir, 'x402.key');
+  const runs = await Promise.all([addressRun(keyFile), addressRun(keyFile), addressRun(keyFile), addressRun(keyFile), addressRun(keyFile), addressRun(keyFile)]);
+  const addresses = runs.map((r) => {
+    assert.equal(r.code, 0, r.stderr);
+    return r.stdout.trim();
+  });
+  assert.ok(addresses.every((a) => a === addresses[0]), 'every run printed the same address');
+  assert.match(addresses[0], /^0x[0-9a-fA-F]{40}$/);
+  assert.equal(statSync(keyFile).mode & 0o777, 0o400);
+  assert.deepEqual(
+    readdirSync(dir).filter((f) => f.endsWith('.tmp')),
+    [],
+    'no publish temp file is left behind',
+  );
 });

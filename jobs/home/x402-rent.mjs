@@ -22,7 +22,7 @@
 // it, and the wallet above pays (0.10 USDC per GiB, floor 0.001). CHARTER_X402_MAX_PIN: the most one pin may
 // cost, micro-USDC (default 10000 = 0.01 USDC, about 100 MiB). Receipts are kept in ~/.charter/receipts.
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -263,9 +263,36 @@ async function account(env, make = false) {
   if (!existsSync(file)) {
     if (!make) throw new Error(`no key at ${file}: run \`charter-x402 address\` to make one, then fund the address it prints with USDC on Base`);
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    writeFileSync(file, `0x${randomBytes(32).toString('hex')}\n`, { mode: 0o400, flag: 'wx' });
+    // Publish through a temp file plus a hard link, so the key path is either absent or holds the
+    // whole key, never an empty file. A plain `wx` create leaves the path existing-but-empty while
+    // the key bytes are still being written, so a second address at the same moment reads an empty
+    // file and exits, and a crash in that window bricks every later start on the empty file.
+    // Linking never overwrites, so the never-replace-a-key guarantee holds: the loser of a
+    // concurrent first start gets EEXIST and reads the winner's complete key.
+    const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+    try {
+      writeFileSync(tmp, `0x${randomBytes(32).toString('hex')}\n`, { mode: 0o400, flag: 'wx' });
+      try {
+        linkSync(tmp, file);
+      } catch (e) {
+        // Another address at the same moment made it first: use that one.
+        if (e.code !== 'EEXIST') throw e;
+      }
+    } finally {
+      try {
+        unlinkSync(tmp);
+      } catch {
+        // Already linked away, or never created: nothing to clean up.
+      }
+    }
   }
   const key = readFileSync(file, 'utf8').trim();
+  if (key === '') {
+    // Only reachable from an interrupted create by the old non-atomic publish: the file was left
+    // empty and no key was ever stored. It is not deleted here, since another run might still be
+    // mid-write; the operator can remove it and start again.
+    throw new Error(`${file} holds no key: an interrupted first run left it empty. Delete the file and start again to make a new key.`);
+  }
   if (!/^0x[0-9a-fA-F]{64}$/.test(key)) throw new Error(`${file} must hold one private key: 0x and 64 hex digits`);
   return privateKeyToAccount(key);
 }
