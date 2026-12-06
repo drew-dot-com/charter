@@ -754,3 +754,61 @@ test('a tick whose settlement the host\'s facilitator refused names the facilita
     t.done();
   }
 });
+
+test('status drops a host access whose ssh host is not public or onion', async () => {
+  const channelDir = mkdtempSync(join(tmpdir(), 'door-host-http-'));
+  const payer = doorPayer({ key: KEY, channelDir, depositFor: () => 500_000n, atRisk: () => 0n });
+  const leaseId = 'a'.repeat(32);
+  const statusWith = (access: unknown) =>
+    new Response(JSON.stringify({ lease: { id: leaseId, state: 'running', paidIntervals: 1, access } }), { status: 200 });
+  // A host answering a private, loopback, localhost or single-label ssh host: the door serves the lease
+  // without the access, so no renter is told to ssh somewhere the home is not.
+  for (const [why, host] of [
+    ['loopback', '127.0.0.1'],
+    ['private', '10.0.0.5'],
+    ['private', '192.168.1.1'],
+    ['localhost', 'localhost'],
+    ['single label', 'myhost'],
+    ['all-numeric', '127.1'],
+    ['documentation', '203.0.113.7'],
+  ] as const) {
+    const fetchBad: typeof fetch = async () => statusWith({ ssh: { host, port: 2222, user: 'tenant' } });
+    const api = httpHostApi(offerAt('http://127.0.0.1:9'), { payer, queue: new HostQueue(), now: () => T0, fetch: fetchBad });
+    const lease = await api.status(leaseId);
+    assert.equal(lease.access, undefined, why);
+  }
+  // A bad onion, a bad user, a bad port, and a non-https or private http url drop the access too.
+  const badAccess: Array<[string, unknown]> = [
+    ['bad onion', { ssh: { host: 'not-an-onion.anyone', port: 22, user: 'tenant' } }],
+    ['onion on the wrong port', { ssh: { host: `${'a'.repeat(56)}.anyone`, port: 2222, user: 'tenant' } }],
+    ['wrong user', { ssh: { host: '8.8.8.8', port: 2222, user: 'root' } }],
+    ['port 0', { ssh: { host: '8.8.8.8', port: 0, user: 'tenant' } }],
+    ['http link-local', { ssh: { host: '8.8.8.8', port: 2222, user: 'tenant' }, http: { url: 'http://169.254.169.254/', port: 443 } }],
+    ['https to a private host', { ssh: { host: '8.8.8.8', port: 2222, user: 'tenant' }, http: { url: 'https://10.0.0.5/', port: 443 } }],
+  ];
+  for (const [why, access] of badAccess) {
+    const fetchBad: typeof fetch = async () => statusWith(access);
+    const api = httpHostApi(offerAt('http://127.0.0.1:9'), { payer, queue: new HostQueue(), now: () => T0, fetch: fetchBad });
+    assert.equal((await api.status(leaseId)).access, undefined, why);
+  }
+  // A public IP, a public hostname, and an onion ssh host are kept, with a good onion and https address beside them.
+  const goodAccess = [
+    { ssh: { host: '8.8.8.8', port: 2222, user: 'tenant' } },
+    { ssh: { host: 'host.example.com', port: 2222, user: 'tenant' } },
+    {
+      ssh: { host: `${'a'.repeat(56)}.anyone`, port: 22, user: 'tenant' },
+      onion: { host: `${'b'.repeat(56)}.anyone`, port: 22, user: 'tenant' },
+      http: { url: 'https://home.example.com/', port: 443 },
+    },
+  ];
+  for (const access of goodAccess) {
+    const fetchGood: typeof fetch = async () => statusWith(access);
+    const api = httpHostApi(offerAt('http://127.0.0.1:9'), { payer, queue: new HostQueue(), now: () => T0, fetch: fetchGood });
+    assert.deepEqual((await api.status(leaseId)).access, access);
+  }
+  // No access at all stays absent.
+  const fetchNone: typeof fetch = async () =>
+    new Response(JSON.stringify({ lease: { id: leaseId, state: 'running', paidIntervals: 1 } }), { status: 200 });
+  const apiNone = httpHostApi(offerAt('http://127.0.0.1:9'), { payer, queue: new HostQueue(), now: () => T0, fetch: fetchNone });
+  assert.equal((await apiNone.status(leaseId)).access, undefined);
+});

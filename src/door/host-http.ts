@@ -11,7 +11,7 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { signDoorRequest } from '../door-auth.js';
 import { DeadlinePassedError, MIN_SEND_MS, SendTimeoutError } from '../errors.js';
 import { HostError, type HostApi, type OpenResult, type OutputPart, type TickResult } from '../tenant/host-api.js';
-import type { JobSpec, Lease, Micro, Offer } from '../types.js';
+import type { HomeAccess, JobSpec, Lease, Micro, Offer } from '../types.js';
 import { BASE_USDC } from '../x402/seller.js';
 import type { DoorChannel } from './channel-chain.js';
 import type { HostQueue } from './host-queue.js';
@@ -35,6 +35,90 @@ export const MAX_OUTPUT_PARTS = 64;
 export const PENDING_CHECK_MS = 15_000;
 
 const HOST_ID = /^[0-9a-f]{64}$/;
+
+/** An onion hostname: 56 base32 characters under .anyone. */
+const ONION = /^[a-z2-7]{56}\.anyone$/;
+const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+const HOSTNAME = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+
+/** Whether a dotted IPv4 address is public: none of the loopback, private, link-local, CGNAT, documentation, benchmarking, reserved or multicast ranges. Only called on a string the IPV4 shape already matched. */
+function isPublicIPv4(host: string): boolean {
+  const o = host.split('.').map(Number);
+  const a = o[0]!;
+  const b = o[1]!;
+  const c = o[2]!;
+  if (a === 0 || a === 10 || a === 127) return false; // this host, private, loopback
+  if (a === 100 && b >= 64 && b <= 127) return false; // CGNAT
+  if (a === 169 && b === 254) return false; // link-local
+  if (a === 172 && b >= 16 && b <= 31) return false; // private
+  if (a === 192 && b === 168) return false; // private
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return false; // IANA special, TEST-NET-1
+  if (a === 198 && b >= 18 && b <= 19) return false; // benchmarking
+  if (a === 198 && b === 51 && c === 100) return false; // TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return false; // TEST-NET-3
+  if (a >= 224) return false; // multicast, reserved, broadcast
+  return true;
+}
+
+/**
+ * Whether a host is one a renter may be told to ssh to: a public IPv4 address, or a public hostname — not a
+ * single label, localhost, *.local, or an all-numeric name (127.1 is inet_aton shorthand for 127.0.0.1, not a name).
+ */
+function isPublicHost(host: string): boolean {
+  if (IPV4.test(host)) return isPublicIPv4(host);
+  if (!HOSTNAME.test(host) || host.startsWith('-')) return false;
+  const lower = host.toLowerCase();
+  if (lower === 'localhost' || lower.endsWith('.localhost') || lower.endsWith('.local')) return false;
+  if (!host.includes('.') || /^[\d.]+$/.test(host)) return false;
+  return true;
+}
+
+const isPort = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 65535;
+
+/**
+ * Whether a host's published access is one the door may serve to the renter: the ssh host is a public host
+ * (the same rules the renter's own clients apply) or an onion service on port 22, the user is the tenant, an
+ * onion beside it is a well-formed .anyone address on port 22, and an http address is https on a public host.
+ * A host that publishes a loopback, private or otherwise unusable address — by misconfiguration or on purpose —
+ * must not have its line handed to a renter who paid for the home.
+ */
+function isUsableAccess(access: unknown): access is HomeAccess {
+  if (typeof access !== 'object' || access === null) return false;
+  const a = access as Record<string, unknown>;
+  const ssh = a.ssh as Record<string, unknown> | undefined;
+  if (typeof ssh !== 'object' || ssh === null) return false;
+  if (typeof ssh.host !== 'string' || ssh.user !== 'tenant' || !isPort(ssh.port)) return false;
+  if (ONION.test(ssh.host)) {
+    if (ssh.port !== 22) return false;
+  } else if (ssh.host.toLowerCase().endsWith('.anyone') || !isPublicHost(ssh.host)) {
+    // A .anyone name that is not a well-formed onion is not a public hostname either: nothing resolves it.
+    return false;
+  }
+  if (a.onion !== undefined) {
+    const onion = a.onion as Record<string, unknown>;
+    if (
+      typeof onion !== 'object' ||
+      onion === null ||
+      typeof onion.host !== 'string' ||
+      !ONION.test(onion.host) ||
+      onion.port !== 22 ||
+      onion.user !== 'tenant'
+    )
+      return false;
+  }
+  if (a.http !== undefined) {
+    const http = a.http as Record<string, unknown>;
+    if (typeof http !== 'object' || http === null || typeof http.url !== 'string' || !isPort(http.port)) return false;
+    let url: URL;
+    try {
+      url = new URL(http.url);
+    } catch {
+      return false;
+    }
+    if (url.protocol !== 'https:' || url.hostname.toLowerCase().endsWith('.anyone') || !isPublicHost(url.hostname)) return false;
+  }
+  return true;
+}
 
 /** How much the door may deposit into this host's channel now, in micro-USDC, or `'over_cap'`: none. */
 export type DepositFor = (hostId: string) => bigint | 'over_cap';
@@ -726,7 +810,17 @@ export function httpHostApi(
       }, now);
     },
     // Free and unqueued: `priority` has nothing to jump. A deadline still bounds the read.
-    status: async (leaseId, opts) => ((await call('GET', `/v1/leases/${leaseId}`, undefined, opts?.deadline)) as { lease: Lease }).lease,
+    status: async (leaseId, opts) => {
+      const lease = ((await call('GET', `/v1/leases/${leaseId}`, undefined, opts?.deadline)) as { lease: Lease }).lease;
+      // The access is the host's word for where the home is reached, and the door serves it to the renter
+      // verbatim: an unusable address is dropped here, so the lease reads as not yet published (its normal
+      // state before the first tick) instead of handing a renter a line to somewhere the home is not.
+      if (lease.access !== undefined && !isUsableAccess(lease.access)) {
+        console.error(`charter-door: host ${o.hostId} answered an unusable access for lease ${leaseId}; dropping it`);
+        return { ...lease, access: undefined };
+      }
+      return lease;
+    },
     web: async (leaseId, on) => void (await call('POST', `/v1/leases/${leaseId}/web`, { web: on })),
     outputPart: part,
     output: async (leaseId) => {
