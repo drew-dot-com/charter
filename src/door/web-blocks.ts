@@ -110,8 +110,10 @@ export async function enforceWeb(d: {
     const blocked = blocks.get(l.homeId);
     if (blocked === undefined) continue;
     const on = !blocked && !d.onGrant(l.homeId);
-    // Never told anything: an unblocked home is on already, so only "off" needs sending.
-    const was = d.applied.get(l.leaseId) ?? true;
+    // Never told anything: the lease may be off already — it was opened on a blocked home, or the door
+    // restarted while it was off (`applied` is in-memory) — so send the desired state once and record it.
+    // The host call is idempotent, so telling an already-on lease "on" once is harmless.
+    const was = d.applied.get(l.leaseId);
     if (was === on) continue;
     try {
       await d.web(l.leaseId, on);

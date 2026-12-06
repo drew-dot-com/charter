@@ -68,6 +68,19 @@ test('enforceWeb: a blocked home\'s running lease is turned off once, and on aga
   assert.deepEqual(h.calls, [['l1', false], ['l1', true]]);
 });
 
+test('enforceWeb: a lifted block turns a running lease on even when the door never told it anything', async () => {
+  // The lease was opened on the blocked home (WEB=0), or the door restarted while it was off: `applied`
+  // is fresh, so nothing was ever sent for it. A lifted block must still turn its address on once.
+  const blocks = new WebBlocks();
+  blocks.set(A, false, T0);
+  const h = hosts();
+  const applied = new Map<string, boolean>();
+  const pass = () => enforceWeb({ blocks, leases: () => [lease('l1', A)], web: h.web, applied, onGrant: () => false });
+  await pass();
+  await pass();
+  assert.deepEqual(h.calls, [['l1', true]], 'sent once, and not repeated on the next pass');
+});
+
 test('enforceWeb: skips a stopped lease and a host with no web names, never turns a grant home on, and retries a failed call', async () => {
   const blocks = new WebBlocks();
   blocks.set(A, true, T0);
