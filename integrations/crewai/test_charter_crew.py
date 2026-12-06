@@ -196,16 +196,33 @@ class CrewTest(unittest.TestCase):
 
         self.assertEqual(len(self.door.rents()), 1, "the first fetch was paid; the second never reached charter-mcp")
         self.assertEqual(budget.refused, ["charter_fetch_pages"])
+        self.assertEqual(budget.paid_calls, 1, "a refused call is not counted as paid")
         sent = json.dumps([m for m in llm.calls[2]["messages"]], default=str)
         self.assertIn("Tool execution blocked by hook. Tool: node_import_tsx_mcp_src_main_ts_charter_fetch_pages", sent)
 
     def test_with_max_paid_calls_zero_nothing_is_rented(self) -> None:
         urls = ["https://example.com/"]
         llm = scripted(fetch_pages(urls), "SUMMARY: nothing was fetched.")
-        with charter_crew.charter_budget(max_paid_calls=0):
+        with charter_crew.charter_budget(max_paid_calls=0) as budget:
             charter_crew.summarize_crew(urls, server=self.server(), llm=llm, max_iter=3).kickoff()
         self.assertEqual(self.door.rents(), [])
         self.assertEqual(len(llm.calls), 2)
+        self.assertEqual((budget.paid_calls, budget.refused), (0, ["charter_fetch_pages"]))
+
+    def test_the_budget_counts_only_the_calls_it_let_through(self) -> None:
+        call = lambda name: type("Call", (), {"tool_name": name})()  # the hook reads only the name
+        budget = charter_crew.CharterBudget(max_paid_calls=1)
+        free = "node_import_tsx_mcp_src_main_ts_charter_offers"  # free tools: never counted, never refused
+        paid = "node_import_tsx_mcp_src_main_ts_charter_fetch_pages"
+        self.assertIsNone(budget(call(free)))
+        self.assertIsNone(budget(call(paid)))
+        self.assertFalse(budget(call(paid)))
+        self.assertIsNone(budget(call(free)))
+        self.assertEqual(budget.paid_calls, 1)
+        self.assertEqual(budget.refused, [charter_crew.PAID_TOOLS[0]])
+        zero = charter_crew.CharterBudget(max_paid_calls=0)
+        self.assertFalse(zero(call(paid)))
+        self.assertEqual((zero.paid_calls, zero.refused), (0, ["charter_fetch_pages"]))
 
     def test_more_than_five_urls_are_refused_before_any_server_starts(self) -> None:
         with self.assertRaises(ValueError):

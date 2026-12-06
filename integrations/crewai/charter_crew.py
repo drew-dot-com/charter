@@ -92,10 +92,10 @@ class CharterBudget:
         tool = charter_tool_name(context.tool_name)
         if tool not in PAID_TOOLS:
             return None
-        self.paid_calls += 1
-        if self.paid_calls > self.max_paid_calls:
+        if self.paid_calls >= self.max_paid_calls:
             self.refused.append(tool)
             return False
+        self.paid_calls += 1
         return None
 
 
@@ -153,7 +153,7 @@ def run(urls: Sequence[str], model: str | None = None, max_paid_calls: int = 1, 
     llm = LLM(model=model) if model else None
     with charter_budget(max_paid_calls) as budget:
         result = summarize_crew(urls, llm=llm, max_iter=max_iter).kickoff()
-    return {"summary": result.raw, "paid_calls": budget.paid_calls - len(budget.refused), "refused": budget.refused}
+    return {"summary": result.raw, "paid_calls": budget.paid_calls, "refused": budget.refused}
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -99,7 +99,7 @@ The server is started with a fresh environment holding only the `CHARTER_*` vari
 python -m unittest integrations/crewai/test_charter_crew.py
 ```
 
-No network and no payment: the server is `mcp/src/main.ts`, pointed at a door in memory on `127.0.0.1` and at a throwaway wallet key with 0 USDC, and the model is a script that asks for `charter_fetch_pages` and then gives a fixed summary. The tests check that the agent is offered exactly the four tools, that one rent is paid and the page text and lease id reach the model, that a second paid call is refused by the hook before `charter-mcp` is asked, that `--max-paid-calls 0` pays nothing, that `charter-mcp`'s own cap refuses a dearer interval with `Nothing was paid`, and that more than five URLs are refused before any server starts.
+No network and no payment: the server is `mcp/src/main.ts`, pointed at a door in memory on `127.0.0.1` and at a throwaway wallet key with 0 USDC, and the model is a script that asks for `charter_fetch_pages` and then gives a fixed summary. The tests check that the agent is offered exactly the four tools, that one rent is paid and the page text and lease id reach the model, that a second paid call is refused by the hook before `charter-mcp` is asked and is not counted as paid, that `--max-paid-calls 0` pays nothing, that `charter-mcp`'s own cap refuses a dearer interval with `Nothing was paid`, and that more than five URLs are refused before any server starts.
 
 ## License
 
