@@ -49,7 +49,7 @@ async function door(answers: Map<string, Offer | string | Error>) {
   await new Promise((r) => server.once('listening', r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return {
-    registry, clock,
+    registry, clock, file: join(dir, HOSTS_FILE),
     close: () => void server.close(),
     register: async (url: unknown) => {
       const r = await fetch(`${base}/v1/hosts`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url }) });
@@ -159,6 +159,29 @@ test('GET /v1/hosts leaves out a dropped host', async () => {
     for (let i = 0; i < 3; i++) d.registry.probeResult(hostIdOf(b), false, d.clock.t + i);
     const hosts = (await d.get('/v1/hosts')) as Array<{ hostId: string; record: Record<string, unknown> }>;
     assert.deepEqual(hosts.map((h) => h.hostId), [hostIdOf(a)]);
+  } finally {
+    d.close();
+  }
+});
+
+test('POST /v1/hosts does not overwrite offer or lastSeenAt for an operator-dropped host', async () => {
+  const u = 'https://dropped.example';
+  const offers = new Map([[u, offerAt(u)]]);
+  const d = await door(offers);
+  try {
+    await d.register(u);
+    const id = hostIdOf(u);
+    HostRegistry.drop(d.file, id, d.clock.t + 10);
+    const before = d.registry.get(id)!;
+    d.clock.t += HOUR + 1;
+    offers.set(u, { ...offerAt(u), tickPrice: 9999n });
+    const res = await d.register(u);
+    assert.equal(res.status, 202);
+    const after = d.registry.get(id)!;
+    assert.equal(after.state, 'dropped');
+    assert.equal(after.lastSeenAt, before.lastSeenAt);
+    assert.equal(after.offerFetchedAt, before.offerFetchedAt);
+    assert.deepEqual(after.offer, before.offer);
   } finally {
     d.close();
   }

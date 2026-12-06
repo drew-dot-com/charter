@@ -48,7 +48,7 @@ export function hostRoutes(d: {
     if (checked.tickPrice > d.maxTickPrice) return void res.status(400).json({ error: 'bad_offer', reason: 'tick_price' });
     const r = d.registry.register(url, d.now());
     if (r === 'bad_url') return void res.status(400).json({ error: 'bad_url' });
-    d.registry.setOffer(r.hostId, checked, d.now());
+    if (r.state !== 'dropped') d.registry.setOffer(r.hostId, checked, d.now());
     res.status(202).json(r);
   });
 
