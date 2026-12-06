@@ -606,6 +606,35 @@ export function settleReasonOfAnswer(header: string | null): string | undefined 
   }
 }
 
+/** The most bytes the door reads of one host answer: one output part is ~66 KiB of base64 plus JSON, and no other host answer is near this. A host that answers more is refused instead of buffered whole. */
+export const MAX_HOST_ANSWER_BYTES = 1_048_576;
+
+/** A host answer's body as text, refusing one past MAX_HOST_ANSWER_BYTES without reading it whole. */
+async function readAnswer(res: Response): Promise<string> {
+  const declared = Number(res.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > MAX_HOST_ANSWER_BYTES) throw new HostError(502, 'response_too_large');
+  const body = res.body;
+  if (!body || typeof body.getReader !== 'function') {
+    const text = await res.text();
+    if (Buffer.byteLength(text) > MAX_HOST_ANSWER_BYTES) throw new HostError(502, 'response_too_large');
+    return text;
+  }
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let seen = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    seen += value.length;
+    if (seen > MAX_HOST_ANSWER_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      throw new HostError(502, 'response_too_large');
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 function hostErrorOf(a: Answer): HostError {
   const e = (a.body as { error?: unknown } | null)?.error;
   return new HostError(a.status, typeof e === 'string' ? e : (a.reason ?? 'unknown'));
@@ -661,7 +690,7 @@ export function httpHostApi(
     const headers = { ...auth, ...(body === undefined ? {} : { 'content-type': 'application/json' }) };
     return withTimeout(ms, async (signal) => {
       const res = await f(url, { method, headers, signal, ...(body === undefined ? {} : { body: text }) });
-      const raw = await res.text();
+      const raw = await readAnswer(res);
       let parsed: unknown = raw;
       try {
         parsed = JSON.parse(raw);
