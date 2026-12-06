@@ -961,7 +961,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     if (res.locals.paymentKey) ledger.addPayment(res.locals.paymentKey as string);
     const payer = res.locals.payer as string | undefined;
     // The fund's own wallet and the allowance biller's are exempt: its losses are booked, but it is never turned away.
-    if (payer && payer.toLowerCase() !== deps.fundAddress && payer.toLowerCase() !== deps.allowAddress && ledger.payerHasLoss(payer, now())) return void res.status(403).json({ error: 'payer_blocked' }), false;
+    if (payer && payer.toLowerCase() !== deps.fundAddress?.toLowerCase() && payer.toLowerCase() !== deps.allowAddress?.toLowerCase() && ledger.payerHasLoss(payer, now())) return void res.status(403).json({ error: 'payer_blocked' }), false;
     return true;
   };
 

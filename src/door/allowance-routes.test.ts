@@ -20,7 +20,7 @@ const HOME = homeIdOf(NKEY);
 const LEASE = 'c'.repeat(32);
 const PAGE = 'https://charterhome.dev/allow';
 
-async function start(over: { noBiller?: boolean; noAllowances?: boolean; paid?: boolean } = {}) {
+async function start(over: { noBiller?: boolean; noAllowances?: boolean; paid?: boolean; allowAddress?: string } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'allow-'));
   const clock = { t: 1_000_000 };
   const allowances = new AllowanceStore(join(dir, 'allowances.jsonl'), () => clock.t);
@@ -42,7 +42,7 @@ async function start(over: { noBiller?: boolean; noAllowances?: boolean; paid?: 
     webDir: join(dir, 'no-web'),
     dataDir: dir,
     grants,
-    ...(over.noAllowances ? {} : { allowances, allowAddress: SPENDER }),
+    ...(over.noAllowances ? {} : { allowances, allowAddress: over.allowAddress ?? SPENDER }),
     ...(over.noBiller ? {} : { allowToken: BILLER_TOKEN }),
   }).listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
@@ -414,6 +414,18 @@ test('the biller address is never payer_blocked', async () => {
     s.call('POST', `/v1/leases/${id}/ticks`, { index: 0 }, { 'x-test-payer': payer, 'payment-signature': pay(payer, nonce) });
   assert.equal((await tick(b!, hex('dead', 40), '2')).status, 403, 'any other payer with a loss is blocked');
   assert.notEqual((await tick(a!, SPENDER, '1')).status, 403);
+  s.close();
+});
+
+test('checksummed mixed-case allowAddress is also exempt from payer_blocked', async () => {
+  const checksummed = '0x' + 'A1'.repeat(20);
+  const s = await start({ allowAddress: checksummed });
+  const [lossLease, a] = ['1', '2'].map((c) => c.repeat(32));
+  for (const id of [lossLease!, a!]) s.ledger.open({ leaseId: id, offerId: `${OFFER.hostId}:${OFFER.id}`, createdAt: 6, offer: snapshotOffer(OFFER) });
+  s.ledger.loss(lossLease!, 5000n, 'settle_failed', s.clock.t, checksummed);
+  assert.equal(s.ledger.payerHasLoss(checksummed, s.clock.t), true);
+  const res = await s.call('POST', `/v1/leases/${a!}/ticks`, { index: 0 }, { 'x-test-payer': checksummed, 'payment-signature': pay(checksummed, '1') });
+  assert.notEqual(res.status, 403);
   s.close();
 });
 
