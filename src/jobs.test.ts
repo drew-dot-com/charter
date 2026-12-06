@@ -1,6 +1,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { FETCH_IMAGE, HOME_IMAGES, JOB_IMAGES, MAX_SCRIPT_BYTES, MAX_URLS, PYTHON_IMAGE, fetchJob, homeIdOf, homeJob, isScript, jobFromBody, normalizeSshKeys, pythonJob } from './jobs.js';
+
+/** Build an `ecdsa-sha2-*` authorized_keys line from a raw uncompressed point. */
+function ecdsaLine(type: string, curve: string, point: Buffer): string {
+  const str = (s: Buffer): Buffer => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(s.length);
+    return Buffer.concat([len, s]);
+  };
+  const blob = Buffer.concat([str(Buffer.from(type, 'utf8')), str(Buffer.from(curve, 'utf8')), str(point)]);
+  return `${type} ${blob.toString('base64')}`;
+}
+
+/** The point at infinity for a curve: 0x04 followed by zeroes. OpenSSH refuses it as a public key. */
+function infinityPoint(coordBytes: number): Buffer {
+  return Buffer.concat([Buffer.from([4]), Buffer.alloc(coordBytes * 2)]);
+}
 
 test('the job images are the only ones a renter can ask for', () => {
   assert.deepEqual(JOB_IMAGES, ['charter-job-fetch', 'charter-job-python', 'charter-home', 'charter-hermes']);
@@ -86,6 +103,10 @@ test('normalizeSshKeys refuses what the box must not take', () => {
     ['an ed25519 key field of 31 bytes', ['ssh-ed25519 ' + okBlob.subarray(0, -1).toString('base64')]],
     ['trailing bytes after a valid blob', ['ssh-ed25519 ' + Buffer.concat([okBlob, Buffer.alloc(4)]).toString('base64')]],
     ['an ecdsa key without its point', ['ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTY=']],
+    ['an ecdsa point at infinity (nistp256)', [ecdsaLine('ecdsa-sha2-nistp256', 'nistp256', infinityPoint(32))]],
+    ['an ecdsa point at infinity (nistp384)', [ecdsaLine('ecdsa-sha2-nistp384', 'nistp384', infinityPoint(48))]],
+    ['an ecdsa point at infinity (nistp521)', [ecdsaLine('ecdsa-sha2-nistp521', 'nistp521', infinityPoint(66))]],
+    ['an ecdsa point off its curve (nistp256, x=1 y=1)', [ecdsaLine('ecdsa-sha2-nistp256', 'nistp256', Buffer.concat([Buffer.from([4]), Buffer.from([...Array(31).fill(0), 1]), Buffer.from([...Array(31).fill(0), 1])]))]],
     ['an rsa key whose modulus overruns the blob', ['ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC0' + 'A'.repeat(300) + '=']],
     ['non-canonical base64', ['ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBF+CAy9Z6QJzu5RqzP9Y4hhFh4cby6MD6swGe2ZQr4E5UIipp5grixWtBmUVGD52C+zDUZ/6daXiRMfpQU5KZ+B=']],
   ] as const) assert.equal(normalizeSshKeys(v as unknown), null, why);

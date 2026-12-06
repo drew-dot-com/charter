@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, createPublicKey } from 'node:crypto';
 import { FETCH_IMAGE, HERMES_IMAGE, HOME_IMAGE, HOME_IMAGES, JOB_IMAGES, PYTHON_IMAGE } from './images.js';
 import type { JobSpec } from './types.js';
 
@@ -39,12 +39,44 @@ const ECDSA_POINT_BYTES: Record<string, number> = {
   'ecdsa-sha2-nistp521': 133,
 };
 
+// JWK curve name per SSH key type, for the on-curve check below.
+const ECDSA_JWK_CURVE: Record<string, string> = {
+  'ecdsa-sha2-nistp256': 'P-256',
+  'ecdsa-sha2-nistp384': 'P-384',
+  'ecdsa-sha2-nistp521': 'P-521',
+};
+
+/**
+ * Whether an uncompressed EC point lies on its curve. Node's JWK import rejects points that are not
+ * on the curve (including the point at infinity, 0x04 followed by zeroes), which a length-and-prefix
+ * check alone cannot catch — and which OpenSSH refuses as a public key.
+ */
+function isPointOnCurve(type: string, point: Buffer): boolean {
+  const crv = ECDSA_JWK_CURVE[type];
+  if (!crv) return false;
+  const coord = (point.length - 1) / 2;
+  try {
+    createPublicKey({
+      key: {
+        kty: 'EC',
+        crv,
+        x: point.subarray(1, 1 + coord).toString('base64url'),
+        y: point.subarray(1 + coord).toString('base64url'),
+      },
+      format: 'jwk',
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Whether the base64 payload is a real SSH public key of the declared type, in SSH wire format: the
  * first length-prefixed string must equal the declared type, the remaining fields must exactly consume
  * the blob, and each type's fields must be well formed (ed25519: one 32-byte key; RSA: two mpints;
- * ECDSA: the matching curve name plus an uncompressed point of the curve's size). The base64 must also
- * re-encode canonically, so truncated or non-canonical payloads are refused.
+ * ECDSA: the matching curve name plus an uncompressed point of the curve's size that lies on the
+ * curve). The base64 must also re-encode canonically, so truncated or non-canonical payloads are refused.
  */
 function isSshKeyBlob(type: string, payload: string): boolean {
   const blob = Buffer.from(payload, 'base64');
@@ -67,7 +99,8 @@ function isSshKeyBlob(type: string, payload: string): boolean {
   const curveField = readSshString(blob, first.next);
   if (!curveField || curveField.value.toString('utf8') !== curve) return false;
   const point = readSshString(blob, curveField.next);
-  return !!point && point.value.length === pointBytes && point.value[0] === 0x04 && point.next === blob.length;
+  if (!point || point.value.length !== pointBytes || point.value[0] !== 0x04 || point.next !== blob.length) return false;
+  return isPointOnCurve(type, point.value);
 }
 
 /**
