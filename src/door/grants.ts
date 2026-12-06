@@ -131,8 +131,8 @@ export class GrantStore {
       renewedByGrantee: false,
       updatedAt: t,
     };
-    this.grants.set(g.grantId, g);
     this.append(g);
+    this.grants.set(g.grantId, g);
     return { ...g };
   }
 
@@ -156,8 +156,8 @@ export class GrantStore {
     const next: Grant = { ...cur };
     for (const [k, v] of Object.entries(patch)) if (v !== undefined) (next as unknown as Record<string, unknown>)[k] = v;
     next.updatedAt = this.now();
-    this.grants.set(id, next);
     this.append(next);
+    this.grants.set(id, next);
     return { ...next };
   }
 

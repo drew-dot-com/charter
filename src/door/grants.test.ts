@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BadMove, GrantStore, ownerView, publicView, validatePitch } from './grants.js';
@@ -99,6 +99,28 @@ test('add then reload from file returns the same grant', () => {
   assert.equal(again.all().length, 1);
   assert.equal(again.get(g.grantId)?.updatedAt, 2_000);
   assert.equal(statSync(file).mode & 0o777, 0o600);
+});
+
+test('a failed grant append leaves the running store at its durable state', () => {
+  const { s, file, now } = store();
+  const existing = s.add(pitch(good()), 'token');
+  const saved = file + '.saved';
+  renameSync(file, saved);
+  mkdirSync(file);
+  now.t += 1;
+
+  try {
+    assert.throws(() => s.add(pitch(good()), 'retry-token'));
+    assert.throws(() => s.update(existing.grantId, { state: 'approved_waiting' }));
+    assert.deepEqual(s.queued(), [existing]);
+    assert.equal(s.homeIdGranted(existing.homeId), false);
+  } finally {
+    rmdirSync(file);
+    renameSync(saved, file);
+  }
+
+  const updated = s.update(existing.grantId, { state: 'approved_waiting' });
+  assert.deepEqual(new GrantStore(file, () => now.t).all(), [updated]);
 });
 
 test('update refuses a move not in ALLOWED_MOVES', () => {
