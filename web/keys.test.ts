@@ -46,6 +46,18 @@ test('public access prints ssh -p', () => {
   assert.equal(sshLine({ ssh: { host: 'homes.example.com', port: 22, user: 'tenant' } }), 'ssh -p 22 tenant@homes.example.com');
 });
 
+test('sshLine gives no command for a loopback, private or LAN address', () => {
+  for (const host of [
+    '127.0.0.1', '10.0.0.5', '192.168.1.1', '169.254.169.254', '0.0.0.0',
+    '172.16.0.1', '172.31.255.255', '100.64.0.1', '224.0.0.1', '240.0.0.1',
+    '192.0.2.1', '198.51.100.1', '203.0.113.1',
+    'localhost', 'foo.localhost', 'router.local', 'example', '127.1',
+  ]) assert.equal(sshLine({ ssh: { host, port: 22, user: 'tenant' } }), undefined, host);
+  // A public address or hostname still prints, and claudeCodeLink inherits the refusal.
+  assert.equal(sshLine({ ssh: { host: '8.8.8.8', port: 22, user: 'tenant' } }), 'ssh -p 22 tenant@8.8.8.8');
+  assert.equal(claudeCodeLink({ ssh: { host: '127.0.0.1', port: 22, user: 'tenant' } }), undefined);
+});
+
 test('a public host with a bad port or user is pending', () => {
   assert.equal(sshLine({ ssh: { host: '37.27.86.235', port: 0, user: 'tenant' } }), undefined);
   assert.equal(sshLine({ ssh: { host: '37.27.86.235', port: 65536, user: 'tenant' } }), undefined);

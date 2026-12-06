@@ -110,6 +110,38 @@ const ONION = /^[a-z2-7]{56}\.anyone$/;
 const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
 const HOSTNAME = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
 
+/** Whether a dotted IPv4 address is public: none of the loopback, private, link-local, CGNAT, documentation, benchmarking, reserved or multicast ranges. Only called on a string the IPV4 shape already matched. */
+function isPublicIPv4(host: string): boolean {
+  const o = host.split('.').map(Number);
+  const a = o[0]!;
+  const b = o[1]!;
+  const c = o[2]!;
+  if (a === 0 || a === 10 || a === 127) return false; // this host, private, loopback
+  if (a === 100 && b >= 64 && b <= 127) return false; // CGNAT
+  if (a === 169 && b === 254) return false; // link-local
+  if (a === 172 && b >= 16 && b <= 31) return false; // private
+  if (a === 192 && b === 168) return false; // private
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return false; // IANA special, TEST-NET-1
+  if (a === 198 && b >= 18 && b <= 19) return false; // benchmarking
+  if (a === 198 && b === 51 && c === 100) return false; // TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return false; // TEST-NET-3
+  if (a >= 224) return false; // multicast, reserved, broadcast
+  return true;
+}
+
+/**
+ * Whether a host is one a renter may be told to ssh to: a public IPv4 address, or a public hostname — not a
+ * single label, localhost, *.local, or an all-numeric name (127.1 is inet_aton shorthand for 127.0.0.1, not a name).
+ */
+function isPublicHost(host: string): boolean {
+  if (IPV4.test(host)) return isPublicIPv4(host);
+  if (!HOSTNAME.test(host) || host.startsWith('-')) return false;
+  const lower = host.toLowerCase();
+  if (lower === 'localhost' || lower.endsWith('.localhost') || lower.endsWith('.local')) return false;
+  if (!host.includes('.') || /^[\d.]+$/.test(host)) return false;
+  return true;
+}
+
 /**
  * How a tenant reaches its home: plain ssh to a public host, or through Anyone for an onion host (the port is
  * the tenant's own SOCKS port). The line is meant to be pasted into a shell and is built from what the host
@@ -123,7 +155,7 @@ export function sshLine(a: HomeAccess): string | undefined {
     return `ssh -o ProxyCommand="nc -x 127.0.0.1:<your Anyone SOCKS port> %h %p" tenant@${host}`;
   }
   if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) return undefined;
-  if (host.toLowerCase().endsWith('.anyone') || host.startsWith('-') || !(IPV4.test(host) || HOSTNAME.test(host))) return undefined;
+  if (host.toLowerCase().endsWith('.anyone') || !isPublicHost(host)) return undefined;
   return `ssh -p ${port} tenant@${host}`;
 }
 

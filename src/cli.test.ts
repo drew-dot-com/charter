@@ -332,6 +332,17 @@ test('public access prints ssh -p', () => {
   assert.equal(sshLine({ ssh: { host: '37.27.86.235', port: 22003, user: 'tenant' } }), 'ssh -p 22003 tenant@37.27.86.235');
 });
 
+test('a loopback, private or LAN address prints no ssh line', () => {
+  for (const host of [
+    '127.0.0.1', '10.0.0.5', '192.168.1.1', '169.254.169.254', '0.0.0.0',
+    '172.16.0.1', '172.31.255.255', '100.64.0.1', '224.0.0.1', '240.0.0.1',
+    '192.0.2.1', '198.51.100.1', '203.0.113.1',
+    'localhost', 'foo.localhost', 'router.local', 'example', '127.1',
+  ]) assert.equal(sshLine({ ssh: { host, port: 22003, user: 'tenant' } }), undefined, host);
+  assert.equal(sshLine({ ssh: { host: '8.8.8.8', port: 22003, user: 'tenant' } }), 'ssh -p 22003 tenant@8.8.8.8');
+  assert.equal(sshLine({ ssh: { host: 'homes.example.com', port: 22003, user: 'tenant' } }), 'ssh -p 22003 tenant@homes.example.com');
+});
+
 test('onion access still prints the ProxyCommand line', () => {
   const host = `${'a'.repeat(56)}.anyone`;
   assert.equal(sshLine({ ssh: { host, port: 22, user: 'tenant' } }), `ssh -o ProxyCommand="nc -x 127.0.0.1:<your Anyone SOCKS port> %h %p" tenant@${host}`);
