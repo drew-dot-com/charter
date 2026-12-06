@@ -12,7 +12,17 @@ import { GrantStore, readFundPublic } from './grants.js';
 import { OPTIN_CODES_FILE, OptinCodes, optinCodeOf, optinHash, optinKey } from './optin-codes.js';
 
 const KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@host';
-const keyN = (i: number) => `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${String(i).padStart(6, '0')}`;
+// A distinct well-formed ed25519 key per index: the 32-byte key field is zero except its last four
+// bytes, which hold the index, so each key parses as a real SSH wire-format blob.
+const keyN = (i: number) => {
+  const raw = Buffer.alloc(32);
+  raw.writeUInt32BE(i, 28);
+  const blob = Buffer.concat([
+    Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'),
+    Buffer.from([0, 0, 0, 32]), raw,
+  ]);
+  return `ssh-ed25519 ${blob.toString('base64')}`;
+};
 const PITCH_TEXT = 'a-very-distinctive-pitch-sentence';
 const body = (over: Record<string, unknown> = {}) => ({ name: 'Ada', pitch: PITCH_TEXT, sshKeys: [KEY], image: 'charter-home', ...over });
 
