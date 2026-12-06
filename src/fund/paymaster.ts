@@ -214,7 +214,7 @@ export function makeJudgeOne(d: {
     let verdict: { state: GrantState; summary?: string; reason: string };
     if (used) {
       verdict = { state: 'declined', reason: HOME_USED_REASON };
-    } else if (tries >= MAX_JUDGE_TRIES || d.state?.stopped.includes(id)) {
+    } else if (p.pitch.length === 0 || tries >= MAX_JUDGE_TRIES || d.state?.stopped.includes(id)) {
       verdict = unreadable;
     } else {
       const pitch: PitchIn = { name: p.name, ...(typeof p.link === 'string' ? { link: p.link } : {}), image: p.image, pitch: p.pitch };

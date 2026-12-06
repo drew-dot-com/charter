@@ -1203,6 +1203,22 @@ test('judgeOne: a grant verdict moves the oldest queued pitch to approved_waitin
   assert.deepEqual(j.calls[0], { p: { name: 'agent', link: 'https://x.test', image: 'charter-home', pitch: 'run a bot' }, ctx: { live: 1, slots: 2 } });
 });
 
+test('judgeOne: a pruned pitch is declined without a model call and the next pitch is judged', async () => {
+  const j = judgeRig();
+  // The door returns an empty pitch after its 30-day retention job removes the text.
+  const old = j.door.grant({ state: 'queued', createdAt: T0 - 31 * DAY, pitch: '' });
+  const next = j.door.grant({ state: 'queued', createdAt: T0 });
+
+  await j.one();
+  assert.equal(j.door.g(old).state, 'declined');
+  assert.equal(j.door.g(old).reason, 'The judge could not read this pitch.');
+  assert.equal(j.calls.length, 0);
+
+  await j.one();
+  assert.equal(j.door.g(next).state, 'approved_waiting');
+  assert.equal(j.calls.length, 1);
+});
+
 test('judgeOne: a decline verdict moves it to declined', async () => {
   const j = judgeRig({ decision: 'decline', summary: 's', reason: 'Not a fit.' });
   const id = j.door.grant({ state: 'queued' });
