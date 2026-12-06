@@ -76,8 +76,11 @@ const BASE = 'https://api.x.com';
 interface MentionsBody {
   data?: { id: string; text: string; author_id: string; conversation_id: string; created_at: string }[];
   includes?: { users?: { id: string; username: string }[] };
-  meta?: { newest_id?: string };
+  meta?: { newest_id?: string; next_token?: string };
 }
+
+/** A burst past one page is bounded, so a token that never ends cannot drain the day's read budget. */
+const MAX_MENTION_PAGES = 10;
 
 export class XClient {
   constructor(
@@ -115,25 +118,42 @@ export class XClient {
     await this.call('DELETE', `/2/tweets/${encodeURIComponent(id)}`);
   }
 
+  /**
+   * Every mention since `sinceId`, newest first. The endpoint returns at most 100 per page, so a burst past
+   * that is followed through `pagination_token` instead of silently dropping the oldest mentions: the cursor
+   * in `mentionTick` jumps past whatever this returns, so anything not returned here is never seen.
+   */
   async mentions(sinceId?: string): Promise<{ mentions: Mention[]; newestId?: string }> {
-    const q: Record<string, string> = {
+    const base: Record<string, string> = {
       'tweet.fields': 'conversation_id,created_at,author_id',
       expansions: 'author_id',
       'user.fields': 'username',
       max_results: '100',
     };
-    if (sinceId) q.since_id = sinceId;
-    const r = (await this.call('GET', `/2/users/${encodeURIComponent(this.keys.userId)}/mentions`, q)) as MentionsBody;
-    const handles = new Map((r.includes?.users ?? []).map((u) => [u.id, u.username]));
-    const mentions = (r.data ?? []).map((t) => ({
-      id: t.id,
-      text: t.text,
-      authorId: t.author_id,
-      authorHandle: handles.get(t.author_id) ?? '',
-      conversationId: t.conversation_id,
-      createdAt: Date.parse(t.created_at),
-    }));
-    return { mentions, newestId: r.meta?.newest_id };
+    if (sinceId) base.since_id = sinceId;
+    const mentions: Mention[] = [];
+    let newestId: string | undefined;
+    let token: string | undefined;
+    for (let page = 0; page < MAX_MENTION_PAGES; page++) {
+      const q = { ...base };
+      if (token) q.pagination_token = token;
+      const r = (await this.call('GET', `/2/users/${encodeURIComponent(this.keys.userId)}/mentions`, q)) as MentionsBody;
+      const handles = new Map((r.includes?.users ?? []).map((u) => [u.id, u.username]));
+      for (const t of r.data ?? []) {
+        mentions.push({
+          id: t.id,
+          text: t.text,
+          authorId: t.author_id,
+          authorHandle: handles.get(t.author_id) ?? '',
+          conversationId: t.conversation_id,
+          createdAt: Date.parse(t.created_at),
+        });
+      }
+      if (newestId === undefined) newestId = r.meta?.newest_id;
+      token = r.meta?.next_token;
+      if (!token) break;
+    }
+    return { mentions, newestId };
   }
 
   /**

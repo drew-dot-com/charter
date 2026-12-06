@@ -77,6 +77,32 @@ test('mentions maps author handle from includes.users and passes since_id', asyn
   });
 });
 
+test('mentions follows pagination_token so a burst past 100 is not silently dropped', async () => {
+  const page1 = {
+    data: [{ id: '200', text: '@c first', author_id: 'a1', conversation_id: '9', created_at: '2026-11-24T10:00:00.000Z' }],
+    includes: { users: [{ id: 'a1', username: 'alice' }] },
+    meta: { newest_id: '200', result_count: 1, next_token: 'tok1' },
+  };
+  const page2 = {
+    data: [{ id: '150', text: '@c older', author_id: 'a2', conversation_id: '8', created_at: '2026-11-24T09:00:00.000Z' }],
+    includes: { users: [{ id: 'a2', username: 'bob' }] },
+    meta: { newest_id: '150', result_count: 1 },
+  };
+  const seen: string[] = [];
+  const fetchFn = (async (url: string) => {
+    seen.push(url);
+    const token = new URL(url).searchParams.get('pagination_token');
+    return new Response(JSON.stringify(token === 'tok1' ? page2 : page1), { status: 200 });
+  }) as unknown as typeof fetch;
+  const r = await new XClient(keys, fetchFn).mentions('100');
+  assert.equal(seen.length, 2);
+  assert.equal(new URL(seen[1]!).searchParams.get('pagination_token'), 'tok1');
+  assert.equal(new URL(seen[1]!).searchParams.get('since_id'), '100');
+  assert.equal(r.newestId, '200');
+  assert.deepEqual(r.mentions.map((m) => m.id), ['200', '150']);
+  assert.equal(r.mentions[1]?.authorHandle, 'bob');
+});
+
 test('mentions returns newestId from meta.newest_id, and empty is fine', async () => {
   const a = await new XClient(keys, fake(200, mentionsBody).fn).mentions();
   assert.equal(a.newestId, '10');
