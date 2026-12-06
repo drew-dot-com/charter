@@ -1,0 +1,4 @@
+langchain-mcp-adapters==0.3.2
+langchain-openai==1.8.7
+langgraph==1.2.25
+mcp==1.26.0
