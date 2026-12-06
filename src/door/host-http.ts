@@ -749,7 +749,11 @@ export function httpHostApi(
     outputPart: part,
     output: async (leaseId) => {
       const first = await part(leaseId, 0);
-      if (!Number.isSafeInteger(first.parts) || first.parts > MAX_OUTPUT_PARTS) throw new HostError(502, 'too_many_parts');
+      // Only a well-shaped over-cap count is `too_many_parts`: a null or shapeless first part falls through
+      // to asOutputPart, which refuses it as `bad_host_answer` (a raw TypeError / wrong code before).
+      if (typeof first === 'object' && first !== null && Number.isSafeInteger(first.parts) && first.parts > MAX_OUTPUT_PARTS) {
+        throw new HostError(502, 'too_many_parts');
+      }
       const validFirst = asOutputPart(first, 0);
       if (!validFirst) throw new HostError(502, 'bad_host_answer');
       const chunks = [Buffer.from(validFirst.data, 'base64')];

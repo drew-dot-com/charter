@@ -780,6 +780,8 @@ test('output: a host part without data, with the wrong index, non-base64 data, o
     { name: 'over 48 KiB decoded', parts: { 0: { part: 0, parts: 2, data: b64('x'.repeat(49 * 1024)) }, 1: { part: 1, parts: 2, data: b64('world') } } },
     { name: 'second part wrong index', parts: { 0: good, 1: { part: 0, parts: 2, data: b64('world') } } },
     { name: 'second part different parts', parts: { 0: good, 1: { part: 1, parts: 3, data: b64('world') } } },
+    { name: 'null part', parts: { 0: null } },
+    { name: 'missing parts', parts: { 0: {} } },
   ];
   for (const c of cases) {
     const api = apiWithParts(c.parts);
@@ -789,6 +791,11 @@ test('output: a host part without data, with the wrong index, non-base64 data, o
       c.name,
     );
   }
+  // A well-shaped count past MAX_OUTPUT_PARTS is still `too_many_parts`, not `bad_host_answer`.
+  await assert.rejects(
+    apiWithParts({ 0: { part: 0, parts: 100, data: b64('x') } }).output('a'.repeat(32)),
+    (e: unknown) => e instanceof HostError && e.status === 502 && e.error === 'too_many_parts',
+  );
   // And the valid pair still joins.
   const api = apiWithParts({ 0: good, 1: { part: 1, parts: 2, data: b64('world') } });
   assert.equal((await api.output('a'.repeat(32))).toString(), 'hello world');
