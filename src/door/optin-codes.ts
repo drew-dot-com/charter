@@ -54,8 +54,14 @@ export class OptinCodes {
     }
     for (const line of text.split('\n')) {
       try {
-        const r = JSON.parse(line) as { kind?: unknown; id?: unknown };
-        if (typeof r.kind === 'string' && typeof r.id === 'string') this.served.add(`${r.kind}:${r.id}`);
+        const r = JSON.parse(line) as { kind?: unknown; id?: unknown; hash?: unknown };
+        // Only a line carrying the hash this door would serve for the subject counts as served:
+        // a hashless or wrong-hash line (torn write, hand edit, restore) must not suppress the
+        // real append, or charter-social could never match the subject's opt-in post.
+        if (typeof r.kind === 'string' && typeof r.id === 'string' && typeof r.hash === 'string'
+          && r.hash === optinHash(optinCodeOf(this.key, r.kind as OptinKind, r.id))) {
+          this.served.add(`${r.kind}:${r.id}`);
+        }
       } catch {
         // a blank or torn line
       }
