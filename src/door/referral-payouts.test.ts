@@ -517,6 +517,32 @@ test('ops: payoutOnce applies ops first, a missing ops file is nothing to apply'
   assert.deepEqual(r.sends, [{ to: A, amount: 200_000n }]);
 });
 
+test('ops: a corrupt .applied count fails closed instead of replaying or skipping ops', () => {
+  const r = rig();
+  op(r, { op: 'release', address: A });
+  op(r, { op: 'bind', homeId: 'h1', address: A });
+  r.d.store.hold(A, 'transfer reverted');
+  assert.equal(applyReferralOps(r.d), 2);
+  assert.equal(r.d.store.get(A)?.held, undefined);
+  assert.equal(r.d.store.homeReferrer('h1'), A);
+  // Newer state arrives after the ops were applied: the address is held again and the home re-bound.
+  r.d.store.hold(A, 'transfer reverted');
+  r.d.store.setHome('h1', B);
+  // The count is then lost or corrupt: empty, garbage, fractional, non-canonical, negative, oversized.
+  for (const bad of ['', 'garbage', '0.5', '2.0', '1e2', '-1', '99']) {
+    writeFileSync(`${r.d.opsFile}.applied`, bad);
+    assert.throws(() => applyReferralOps(r.d), /referral ops count/);
+    // Nothing replayed, nothing skipped: the newer hold and binding stand.
+    assert.equal(r.d.store.get(A)?.held, 'transfer reverted');
+    assert.equal(r.d.store.homeReferrer('h1'), B);
+  }
+  // The operator restores the true count: nothing left to apply, newer state untouched.
+  writeFileSync(`${r.d.opsFile}.applied`, '2');
+  assert.equal(applyReferralOps(r.d), 0);
+  assert.equal(r.d.store.get(A)?.held, 'transfer reverted');
+  assert.equal(r.d.store.homeReferrer('h1'), B);
+});
+
 test('guardedPayouts: a tick while a run awaits its send applies no ops; the next tick after it settles applies them', async () => {
   const r = rig();
   r.d.store.accrue(A, 1_000_000n, DAY1);

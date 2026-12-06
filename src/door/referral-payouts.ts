@@ -1,6 +1,6 @@
 // Referral payouts: an append-only log of every send, and the run that pays what referrers are owed.
 // The rule it keeps: never pay the same money twice, and never resend when a send's outcome is unknown.
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { BaseError, ContractFunctionRevertedError, createPublicClient, createWalletClient, http, parseAbi } from 'viem';
@@ -193,15 +193,41 @@ export function applyReferralOps(d: Pick<PayoutDeps, 'store' | 'log' | 'opsFile'
   const countFile = `${d.opsFile}.applied`;
   let applied = 0;
   try {
-    applied = Number(readFileSync(countFile, 'utf8').trim()) || 0;
+    // A missing count is the first run: nothing applied yet. Any count file that exists must be a
+    // non-negative safe integer no larger than the whole lines present: an empty, garbage, fractional
+    // or oversized count fails closed instead of replaying ops against newer state or skipping new
+    // ops forever. Both callers (payoutOnce, applyOpsLogged) surface the error to the operator.
+    const text = readFileSync(countFile, 'utf8').trim();
+    if (!/^\d+$/.test(text)) throw new Error(`referral ops count in ${countFile} is not a non-negative integer: ${JSON.stringify(text)}`);
+    applied = Number(text);
+    if (!Number.isSafeInteger(applied) || applied > done.length) {
+      throw new Error(`referral ops count in ${countFile} is ${applied} but the ops file has ${done.length} whole lines`);
+    }
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') applied = 0;
+    else throw e;
   }
   let n = 0;
   for (let i = applied; i < done.length; i++) {
     applyOp(d, done[i]);
-    writeFileSync(`${countFile}.tmp`, String(i + 1), { mode: 0o600 });
-    renameSync(`${countFile}.tmp`, countFile);
+    // fsync the count before the rename and the directory after it, like the store and the payout
+    // log are durable: a power loss must not leave the store/log ahead of the count, replaying
+    // release/bind/unbind against newer state on the next start.
+    const tmp = `${countFile}.tmp`;
+    const fd = openSync(tmp, 'w', 0o600);
+    try {
+      writeSync(fd, String(i + 1));
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmp, countFile);
+    const dirFd = openSync(dirname(countFile), 'r');
+    try {
+      fsyncSync(dirFd);
+    } finally {
+      closeSync(dirFd);
+    }
     n++;
   }
   return n;
