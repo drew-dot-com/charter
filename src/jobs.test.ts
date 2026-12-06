@@ -64,7 +64,7 @@ test('jobFromBody: neither or both job shapes is null, and other keys are ignore
 
 test('normalizeSshKeys: comment, order, CRLF and duplicates do not change the key set', () => {
   const a = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGx1bWFueXJhbmRvbWJ5dGVzMTIzNDU2Nzg5MDEyMzQ1 edison@air\r\n';
-  const b = 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC0' + 'A'.repeat(300) + '= x';
+  const b = 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDCtBVyOV46sjBPKDsZiMKs2WR0L0rGeNmepwDNVTg7RgxGEf8SiPWAwf70LIDlKv3SQvaLu7qHLwldz706r6OKlAfuy7QkU5L29e2yx6gANxOWMadL6sX09CjOiinBurKi2x9D1BUlbwtvqbWBIT0Dp0rx7IZaUwpT/5Ix49ekdlxEc3rZy3VsaLuhHq00PPzZWwOdneen7qE2ukgxfINKPCYOgbtxytuMSM8+vBJmuSnzCuhpPN7I9vhdYnn79XMwWW+hJSvVlVYG9YaZIt3oumDHeC6BWb503Vq9psfeEKfTGMl/NPoMTcNn2UIESBlOWuue9IF/xhflpV3LA7lt x';
   const n1 = normalizeSshKeys([a, b, b]);
   const n2 = normalizeSshKeys([b.replace(' x', ''), a.trim()]);
   assert.deepEqual(n1, n2);
@@ -75,17 +75,34 @@ test('normalizeSshKeys: comment, order, CRLF and duplicates do not change the ke
 
 test('normalizeSshKeys refuses what the box must not take', () => {
   const ok = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGx1bWFueXJhbmRvbWJ5dGVzMTIzNDU2Nzg5MDEyMzQ1';
+  const okBlob = Buffer.from(ok.split(' ')[1], 'base64');
   for (const [why, v] of [
     ['empty', []], ['nine', Array.from({ length: 9 }, (_, i) => `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGx1bWFueXJhbmRvbWJ5dGVzMTIzNDU2Nzg5MDEyMzQ${i}`)],
     ['not an array', ok], ['a number', [5]], ['unknown type', ['ssh-dss AAAA']], ['a security-key type', ['sk-ssh-ed25519@openssh.com AAAAGnNr']],
     ['bad base64', ['ssh-ed25519 not*base64']], ['over 1024 bytes', ['ssh-rsa ' + 'A'.repeat(1100)]],
     ['a NUL', [ok + '\0']], ['a newline inside', ['ssh-ed25519 AAAA\nssh-ed25519 BBBB']],
+    ['a payload that is not a key', ['ssh-ed25519 AAAA']],
+    ['an ed25519 blob labelled ssh-rsa', ['ssh-rsa ' + ok.split(' ')[1]]],
+    ['an ed25519 key field of 31 bytes', ['ssh-ed25519 ' + okBlob.subarray(0, -1).toString('base64')]],
+    ['trailing bytes after a valid blob', ['ssh-ed25519 ' + Buffer.concat([okBlob, Buffer.alloc(4)]).toString('base64')]],
+    ['an ecdsa key without its point', ['ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTY=']],
+    ['an rsa key whose modulus overruns the blob', ['ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC0' + 'A'.repeat(300) + '=']],
+    ['non-canonical base64', ['ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBF+CAy9Z6QJzu5RqzP9Y4hhFh4cby6MD6swGe2ZQr4E5UIipp5grixWtBmUVGD52C+zDUZ/6daXiRMfpQU5KZ+B=']],
   ] as const) assert.equal(normalizeSshKeys(v as unknown), null, why);
 });
 
 test('normalizeSshKeys takes ecdsa-sha2-nistp256', () => {
-  const k = 'ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTY=';
+  const k = 'ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBF+CAy9Z6QJzu5RqzP9Y4hhFh4cby6MD6swGe2ZQr4E5UIipp5grixWtBmUVGD52C+zDUZ/6daXiRMfpQU5KZ+A=';
   assert.deepEqual(normalizeSshKeys([k + ' me']), [k]);
+});
+
+test('normalizeSshKeys takes real rsa, ecdsa-sha2-nistp384 and ecdsa-sha2-nistp521 keys', () => {
+  const rsa = 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDCtBVyOV46sjBPKDsZiMKs2WR0L0rGeNmepwDNVTg7RgxGEf8SiPWAwf70LIDlKv3SQvaLu7qHLwldz706r6OKlAfuy7QkU5L29e2yx6gANxOWMadL6sX09CjOiinBurKi2x9D1BUlbwtvqbWBIT0Dp0rx7IZaUwpT/5Ix49ekdlxEc3rZy3VsaLuhHq00PPzZWwOdneen7qE2ukgxfINKPCYOgbtxytuMSM8+vBJmuSnzCuhpPN7I9vhdYnn79XMwWW+hJSvVlVYG9YaZIt3oumDHeC6BWb503Vq9psfeEKfTGMl/NPoMTcNn2UIESBlOWuue9IF/xhflpV3LA7lt';
+  const p384 = 'ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBE0cUiGKe/IOR7K0Tff0pA8AbOTG1xVataElpNj3rIx2lzw2u438vRYcOh+fF5jZOp7oqkuyJONwf7LEQCfpoW0icmqZmDm89A6G+z8aeMoQqwPlA5hVcJXJkvkYfoE5lw==';
+  const p521 = 'ecdsa-sha2-nistp521 AAAAE2VjZHNhLXNoYTItbmlzdHA1MjEAAAAIbmlzdHA1MjEAAACFBAAd3wdnuRmtUS5tbmScTzRdgb4+wHlkTW4CQNw9DThuBO6RsCdRSAVHh0Wh8vaUdDjlcOIUHQ5PPcXjQQoHfR2ijAHln8mxd0xb5rczMKsYseMmhtMKHiZ93iMT13zbCtN04FrcZe5+l4V0pBJ7i6xOcYJuw83aBGtJdnAy3b/u8vdM9g==';
+  assert.deepEqual(normalizeSshKeys([rsa]), [rsa]);
+  assert.deepEqual(normalizeSshKeys([p384]), [p384]);
+  assert.deepEqual(normalizeSshKeys([p521]), [p521]);
 });
 
 test('jobFromBody: { home: { sshKeys } } is a home job and excludes the other two', () => {
