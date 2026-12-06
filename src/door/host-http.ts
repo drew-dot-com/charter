@@ -614,6 +614,23 @@ function hostErrorOf(a: Answer): HostError {
 const ok = (a: Answer): boolean => a.status >= 200 && a.status < 300;
 
 /**
+ * The fields of a tick answer the door and the tenant read (`paidIntervals`, `paidThrough`,
+ * `duplicate`). `duplicate` must be a real boolean: a host answering the string "false" would
+ * otherwise read as a duplicate (truthy) and stop a lease the door already paid for, while the
+ * renter is not charged. `paidIntervals` is only trusted as a number: it is echoed to the renter
+ * and emitted to the tenant as a number.
+ */
+function asTickResult(body: unknown): TickResult {
+  const b = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
+  if (!Number.isSafeInteger(b.paidIntervals) || (b.paidIntervals as number) < 0) throw new HostError(502, 'bad_host_answer');
+  if (b.paidThrough !== undefined && (!Number.isSafeInteger(b.paidThrough) || (b.paidThrough as number) < 0)) {
+    throw new HostError(502, 'bad_host_answer');
+  }
+  if (typeof b.duplicate !== 'boolean') throw new HostError(502, 'bad_host_answer');
+  return b as unknown as TickResult;
+}
+
+/**
  * A host's lease API over HTTPS. Every call is signed as the door's (`signDoorRequest`) over exactly the
  * path and body it sends. Opens, status and output reads are free and go straight out; a tick is paid
  * through `payer.paidFetch` at `tickPrice` (default the offer's), one per host at a time through `queue`.
@@ -722,7 +739,7 @@ export function httpHostApi(
         }
         await settle();
         if (!ok(a)) throw hostErrorOf(a);
-        return a.body as TickResult;
+        return asTickResult(a.body);
       }, now);
     },
     // Free and unqueued: `priority` has nothing to jump. A deadline still bounds the read.

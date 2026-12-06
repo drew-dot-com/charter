@@ -754,3 +754,38 @@ test('a tick whose settlement the host\'s facilitator refused names the facilita
     t.done();
   }
 });
+
+test('tick refuses a host answer with a wrong-shaped paidIntervals, paidThrough, or duplicate', async () => {
+  // A host answering the tick through the paid fetch: the answer is the tick result itself.
+  const tickPayer = (body: unknown): DoorPayer =>
+    ({
+      address: DOOR.address,
+      account: DOOR,
+      paidFetch: () => (async () => new Response(JSON.stringify(body), { status: 200 })) as typeof fetch,
+      charged: async () => 0n,
+    }) as unknown as DoorPayer;
+  const apiFor = (body: unknown) =>
+    httpHostApi(offerAt('http://127.0.0.1:9'), { payer: tickPayer(body), queue: new HostQueue(), now: () => T0 });
+  const bad = (body: unknown, why: string) =>
+    assert.rejects(
+      apiFor(body).tick('a'.repeat(32), 0),
+      (e: unknown) => e instanceof HostError && e.status === 502 && e.error === 'bad_host_answer',
+      why,
+    );
+  // A string "false" is truthy: without validation the door would read this tick as a duplicate,
+  // stop the lease and not charge the renter — for a tick it already paid the host for.
+  await bad({ paidIntervals: 1, paidThrough: T0 + 30_000, duplicate: 'false' }, 'string duplicate');
+  await bad({ paidIntervals: '1', duplicate: false }, 'string paidIntervals');
+  await bad({ duplicate: false }, 'missing paidIntervals');
+  await bad({ paidIntervals: 1, paidThrough: 'soon', duplicate: false }, 'string paidThrough');
+  await bad({ paidIntervals: -1, duplicate: false }, 'negative paidIntervals');
+  // A well-formed answer still passes through, with or without paidThrough.
+  assert.deepEqual(
+    await apiFor({ paidIntervals: 1, paidThrough: T0 + 30_000, duplicate: false }).tick('a'.repeat(32), 0),
+    { paidIntervals: 1, paidThrough: T0 + 30_000, duplicate: false },
+  );
+  assert.deepEqual(await apiFor({ paidIntervals: 2, duplicate: true }).tick('a'.repeat(32), 0), {
+    paidIntervals: 2,
+    duplicate: true,
+  });
+});
