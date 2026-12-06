@@ -94,8 +94,10 @@ export function onTick(
   if (l.state !== 'awaiting_first_tick' && l.state !== 'running') {
     throw new LeaseError('not_running');
   }
+  if (!Number.isSafeInteger(index) || index < 0 || index > l.paidIntervals) {
+    throw new LeaseError('out_of_order');
+  }
   if (index < l.paidIntervals) return { lease: l, duplicate: true };
-  if (index > l.paidIntervals) throw new LeaseError('out_of_order');
   const from = l.paidThrough ?? now;
   return {
     lease: { ...l, state: 'running', paidIntervals: l.paidIntervals + 1, paidThrough: from + intervalMs },

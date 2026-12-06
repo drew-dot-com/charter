@@ -188,3 +188,13 @@ test('a hermes home is a home: same homeId rules, never done on exit', () => {
   const running = onTick(onBooted(l, 1000), 0, 1000, 60_000).lease;
   assert.equal(onJobExit(running, 0), running);
 });
+
+test('onTick rejects negative or non-integer tick indices as out_of_order', () => {
+  const awaiting = onBooted(newLease('e'.repeat(32), offer, { image: 'charter-job-python', args: { SCRIPT: 'x' } }, 1000), 1000);
+  assert.throws(() => onTick(awaiting, -1, 1000, 60_000), (e: unknown) => e instanceof LeaseError && e.code === 'out_of_order');
+  assert.throws(() => onTick(awaiting, 0.5, 1000, 60_000), (e: unknown) => e instanceof LeaseError && e.code === 'out_of_order');
+
+  const running = onTick(awaiting, 0, 1000, 60_000).lease;
+  assert.throws(() => onTick(running, -1, 1000, 60_000), (e: unknown) => e instanceof LeaseError && e.code === 'out_of_order');
+  assert.equal(onTick(running, 0, 1000, 60_000).duplicate, true);
+});
