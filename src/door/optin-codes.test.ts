@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OPTIN_CODES_FILE, OptinCodes, optinCodeOf, optinHash, optinKey, parseXHandle, socialView } from './optin-codes.js';
@@ -61,6 +61,31 @@ test('the owner view carries the code and the exact text to post', () => {
   assert.equal(v.post, `@charterbox ${v.optinCode}`);
   assert.match(v.how, /stop/);
   assert.ok(!/[\u2013\u2014]/.test(v.how));
+});
+
+test('a torn trailing line without a newline does not corrupt the next served code', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'optin-')), OPTIN_CODES_FILE);
+  const firstCode = optinCodeOf(KEY, 'lease', 'L1');
+  writeFileSync(file, JSON.stringify({ kind: 'lease', id: 'L1', hash: optinHash(firstCode) }) + '\n{"kind":"lease","id":"broken"');
+  const codes = new OptinCodes(file, KEY);
+  const secondCode = codes.codeFor('lease', 'L2');
+  const valid = readFileSync(file, 'utf8')
+    .split('\n')
+    .filter((l) => l.trim().length > 0)
+    .flatMap((l) => {
+      try {
+        return [JSON.parse(l) as { kind: string; id: string; hash: string }];
+      } catch {
+        return [];
+      }
+    });
+  assert.deepEqual(valid, [
+    { kind: 'lease', id: 'L1', hash: optinHash(firstCode) },
+    { kind: 'lease', id: 'L2', hash: optinHash(secondCode) },
+  ]);
+  const reloaded = new OptinCodes(file, KEY);
+  reloaded.codeFor('lease', 'L2');
+  assert.equal(readFileSync(file, 'utf8').trim().split('\n').length, 3);
 });
 
 test('a handle setting drops a leading @, and refuses anything that is not a handle', () => {

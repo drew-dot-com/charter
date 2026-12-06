@@ -60,6 +60,13 @@ export class OptinCodes {
         // a blank or torn line
       }
     }
+    if (text.length > 0 && !text.endsWith('\n')) {
+      try {
+        appendFileSync(file, '\n');
+      } catch (e) {
+        console.error(`charter-door opt-in codes: append failed: ${(e as Error).message}`);
+      }
+    }
   }
 
   /** The code, and its hash appended to the file the first time. A failed append is logged, never thrown. */
