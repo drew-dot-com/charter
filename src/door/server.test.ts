@@ -2914,6 +2914,12 @@ test('receipt: a lease may declare 60 times an hour, then 429 until the hour tur
     const over = await d.post(`/v1/leases/${LEASE}/receipt`, { sha256: hash });
     assert.equal(over.status, 429);
     assert.deepEqual(await over.json(), { error: 'rate_limited' });
+    // Rate-limited POSTs must not spend host-read budget even after the 5s status cache expires.
+    const readsBefore = d.ledger.get(LEASE)!.reads;
+    d.clock.t += 6_000;
+    const overAfterCache = await d.post(`/v1/leases/${LEASE}/receipt`, { sha256: hash });
+    assert.equal(overAfterCache.status, 429);
+    assert.equal(d.ledger.get(LEASE)!.reads, readsBefore);
     d.clock.t += 3_600_001;
     assert.equal((await d.post(`/v1/leases/${LEASE}/receipt`, { sha256: hash })).status, 200);
   } finally {

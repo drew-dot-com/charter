@@ -1376,6 +1376,7 @@ export function doorApp(deps: DoorDeps): express.Express {
 
     // A home's declared receipt: the holder's own hash, signed with the door's time. Nothing is kept.
     app.post('/v1/leases/:id/receipt', async (req, res) => {
+      if (!allowGet(req.ip ?? 'unknown')) return void res.status(429).json({ error: 'rate_limited' });
       const id = known(req, res);
       if (!id) return;
       const body = declaredBody(req.body);
@@ -1383,10 +1384,10 @@ export function doorApp(deps: DoorDeps): express.Express {
       const rec = ledger.get(id)!;
       if (!rec.homeId) return void res.status(409).json({ error: 'not_a_home' });
       if (rec.ticksPaidByRenter < 1) return void res.status(409).json({ error: 'unpaid' });
+      if (!allowDeclare(id)) return void res.status(429).json({ error: 'rate_limited' });
       try {
         const lease = await leaseStatus(id);
         if (lease.state !== 'running' || lease.paidThrough === undefined || lease.paidThrough <= now()) return void res.status(409).json({ error: 'not_running' });
-        if (!allowDeclare(id)) return void res.status(429).json({ error: 'rate_limited' });
         res.json(await signReceipt(buildReceipt({ kind: 'declared', ...leaseFields(id), ...body, at: now() }), signer));
       } catch (e) {
         failRead(res, e);
