@@ -754,3 +754,42 @@ test('a tick whose settlement the host\'s facilitator refused names the facilita
     t.done();
   }
 });
+
+/** httpHostApi against a fake fetch that answers output parts from `parts`, keyed by part index. */
+function apiWithParts(parts: Record<number, unknown>) {
+  const payer = { account: DOOR, paidFetch: () => fetch } as unknown as DoorPayer;
+  return httpHostApi(offerAt('https://host.example'), {
+    payer,
+    queue: new HostQueue(),
+    now: () => T0,
+    fetch: (async (input: RequestInfo | URL) => {
+      const n = Number(new URL(String(input)).pathname.split('/').pop());
+      return new Response(JSON.stringify(parts[n]), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch,
+  });
+}
+
+const b64 = (s: string): string => Buffer.from(s).toString('base64');
+
+test('output: a host part without data, with the wrong index, non-base64 data, or over 48 KiB is refused 502 bad_host_answer', async () => {
+  const good = { part: 0, parts: 2, data: b64('hello ') };
+  const cases: Array<{ name: string; parts: Record<number, unknown> }> = [
+    { name: 'no data', parts: { 0: { part: 0, parts: 2 } } },
+    { name: 'wrong index', parts: { 0: { part: 1, parts: 2, data: b64('hello ') }, 1: { part: 1, parts: 2, data: b64('world') } } },
+    { name: 'non-base64 data', parts: { 0: { part: 0, parts: 2, data: 'not-base64!' } } },
+    { name: 'over 48 KiB decoded', parts: { 0: { part: 0, parts: 2, data: b64('x'.repeat(49 * 1024)) }, 1: { part: 1, parts: 2, data: b64('world') } } },
+    { name: 'second part wrong index', parts: { 0: good, 1: { part: 0, parts: 2, data: b64('world') } } },
+    { name: 'second part different parts', parts: { 0: good, 1: { part: 1, parts: 3, data: b64('world') } } },
+  ];
+  for (const c of cases) {
+    const api = apiWithParts(c.parts);
+    await assert.rejects(
+      api.output('a'.repeat(32)),
+      (e: unknown) => e instanceof HostError && e.status === 502 && e.error === 'bad_host_answer',
+      c.name,
+    );
+  }
+  // And the valid pair still joins.
+  const api = apiWithParts({ 0: good, 1: { part: 1, parts: 2, data: b64('world') } });
+  assert.equal((await api.output('a'.repeat(32))).toString(), 'hello world');
+});
