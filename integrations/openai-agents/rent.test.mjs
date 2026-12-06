@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTracingDisabled, Usage } from '@openai/agents';
-import { buildAgent, charterMcp, outputText, runAgent, TOOLS } from './rent.mjs';
+import { buildAgent, charterMcp, extendGuardrail, outputText, runAgent, TOOLS } from './rent.mjs';
 
 setTracingDisabled(true); // no trace export: this test talks to nothing but 127.0.0.1
 
@@ -190,4 +190,36 @@ test('the agent refuses an extend above its cap before charter-mcp is asked, so 
   assert.match(result.finalOutput, /^Refused: this agent extends a lease by 1 to 1 hour\(s\) at a time, not 3\. Nothing was paid\./);
   assert.equal(door.requests.filter((r) => r.path.endsWith('/ticks')).length, 0, 'the door was never asked for a tick');
   assert.ok(door.requests.some((r) => r.method === 'POST' && r.path === '/v1/rent'), 'the earlier rent did go through');
+});
+
+test('the extend guardrail answers a call whose arguments are not JSON instead of throwing', async () => {
+  const { behavior } = await extendGuardrail(1).run({
+    toolCall: { name: 'charter_extend', arguments: '{"leaseId":"0123456789abcdef0123456789abcdef","hours":' },
+  });
+  assert.equal(behavior.type, 'rejectContent');
+  assert.equal(
+    behavior.message,
+    'Refused: this agent extends a lease by 1 to 1 hour(s) at a time, not {"leaseId":"0123456789abcdef0123456789abcdef","hours":. Nothing was paid. Call charter_extend again with a smaller number of hours.',
+  );
+});
+
+test('with CHARTER_MAX_EXTEND_HOURS=0 the refusal says the agent never extends, instead of asking for fewer hours', async () => {
+  const { behavior } = await extendGuardrail(0).run({ toolCall: { name: 'charter_extend', arguments: '{"hours":1}' } });
+  assert.equal(behavior.type, 'rejectContent');
+  assert.equal(behavior.message, 'Refused: this agent never extends a lease (CHARTER_MAX_EXTEND_HOURS=0). Nothing was paid.');
+});
+
+test('a charter_extend call whose arguments are not JSON ends the turn without a throw and without a payment', async () => {
+  // @openai/agents-core 0.23.1 answers a call with invalid JSON itself, before any tool input guardrail runs,
+  // so this checks the door and the run; the guardrail's own answer to that call is the test above.
+  const { door, result } = await rentOnFakeDoor([
+    () => [call('c1', 'charter_rent_home', { sshKeys: [SSH_PUBKEY] })],
+    (request) => [
+      { type: 'function_call', callId: 'c2', name: 'charter_extend', arguments: `{"leaseId":${JSON.stringify(answer(request, 'c1').leaseId)},"hours":`, status: 'completed' },
+    ],
+    (request) => [say(String(outputText(request.input.find((i) => i.type === 'function_call_result' && i.callId === 'c2').output)))],
+  ]);
+
+  assert.equal(typeof result.finalOutput, 'string', 'the run finished with an answer');
+  assert.equal(door.requests.filter((r) => r.path.endsWith('/ticks')).length, 0, 'the door was never asked for a tick');
 });

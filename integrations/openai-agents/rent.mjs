@@ -66,17 +66,20 @@ export function extendGuardrail(maxHours) {
     name: 'cap the extend',
     run: async ({ toolCall }) => {
       if (toolCall.name !== 'charter_extend') return { behavior: { type: 'allow' } };
-      let hours;
+      let asked;
       try {
-        hours = Number(JSON.parse(toolCall.arguments || '{}').hours);
+        asked = JSON.parse(toolCall.arguments || '{}').hours;
       } catch {
-        hours = NaN;
+        asked = toolCall.arguments;
       }
+      const hours = Number(asked);
       if (Number.isInteger(hours) && hours >= 1 && hours <= maxHours) return { behavior: { type: 'allow' } };
       return {
         behavior: {
           type: 'rejectContent',
-          message: `Refused: this agent extends a lease by 1 to ${maxHours} hour(s) at a time, not ${JSON.parse(toolCall.arguments || '{}').hours}. Nothing was paid. Call charter_extend again with a smaller number of hours.`,
+          message: maxHours < 1
+            ? `Refused: this agent never extends a lease (CHARTER_MAX_EXTEND_HOURS=${maxHours}). Nothing was paid.`
+            : `Refused: this agent extends a lease by 1 to ${maxHours} hour(s) at a time, not ${asked}. Nothing was paid. Call charter_extend again with a smaller number of hours.`,
         },
       };
     },
