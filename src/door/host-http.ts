@@ -613,6 +613,48 @@ function hostErrorOf(a: Answer): HostError {
 
 const ok = (a: Answer): boolean => a.status >= 200 && a.status < 300;
 
+/** The states a host may report a lease in (`LeaseState` in `../types.ts`). */
+const LEASE_STATES: readonly string[] = ['booting', 'awaiting_first_tick', 'running', 'done', 'closed'];
+/** The reasons a host may report a lease closed for (`CloseReason` in `../types.ts`). */
+const CLOSE_REASONS: readonly string[] = ['boot_failed', 'missed_tick', 'max_intervals', 'host_restart', 'busy', 'home_in_use'];
+
+/** The fields of an open answer `runLease` reads (`leaseId`, `state`, `closedReason`, `error`). */
+function asOpenResult(body: unknown): OpenResult {
+  const b = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
+  if (typeof b.leaseId !== 'string' || b.leaseId.length === 0) throw new HostError(502, 'bad_host_answer');
+  if (typeof b.state !== 'string' || !LEASE_STATES.includes(b.state)) throw new HostError(502, 'bad_host_answer');
+  if (b.closedReason !== undefined && (typeof b.closedReason !== 'string' || !CLOSE_REASONS.includes(b.closedReason))) {
+    throw new HostError(502, 'bad_host_answer');
+  }
+  if (b.error !== undefined && typeof b.error !== 'string') throw new HostError(502, 'bad_host_answer');
+  return b as unknown as OpenResult;
+}
+
+/**
+ * The fields of a status answer the tenant reads (`id`, `state`, `paidIntervals`, `paidThrough`,
+ * `outputParts`, `closedReason`). The id must be the lease asked for: the door caches the status under
+ * the requested id, so another lease's record would be served as this lease's.
+ */
+function asLease(body: unknown, leaseId: string): Lease {
+  const b = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
+  const l = b.lease;
+  if (typeof l !== 'object' || l === null) throw new HostError(502, 'bad_host_answer');
+  const r = l as Record<string, unknown>;
+  if (r.id !== leaseId) throw new HostError(502, 'bad_host_answer');
+  if (typeof r.state !== 'string' || !LEASE_STATES.includes(r.state)) throw new HostError(502, 'bad_host_answer');
+  if (!Number.isSafeInteger(r.paidIntervals) || (r.paidIntervals as number) < 0) throw new HostError(502, 'bad_host_answer');
+  if (r.paidThrough !== undefined && (!Number.isSafeInteger(r.paidThrough) || (r.paidThrough as number) < 0)) {
+    throw new HostError(502, 'bad_host_answer');
+  }
+  if (r.outputParts !== undefined && (!Number.isSafeInteger(r.outputParts) || (r.outputParts as number) < 0)) {
+    throw new HostError(502, 'bad_host_answer');
+  }
+  if (r.closedReason !== undefined && (typeof r.closedReason !== 'string' || !CLOSE_REASONS.includes(r.closedReason))) {
+    throw new HostError(502, 'bad_host_answer');
+  }
+  return l as Lease;
+}
+
 /**
  * A host's lease API over HTTPS. Every call is signed as the door's (`signDoorRequest`) over exactly the
  * path and body it sends. Opens, status and output reads are free and go straight out; a tick is paid
@@ -687,7 +729,7 @@ export function httpHostApi(
   };
 
   return {
-    open: async (job: JobSpec) => (await call('POST', '/v1/leases', { job })) as OpenResult,
+    open: async (job: JobSpec) => asOpenResult(await call('POST', '/v1/leases', { job })),
     tick: async (leaseId, index, opts) => {
       const key = `${leaseId}:${index}`;
       const deadline = opts?.deadline;
@@ -726,7 +768,7 @@ export function httpHostApi(
       }, now);
     },
     // Free and unqueued: `priority` has nothing to jump. A deadline still bounds the read.
-    status: async (leaseId, opts) => ((await call('GET', `/v1/leases/${leaseId}`, undefined, opts?.deadline)) as { lease: Lease }).lease,
+    status: async (leaseId, opts) => asLease(await call('GET', `/v1/leases/${leaseId}`, undefined, opts?.deadline), leaseId),
     web: async (leaseId, on) => void (await call('POST', `/v1/leases/${leaseId}/web`, { web: on })),
     outputPart: part,
     output: async (leaseId) => {
