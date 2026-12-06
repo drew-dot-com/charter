@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 export interface AnonDeps {
@@ -60,7 +60,9 @@ export async function reloadAnon(d: AnonDeps): Promise<void> {
   (d.kill ?? process.kill)(pid, 'SIGHUP');
 }
 
-/** Idempotent: an unchanged conf is left alone and sends no HUP. */
+/** Idempotent: an unchanged conf is left alone and sends no HUP — unless a previous run left a
+ * pending marker, which means the conf was renamed in but anon was never HUPed (the host process
+ * died between the rename and the HUP, or a conf was restored from backup while anon runs). */
 export async function publishHiddenService(d: AnonDeps, homeId: string, port: number): Promise<void> {
   const dir = join(d.homesDir, homeId, 'hs');
   await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -72,23 +74,40 @@ export async function publishHiddenService(d: AnonDeps, homeId: string, port: nu
   const tmp = join(d.hsDir, `.${homeId}.conf.tmp-${randomBytes(6).toString('hex')}`);
   const conf = hiddenServiceConf(d.homesDir, homeId, port) + '\n';
   const path = join(d.hsDir, `${homeId}.conf`);
+  // A reload is still owed for the conf on disk. Created before the rename so a crash between the
+  // rename and the HUP leaves it behind; removed only after reloadAnon succeeds. Dot-prefixed, so
+  // anon's `%include` skips it like the temp files.
+  const pending = join(d.hsDir, `.${homeId}.conf.pending`);
   // A HUP resets anon's circuits, so an unchanged conf must not trigger one.
   const prev = await readFile(path, 'utf8').catch(() => undefined);
-  if (prev === conf) return;
+  const reloadOwed = await access(pending).then(() => true, () => false);
+  if (prev === conf && !reloadOwed) return;
+  if (prev === conf) {
+    // The conf on disk is already the one anon needs; only the HUP is missing.
+    await reloadAnon(d);
+    await rm(pending, { force: true });
+    return;
+  }
   await writeFile(tmp, conf);
+  await writeFile(pending, '');
   await rename(tmp, path);
   try {
     await reloadAnon(d);
   } catch (e) {
     // Roll back the conf so a subsequent retry still reloads anon instead of returning early.
+    // A successful rollback restores the conf anon already has, so no reload is owed any more;
+    // a failed rollback leaves the marker so the retry still HUPs.
+    let rolledBack = false;
     if (prev === undefined) {
-      await rm(path, { force: true }).catch(() => undefined);
+      await rm(path, { force: true }).then(() => { rolledBack = true; }).catch(() => undefined);
     } else {
       const rollback = join(d.hsDir, `.${homeId}.conf.tmp-${randomBytes(6).toString('hex')}`);
-      await writeFile(rollback, prev).then(() => rename(rollback, path)).catch(() => undefined);
+      await writeFile(rollback, prev).then(() => rename(rollback, path)).then(() => { rolledBack = true; }).catch(() => undefined);
     }
+    if (rolledBack) await rm(pending, { force: true }).catch(() => undefined);
     throw e;
   }
+  await rm(pending, { force: true });
 }
 
 /** Drops the service from anon but keeps the keys, so the onion address survives a re-publish. */

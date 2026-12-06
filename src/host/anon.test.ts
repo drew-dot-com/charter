@@ -111,6 +111,33 @@ test('publishHiddenService leaves no temp file beside the conf', async () => {
   assert.deepEqual(await readdir(d.hsDir), ['h1.conf']);
 });
 
+test('publishHiddenService HUPs anon once when a pending marker survives a crash between rename and HUP', async () => {
+  const { d, kills } = await setup();
+  // Simulate the crash: the new conf is already on disk, anon never re-read it,
+  // and the pending marker was left behind.
+  await writeFile(join(d.hsDir, 'h1.conf'), hiddenServiceConf(d.homesDir, 'h1', 2201) + '\n');
+  await writeFile(join(d.hsDir, '.h1.conf.pending'), '');
+  await publishHiddenService(d, 'h1', 2201);
+  assert.deepEqual(kills, [[4242, 'SIGHUP']]);
+  assert.deepEqual(await readdir(d.hsDir), ['h1.conf']);
+  // Second call: nothing is owed any more, so no further HUP.
+  await publishHiddenService(d, 'h1', 2201);
+  assert.equal(kills.length, 1);
+});
+
+test('publishHiddenService keeps the pending marker when the owed HUP fails, so a retry still HUPs', async () => {
+  const { d, kills } = await setup(false);
+  await writeFile(join(d.hsDir, 'h1.conf'), hiddenServiceConf(d.homesDir, 'h1', 2201) + '\n');
+  await writeFile(join(d.hsDir, '.h1.conf.pending'), '');
+  await assert.rejects(publishHiddenService(d, 'h1', 2201), (e) => e instanceof AnonError && e.code === 'no_pid');
+  assert.deepEqual(kills, []);
+  assert.deepEqual((await readdir(d.hsDir)).sort(), ['.h1.conf.pending', 'h1.conf']);
+  await writeFile(d.pidFile, '4242\n');
+  await publishHiddenService(d, 'h1', 2201);
+  assert.deepEqual(kills, [[4242, 'SIGHUP']]);
+  assert.deepEqual(await readdir(d.hsDir), ['h1.conf']);
+});
+
 test('publishHiddenService rolls back conf on reloadAnon failure so a retry still HUPs anon', async () => {
   const { d, kills } = await setup(false);
   await assert.rejects(publishHiddenService(d, 'h1', 2201), (e) => e instanceof AnonError && e.code === 'no_pid');
