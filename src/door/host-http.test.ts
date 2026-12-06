@@ -754,3 +754,25 @@ test('a tick whose settlement the host\'s facilitator refused names the facilita
     t.done();
   }
 });
+
+/** httpHostApi against a fake fetch that always answers `body` for any host call. */
+function apiWithBody(body: string) {
+  const payer = { account: DOOR, paidFetch: () => fetch } as unknown as DoorPayer;
+  return httpHostApi(offerAt('https://host.example'), {
+    payer,
+    queue: new HostQueue(),
+    now: () => T0,
+    fetch: (async () => new Response(body, { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch,
+  });
+}
+
+test('a host answer past 1 MiB is refused 502 response_too_large instead of being buffered whole', async () => {
+  const big = JSON.stringify({ lease: { id: 'a'.repeat(32) }, pad: 'x'.repeat(2 * 1024 * 1024) });
+  await assert.rejects(
+    apiWithBody(big).status('a'.repeat(32)),
+    (e: unknown) => e instanceof HostError && e.status === 502 && e.error === 'response_too_large',
+  );
+  // Just under the cap still parses.
+  const small = JSON.stringify({ lease: { id: 'a'.repeat(32), state: 'running' } });
+  assert.equal((await apiWithBody(small).status('a'.repeat(32))).id, 'a'.repeat(32));
+});
