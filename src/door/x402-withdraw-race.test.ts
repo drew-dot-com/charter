@@ -8,7 +8,7 @@
 // The door now sets onchainStateTtlMs 0 (main.ts), so every voucher is facilitator-verified and the
 // record syncs before the handler runs; the handlers re-read withdrawing() after the gate and refuse
 // before the host is paid. And selectClaimable claims a channel once it has been quiet past the
-// withdraw delay minus one claim round, so a withdraw nobody synced cannot be finalized ahead of the
+// withdraw delay minus two claim rounds, so a withdraw nobody synced cannot be finalized ahead of the
 // claim (for an hourly lease the idle window alone outlasts the delay).
 //
 // Modeled on x402.test.ts: the real door, the real @x402/express middleware and schemes, a stub
@@ -23,8 +23,10 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { privateKeyToAccount } from 'viem/accounts';
+import { encodeFunctionResult, toFunctionSelector, verifyTypedData } from 'viem';
 import { computeChannelId } from '@x402/evm/batch-settlement/client';
-import { BATCH_SETTLEMENT_ADDRESS, voucherTypes } from '@x402/evm';
+import { BatchSettlementEvmScheme } from '@x402/evm/batch-settlement/facilitator';
+import { BATCH_SETTLEMENT_ADDRESS, voucherTypes, type FacilitatorEvmSigner } from '@x402/evm';
 import { listedRegistry, OFFER } from '../tenant/test-host.js';
 import type { HostApi, OpenResult, OutputPart, TickResult } from '../tenant/host-api.js';
 import type { Lease, Micro } from '../types.js';
@@ -69,7 +71,7 @@ type SettleAnswer = { success: boolean; errorReason?: string; transaction: strin
 interface Facilitator {
   url: string;
   calls: Array<{ path: string; body: { x402Version: number; paymentPayload: Record<string, unknown>; paymentRequirements: Accepts } }>;
-  verify: (body: Facilitator['calls'][number]['body']) => VerifyAnswer;
+  verify: (body: Facilitator['calls'][number]['body']) => VerifyAnswer | Promise<VerifyAnswer>;
   settle: (body: Facilitator['calls'][number]['body']) => SettleAnswer;
   close: () => void;
 }
@@ -97,13 +99,15 @@ async function facilitator(): Promise<Facilitator> {
       }
       const body = JSON.parse(Buffer.concat(chunks).toString() || '{}') as Facilitator['calls'][number]['body'];
       f.calls.push({ path, body });
-      const answer = path.startsWith('/verify') ? f.verify(body) : path.startsWith('/settle') ? f.settle(body) : undefined;
-      if (answer === undefined) {
-        res.writeHead(404, { 'content-type': 'application/json' });
-        return void res.end('{}');
-      }
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(answer));
+      void (async () => {
+        const answer = path.startsWith('/verify') ? await f.verify(body) : path.startsWith('/settle') ? f.settle(body) : undefined;
+        if (answer === undefined) {
+          res.writeHead(404, { 'content-type': 'application/json' });
+          return void res.end('{}');
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(answer));
+      })();
     });
   }).listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
@@ -288,7 +292,7 @@ test('bound: a stale record re-syncs withdrawRequestedAt at verify — that tick
   }
 });
 
-test('finalize race: if the renter finalizes before any post-withdraw sync, the door never learns withdrawRequestedAt — but the claim no longer waits for the idle window: it is due one claim round before the withdraw delay runs out', async () => {
+test('finalize race: if the renter finalizes before any post-withdraw sync, the door never learns withdrawRequestedAt — but the claim no longer waits for the idle window: it is due two claim rounds before the withdraw delay runs out', async () => {
   const fac = await facilitator();
   const cfg = config(fac);
   const schemes = buildSchemes(cfg);
@@ -316,17 +320,157 @@ test('finalize race: if the renter finalizes before any post-withdraw sync, the 
 
     // The idle window alone would still be too late: for an hourly lease it is twice the interval —
     // longer than the withdraw delay. But selectClaimable also claims a channel quiet past the withdraw
-    // delay minus one claim round (3600 s - 600 s), so at the moment finalize becomes possible
-    // (lastTick + 3600 s) the claim has already been selected, synced or not.
+    // delay minus two claim rounds (3600 s - 1200 s), so at the moment finalize becomes possible
+    // (lastTick + 3600 s) the claim has already been selected, synced or not. Two rounds, not one:
+    // selected at 2400 s quiet, the claim goes out by the next round (3000 s) — a full round of slack
+    // before finalize opens, not seconds.
     const hourlyIdleMs = idleMsFor([3600]);
     assert.equal(hourlyIdleMs, 7_200_000);
     assert.ok(hourlyIdleMs > WITHDRAW_DELAY_SECONDS * 1000, 'idle window exceeds the withdraw delay for hourly leases');
-    const atDeadline = selectClaimable([rec1!], lastTick + (WITHDRAW_DELAY_SECONDS - CLAIM_INTERVAL_SECONDS) * 1000, hourlyIdleMs);
-    assert.equal(atDeadline.length, 1, 'claimable one round before the delay runs out');
+    const atDeadline = selectClaimable([rec1!], lastTick + (WITHDRAW_DELAY_SECONDS - 2 * CLAIM_INTERVAL_SECONDS) * 1000, hourlyIdleMs);
+    assert.equal(atDeadline.length, 1, 'claimable two rounds before the delay runs out');
     const atFinalize = selectClaimable([rec1!], lastTick + WITHDRAW_DELAY_SECONDS * 1000, hourlyIdleMs);
     assert.equal(atFinalize.length, 1, 'still claimable when the renter may finalize — the claim went out first');
-    const beforeDeadline = selectClaimable([rec1!], lastTick + (WITHDRAW_DELAY_SECONDS - CLAIM_INTERVAL_SECONDS - 1) * 1000, hourlyIdleMs);
+    const beforeDeadline = selectClaimable([rec1!], lastTick + (WITHDRAW_DELAY_SECONDS - 2 * CLAIM_INTERVAL_SECONDS - 1) * 1000, hourlyIdleMs);
     assert.deepEqual(beforeDeadline, [], 'not claimed early: the deadline, not the idle window, is what fires');
+  } finally {
+    d.close();
+    fac.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// The real facilitator's verify, not the stub above.
+//
+// The tests above model the facilitator's answer. These two run @x402/evm's own
+// BatchSettlementEvmScheme.verify — config validation, voucher signature recovery, the
+// readChannelState multicall, the balance/claimed checks, and the response shaping that puts
+// withdrawRequestedAt into `extra` are all the shipped facilitator code (2.28.0).
+//
+// What is modeled, honestly: the chain itself. This environment has no local EVM (no anvil/forge),
+// the npm package ships no BatchSettlement bytecode, and there is no funded Base channel to read —
+// so the one eth_call the facilitator makes (Multicall3 tryAggregate over channels /
+// pendingWithdrawals / refundNonce) is answered at the signer boundary with the ABI-encoded return
+// data the contract produces for the stated channel state. Everything above that boundary —
+// including the multicall decoding with the real ABI — is the real facilitator. A live-chain run
+// (deploy, deposit, initiateWithdraw, verify) was not done and is not claimed.
+// ---------------------------------------------------------------------------
+
+/** The three view functions readChannelState reads, copied from @x402/evm's batchSettlementABI. */
+const CHANNELS_ABI = [{ type: 'function', name: 'channels', inputs: [{ name: 'channelId', type: 'bytes32' }], outputs: [{ name: 'balance', type: 'uint128' }, { name: 'totalClaimed', type: 'uint128' }], stateMutability: 'view' }] as const;
+const PENDING_WITHDRAWALS_ABI = [{ type: 'function', name: 'pendingWithdrawals', inputs: [{ name: 'channelId', type: 'bytes32' }], outputs: [{ name: 'amount', type: 'uint128' }, { name: 'initiatedAt', type: 'uint40' }], stateMutability: 'view' }] as const;
+const REFUND_NONCE_ABI = [{ type: 'function', name: 'refundNonce', inputs: [{ name: 'channelId', type: 'bytes32' }], outputs: [{ name: '', type: 'uint256' }], stateMutability: 'view' }] as const;
+
+interface ChainChannelState {
+  balance: bigint;
+  totalClaimed: bigint;
+  withdrawAmount: bigint;
+  withdrawInitiatedAt: bigint;
+  refundNonce: bigint;
+}
+
+/**
+ * A FacilitatorEvmSigner whose only chain access is the read the facilitator's verify makes: the
+ * Multicall3 tryAggregate eth_call. It dispatches each inner call by selector and returns the
+ * ABI-encoded result the BatchSettlement contract returns for `state()`; any other call throws, so
+ * the test fails if verify ever reads or writes anything else. Signature checks never reach the
+ * signer here (an EOA payerAuthorizer is recovered locally by the facilitator).
+ */
+function chainBoundarySigner(state: () => ChainChannelState): FacilitatorEvmSigner {
+  const bySelector = new Map<string, () => `0x${string}`>([
+    [toFunctionSelector(CHANNELS_ABI[0]), () => encodeFunctionResult({ abi: CHANNELS_ABI, functionName: 'channels', result: [state().balance, state().totalClaimed] })],
+    [toFunctionSelector(PENDING_WITHDRAWALS_ABI[0]), () => encodeFunctionResult({ abi: PENDING_WITHDRAWALS_ABI, functionName: 'pendingWithdrawals', result: [state().withdrawAmount, state().withdrawInitiatedAt] })],
+    [toFunctionSelector(REFUND_NONCE_ABI[0]), () => encodeFunctionResult({ abi: REFUND_NONCE_ABI, functionName: 'refundNonce', result: state().refundNonce })],
+  ]);
+  const refuse = (what: string) => async (): Promise<never> => { throw new Error(`chain boundary: facilitator verify must not ${what}`); };
+  return {
+    getAddresses: () => ['0x' + 'f'.repeat(40) as `0x${string}`],
+    readContract: async ({ functionName, args }) => {
+      if (functionName !== 'tryAggregate') throw new Error(`chain boundary: unexpected read ${functionName}`);
+      const calls = (args as [boolean, Array<{ target: string; callData: `0x${string}` }>])[1];
+      return calls.map((c) => {
+        const produce = bySelector.get(c.callData.slice(0, 10));
+        if (!produce) throw new Error(`chain boundary: unexpected inner call ${c.callData.slice(0, 10)}`);
+        return { success: true, returnData: produce() };
+      });
+    },
+    verifyTypedData: async (a) => verifyTypedData(a as never),
+    writeContract: refuse('write'),
+    sendTransaction: refuse('send a transaction'),
+    waitForTransactionReceipt: refuse('wait for a receipt'),
+    getCode: async () => undefined,
+  };
+}
+
+test('real facilitator: BatchSettlementEvmScheme.verify returns withdrawRequestedAt read from chain state (and 0 when no withdraw was initiated)', async () => {
+  const fac = await facilitator();
+  const d = await realDoor(fac);
+  try {
+    const id = await d.open();
+    const required = await d.challenge(id);
+    const { accepted } = channelOf(required);
+    const payload = unb64<Record<string, unknown>>(await voucher(required, 5000n));
+
+    // On chain: the channel holds 100000, nothing claimed, and the payer initiated a withdraw of the
+    // full balance at WITHDRAW_AT. The facilitator reads that state itself (multicall + decode) and
+    // its answer must carry withdrawRequestedAt — this is the field the door's record syncs from.
+    const scheme = new BatchSettlementEvmScheme(chainBoundarySigner(() => ({
+      balance: 100_000n, totalClaimed: 0n, withdrawAmount: 100_000n, withdrawInitiatedAt: BigInt(WITHDRAW_AT), refundNonce: 0n,
+    })));
+    const answer = await scheme.verify(payload as never, accepted as never);
+    assert.equal(answer.isValid, true, JSON.stringify(answer));
+    assert.equal(answer.extra?.withdrawRequestedAt, WITHDRAW_AT, 'the real facilitator verify carries the on-chain withdraw request');
+    assert.equal(answer.extra?.balance, '100000');
+    assert.equal(answer.extra?.totalClaimed, '0');
+    assert.equal(answer.extra?.refundNonce, '0');
+
+    // Same channel, no withdraw initiated: the field comes back 0, so the door does not refuse.
+    const quiet = new BatchSettlementEvmScheme(chainBoundarySigner(() => ({
+      balance: 100_000n, totalClaimed: 0n, withdrawAmount: 0n, withdrawInitiatedAt: 0n, refundNonce: 0n,
+    })));
+    const quietAnswer = await quiet.verify(payload as never, accepted as never);
+    assert.equal(quietAnswer.isValid, true, JSON.stringify(quietAnswer));
+    assert.equal(quietAnswer.extra?.withdrawRequestedAt, 0);
+  } finally {
+    d.close();
+    fac.close();
+  }
+});
+
+test('real facilitator: the door learns withdrawRequestedAt from BatchSettlementEvmScheme.verify over HTTP — tick 1 is refused 409 and the host is not paid', async () => {
+  const fac = await facilitator();
+  const cfg = config(fac);
+  const schemes = buildSchemes(cfg);
+  const d = await realDoor(fac, { x402: cfg, schemes });
+  try {
+    const id = await d.open();
+    const required = await d.challenge(id);
+    const { channelId } = channelOf(required);
+
+    // The HTTP facilitator is the real scheme; only its chain read is modeled (see chainBoundarySigner).
+    let chain: ChainChannelState = { balance: 100_000n, totalClaimed: 0n, withdrawAmount: 0n, withdrawInitiatedAt: 0n, refundNonce: 0n };
+    const scheme = new BatchSettlementEvmScheme(chainBoundarySigner(() => chain));
+    fac.verify = (b) => scheme.verify(b.paymentPayload as never, b.paymentRequirements as never) as unknown as Promise<VerifyAnswer>;
+
+    // Tick 0: the real facilitator verifies the voucher against chain state with no withdraw pending.
+    const first = await d.post(`/v1/leases/${id}/ticks`, { index: 0 }, { 'payment-signature': await voucher(required, 5000n) });
+    assert.equal(first.status, 200, await first.text());
+    const rec0 = await schemes.batch.getStorage().get(channelId);
+    assert.equal(rec0?.withdrawRequestedAt, 0);
+    assert.equal(d.ledger.get(id)!.ticksPaidToHost, 1);
+
+    // The renter initiates withdraw on chain. Nothing tells the door; the next voucher's facilitator
+    // verify is the first place the request can surface — and now it is the real facilitator surfacing it.
+    chain = { ...chain, withdrawAmount: 100_000n, withdrawInitiatedAt: BigInt(WITHDRAW_AT) };
+    const second = await d.post(`/v1/leases/${id}/ticks`, { index: 1 }, { 'payment-signature': await voucher(required, 10_000n) });
+    assert.equal(second.status, 409);
+    assert.deepEqual(await second.json(), { error: 'channel_withdrawing' });
+    assert.equal(d.host.calls.filter((c) => c.startsWith('tick')).length, 1, 'the host was not paid for tick 1 on a withdrawing channel');
+    const rec1 = await schemes.batch.getStorage().get(channelId);
+    assert.equal(rec1?.withdrawRequestedAt, WITHDRAW_AT, 'the record learned the withdraw request from the real facilitator verify');
+
+    const claimable = selectClaimable(await schemes.batch.getStorage().list(), Date.now(), REFUND_IDLE_MS);
+    assert.deepEqual(claimable.map((c) => c.channelId), [channelId], 'the claim fires on the next round, well inside the withdraw delay');
   } finally {
     d.close();
     fac.close();
