@@ -41,6 +41,9 @@ test('discovery ignores announcements without a uuid, an rdns or a request funct
     null,
     { info: { name: 'x', rdns: 'x' }, provider: fake('x') },
     { info: { uuid: 'u', name: 'x' }, provider: fake('x') },
+    { info: { uuid: 'u', name: 'x', rdns: '' }, provider: fake('x') },
+    { info: { uuid: 'u', name: 'x', rdns: '   ' }, provider: fake('x') },
+    { info: { uuid: '   ', name: 'x', rdns: 'x' }, provider: fake('x') },
     { info: { uuid: 'u', name: 'x', rdns: 'x' }, provider: {} },
   ]) target.dispatchEvent(new CustomEvent(ANNOUNCE_EVENT, { detail }));
   assert.equal(found.length, 0);
