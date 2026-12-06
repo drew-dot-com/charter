@@ -49,6 +49,14 @@ test('a wrong-shaped blocklist.json throws rather than becoming empty', () => {
   }
 });
 
+test('a wrong-shaped rules.json banned throws rather than silently dropping the word', () => {
+  for (const body of ['{"banned": "moon"}', '{"banned": ["moon", 42]}', '{"banned": [null]}', '"hello"', '["moon"]', '42', 'null']) {
+    const d = tmp();
+    writeFileSync(join(d, 'rules.json'), body);
+    assert.throws(() => loadConfigFiles(d), undefined, body);
+  }
+});
+
 test('rules.json banned adds to the defaults and never removes them', () => {
   const d = tmp();
   writeFileSync(join(d, 'rules.json'), '{"banned": []}');
