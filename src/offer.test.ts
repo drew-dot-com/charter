@@ -69,6 +69,12 @@ test('intervalSeconds is at most a day: 86400 parses, 86401 does not', () => {
   assert.equal(offerFromJson(json({ intervalSeconds: 1_000_000_000 })), null);
 });
 
+test('expiresAt is at most the largest Date ms: 8640000000000000 parses, one past it does not', () => {
+  assert.equal(offerFromJson(json({ expiresAt: 8_640_000_000_000_000 }))!.expiresAt, 8_640_000_000_000_000);
+  assert.equal(offerFromJson(json({ expiresAt: 8_640_000_000_000_001 })), null);
+  assert.equal(offerFromJson(json({ expiresAt: Number.MAX_SAFE_INTEGER })), null);
+});
+
 test('missing fields, a bad expiresAt and junk all return null', () => {
   for (const field of ['id', 'images', 'hiddenHost', 'hiddenEgress', 'expiresAt']) assert.equal(offerFromJson(json({ [field]: undefined })), null, field);
   for (const bad of [-1, 1.5, 2 ** 60, '0']) assert.equal(offerFromJson(json({ expiresAt: bad })), null, String(bad));

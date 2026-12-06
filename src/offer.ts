@@ -16,6 +16,13 @@ const MAX_URL_CHARS = 2048;
  */
 export const MAX_INTERVAL_SECONDS = 86_400;
 
+/**
+ * The largest `expiresAt` an offer may carry: the largest millisecond a Date can hold (8640000000000000,
+ * +275760-09-13). Past it `new Date(expiresAt).toISOString()` throws RangeError, which would break
+ * `charter offers` for everyone listing that host, so an offer past it is not a well-formed offer.
+ */
+export const MAX_EXPIRES_AT_MS = 8_640_000_000_000_000;
+
 /** An http(s) URL of sane length. The door checks a host's URL further against its registry. */
 function isHttpUrl(v: unknown): v is string {
   if (typeof v !== 'string' || v.length > MAX_URL_CHARS) return false;
@@ -63,7 +70,7 @@ export function offerFromJson(text: string): Offer | null {
   if (typeof c.hostId !== 'string' || !/^[0-9a-f]{64}$/.test(c.hostId)) return null;
   if (!isHttpUrl(c.url)) return null;
   if (typeof c.payTo !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(c.payTo)) return null;
-  if (typeof c.expiresAt !== 'number' || !Number.isSafeInteger(c.expiresAt) || c.expiresAt < 0) return null;
+  if (typeof c.expiresAt !== 'number' || !Number.isSafeInteger(c.expiresAt) || c.expiresAt < 0 || c.expiresAt > MAX_EXPIRES_AT_MS) return null;
 
   // Only ticks are paid: an open or a status read may be priced at 0.
   const tickPrice = parsePrice(c.tickPrice);
