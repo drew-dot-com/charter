@@ -15,6 +15,61 @@ export const MAX_SSH_KEY_BYTES = 1024;
 // The key types a home takes; ssh-dss is long dead and security-key types are not supported.
 const SSH_KEY = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) ([A-Za-z0-9+/]+={0,2})(?: [\x20-\x7e]*)?$/;
 
+/** One length-prefixed string of an SSH wire-format blob, or null when it overruns the blob. */
+function readSshString(blob: Buffer, off: number): { value: Buffer; next: number } | null {
+  if (off + 4 > blob.length) return null;
+  const len = blob.readUInt32BE(off);
+  if (len > blob.length - off - 4) return null;
+  return { value: blob.subarray(off + 4, off + 4 + len), next: off + 4 + len };
+}
+
+/** One SSH mpint (a length-prefixed two's-complement integer), or null when it is not one. */
+function readSshMpint(blob: Buffer, off: number): { next: number } | null {
+  const s = readSshString(blob, off);
+  if (!s || s.value.length < 1) return null;
+  // A leading zero is only canonical when the next byte needs it (its high bit is set).
+  if (s.value[0] === 0 && (s.value.length < 2 || s.value[1] < 0x80)) return null;
+  return { next: s.next };
+}
+
+// Uncompressed EC point size (0x04 || X || Y) per curve.
+const ECDSA_POINT_BYTES: Record<string, number> = {
+  'ecdsa-sha2-nistp256': 65,
+  'ecdsa-sha2-nistp384': 97,
+  'ecdsa-sha2-nistp521': 133,
+};
+
+/**
+ * Whether the base64 payload is a real SSH public key of the declared type, in SSH wire format: the
+ * first length-prefixed string must equal the declared type, the remaining fields must exactly consume
+ * the blob, and each type's fields must be well formed (ed25519: one 32-byte key; RSA: two mpints;
+ * ECDSA: the matching curve name plus an uncompressed point of the curve's size). The base64 must also
+ * re-encode canonically, so truncated or non-canonical payloads are refused.
+ */
+function isSshKeyBlob(type: string, payload: string): boolean {
+  const blob = Buffer.from(payload, 'base64');
+  if (blob.toString('base64') !== payload) return false;
+  const first = readSshString(blob, 0);
+  if (!first || first.value.toString('utf8') !== type) return false;
+  if (type === 'ssh-ed25519') {
+    const key = readSshString(blob, first.next);
+    return !!key && key.value.length === 32 && key.next === blob.length;
+  }
+  if (type === 'ssh-rsa') {
+    const e = readSshMpint(blob, first.next);
+    if (!e) return false;
+    const n = readSshMpint(blob, e.next);
+    return !!n && n.next === blob.length;
+  }
+  const curve = { 'ecdsa-sha2-nistp256': 'nistp256', 'ecdsa-sha2-nistp384': 'nistp384', 'ecdsa-sha2-nistp521': 'nistp521' }[type];
+  const pointBytes = ECDSA_POINT_BYTES[type];
+  if (!curve || !pointBytes) return false;
+  const curveField = readSshString(blob, first.next);
+  if (!curveField || curveField.value.toString('utf8') !== curve) return false;
+  const point = readSshString(blob, curveField.next);
+  return !!point && point.value.length === pointBytes && point.value[0] === 0x04 && point.next === blob.length;
+}
+
 /**
  * The key set a home is for: `v` must be an array of 1 to MAX_SSH_KEYS authorized_keys lines. Each is cut to
  * `<type> <base64>` (the comment is dropped), then sorted and de-duplicated, so the same keys always give the
@@ -29,6 +84,7 @@ export function normalizeSshKeys(v: unknown): string[] | null {
     if (Buffer.byteLength(t, 'utf8') > MAX_SSH_KEY_BYTES) return null;
     const m = SSH_KEY.exec(t);
     if (!m) return null;
+    if (!isSshKeyBlob(m[1], m[2])) return null;
     keys.add(`${m[1]} ${m[2]}`);
   }
   return [...keys].sort();
