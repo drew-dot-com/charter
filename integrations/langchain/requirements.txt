@@ -1,0 +1,6 @@
+# Pinned for integrations/langchain (Python 3.10 to 3.13). langchain-openai is for the default --model.
+langchain==1.5.2
+langgraph==1.2.25
+langchain-mcp-adapters==0.3.2
+mcp==1.30.0
+langchain-openai==1.8.7
