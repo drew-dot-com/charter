@@ -613,6 +613,24 @@ function hostErrorOf(a: Answer): HostError {
 
 const ok = (a: Answer): boolean => a.status >= 200 && a.status < 300;
 
+/** Max decoded bytes in one output part (matches src/host/loop.ts OUTPUT_PART_BYTES: 48 KiB). */
+const OUTPUT_PART_BYTES = 48 * 1024;
+const PART_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+/** Max base64 characters in one 48 KiB output part: ceil(49152 / 3) * 4 = 65536. */
+const MAX_PART_DATA_CHARS = Math.ceil(OUTPUT_PART_BYTES / 3) * 4;
+
+/** An output part as the host answers it for index `n`, or undefined when it is not one. */
+function asOutputPart(v: unknown, n: number): OutputPart | undefined {
+  const p = v as { part?: unknown; parts?: unknown; data?: unknown } | null;
+  if (!p || typeof p !== 'object') return undefined;
+  if (p.part !== n || typeof p.parts !== 'number' || !Number.isSafeInteger(p.parts) || p.parts < 1 || p.parts > MAX_OUTPUT_PARTS || n >= p.parts) {
+    return undefined;
+  }
+  if (typeof p.data !== 'string' || p.data.length > MAX_PART_DATA_CHARS || !PART_BASE64.test(p.data)) return undefined;
+  if (Buffer.from(p.data, 'base64').length > OUTPUT_PART_BYTES) return undefined;
+  return { part: n, parts: p.parts, data: p.data };
+}
+
 /**
  * A host's lease API over HTTPS. Every call is signed as the door's (`signDoorRequest`) over exactly the
  * path and body it sends. Opens, status and output reads are free and go straight out; a tick is paid
@@ -731,9 +749,19 @@ export function httpHostApi(
     outputPart: part,
     output: async (leaseId) => {
       const first = await part(leaseId, 0);
-      if (!Number.isSafeInteger(first.parts) || first.parts > MAX_OUTPUT_PARTS) throw new HostError(502, 'too_many_parts');
-      const chunks = [Buffer.from(first.data, 'base64')];
-      for (let n = 1; n < first.parts; n++) chunks.push(Buffer.from((await part(leaseId, n)).data, 'base64'));
+      // Only a well-shaped over-cap count is `too_many_parts`: a null or shapeless first part falls through
+      // to asOutputPart, which refuses it as `bad_host_answer` (a raw TypeError / wrong code before).
+      if (typeof first === 'object' && first !== null && Number.isSafeInteger(first.parts) && first.parts > MAX_OUTPUT_PARTS) {
+        throw new HostError(502, 'too_many_parts');
+      }
+      const validFirst = asOutputPart(first, 0);
+      if (!validFirst) throw new HostError(502, 'bad_host_answer');
+      const chunks = [Buffer.from(validFirst.data, 'base64')];
+      for (let n = 1; n < validFirst.parts; n++) {
+        const p = asOutputPart(await part(leaseId, n), n);
+        if (!p || p.parts !== validFirst.parts) throw new HostError(502, 'bad_host_answer');
+        chunks.push(Buffer.from(p.data, 'base64'));
+      }
       return Buffer.concat(chunks);
     },
     spent: () => spent,
