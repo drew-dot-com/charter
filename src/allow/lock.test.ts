@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { LOCK_FILE, LOCK_STALE_MS, LockHeld, processAlive, takeLock, type LockWho } from './lock.js';
+import { LOCK_FILE, LOCK_STALE_MS, LockHeld, processAlive, takeLock, type HeldLock, type LockWho } from './lock.js';
 
 const dir = () => mkdtempSync(join(tmpdir(), 'allow-lock-'));
 const T0 = Date.UTC(2026, 10, 24, 12, 0);
@@ -61,6 +61,40 @@ test('a torn lock is taken over only once it is old', () => {
   assert.equal(takeLock(d, who({ now: () => Date.now() })).mine(), true);
 });
 
+test('two loops racing a stale lock: only one takes over, the loser is refused', () => {
+  const d = dir();
+  const file = join(d, LOCK_FILE);
+  // A stale lock left by a gone pid.
+  takeLock(d, who({ pid: 100 }));
+  let winner: HeldLock | undefined;
+  // B judges the lock stale and starts taking over. Mid-takeover — after B read the stale body but
+  // before B removes it — A takes over instead. B must then refuse (and leave A's fresh lock alone),
+  // not delete A's lock and take over itself.
+  assert.throws(
+    () =>
+      takeLock(d, who({ pid: 200, alive: (p) => p === 300 }), () => {
+        if (winner === undefined) {
+          winner = takeLock(d, who({ pid: 300, alive: (p) => p !== 100 }));
+        }
+      }),
+    (e: unknown) => e instanceof LockHeld,
+  );
+  assert.equal(winner!.mine(), true, 'the winner keeps the lock');
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).pid, 300);
+});
+
+test('beat does not overwrite a successor lock that replaced this one', () => {
+  const d = dir();
+  const file = join(d, LOCK_FILE);
+  const a = takeLock(d, who({ pid: 100 }));
+  // A successor took over: this lock went stale and was replaced by another loop.
+  const successor = JSON.parse(readFileSync(file, 'utf8'));
+  writeFileSync(file, JSON.stringify({ ...successor, pid: 200, nonce: 'successor-nonce', at: T0 }));
+  assert.equal(a.beat(), false);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).nonce, 'successor-nonce');
+  assert.equal(a.mine(), false);
+});
+
 test('release removes only our own lock', () => {
   const d = dir();
   const file = join(d, LOCK_FILE);
@@ -73,6 +107,51 @@ test('release removes only our own lock', () => {
   a.release();
   assert.equal(existsSync(file), true);
   assert.equal(b.mine(), true);
+});
+
+test('release does nothing when the lock is no longer ours', () => {
+  const d = dir();
+  const file = join(d, LOCK_FILE);
+  const a = takeLock(d, who({ pid: 100 }));
+  // A successor took over: the lock at the path is no longer ours.
+  writeFileSync(file, JSON.stringify({ pid: 200, host: 'box', nonce: 'successor-nonce', at: T0 }));
+  a.release();
+  assert.equal(existsSync(file), true, 'the successor lock must stay');
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).nonce, 'successor-nonce');
+  assert.deepEqual(readdirSync(d), [LOCK_FILE], 'release must not leave an aside file behind');
+});
+
+test('takeLock cleans up crash-left .aside and .beat files, and leaves fresh ones alone', () => {
+  const d = dir();
+  const staleAside = join(d, `${LOCK_FILE}.deadbeef.aside`);
+  const staleBeat = join(d, `${LOCK_FILE}.deadbeef.beat`);
+  const freshAside = join(d, `${LOCK_FILE}.livebeef.aside`);
+  writeFileSync(staleAside, '{}');
+  writeFileSync(staleBeat, '{}');
+  writeFileSync(freshAside, '{}');
+  const old = (Date.now() - LOCK_STALE_MS - 60_000) / 1000;
+  utimesSync(staleAside, old, old);
+  utimesSync(staleBeat, old, old);
+  const held = takeLock(d, who({ now: () => Date.now() }));
+  assert.equal(existsSync(staleAside), false, 'a stale aside file is crash litter');
+  assert.equal(existsSync(staleBeat), false, 'a stale beat temp file is crash litter');
+  assert.equal(existsSync(freshAside), true, 'a fresh aside may belong to a live attempt in another process');
+  assert.equal(held.mine(), true);
+  held.release();
+});
+
+test('beat writes a complete new body and leaves no temp file behind', () => {
+  const d = dir();
+  const file = join(d, LOCK_FILE);
+  const clock = { t: T0 };
+  const a = takeLock(d, who({ now: () => clock.t }));
+  clock.t += 60_000;
+  assert.equal(a.beat(), true);
+  const body = JSON.parse(readFileSync(file, 'utf8'));
+  assert.equal(body.at, clock.t);
+  assert.equal(a.mine(), true);
+  assert.deepEqual(readdirSync(d), [LOCK_FILE], 'no .beat temp file left behind');
+  a.release();
 });
 
 test('processAlive rejects non-positive and non-integer pids', () => {
