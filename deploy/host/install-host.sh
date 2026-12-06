@@ -148,6 +148,19 @@ fi
 runtimes=$(docker info --format '{{json .Runtimes}}')
 case "$runtimes" in *'"runsc"'*) ;; *) die "docker does not list the runsc runtime" ;; esac
 
+# The job bridge's firewall: forwarded traffic from docker0 to private,
+# link-local and metadata ranges is dropped, and the host answers a job
+# container only on the gateway services it is handed, so a fetch job's DNS
+# rebinding cannot connect where its guard refused (charter-job-net.sh).
+# Before docker, fail closed (the unit is RequiredBy=docker.service).
+jobnet_changed=0
+if put "$here/charter-job-net.sh" /usr/local/bin/charter-job-net.sh 0755; then jobnet_changed=1; fi
+if put "$here/charter-job-net.service" /etc/systemd/system/charter-job-net.service 0644; then jobnet_changed=1; fi
+systemctl daemon-reload
+systemctl enable charter-job-net.service >/dev/null 2>&1
+if [ "$jobnet_changed" = 1 ]; then systemctl restart charter-job-net.service; else systemctl start charter-job-net.service; fi
+say "job bridge firewall: private/metadata egress from docker0 dropped"
+
 # Node 22.
 apt-get install -y -q nodejs
 node_v=$(node --version)
