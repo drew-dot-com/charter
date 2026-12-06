@@ -754,3 +754,39 @@ test('a tick whose settlement the host\'s facilitator refused names the facilita
     t.done();
   }
 });
+
+test('open and status refuse a host answer without a lease id, a state, or paid intervals', async () => {
+  const channelDir = mkdtempSync(join(tmpdir(), 'door-host-http-'));
+  const payer = doorPayer({ key: KEY, channelDir, depositFor: () => 500_000n, atRisk: () => 0n });
+  // A host answering {} to the open and {lease:{}} to the status read.
+  const bad: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith('/v1/leases')) return new Response('{}', { status: 200 });
+    return new Response(JSON.stringify({ lease: {} }), { status: 200 });
+  };
+  const api = httpHostApi(offerAt('http://127.0.0.1:9'), { payer, queue: new HostQueue(), now: () => T0, fetch: bad });
+  await assert.rejects(
+    api.open(JOB),
+    (e: unknown) => e instanceof HostError && e.status === 502 && e.error === 'bad_host_answer',
+  );
+  await assert.rejects(
+    api.status('a'.repeat(32)),
+    (e: unknown) => e instanceof HostError && e.status === 502 && e.error === 'bad_host_answer',
+  );
+  // A status for another lease, and a lease with a negative paidIntervals, are refused the same way.
+  const wrong: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith('/v1/leases')) {
+      return new Response(JSON.stringify({ leaseId: 'b'.repeat(32), state: 'running' }), { status: 200 });
+    }
+    return new Response(
+      JSON.stringify({ lease: { id: 'b'.repeat(32), state: 'running', paidIntervals: -1 } }),
+      { status: 200 },
+    );
+  };
+  const apiWrong = httpHostApi(offerAt('http://127.0.0.1:9'), { payer, queue: new HostQueue(), now: () => T0, fetch: wrong });
+  await assert.rejects(
+    apiWrong.status('a'.repeat(32)),
+    (e: unknown) => e instanceof HostError && e.status === 502 && e.error === 'bad_host_answer',
+  );
+});
