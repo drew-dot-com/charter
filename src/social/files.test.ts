@@ -60,3 +60,15 @@ test('rules.json banned adds to the defaults and never removes them', () => {
   assert.ok(more.includes('moon'));
   assert.equal(more.filter((w) => w === 'token').length, 1);
 });
+
+test('leads.json rejects empty or all-blank queries and loads valid ones', () => {
+  for (const body of ['{"queries":[]}', '{"queries":["  ", "\\t\\n"]}']) {
+    const d = tmp();
+    writeFileSync(join(d, 'leads.json'), body);
+    assert.throws(() => loadConfigFiles(d), /at least one non-empty query/, body);
+  }
+  const d = tmp();
+  writeFileSync(join(d, 'leads.json'), JSON.stringify({ queries: ['  charter host  ', 'charter host', '   '] }));
+  const f = loadConfigFiles(d);
+  assert.deepEqual(f.leads?.queries, ['charter host']);
+});

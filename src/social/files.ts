@@ -21,6 +21,7 @@ function leadsOf(raw: unknown): LeadsConfig {
   const o = raw as Record<string, unknown>;
   if (!Array.isArray(o.queries) || o.queries.some((q) => typeof q !== 'string')) throw new Error('leads.json: queries must be an array of strings');
   const queries = [...new Set((o.queries as string[]).map((q) => q.trim()).filter(Boolean))];
+  if (queries.length === 0) throw new Error('leads.json: queries must contain at least one non-empty query');
   if (queries.length > LEADS_MAX_QUERIES) throw new Error(`leads.json: at most ${LEADS_MAX_QUERIES} queries`);
   if (queries.some((q) => q.length > LEADS_MAX_QUERY_CHARS)) throw new Error(`leads.json: a query is longer than ${LEADS_MAX_QUERY_CHARS} characters`);
   const num = (k: keyof typeof LEADS_DEFAULTS, max: number): number => {
