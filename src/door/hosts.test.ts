@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -745,4 +745,50 @@ test('the reaper does not withdraw a newly registered probing host before IDLE_W
   f.clock.t = T0 + 7 * DAY;
   await r.run();
   assert.deepEqual(f.writes, [`initiate ${ch} 100000`]);
+});
+
+/** Blocks every save: HostRegistry writes `${file}.tmp`, which is now a directory, so writeFileSync throws EISDIR. */
+function blockSave(file: string): void {
+  mkdirSync(`${file}.tmp`);
+}
+
+test('a failed probe pass leaves the host unlisted in memory and on disk', () => {
+  const { reg, file } = registry();
+  const id = add(reg, 'a');
+  blockSave(file);
+  assert.throws(() => reg.probeResult(id, true, T0));
+  assert.equal(reg.get(id)!.state, 'probing');
+  assert.equal(new HostRegistry(file).get(id)!.state, 'probing');
+});
+
+test('a failed hide leaves the host listed in memory and on disk', () => {
+  const { reg, file } = registry();
+  const id = add(reg, 'a');
+  reg.probeResult(id, true, T0);
+  assert.equal(reg.get(id)!.state, 'listed');
+  blockSave(file);
+  assert.throws(() => reg.hide(id));
+  assert.equal(reg.get(id)!.state, 'listed');
+  assert.equal(new HostRegistry(file).get(id)!.state, 'listed');
+});
+
+test('a failed register leaves no phantom host behind', () => {
+  const { reg, file } = registry();
+  blockSave(file);
+  assert.throws(() => reg.register('https://a.example', T0));
+  assert.equal(reg.all().length, 0);
+  assert.equal(new HostRegistry(file).all().length, 0);
+});
+
+test('a failed first-probe count and home mapping leave memory unchanged', () => {
+  const { reg, file } = registry();
+  const id = add(reg, 'a');
+  blockSave(file);
+  assert.throws(() => reg.countFirstProbe(T0));
+  assert.equal(reg.firstProbesToday(T0), 0);
+  assert.throws(() => reg.setHomeHost('home-1', id));
+  assert.equal(reg.homeHost('home-1'), undefined);
+  const reloaded = new HostRegistry(file);
+  assert.equal(reloaded.firstProbesToday(T0), 0);
+  assert.equal(reloaded.homeHost('home-1'), undefined);
 });

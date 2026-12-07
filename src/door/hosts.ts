@@ -236,18 +236,22 @@ export class HostRegistry {
     const r = this.hosts.get(hostId);
     if (r) {
       if (r.state === 'dropped' && r.operatorDroppedAt === undefined) {
-        r.state = 'probing';
-        this.save();
+        const next = structuredClone(r);
+        next.state = 'probing';
+        this.save(this.storedWithHost(next));
+        this.hosts.set(hostId, next);
+        return { hostId, state: 'probing' };
       }
       return { hostId, state: r.state };
     }
-    this.hosts.set(hostId, {
+    const rec: HostRecord = {
       hostId, url: n, state: 'probing', registeredAt: now,
       probes: { passed: 0, failed: 0, consecutiveFailed: 0 },
       leases: { opened: 0, finished: 0, hostFailed: 0, consecutiveHostFailed: 0 },
       intervalsPaid: 0, homeTested: false,
-    });
-    this.save();
+    };
+    this.save(this.storedWithHost(rec));
+    this.hosts.set(hostId, rec);
     return { hostId, state: 'probing' };
   }
 
@@ -337,8 +341,10 @@ export class HostRegistry {
   }
 
   setHomeHost(homeId: string, hostId: string): void {
+    const homes = Object.fromEntries(this.homes);
+    homes[homeId] = hostId;
+    this.save({ hosts: [...this.hosts.values()], homes, firstProbes: this.firstProbes });
     this.homes.set(homeId, hostId);
-    this.save();
   }
 
   /** First probes (of a host in `probing`) started in the UTC day of `now`. */
@@ -348,8 +354,9 @@ export class HostRegistry {
 
   /** Counts a first probe started at `now`. Kept across a restart. */
   countFirstProbe(now: number): void {
-    this.firstProbes = { day: utcDay(now), count: this.firstProbesToday(now) + 1 };
-    this.save();
+    const next = { day: utcDay(now), count: this.firstProbesToday(now) + 1 };
+    this.save({ hosts: [...this.hosts.values()], homes: Object.fromEntries(this.homes), firstProbes: next });
+    this.firstProbes = next;
   }
 
   /**
@@ -376,12 +383,24 @@ export class HostRegistry {
   private update(hostId: string, fn: (r: HostRecord) => void): void {
     const r = this.hosts.get(hostId);
     if (!r) throw new Error(`no host ${hostId}`);
-    fn(r);
-    this.save();
+    const next = structuredClone(r);
+    fn(next);
+    this.save(this.storedWithHost(next));
+    this.hosts.set(hostId, next);
   }
 
-  private save(): void {
-    const s: Stored = { hosts: [...this.hosts.values()], homes: Object.fromEntries(this.homes), firstProbes: this.firstProbes };
+  /** The stored state with one host record replaced (or added, keeping file order), for writing before committing it to memory. */
+  private storedWithHost(record: HostRecord): Stored {
+    const hosts = [...this.hosts.values()].map((h) => (h.hostId === record.hostId ? record : h));
+    if (!this.hosts.has(record.hostId)) hosts.push(record);
+    return { hosts, homes: Object.fromEntries(this.homes), firstProbes: this.firstProbes };
+  }
+
+  private stored(): Stored {
+    return { hosts: [...this.hosts.values()], homes: Object.fromEntries(this.homes), firstProbes: this.firstProbes };
+  }
+
+  private save(s: Stored = this.stored()): void {
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
     const tmp = `${this.file}.tmp`;
     writeFileSync(tmp, toJson(s), { mode: 0o600 });
