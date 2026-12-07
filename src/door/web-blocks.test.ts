@@ -101,3 +101,14 @@ test('enforceWeb: a lease its host says is over (409) is done with: not sent aga
   assert.deepEqual(calls, ['dead', 'l1'], 'each asked once');
   assert.deepEqual(logs, ['web off for lease l1 (home 0123456789abcdef)'], 'only the live lease is reported');
 });
+
+test('enforceWeb: after a restart (empty applied map), a lifted block still turns the running lease back on once', async () => {
+  const blocks = new WebBlocks();
+  blocks.set(A, false, T0);
+  const h = hosts();
+  const applied = new Map<string, boolean>();
+  const pass = () => enforceWeb({ blocks, leases: () => [lease('l1', A), lease('l2', B)], web: h.web, applied, onGrant: () => false });
+  await pass();
+  await pass();
+  assert.deepEqual(h.calls, [['l1', true]], 're-enables the unblocked home once and leaves unrelated homes untouched');
+});
