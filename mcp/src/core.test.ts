@@ -162,6 +162,26 @@ test('rent pays one interval on the first fitting offer and books it against the
   assert.equal(d.spend.spent('2026-11-18'), 7000n);
 });
 
+test('rent, lease and extend survive a host paidThrough past the Date range', async () => {
+  const wild = 9e15;
+  const wildRent = (): Answer => ({ status: 200, body: { leaseId: ID, state: 'running', paidIntervals: 1, paidThrough: wild }, tx: '0xabc' });
+  const d = fake({ '/v1/offers': offers }, wildRent);
+  const rented = await rent(d, { python: { script: 'print(1)' } });
+  assert.equal(rented.leaseId, ID);
+  assert.equal(rented.paidThrough, 'unknown');
+  const seen = fake({ [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals: 1, paidThrough: -wild }, offer: OFFER } } });
+  const { view } = await lease(seen, ID);
+  assert.equal(view.paidThrough, 'unknown');
+  const grown = fake(
+    { [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals: 1, paidThrough: 0 }, offer: OFFER } } },
+    () => ({ status: 200, body: { paidThrough: wild }, tx: '0x9' }),
+  );
+  const ext = await extend(grown, ID, 1);
+  assert.equal(ext.hoursPaid, 1);
+  assert.equal(ext.paidThrough, 'unknown');
+  assert.deepEqual(ext.txs, ['0x9']);
+});
+
 test('a price over the hourly cap is refused before anything is sent', async () => {
   const d = fake({ '/v1/offers': offers }, rentOk, { maxHour: 6999n });
   await assert.rejects(rent(d, { python: { script: 'x' } }), (e) => e instanceof CapError && /over this server's cap of 0.006999/.test(e.message));

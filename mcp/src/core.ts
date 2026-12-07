@@ -244,7 +244,9 @@ export async function rent(d: Deps, job: Job, referral?: string | null): Promise
   };
 }
 
-const iso = (ms: unknown): string => (typeof ms === 'number' && Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 19) + 'Z' : 'unknown');
+/** The largest magnitude a Date accepts: ±8.64e15 ms. A finite number past it makes toISOString() throw. */
+const MAX_DATE_MS = 8640000000000000;
+const iso = (ms: unknown): string => (typeof ms === 'number' && Number.isFinite(ms) && ms >= -MAX_DATE_MS && ms <= MAX_DATE_MS ? new Date(ms).toISOString().slice(0, 19) + 'Z' : 'unknown');
 const cut = (s: unknown): string => {
   const t = typeof s === 'string' ? s : '';
   return t.length > MAX_TEXT ? `${t.slice(0, MAX_TEXT)}\n[cut: ${t.length - MAX_TEXT} more characters]` : t;
