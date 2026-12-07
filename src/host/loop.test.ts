@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Lease } from '../types.js';
 import { RunnerError, type Runner } from './runner.js';
-import { BOOT_TIMEOUT_MS, DOCKER_WAIT_MS, homeSweep, homesFree, reconcile, windowTick, type LoopDeps } from './loop.js';
+import { BOOT_TIMEOUT_MS, closeAndStop, DOCKER_WAIT_MS, homeSweep, homesFree, reconcile, windowTick, type LoopDeps } from './loop.js';
 import { GRACE_MS, onTick } from '../lease.js';
 import { LeaseStore } from './store.js';
 import { HOME_RETENTION_MS, HomeStore, type HomeRecord } from './homes.js';
@@ -678,4 +678,21 @@ test('windowTick stores no https address for a home lease opened with WEB=0', as
   await windowTick({ store, runner: r, homes, now: () => T0 + 1000 });
   assert.deepEqual(store.get('h')!.access, { ssh: SSH }, 'WEB=0: SSH only');
   assert.deepEqual(store.get('g')!.access, { ssh: SSH, http: { url: 'https://h.example', port: 8080 } }, 'any other home keeps its https address');
+});
+
+test('closeAndStop retires the onion of a returning paidOnce home whose unpaid tick 0 was rolled back', async () => {
+  const store = new LeaseStore();
+  const l = homeLease({ id: 'h', paidIntervals: 0, paidThrough: undefined });
+  store.put(l);
+  const homes = homeStore({ homeId: HOME_ID, paidOnce: true, lastClosedAt: T0 - 10_000 });
+  const retired: string[] = [];
+  const removed: string[] = [];
+  const { r } = fakeRunner({
+    retireHome: async (id) => void retired.push(id),
+    removeHome: async (id) => void removed.push(id),
+  });
+  await closeAndStop({ store, runner: r, homes, now: () => T0 + 1000 }, l, 'missed_tick', T0 + 1000);
+  assert.deepEqual(retired, [HOME_ID], 'onion published during tick 0 must be retired');
+  assert.deepEqual(removed, [], 'returning paidOnce home keeps its disk');
+  assert.equal(homes.get(HOME_ID)!.paidOnce, true);
 });

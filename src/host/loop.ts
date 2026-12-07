@@ -82,7 +82,11 @@ async function releaseHome(deps: LoopDeps, l: Lease, now: number): Promise<void>
   const rec = deps.homes?.get(homeId);
   if (l.paidIntervals === 0) {
     // A returning home that paid on an earlier lease keeps its disk; only a never-paid one goes.
-    if (rec?.paidOnce) return;
+    // Still retire its onion: an unsettled tick 0 may have published it before undoTick rolled it back.
+    if (rec?.paidOnce) {
+      await tryHome(deps, `retire ${homeId}`, () => deps.runner.retireHome(homeId));
+      return;
+    }
     // removeHome retires the onion itself; no await sits between the check above and this call.
     const ok = await tryHome(deps, `remove ${homeId}`, () => deps.runner.removeHome(homeId));
     if (!ok) return;
