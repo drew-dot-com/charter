@@ -271,3 +271,21 @@ test('runBot logs one line per failed poll and per failed handler, without the t
   assert.ok(lines.some((l) => l.includes('status broke')));
   assert.ok(lines.every((l) => !l.includes('SECRET')));
 });
+
+test('runBot persists the offset, so a restart does not replay commands', async () => {
+  const state = store();
+  const ac1 = new AbortController();
+  const first = fakeTg([async () => [{ updateId: 10, chatId: '42', text: '/pause', date: secs(0) }]], ac1);
+  await runBot({ tg: first.tg, state, x: { delete: async () => {} }, chatId: '42', now: () => NOW, status: () => 's', signal: ac1.signal, retryMs: 0 });
+  assert.equal(state.get().paused, true);
+  assert.equal(first.sent.length, 1);
+  assert.equal(state.get().telegramOffset, 11);
+
+  // A restart: a fresh runBot over the same store must poll past update 10,
+  // so the /pause is not executed a second time.
+  const ac2 = new AbortController();
+  const second = fakeTg([async () => []], ac2);
+  await runBot({ tg: second.tg, state, x: { delete: async () => {} }, chatId: '42', now: () => NOW, status: () => 's', signal: ac2.signal, retryMs: 0 });
+  assert.equal(second.offsets[0], 11);
+  assert.equal(second.sent.length, 0);
+});

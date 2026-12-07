@@ -23,6 +23,8 @@ export interface SocialState {
   capAlerted: boolean;
   paused: boolean;
   heartbeatAt?: number;
+  /** The next Telegram update id to ask for: the last handled update id + 1. Persisted so a restart does not replay commands. */
+  telegramOffset?: number;
   /** Alert key to epoch ms, for "at most once an hour" alerts. Time based: it survives the day rollover. */
   alertedAt: Record<string, number>;
   week: { key: string; hoursPaidAtStart: number; summaryPosted: boolean; reportSent: boolean };
@@ -193,5 +195,6 @@ function checked(raw: Record<string, unknown>, day: string): SocialState {
   };
   if (typeof raw.mentionSinceId === 'string') s.mentionSinceId = raw.mentionSinceId;
   if (isNum(raw.heartbeatAt)) s.heartbeatAt = raw.heartbeatAt;
+  if (isNum(raw.telegramOffset)) s.telegramOffset = raw.telegramOffset;
   return s;
 }

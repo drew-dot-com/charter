@@ -148,7 +148,7 @@ export async function runBot(deps: BotDeps): Promise<void> {
     if (signal.aborted) resolve('abort');
     else signal.addEventListener('abort', () => resolve('abort'), { once: true });
   });
-  let offset: number | undefined;
+  let offset: number | undefined = state.get().telegramOffset;
   while (!signal.aborted) {
     let batch: TgUpdate[];
     try {
@@ -177,6 +177,13 @@ export async function runBot(deps: BotDeps): Promise<void> {
       } catch (e) {
         // One bad update never stops the loop.
         log(`telegram update ${u.updateId} failed: ${msg(e)}`);
+      }
+      try {
+        // Persist after handling, so a restart resumes past this update instead of replaying it.
+        state.update((s) => void (s.telegramOffset = offset));
+      } catch (e) {
+        // A failed write must not stop the bot; the next poll retries it.
+        log(`telegram offset write failed: ${msg(e)}`);
       }
     }
   }
