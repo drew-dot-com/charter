@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { mkdtemp, readdir, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Lease } from '../types.js';
 import { fixTickPrices, LeaseStore, leasePrices } from './store.js';
 
@@ -51,4 +53,70 @@ test('leasePrices: a raised host price never reaches a lease fixed lower; an unk
   assert.equal(price('nope'), 11000n);
   current = 6000n;
   assert.equal(price('a'), 6000n);
+});
+
+test('concurrent cross-process LeaseStore.put preserves every lease and leaves no lock or temp files', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'charter-store-race-'));
+  const file = join(dir, 'leases.json');
+  const storePath = fileURLToPath(new URL('./store.ts', import.meta.url));
+  const workers = 4;
+  const perWorker = 10;
+  const script = `
+    import { LeaseStore } from ${JSON.stringify(storePath)};
+    const [file, workerId, count] = process.argv.slice(1);
+    const store = new LeaseStore(file);
+    for (let i = 0; i < Number(count); i++) {
+      store.put({
+        id: workerId + '-' + i,
+        offerId: 'o',
+        job: { image: 'i', args: {} },
+        state: 'running',
+        createdAt: 1,
+        paidIntervals: 2,
+      });
+    }
+  `;
+  const runWorker = (w: number) =>
+    new Promise<void>((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        ['--import', 'tsx', '--input-type=module', '-e', script, file, `w${w}`, String(perWorker)],
+        { stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      let stderr = '';
+      child.stderr.on('data', (d) => {
+        stderr += String(d);
+      });
+      child.on('error', reject);
+      child.on('exit', (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(`worker ${w} exited ${code}: ${stderr}`));
+      });
+    });
+
+  await Promise.all(Array.from({ length: workers }, (_, w) => runWorker(w)));
+
+  const store = new LeaseStore(file);
+  const ids = new Set(store.all().map((l) => l.id));
+  assert.equal(ids.size, workers * perWorker);
+  for (let w = 0; w < workers; w++) {
+    for (let i = 0; i < perWorker; i++) {
+      assert.ok(ids.has(`w${w}-${i}`), `missing lease w${w}-${i}`);
+    }
+  }
+  assert.deepEqual(await readdir(dir), ['leases.json']);
+});
+
+test('LeaseStore.put recovers from a stale lock file left by a crashed process', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'charter-store-stale-'));
+  const file = join(dir, 'leases.json');
+  const lockFile = `${file}.lock`;
+  await writeFile(lockFile, '99999999\n', { mode: 0o600 });
+  const past = new Date(Date.now() - 60_000);
+  await utimes(lockFile, past, past);
+
+  const store = new LeaseStore(file);
+  store.put(L);
+  assert.deepEqual(store.get('a'), L);
+  assert.deepEqual(await readdir(dir), ['leases.json']);
 });

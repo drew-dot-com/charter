@@ -1,7 +1,77 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { isLive, leaseTickPrice } from '../lease.js';
 import type { Lease, Micro } from '../types.js';
+
+const LOCK_RETRY_MS = 10;
+const LOCK_TIMEOUT_MS = 5_000;
+const STALE_LOCK_MS = 30_000;
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+function isStaleLock(lockPath: string): boolean {
+  let mtimeMs: number;
+  try {
+    mtimeMs = statSync(lockPath).mtimeMs;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw e;
+  }
+  if (Date.now() - mtimeMs > STALE_LOCK_MS) return true;
+  let raw: string;
+  try {
+    raw = readFileSync(lockPath, 'utf8').trim();
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw e;
+  }
+  const pid = Number(raw);
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ESRCH';
+  }
+}
+
+function withFileLock<T>(file: string, fn: () => T): T {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const lockPath = `${file}.lock`;
+  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  for (;;) {
+    try {
+      const fd = openSync(lockPath, 'wx', 0o600);
+      try {
+        writeSync(fd, `${process.pid}\n`);
+      } finally {
+        closeSync(fd);
+      }
+      break;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      if (isStaleLock(lockPath)) {
+        try {
+          unlinkSync(lockPath);
+        } catch (u) {
+          if ((u as NodeJS.ErrnoException).code !== 'ENOENT') throw u;
+        }
+        continue;
+      }
+      if (Date.now() >= deadline) throw new Error(`timed out waiting for lock ${lockPath}`);
+      Atomics.wait(SLEEP_BUF, 0, 0, LOCK_RETRY_MS);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      unlinkSync(lockPath);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+    }
+  }
+}
 
 /**
  * Leases keyed by id. With a file path every read goes back to disk, so the
@@ -36,13 +106,25 @@ export class LeaseStore {
   }
 
   put(l: Lease): void {
-    const map = this.load();
-    map.set(l.id, l);
-    if (!this.file) return;
-    mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
-    const tmp = `${this.file}.tmp-${process.pid}`;
-    writeFileSync(tmp, JSON.stringify([...map.values()]), { mode: 0o600 });
-    renameSync(tmp, this.file);
+    if (!this.file) {
+      this.mem.set(l.id, l);
+      return;
+    }
+    const file = this.file;
+    withFileLock(file, () => {
+      const map = this.load();
+      map.set(l.id, l);
+      const tmp = `${file}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
+      try {
+        writeFileSync(tmp, JSON.stringify([...map.values()]), { mode: 0o600 });
+        renameSync(tmp, file);
+      } catch (e) {
+        try {
+          unlinkSync(tmp);
+        } catch {}
+        throw e;
+      }
+    });
   }
 }
 
