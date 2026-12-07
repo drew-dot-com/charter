@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdtempSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AllowanceStore, BadMove, EXPIRE_MS, billerView, ownerView, pageView, permissionKey, validatePermission, validateRequest } from './allowances.js';
@@ -86,8 +86,7 @@ test('liveForHome does not expire an approved allowance', () => {
   assert.equal(s.liveForHome(a.homeId)?.state, 'approved');
 });
 
-test('update refuses a move the table does not allow', () => {
-  const { s } = store();
+test('update refuses a move the table does not allow', () => {  const { s } = store();
   const a = s.add(req(), 'tok');
   assert.throws(() => s.update(a.allowanceId, { state: 'active' }), BadMove);
   s.update(a.allowanceId, { state: 'approved' });
@@ -222,4 +221,49 @@ test('permissionHolder finds the allowance that ever stored a permission, by acc
   assert.equal(s.permissionHolder(ACCOUNT, '0x1'), a.allowanceId);
   assert.equal(new AllowanceStore(file, () => 1).permissionHolder(ACCOUNT, '0x1'), a.allowanceId);
   assert.equal(permissionKey('0xAB', '0x0a'), permissionKey('0xab', '0xA'));
+});
+
+/**
+ * Blocks appends to the store's file by replacing it with a directory, and returns a restore that puts the
+ * saved content back. appendFileSync then throws EISDIR, the way a full or read-only disk throws.
+ */
+function blockAppends(file: string): () => void {
+  const saved = readFileSync(file, 'utf8');
+  rmSync(file);
+  mkdirSync(file);
+  return () => {
+    rmSync(file, { recursive: true });
+    writeFileSync(file, saved, { mode: 0o600 });
+  };
+}
+
+test('a failed append leaves a stop unrecorded in memory: the allowance stays live after a restart', () => {
+  const { s, file, now } = store();
+  const a = s.add(req(), 'tok');
+  s.update(a.allowanceId, { state: 'approved' });
+  s.update(a.allowanceId, { state: 'active' });
+  const restore = blockAppends(file);
+  try {
+    assert.throws(() => s.update(a.allowanceId, { state: 'stopping' }));
+    // The stop never reached disk, so memory must still say active: otherwise the door serves a stop the
+    // restart forgets, and the biller resumes pulling from an allowance the owner stopped.
+    assert.equal(s.get(a.allowanceId)?.state, 'active');
+  } finally {
+    restore();
+  }
+  assert.equal(new AllowanceStore(file, () => now.t).get(a.allowanceId)?.state, 'active');
+});
+
+test('a failed add leaves no phantom allowance behind', () => {
+  const { s, file, now } = store();
+  const a = s.add(req(), 'tok');
+  const restore = blockAppends(file);
+  try {
+    assert.throws(() => s.add(req(), 'tok2'));
+    assert.equal(s.all().length, 1);
+    assert.equal(s.liveForHome(a.homeId)?.allowanceId, a.allowanceId);
+  } finally {
+    restore();
+  }
+  assert.equal(new AllowanceStore(file, () => now.t).all().length, 1);
 });

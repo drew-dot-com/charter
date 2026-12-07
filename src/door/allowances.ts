@@ -196,8 +196,10 @@ export class AllowanceStore {
       updatedAt: t,
       hoursPaid: 0,
     };
-    this.items.set(a.allowanceId, a);
+    // Append before putting it in memory (see update): a failed write must not leave a phantom the
+    // door serves but a restart forgets — one that would block the home with already_live.
     this.append(a);
+    this.items.set(a.allowanceId, a);
     return { ...a };
   }
 
@@ -231,8 +233,10 @@ export class AllowanceStore {
     const next: Allowance = { ...cur };
     for (const [k, v] of Object.entries(patch)) if (v !== undefined) (next as unknown as Record<string, unknown>)[k] = v;
     next.updatedAt = this.now();
-    this.items.set(id, next);
+    // Append before mutating memory: a failed write must leave the old state in place, so a restart can
+    // never resurrect an allowance its owner stopped, or drop an approval the door already served.
     this.append(next);
+    this.items.set(id, next);
     return { ...next };
   }
 
