@@ -4,7 +4,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { privateKeyToAccount } from "viem/accounts";
@@ -180,5 +180,40 @@ test("a settlement failure never serves the answer", async () => {
   } finally {
     await other.close();
     await failing.close();
+  }
+});
+
+test("a missing ledger directory is created at startup and the paid call is ledgered", async () => {
+  const missingDir = join(await mkdtemp(join(tmpdir(), "seller-ledger-mkdir-")), "no-such-dir");
+  const freshLedger = join(missingDir, "seller-ledger.jsonl");
+  const other = await createSeller({ payTo: PAY_TO, price: "$0.002", facilitatorUrl: fac.url, ledgerPath: freshLedger, log: () => {}, rentPerHour: 0.012 });
+  const addr = await other.listen(0, "127.0.0.1");
+  try {
+    const out = await buy(`http://127.0.0.1:${addr.port}/v1/hello`, { account: BUYER });
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    const [line] = (await readFile(freshLedger, "utf8")).trim().split("\n").map(JSON.parse);
+    assert.equal(line.amount, "2000");
+    assert.equal(line.tx, "0x" + "ab".repeat(32));
+  } finally {
+    await other.close();
+  }
+});
+
+test("a ledger write failure after settlement still serves the paid answer", async () => {
+  // The ledger path is a directory, so the append fails after the facilitator settled:
+  // the buyer already paid, so the answer is owed even though nothing is recorded.
+  const blocked = join(await mkdtemp(join(tmpdir(), "seller-ledger-blocked-")), "seller-ledger.jsonl");
+  await mkdir(blocked);
+  const other = await createSeller({ payTo: PAY_TO, price: "$0.002", facilitatorUrl: fac.url, ledgerPath: blocked, log: () => {}, rentPerHour: 0.012 });
+  const addr = await other.listen(0, "127.0.0.1");
+  try {
+    const settlesBefore = fac.calls.filter((c) => c.url === "/settle").length;
+    const out = await buy(`http://127.0.0.1:${addr.port}/v1/hello`, { account: BUYER });
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    assert.equal(out.body.hello, "stranger");
+    assert.equal(out.payment.success, true);
+    assert.equal(fac.calls.filter((c) => c.url === "/settle").length, settlesBefore + 1);
+  } finally {
+    await other.close();
   }
 });

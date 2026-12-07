@@ -11,9 +11,9 @@
 // (the same steps @x402/express performs per request) so the example has no framework.
 
 import { createServer } from "node:http";
-import { appendFile, readFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { HTTPFacilitatorClient, FacilitatorResponseError, x402ResourceServer, x402HTTPResourceServer } from "@x402/core/server";
 import { decodePaymentResponseHeader } from "@x402/core/http";
 import { ExactEvmScheme } from "@x402/evm/exact/server";
@@ -112,6 +112,9 @@ export async function createSeller({
 } = {}) {
   if (!/^0x[0-9a-fA-F]{40}$/.test(payTo ?? "")) throw new Error("payTo must be a 0x address");
   dollars(price); // fail fast on a malformed price
+  // The ledger is written after every settled call, so its directory must exist before the
+  // first payment arrives: with SELLER_PAY_TO set, ~/.charter may never have been created.
+  await mkdir(dirname(ledgerPath), { recursive: true });
   const facilitator = new HTTPFacilitatorClient({ url: facilitatorUrl });
   const resourceServer = new x402ResourceServer(facilitator).register(NETWORK, new ExactEvmScheme());
   const x402 = new x402HTTPResourceServer(resourceServer, protectedRoutes(payTo, price));
@@ -169,7 +172,13 @@ export async function createSeller({
       );
       if (!settlement.success) return send(res, settlement.response);
       const receipt = decodePaymentResponseHeader(settlement.headers["PAYMENT-RESPONSE"] ?? "");
-      await appendFile(ledgerPath, `${JSON.stringify({ at: new Date().toISOString(), amount: result.paymentRequirements.amount, tx: receipt.transaction, payer: receipt.payer })}\n`, { mode: 0o600 });
+      try {
+        await appendFile(ledgerPath, `${JSON.stringify({ at: new Date().toISOString(), amount: result.paymentRequirements.amount, tx: receipt.transaction, payer: receipt.payer })}\n`, { mode: 0o600 });
+      } catch (error) {
+        // The payment already settled, so the answer is owed even if the ledger cannot be
+        // written. Losing the record is bad; charging the buyer and answering 500 is worse.
+        console.error(`seller ledger ${ledgerPath}: ${error.message}`);
+      }
       log(`paid call: ${result.paymentRequirements.amount} units, tx ${receipt.transaction}`);
       return send(res, { status: 200, headers: { ...responseHeaders, ...settlement.headers }, body: responseBody });
     } catch (error) {
