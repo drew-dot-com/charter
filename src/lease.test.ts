@@ -188,3 +188,10 @@ test('a hermes home is a home: same homeId rules, never done on exit', () => {
   const running = onTick(onBooted(l, 1000), 0, 1000, 60_000).lease;
   assert.equal(onJobExit(running, 0), running);
 });
+
+test('leaseTickPrice ignores a zero tickPrice snapshot instead of pricing ticks at 0', () => {
+  assert.equal(leaseTickPrice({ tickPrice: '0' }, 5000n), 5000n);
+  assert.equal(leaseTickPrice({ tickPrice: '000' }, 5000n), 5000n);
+  assert.equal(leaseTickPrice({ tickPrice: '4000' }, 5000n), 4000n);
+  assert.equal(leaseTickPrice({ tickPrice: '6000' }, 5000n), 5000n);
+});
