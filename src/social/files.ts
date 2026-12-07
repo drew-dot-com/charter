@@ -65,7 +65,8 @@ function optinMap(raw: unknown): Record<string, Optin> {
  * (nobody opted in, nobody blocked); a file that exists but does not parse throws, so a typo never opens the gates.
  * The effective banned list is the union of DEFAULT_BANNED and
  * the words in rules.json (lowercased, deduped): the file can add words, never remove one, and `toon` is always present.
- * blocklist.json must be an array of strings; any other shape throws. leads.json is optional: absent, the leads loop
+ * blocklist.json must be an array of strings; any other shape throws. rules.json's `banned`, when present, must be
+ * an array of strings; any other shape throws, so a typo never silently drops a custom banned word. leads.json is optional: absent, the leads loop
  * is off; present but malformed, it throws.
  */
 export function loadConfigFiles(dir: string): ConfigFiles {
@@ -73,7 +74,8 @@ export function loadConfigFiles(dir: string): ConfigFiles {
 
   const rulesText = read(dir, 'rules.json');
   const rulesRaw = rulesText === undefined ? undefined : (JSON.parse(rulesText) as { banned?: unknown });
-  const fromFile = Array.isArray(rulesRaw?.banned) ? rulesRaw.banned.filter((w): w is string => typeof w === 'string') : undefined;
+  if (rulesRaw !== undefined && rulesRaw.banned !== undefined && (!Array.isArray(rulesRaw.banned) || rulesRaw.banned.some((w) => typeof w !== 'string'))) throw new Error('rules.json: banned must be an array of strings');
+  const fromFile = Array.isArray(rulesRaw?.banned) ? (rulesRaw.banned as string[]) : undefined;
   const banned = [...new Set([...DEFAULT_BANNED, ...(fromFile ?? []), 'toon'].map((w) => w.trim().toLowerCase()).filter(Boolean))];
 
   const optText = read(dir, 'optins.json');
