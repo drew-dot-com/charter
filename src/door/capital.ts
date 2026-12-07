@@ -30,19 +30,22 @@ export class CapitalBook {
 
   /** A deposit the door signed into this host's channel. */
   deposited(hostId: string, amount: bigint): void {
-    this.hosts.set(hostId, this.locked(hostId) + amount);
-    this.save();
+    const next = this.locked(hostId) + amount;
+    this.save(hostId, next);
+    this.hosts.set(hostId, next);
   }
 
   /** Funds that came back from this host's channel, or a signed deposit that lapsed without landing. */
   withdrawn(hostId: string, amount: bigint): void {
     const left = this.locked(hostId) - amount;
-    this.hosts.set(hostId, left > 0n ? left : 0n);
-    this.save();
+    const next = left > 0n ? left : 0n;
+    this.save(hostId, next);
+    this.hosts.set(hostId, next);
   }
 
-  private save(): void {
+  private save(hostId: string, next: bigint): void {
     const rows = Object.fromEntries([...this.hosts].map(([k, v]) => [k, v.toString()]));
+    rows[hostId] = next.toString();
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
     const tmp = `${this.file}.tmp`;
     writeFileSync(tmp, JSON.stringify(rows, null, 2), { mode: 0o600 });

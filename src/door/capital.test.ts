@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CapitalBook, capitalAtRisk } from './capital.js';
@@ -51,5 +51,23 @@ test('R10: a host whose deposits are mostly charged still gets a top-up, and the
   // Charged past what the book holds (a resync from chain) floors at 0.
   charged.set(a, 2_000_000n);
   assert.equal(atRisk(a), 0n);
+});
+
+test('failed save leaves in-memory locked balance unchanged', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'capital-fail-'));
+  const file = join(dir, 'capital.json');
+  const book = new CapitalBook(file);
+  book.deposited(A, 250_000n);
+  assert.equal(book.locked(A), 250_000n);
+
+  // Replace the target file with a directory so renameSync fails on both POSIX and Windows.
+  rmSync(file);
+  mkdirSync(file);
+
+  assert.throws(() => book.deposited(A, 100_000n));
+  assert.equal(book.locked(A), 250_000n, 'failed deposited() must not mutate in-memory balance');
+
+  assert.throws(() => book.withdrawn(A, 50_000n));
+  assert.equal(book.locked(A), 250_000n, 'failed withdrawn() must not mutate in-memory balance');
 });
 
