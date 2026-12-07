@@ -1,23 +1,42 @@
 import { randomBytes } from 'node:crypto';
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { linkSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { isLive, leaseTickPrice } from '../lease.js';
 import type { Lease, Micro } from '../types.js';
 
 const LOCK_RETRY_MS = 10;
 const LOCK_TIMEOUT_MS = 5_000;
-const STALE_LOCK_MS = 30_000;
+const CORRUPT_LOCK_MS = 30_000;
 const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
 
-function isStaleLock(lockPath: string): boolean {
-  let mtimeMs: number;
+function tryLinkLock(targetPath: string, payload: string): boolean {
+  const tmpPath = `${targetPath}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
+  writeFileSync(tmpPath, payload, { mode: 0o600 });
   try {
-    mtimeMs = statSync(lockPath).mtimeMs;
+    linkSync(tmpPath, targetPath);
+    return true;
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') return false;
     throw e;
+  } finally {
+    try {
+      unlinkSync(tmpPath);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+    }
   }
-  if (Date.now() - mtimeMs > STALE_LOCK_MS) return true;
+}
+
+function releaseOwnedLock(targetPath: string, payload: string): void {
+  try {
+    if (readFileSync(targetPath, 'utf8') !== payload) return;
+    unlinkSync(targetPath);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+  }
+}
+
+function isLockAbandoned(lockPath: string): boolean {
   let raw: string;
   try {
     raw = readFileSync(lockPath, 'utf8').trim();
@@ -25,51 +44,70 @@ function isStaleLock(lockPath: string): boolean {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw e;
   }
-  const pid = Number(raw);
-  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  const pidPart = raw.split(':', 1)[0] ?? '';
+  const pid = Number(pidPart);
+  if (Number.isInteger(pid) && pid > 0) {
+    if (pid === process.pid) return false;
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === 'ESRCH') return true;
+      if (code === 'EPERM') return false;
+      throw e;
+    }
+  }
+  // Unparseable or empty lock file: only treat as abandoned after a grace period.
   try {
-    process.kill(pid, 0);
-    return false;
+    return Date.now() - statSync(lockPath).mtimeMs > CORRUPT_LOCK_MS;
   } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'ESRCH';
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw e;
+  }
+}
+
+function tryRecoverStaleLock(lockPath: string, payload: string): boolean {
+  const recoverPath = `${lockPath}.recover`;
+  const recoverPayload = `${process.pid}:${randomBytes(8).toString('hex')}\n`;
+  if (!tryLinkLock(recoverPath, recoverPayload)) {
+    if (isLockAbandoned(recoverPath)) {
+      try {
+        unlinkSync(recoverPath);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+      }
+    }
+    return false;
+  }
+  try {
+    if (!isLockAbandoned(lockPath)) return false;
+    try {
+      unlinkSync(lockPath);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+    }
+    return tryLinkLock(lockPath, payload);
+  } finally {
+    releaseOwnedLock(recoverPath, recoverPayload);
   }
 }
 
 function withFileLock<T>(file: string, fn: () => T): T {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const lockPath = `${file}.lock`;
+  const payload = `${process.pid}:${randomBytes(8).toString('hex')}\n`;
   const deadline = Date.now() + LOCK_TIMEOUT_MS;
   for (;;) {
-    try {
-      const fd = openSync(lockPath, 'wx', 0o600);
-      try {
-        writeSync(fd, `${process.pid}\n`);
-      } finally {
-        closeSync(fd);
-      }
-      break;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-      if (isStaleLock(lockPath)) {
-        try {
-          unlinkSync(lockPath);
-        } catch (u) {
-          if ((u as NodeJS.ErrnoException).code !== 'ENOENT') throw u;
-        }
-        continue;
-      }
-      if (Date.now() >= deadline) throw new Error(`timed out waiting for lock ${lockPath}`);
-      Atomics.wait(SLEEP_BUF, 0, 0, LOCK_RETRY_MS);
-    }
+    if (tryLinkLock(lockPath, payload)) break;
+    if (isLockAbandoned(lockPath) && tryRecoverStaleLock(lockPath, payload)) break;
+    if (Date.now() >= deadline) throw new Error(`timed out waiting for lock ${lockPath}`);
+    Atomics.wait(SLEEP_BUF, 0, 0, LOCK_RETRY_MS);
   }
   try {
     return fn();
   } finally {
-    try {
-      unlinkSync(lockPath);
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
-    }
+    releaseOwnedLock(lockPath, payload);
   }
 }
 
