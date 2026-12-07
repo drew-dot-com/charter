@@ -250,6 +250,8 @@ test('webNameOf: a home\'s public name is h + its id under the host\'s web domai
 test('homeIdOfWebName: reads the home id back from a Host header, whatever its case or port', () => {
   assert.equal(homeIdOfWebName('h0123456789abcdef.homes.example.net', 'homes.example.net'), '0123456789abcdef');
   assert.equal(homeIdOfWebName('H0123456789ABCDEF.Homes.Example.Net:443', 'homes.example.net'), '0123456789abcdef');
+  assert.equal(homeIdOfWebName('h0123456789abcdef.homes.example.net.', 'homes.example.net'), '0123456789abcdef');
+  assert.equal(homeIdOfWebName('h0123456789abcdef.homes.example.net.:443', 'homes.example.net'), '0123456789abcdef');
 });
 
 test('homeIdOfWebName: any other name is no home', () => {
@@ -266,4 +268,6 @@ test('homeIdOfWebName: any other name is no home', () => {
   ]) {
     assert.equal(homeIdOfWebName(host, 'homes.example.net'), undefined, String(host));
   }
+  assert.equal(homeIdOfWebName('h0123456789abcdef.', ''), undefined);
+  assert.equal(homeIdOfWebName('h0123456789abcdef.', '.'), undefined);
 });
