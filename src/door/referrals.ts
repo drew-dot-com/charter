@@ -51,7 +51,13 @@ export class ReferralStore {
   private readonly referrers = new Map<string, ReferrerRecord>();
   private readonly homes = new Map<string, string>();
 
-  constructor(private readonly file: string) {
+  /**
+   * Loads the store, or starts empty when the file is missing. A corrupt file is quarantined aside
+   * only when `opts.quarantineCorrupt` is set — the door owns the store and may move it; a read-only
+   * caller (the operator's `referrals list`) must never move the door-owned file, so it reports the
+   * corruption and leaves the file in place for the operator to inspect.
+   */
+  constructor(private readonly file: string, opts: { quarantineCorrupt?: boolean } = {}) {
     const raw = readIfThere(file);
     if (raw === undefined) return;
     try {
@@ -92,12 +98,17 @@ export class ReferralStore {
       // A corrupt referral file must not keep the door from serving renters — same family as a corrupt
       // capital.json (#275, fixed by #295), web-blocks.json (#317) and door-ledger.json (#328, #330).
       // Start empty and say so loudly: what the file held is forgotten until the operator restores the
-      // quarantined copy. The corrupt file is moved aside to <file>.corrupt-<ms> for the operator to
-      // inspect; the next write rewrites it whole. (A half-loaded store is cleared, not kept.)
-      quarantine(this.file);
+      // quarantined copy. When quarantine is opted in (the door at startup), the corrupt file is moved
+      // aside to <file>.corrupt-<ms> for the operator to inspect; the next write rewrites it whole.
+      // A read-only caller leaves the file exactly where it is. (A half-loaded store is cleared, not kept.)
+      if (opts.quarantineCorrupt) {
+        quarantine(this.file);
+        console.error(`charter-door: corrupt referral file ${this.file} ignored (${errorReason(e)}); starting with an empty referral store`);
+      } else {
+        console.error(`charter-door: corrupt referral file ${this.file} ignored (${errorReason(e)}); starting with an empty referral store (file left in place)`);
+      }
       this.referrers.clear();
       this.homes.clear();
-      console.error(`charter-door: corrupt referral file ${this.file} ignored (${errorReason(e)}); starting with an empty referral store`);
     }
   }
 

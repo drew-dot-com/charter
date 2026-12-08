@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { applyReferralOps, PAYOUTS_FILE, PayoutLog, REFERRAL_OPS_FILE } from './referral-payouts.js';
@@ -149,4 +149,22 @@ test('bad arguments exit 2 with a usage line and append nothing', () => {
   const lines: string[] = [];
   assert.equal(referralsCommand(['list'], {}, () => 1, (m) => lines.push(m)), 2);
   assert.match(lines.join('\n'), /CHARTER_DATA_DIR is required/);
+});
+
+test('listing corrupt referrals leaves the door-owned store in place', () => {
+  // `referrals list` is documented read-only ("It never writes the store"): a corrupt store must be
+  // reported, not quarantined aside by the listing command (PR #348 review).
+  const dir = mkdtempSync(join(tmpdir(), 'referral-list-'));
+  writeFileSync(join(dir, 'referrals.json'), 'null');
+  const lines: string[] = [];
+  const origError = console.error;
+  console.error = () => {};
+  let result: number;
+  try {
+    result = referralsCommand(['list'], { CHARTER_DATA_DIR: dir }, () => 0, (m) => lines.push(m));
+  } finally {
+    console.error = origError;
+  }
+  assert.equal(result, 0);
+  assert.deepEqual(readdirSync(dir), ['referrals.json']);
 });

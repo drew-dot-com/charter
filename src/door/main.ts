@@ -147,7 +147,7 @@ async function main(): Promise<void> {
   // Referrals: the store and the payout log always exist, so a rate set back to 0 still answers and holds what is owed.
   const referralCfg = referralConfig(env);
   checkReferralFund(referralCfg, fundToken !== undefined, fundAddressRaw);
-  const referralStore = new ReferralStore(join(dataDir, REFERRALS_FILE));
+  const referralStore = new ReferralStore(join(dataDir, REFERRALS_FILE), { quarantineCorrupt: true });
   const payoutLog = new PayoutLog(join(dataDir, PAYOUTS_FILE));
   const referralOps = { store: referralStore, log: payoutLog, opsFile: join(dataDir, REFERRAL_OPS_FILE), now: Date.now };
   const referralAlert = async (m: string) => console.error(`charter-door ${m}`);

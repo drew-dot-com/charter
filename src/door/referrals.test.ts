@@ -143,7 +143,7 @@ test('store: a corrupt referrals.json is quarantined aside and the door starts e
   writeFileSync(f, '{');
   let back: ReferralStore | undefined;
   const logged = captureError(() => {
-    back = new ReferralStore(f);
+    back = new ReferralStore(f, { quarantineCorrupt: true });
   });
   assert.equal(back!.totalOwed(), 0n);
   assert.deepEqual(back!.all(), []);
@@ -164,7 +164,7 @@ test('store: a record whose earned is not a decimal string quarantines the file 
   );
   let back: ReferralStore | undefined;
   captureError(() => {
-    back = new ReferralStore(f);
+    back = new ReferralStore(f, { quarantineCorrupt: true });
   });
   assert.equal(back!.totalOwed(), 0n);
   assert.equal(existsSync(f), false);
@@ -175,8 +175,25 @@ test('store: a top-level null quarantines the file instead of throwing', () => {
   writeFileSync(f, 'null');
   let back: ReferralStore | undefined;
   captureError(() => {
-    back = new ReferralStore(f);
+    back = new ReferralStore(f, { quarantineCorrupt: true });
   });
   assert.equal(back!.totalOwed(), 0n);
   assert.equal(existsSync(f), false);
+});
+
+test('store: without quarantineCorrupt a corrupt referrals.json is left in place and the store starts empty', () => {
+  // The operator's read-only callers (referrals list, release preflight) share this constructor: they
+  // must report the corruption without moving the door-owned file (PR #348 review).
+  const f = file();
+  writeFileSync(f, 'null');
+  let back: ReferralStore | undefined;
+  const logged = captureError(() => {
+    back = new ReferralStore(f);
+  });
+  assert.equal(back!.totalOwed(), 0n);
+  assert.deepEqual(back!.all(), []);
+  assert.equal(existsSync(f), true, 'the corrupt file stays where the operator can find it');
+  assert.equal(readFileSync(f, 'utf8'), 'null');
+  assert.equal(readdirSync(dirname(f)).filter((n) => n.startsWith('referrals.json.corrupt-')).length, 0);
+  assert.match(logged.join('\n'), /corrupt referral file .* \(file left in place\)/);
 });
