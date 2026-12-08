@@ -35,11 +35,12 @@ interface FakeDoor {
  * A door that lists `offers`, opens LEASE on POST /v1/leases, and keeps one lease whose host count starts at
  * `paidIntervals`. Each paid tick at the expected index counts one more and costs 7000.
  */
-function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; referrals?: Record<string, unknown>; clock: { t: number } }): FakeDoor {
+function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; paidThrough?: number; referrals?: Record<string, unknown>; clock: { t: number } }): FakeDoor {
   const calls: string[] = [];
   const paid: unknown[] = [];
   let count = o.paidIntervals ?? 0;
   let paidThrough: number | undefined = count > 0 ? o.clock.t : undefined;
+  if (o.paidThrough !== undefined) paidThrough = o.paidThrough;
   let state = count > 0 ? 'running' : 'awaiting_first_tick';
   const lease = () => ({ id: LEASE, offerId: `${HOST}:o1`, job: { image: 'charter-job-fetch', args: {} }, state, createdAt: 0, paidIntervals: count, ...(paidThrough ? { paidThrough } : {}) });
   const ok = (body: unknown): Answer => ({ status: 200, body });
@@ -226,6 +227,24 @@ test('status reads the lease from the door, with no key', async () => {
   const missing = await cli(['status', 'f'.repeat(32)], {}, fakeDoor({ clock }));
   assert.equal(missing.code, 1);
   assert.match(missing.err, /404 not_found/);
+});
+
+test('status with a paidThrough past the Date range prints unknown instead of crashing', async () => {
+  const clock = { t: 1_000_000 };
+  // 9e15 ms is past the largest Date (8.64e15 ms): new Date(9e15).toISOString() throws RangeError.
+  const door = fakeDoor({ paidIntervals: 2, clock, paidThrough: 9e15 });
+  const r = await cli(['status', LEASE], {}, door, clock);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /paid through unknown/);
+  // --json echoes the raw number and never called the formatter, so it still passes through.
+  const json = await cli(['status', LEASE, '--json'], {}, door, clock);
+  assert.equal(json.code, 0, json.err);
+  assert.equal(JSON.parse(json.out).paidThrough, 9e15);
+  // The boundary itself still formats: 8.64e15 ms is a valid Date.
+  const edge = fakeDoor({ paidIntervals: 2, clock, paidThrough: 8640000000000000 });
+  const er = await cli(['status', LEASE], {}, edge, clock);
+  assert.equal(er.code, 0, er.err);
+  assert.match(er.out, /paid through \+275760-09-13T00:00:00\.000Z/);
 });
 
 const REF = `0x${'1a'.repeat(20)}`;

@@ -163,9 +163,21 @@ function printResult(d: CliDeps, r: RunLeaseResult, json: boolean | undefined): 
   return r.lease.state === 'closed' ? 1 : 0;
 }
 
+/** The largest ms a Date holds: 8.64e15, ±100,000,000 days from the epoch. */
+const MAX_DATE_MS = 8640000000000000;
+
+/**
+ * A paid-through ms as ISO text, or 'unknown' when the door's number is outside what a Date holds.
+ * The door serves the lease verbatim from the host, so a paidThrough past the Date range (or not a
+ * number at all) must not crash a read-only `status`/`rent`/`renew` print.
+ */
+function paidThroughText(ms: unknown): string {
+  return typeof ms === 'number' && Number.isFinite(ms) && Math.abs(ms) <= MAX_DATE_MS ? new Date(ms).toISOString() : 'unknown';
+}
+
 function leaseLines(l: Lease): string[] {
   const lines = [`lease ${l.id}`, `state ${l.state}${l.closedReason ? ` (${l.closedReason})` : ''}`, `paid intervals ${l.paidIntervals}`];
-  if (l.paidThrough !== undefined) lines.push(`paid through ${new Date(l.paidThrough).toISOString()}`);
+  if (l.paidThrough !== undefined) lines.push(`paid through ${paidThroughText(l.paidThrough)}`);
   return lines;
 }
 
