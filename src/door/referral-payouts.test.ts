@@ -372,6 +372,24 @@ test('holdOpenIntents holds an address the store has never seen', async () => {
   assert.equal(r.alerts.length, 1);
 });
 
+test('PayoutLog: a line with an out-of-range at is skipped, so intendedOn never throws', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'payouts-'));
+  const f = join(dir, PAYOUTS_FILE);
+  const log = new PayoutLog(f);
+  const good = log.intent(A, 200n, DAY1);
+  // A hand-edited or corrupt log line: at is a number, but past the Date range, so new Date(at) is Invalid
+  // and toISOString() throws. It must be skipped like any other line that does not make sense.
+  appendFileSync(f, '{"state":"intent","id":"bad-at","to":"0x' + 'cc'.repeat(20) + '","amount":"100","at":1e16}\n');
+  appendFileSync(f, '{"state":"intent","id":"bad-at-neg","to":"0x' + 'dd'.repeat(20) + '","amount":"100","at":-1e16}\n');
+  const back = new PayoutLog(f);
+  assert.equal(back.intendedOn('2026-11-25'), 200n);
+  assert.deepEqual(
+    back.open().map((p) => p.id),
+    [good],
+  );
+  assert.equal(back.get('bad-at'), undefined);
+});
+
 test('PayoutLog: reads back, skips unparseable lines, intendedOn counts failed intents', () => {
   const dir = mkdtempSync(join(tmpdir(), 'payouts-'));
   const f = join(dir, PAYOUTS_FILE);

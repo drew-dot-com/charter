@@ -127,7 +127,10 @@ export class PayoutLog {
   private apply(l: unknown): void {
     if (typeof l !== 'object' || l === null) return;
     const o = l as Record<string, unknown>;
-    if (typeof o.id !== 'string' || typeof o.at !== 'number') return;
+    // `at` must be a time the Date range can hold: an out-of-range value (e.g. 1e16 from a hand-edited or
+    // corrupt log line) is an Invalid Date, and utcDay() throws on it — which would abort every payout run
+    // (intendedOn) and crash `charter referral` for a sent payout with that `at`.
+    if (typeof o.id !== 'string' || typeof o.at !== 'number' || !Number.isFinite(o.at) || Math.abs(o.at) > 8_640_000_000_000_000) return;
     if (o.state === 'intent') {
       if (typeof o.to !== 'string' || typeof o.amount !== 'string' || !/^\d+$/.test(o.amount)) return;
       if (this.payouts.has(o.id)) return;
