@@ -2736,6 +2736,28 @@ test('receipt: a job receipt is signed once, kept on disk mode 0600, and served 
   }
 });
 
+test('receipt: a damaged receipt on disk is signed again instead of served', async () => {
+  const state = { now: lease() };
+  const host = receiptHost(state);
+  const d = await start(host, { receiptSigner: RECEIPT_SIGNER });
+  try {
+    await finishedJob(d, state);
+    await (await d.get(`/v1/leases/${LEASE}/receipt`)).text();
+    const file = join(d.dir, 'receipts', `${LEASE}.json`);
+    // A hand (or the disk) damaged the kept receipt: the door must not serve it.
+    writeFileSync(file, '{"receipt": {"v": 1, "kind": "job", "sha256": "');
+    const r = await d.get(`/v1/leases/${LEASE}/receipt`);
+    assert.equal(r.status, 200);
+    const text = await r.text();
+    const s = JSON.parse(text) as SignedReceipt;
+    assert.equal(await verifyReceipt(s), true);
+    assert.equal(s.receipt.sha256, sha256Hex(OUTPUT));
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), JSON.parse(text));
+  } finally {
+    d.close();
+  }
+});
+
 test('receipt: with every part already on disk the door signs after a restart with the host gone', async () => {
   const state = { now: lease() };
   const d = await start(receiptHost(state), { receiptSigner: RECEIPT_SIGNER });
