@@ -32,6 +32,31 @@ test('hosts drop refuses bad input and an unknown host, and creates nothing with
   assert.match(lines.join('\n'), /no host/);
 });
 
+test('hosts drop on a registry with a malformed host entry reports it and drops nothing', () => {
+  // A null entry, an entry without a hostId, or a non-string hostId before the requested host used to
+  // be skipped by the lookup, so the drop went ahead from a corrupt registry; the command now
+  // refuses the whole registry instead.
+  for (const entry of [null, {}, { hostId: 123 }]) {
+    const dir = mkdtempSync(join(tmpdir(), 'hosts-cmd-'));
+    const reg = new HostRegistry(join(dir, HOSTS_FILE));
+    const { hostId } = reg.register('https://a.example', 1) as { hostId: string };
+    const stored = JSON.parse(readFileSync(join(dir, HOSTS_FILE), 'utf8')) as { hosts: unknown[] };
+    stored.hosts.unshift(entry);
+    writeFileSync(join(dir, HOSTS_FILE), JSON.stringify(stored));
+    const lines: string[] = [];
+    assert.equal(
+      hostsCommand(['drop', ` ${hostId.toUpperCase()} `], { CHARTER_DATA_DIR: dir }, () => 2, (m) => lines.push(m)),
+      1,
+    );
+    assert.match(lines.join('\n'), /does not read/);
+    assert.deepEqual(readdirSync(dir), [HOSTS_FILE], 'no drops file is written');
+    // The registry is left untouched: the requested host has no drop recorded on it.
+    const after = JSON.parse(readFileSync(join(dir, HOSTS_FILE), 'utf8')) as { hosts: unknown[] };
+    const kept = after.hosts.find((h) => typeof h === 'object' && h !== null && (h as { hostId?: unknown }).hostId === hostId) as Record<string, unknown> | undefined;
+    assert.equal(kept?.operatorDroppedAt, undefined);
+  }
+});
+
 test('hosts drop on a corrupt registry reports it and drops nothing instead of crashing', () => {
   // A corrupt hosts.json (unparseable, top-level null, hosts not an array) used to throw out of the
   // command with a stack trace; the registry is the door's, so the command reports it and leaves the
