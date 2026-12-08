@@ -65,6 +65,14 @@ test('renderGrants never shows a homeId', () => {
   assert.ok(!html.includes('deadbeefcafe0123'));
 });
 
+test('renderGrants shows no date instead of crashing on an out-of-range createdAt', () => {
+  for (const bad of [1e16, -1e16, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const html = renderGrants(data([{ ...base, createdAt: bad }]));
+    assert.ok(html.includes('Agent'), `the row still renders for createdAt ${bad}`);
+    assert.ok(!html.includes('NaN'), `no NaN date for createdAt ${bad}`);
+  }
+});
+
 test('formatBalance is exact', () => {
   assert.equal(formatBalance('0'), '0.00');
   assert.equal(formatBalance('7000'), '0.007');

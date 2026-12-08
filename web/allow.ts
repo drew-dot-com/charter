@@ -45,7 +45,10 @@ async function getView(id: string): Promise<View> {
 }
 
 function day(ms: number): string {
-  return new Date(ms).toISOString().slice(0, 10);
+  // An out-of-range timestamp is an Invalid Date, whose toISOString throws and would take the
+  // whole page down: show no date instead.
+  const d = new Date(ms);
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
 }
 
 function doneHtml(v: View): string {
