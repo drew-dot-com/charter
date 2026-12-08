@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OFFER } from '../tenant/test-host.js';
@@ -49,6 +49,18 @@ test('a corrupt ledger file logs loudly and starts with an empty ledger instead 
   assert.match(logged[0] as string, /door-ledger\.json/);
   assert.match(logged[0] as string, /empty ledger/);
   assert.equal(new DoorLedger(file).all().length, 1, 'a reload reads the rewritten file');
+});
+
+test('a corrupt ledger file is moved aside, not overwritten, so the operator can reconcile it (#328)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ledger-'));
+  const file = join(dir, LEDGER_FILE);
+  writeFileSync(file, '{"leaseId": "l1", "losses": "0"');
+  captureError(() => {
+    assert.equal(new DoorLedger(file).all().length, 0);
+  });
+  const names = readdirSync(dir);
+  assert.equal(names.filter((n) => n.startsWith(`${LEDGER_FILE}.corrupt-`)).length, 1, 'one quarantined copy');
+  assert.equal(names.includes(LEDGER_FILE), false, 'the corrupt file itself is gone before the next write');
 });
 
 test('a wrong-shaped ledger file or a row with a bad losses value is treated as corrupt (#328)', () => {

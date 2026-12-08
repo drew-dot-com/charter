@@ -163,6 +163,7 @@ export class DoorLedger {
           this.depositTimeouts = { day: t.day, hosts, micro };
         }
       } catch (e) {
+        quarantine(this.depositTimeoutsFile);
         console.error(`charter-door: corrupt ledger file ${this.depositTimeoutsFile} ignored (${errorReason(e)}); starting with no deposit-timeout counts`);
       }
     }
@@ -176,6 +177,7 @@ export class DoorLedger {
           this.hostLoss = { day: h.day, hosts };
         }
       } catch (e) {
+        quarantine(this.hostLossFile);
         console.error(`charter-door: corrupt ledger file ${this.hostLossFile} ignored (${errorReason(e)}); starting with no host-loss counts`);
       }
     }
@@ -185,6 +187,7 @@ export class DoorLedger {
         const u = JSON.parse(unpaid) as { day?: unknown; micro?: unknown };
         if (typeof u.day === 'string' && typeof u.micro === 'string' && /^\d+$/.test(u.micro)) this.unpaid = { day: u.day, micro: BigInt(u.micro) };
       } catch (e) {
+        quarantine(this.unpaidFile);
         console.error(`charter-door: corrupt ledger file ${this.unpaidFile} ignored (${errorReason(e)}); starting with no unpaid spend`);
       }
     }
@@ -206,11 +209,14 @@ export class DoorLedger {
         }
       } catch (e) {
         // A corrupt ledger must not keep the door from serving renters — same family as a corrupt
-        // capital.json (#275, fixed by #295) and web-blocks.json (#317). Start empty and say so
-        // loudly: what the file held is forgotten (lease records, payer blocks, the payment-hash
-        // replay set and the day's counts) until renters re-open. The corrupt file is left in
-        // place for the operator to inspect; the next write rewrites it whole. (A half-loaded
-        // ledger is cleared, not kept.)
+        // capital.json (#275, open #295) and web-blocks.json (#317). Start empty and say so
+        // loudly: what this file held is forgotten (the lease records and the 24 h settle_failed
+        // payer blocks) until renters re-open. The payment-hash replay set (.payments) and the
+        // day's counts (.unpaid, .hostloss, .deposittimeouts) live in their own files and are kept
+        // unless those files are corrupt too. The corrupt file is moved aside to
+        // <file>.corrupt-<ms> for the operator to inspect; the next write rewrites it whole.
+        // (A half-loaded ledger is cleared, not kept.)
+        quarantine(file);
         this.leases.clear();
         this.lossPayers.clear();
         console.error(`charter-door: corrupt ledger file ${file} ignored (${errorReason(e)}); starting with an empty ledger`);
@@ -506,5 +512,14 @@ function readIfThere(file: string): string | undefined {
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw e;
+  }
+}
+
+/** Best effort: move a corrupt file aside so its only copy survives for the operator to inspect. */
+function quarantine(file: string): void {
+  try {
+    renameSync(file, `${file}.corrupt-${Date.now()}`);
+  } catch {
+    // The door must still boot if the rename fails; the next write rewrites the file whole.
   }
 }
