@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, open, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Exec } from '../exec.js';
+import type { Exec, ExecOpts } from '../exec.js';
 import {
   HomeError,
   HomeStore,
+  HOME_CMD_TIMEOUT_MS,
   HOME_RETENTION_MS,
   allocatePort,
   attachDisk,
@@ -265,5 +266,38 @@ test('homeIdOfWebName: any other name is no home', () => {
     '0123456789abcdef.homes.example.net',
   ]) {
     assert.equal(homeIdOfWebName(host, 'homes.example.net'), undefined, String(host));
+  }
+});
+
+test('home control-plane helpers bound truncate, losetup and docker volume, while leaving mkfs unbounded', async () => {
+  const seen: Array<{ cmd: string; opts: ExecOpts | undefined }> = [];
+  const rec = (cmd: string, reply: (args: string[]) => { code: number; stdout?: string; stderr?: string } = () => ({ code: 0 })): Exec =>
+    async (args, _env, opts) => {
+      seen.push({ cmd: `${cmd} ${args[0] ?? ''}`.trim(), opts });
+      const r = reply(args);
+      return { code: r.code, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+    };
+
+  await createDisk({ truncate: rec('truncate'), mkfs: rec('mkfs') }, join(tmpdir(), `charter-nope-${Date.now()}`), 2);
+  await attachDisk(rec('losetup', (a) => (a[0] === '-j' ? { code: 0, stdout: '' } : { code: 0, stdout: '/dev/loop3\n' })), '/h/disk.img');
+  await detachDisk(rec('losetup'), '/dev/loop3');
+  let inspected = 0;
+  await ensureVolume(
+    rec('docker', (a) => {
+      if (a[1] === 'inspect') return inspected++ === 0 ? { code: 1, stderr: 'no such volume' } : { code: 0, stdout: '/dev/loop3\n' };
+      return { code: 0 };
+    }),
+    'charter-home-h1',
+    '/dev/loop3',
+  );
+  await removeVolume(rec('docker'), 'charter-home-h1');
+
+  const mkfsCalls = seen.filter((s) => s.cmd.startsWith('mkfs'));
+  const boundedCalls = seen.filter((s) => !s.cmd.startsWith('mkfs'));
+  assert.equal(mkfsCalls.length, 1);
+  assert.equal(mkfsCalls[0]!.opts, undefined, 'mkfs stays unbounded');
+  assert.ok(boundedCalls.length >= 6);
+  for (const c of boundedCalls) {
+    assert.deepEqual(c.opts, { timeoutMs: HOME_CMD_TIMEOUT_MS }, `${c.cmd} must carry timeoutMs`);
   }
 });

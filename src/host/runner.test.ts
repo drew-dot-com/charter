@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { access, mkdtemp, mkdir, readdir, readFile, writeFile, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Exec } from '../exec.js';
-import { dockerRunner, RunnerError, type HomeRunnerOpts } from './runner.js';
+import type { Exec, ExecOpts } from '../exec.js';
+import { CONTROL_TIMEOUT_MS, dockerRunner, READY_TIMEOUT_MS, RunnerError, type HomeRunnerOpts } from './runner.js';
 import { homeIdOf, homeJob, normalizeSshKeys } from '../jobs.js';
 import { HomeStore } from './homes.js';
 
@@ -987,4 +987,92 @@ test('web domain: homeAccess carries the home\'s https address', async () => {
     ssh: { host: PUBLIC_IP, port: 22000, user: 'tenant' },
     http: { url: `https://h${HOME_ID}.${WEB_DOMAIN}`, port: 8080 },
   });
+});
+
+test('dockerRunner bounds control-plane commands with timeoutMs while leaving docker wait and root seed unbounded', async () => {
+  const recorded: Array<{ args: string[]; opts: ExecOpts | undefined }> = [];
+  const exec: Exec = async (args, _env, opts) => {
+    recorded.push({ args, opts });
+    if (args[0] === 'inspect') return { code: 0, stdout: 'true\n', stderr: '' };
+    if (args[0] === 'wait') return { code: 0, stdout: '0\n', stderr: '' };
+    if (args[0] === 'volume' && args[1] === 'inspect') return { code: 0, stdout: '/dev/loop0\n', stderr: '' };
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  const losetupOpts: Array<ExecOpts | undefined> = [];
+  const truncateOpts: Array<ExecOpts | undefined> = [];
+  const mkfsOpts: Array<ExecOpts | undefined> = [];
+  const root = await outRoot();
+  const homes = new HomeStore();
+  const r = dockerRunner({
+    exec,
+    outRoot: join(root, 'out'),
+    allow: ['charter-job-fetch', 'charter-home'],
+    runtime: 'runsc',
+    readyTimeoutMs: 1234,
+    home: {
+      homesDir: join(root, 'homes'),
+      network: 'charter-homes',
+      gateway: '172.30.0.1',
+      socksPort: 9050,
+      httpPort: 8118,
+      homes,
+      doorUrl: 'https://door.example',
+      root: true,
+      freeBytes: async () => 10 * GIB,
+      pendingGrowthBytes: async () => 0,
+      tools: {
+        truncate: async (_a, _e, o) => (truncateOpts.push(o), { code: 0, stdout: '', stderr: '' }),
+        mkfs: async (_a, _e, o) => (mkfsOpts.push(o), { code: 0, stdout: '', stderr: '' }),
+        losetup: async (a, _e, o) => {
+          losetupOpts.push(o);
+          return { code: 0, stdout: a[0] === '-j' ? '/dev/loop0: [0001]:1 (/disk)\n' : '/dev/loop0\n', stderr: '' };
+        },
+      },
+    },
+  });
+
+  assert.equal(await r.ready(), true);
+  await r.create('job1', { image: 'charter-job-fetch', args: {} });
+  await r.start('job1');
+  assert.equal(await r.alive('job1'), true);
+  assert.equal(await r.exited('job1'), 0);
+  await r.stop('job1');
+  await r.ensureHome(HOME_ID);
+  await r.create('home1', HOME);
+  await r.removeHome(HOME_ID);
+
+  const byCmd = (first: string) => recorded.filter((c) => c.args[0] === first);
+  assert.deepEqual(byCmd('info').map((c) => c.opts), [{ timeoutMs: 1234 }]);
+  assert.deepEqual(byCmd('create').map((c) => c.opts), [{ timeoutMs: CONTROL_TIMEOUT_MS }, { timeoutMs: CONTROL_TIMEOUT_MS }]);
+  assert.deepEqual(byCmd('start').map((c) => c.opts), [{ timeoutMs: CONTROL_TIMEOUT_MS }]);
+  assert.deepEqual(byCmd('inspect').map((c) => c.opts), [{ timeoutMs: CONTROL_TIMEOUT_MS }]);
+  assert.deepEqual(byCmd('rm').map((c) => c.opts), [{ timeoutMs: CONTROL_TIMEOUT_MS }]);
+  for (const c of byCmd('volume')) {
+    assert.deepEqual(c.opts, { timeoutMs: CONTROL_TIMEOUT_MS });
+  }
+  assert.deepEqual(byCmd('wait').map((c) => c.opts), [undefined], 'docker wait must stay unbounded');
+  assert.deepEqual(byCmd('run').map((c) => c.opts), [undefined], 'root home seed must stay unbounded');
+  assert.deepEqual(truncateOpts, [{ timeoutMs: CONTROL_TIMEOUT_MS }]);
+  assert.deepEqual(mkfsOpts, [undefined], 'mkfs.ext4 must stay unbounded');
+  assert.ok(losetupOpts.length >= 2);
+  for (const o of losetupOpts) assert.deepEqual(o, { timeoutMs: CONTROL_TIMEOUT_MS });
+});
+
+test('a timed-out docker inspect reports docker_unavailable and timed-out ready returns false', async () => {
+  const timedOut: Exec = async (_a, _e, opts) => ({
+    code: 124,
+    stdout: '',
+    stderr: `timed out after ${opts?.timeoutMs ?? READY_TIMEOUT_MS}ms`,
+  });
+  const r = dockerRunner({ exec: timedOut, outRoot: await outRoot(), allow: ['charter-job-fetch'] });
+  assert.equal(await r.ready(), false);
+  await assert.rejects(
+    r.alive('l1'),
+    (e: unknown) => e instanceof RunnerError && e.code === 'docker_unavailable' && /timed out/.test(e.message),
+  );
+  await assert.rejects(
+    r.start('l1'),
+    (e: unknown) => e instanceof RunnerError && e.code === 'boot_failed' && /timed out/.test(e.message),
+  );
+  await r.stop('l1');
 });

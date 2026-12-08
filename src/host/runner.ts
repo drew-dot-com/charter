@@ -2,7 +2,7 @@ import { constants } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { access, chmod, lstat, mkdir, open, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { Exec } from '../exec.js';
+import type { Exec, ExecOpts } from '../exec.js';
 import { FETCH_IMAGE, HERMES_IMAGE, HOME_IMAGE, homeIdOf, MAX_SCRIPT_BYTES, normalizeSshKeys, PYTHON_IMAGE } from '../jobs.js';
 import type { HomeAccess, JobSpec } from '../types.js';
 import { onionHostname, publishHiddenService, retireHiddenService, type AnonDeps } from './anon.js';
@@ -87,6 +87,8 @@ const HOME_ID = /^[0-9a-f]{16}$/;
 
 /** A hung dockerd must not stall reconcile: `ready` gives up on `docker info` after this. */
 export const READY_TIMEOUT_MS = 30_000;
+/** Bound on short host control-plane commands (docker create/start/rm/inspect/volume, losetup, truncate). */
+export const CONTROL_TIMEOUT_MS = 30_000;
 
 /** What a job image may be given and how it is fenced in. */
 export interface JobProfile {
@@ -269,9 +271,13 @@ export function dockerRunner(opts: {
   home?: HomeRunnerOpts;
   /** How long `ready` waits for `docker info`. Default READY_TIMEOUT_MS. */
   readyTimeoutMs?: number;
+  /** Bound on short control-plane subprocesses. Default CONTROL_TIMEOUT_MS. */
+  controlTimeoutMs?: number;
 }): Runner {
   const { exec, outRoot, allow, proxy, runtime } = opts;
-  const docker = (args: string[]) => exec(args, {});
+  const controlTimeoutMs = opts.controlTimeoutMs ?? CONTROL_TIMEOUT_MS;
+  const controlOpts: ExecOpts = { timeoutMs: controlTimeoutMs };
+  const docker = (args: string[], execOpts?: ExecOpts) => exec(args, {}, execOpts);
   const needHome = (): HomeRunnerOpts => {
     if (!opts.home) throw new RunnerError('image_not_allowed', 'a home image');
     return opts.home;
@@ -313,11 +319,11 @@ export function dockerRunner(opts: {
         if (free - pending - gib * 1024 ** 3 < HOME_FREE_FLOOR_BYTES) throw new RunnerError('boot_failed', 'no disk');
         madeDir = (await mkdir(dir, { recursive: true })) !== undefined;
         madeDisk = true;
-        await createDisk(h.tools, disk, gib, rec.layout === 2 ? '0:0' : undefined);
+        await createDisk(h.tools, disk, gib, rec.layout === 2 ? '0:0' : undefined, controlTimeoutMs);
       }
       // Every call, not only on create: after a reboot the disk is detached and its loop number may differ.
-      device = await attachDisk(h.tools.losetup, disk);
-      await ensureVolume(exec, volumeName(homeId), device);
+      device = await attachDisk(h.tools.losetup, disk, controlTimeoutMs);
+      await ensureVolume(exec, volumeName(homeId), device, controlTimeoutMs);
       // docker create needs the bind source to exist.
       await mkdir(join(dir, 'charter'), { recursive: true });
       // Overwritten every call; chmod because writeFile keeps an existing file's mode.
@@ -327,8 +333,8 @@ export function dockerRunner(opts: {
     } catch (e) {
       // An unformatted image would pass the next call's exists check and never get mkfs.
       if (madeDisk) {
-        await removeVolume(exec, volumeName(homeId));
-        if (device) await detachDisk(h.tools.losetup, device);
+        await removeVolume(exec, volumeName(homeId), controlTimeoutMs);
+        if (device) await detachDisk(h.tools.losetup, device, controlTimeoutMs);
         await rm(madeDir ? dir : disk, { recursive: true, force: true });
       }
       if (e instanceof RunnerError) throw e;
@@ -339,9 +345,9 @@ export function dockerRunner(opts: {
   }
 
   async function detachAttached(h: HomeRunnerOpts, disk: string): Promise<void> {
-    const j = await h.tools.losetup(['-j', disk], {});
+    const j = await h.tools.losetup(['-j', disk], {}, controlOpts);
     const dev = j.code === 0 ? loopDevice(j.stdout) : undefined;
-    if (dev) await detachDisk(h.tools.losetup, dev);
+    if (dev) await detachDisk(h.tools.losetup, dev, controlTimeoutMs);
   }
 
   let chain: Promise<void> = Promise.resolve();
@@ -425,12 +431,12 @@ export function dockerRunner(opts: {
       }
       argv.push(...env, job.image);
 
-      const r = await docker(argv);
+      const r = await docker(argv, controlOpts);
       if (r.code !== 0) throw new RunnerError('boot_failed', r.stderr.trim());
     },
 
     async start(leaseId) {
-      const r = await docker(['start', name(leaseId)]);
+      const r = await docker(['start', name(leaseId)], controlOpts);
       if (r.code !== 0) throw new RunnerError('boot_failed', `start: ${r.stderr.trim()}`);
     },
 
@@ -444,7 +450,7 @@ export function dockerRunner(opts: {
     },
 
     async stop(leaseId) {
-      await docker(['rm', '-f', name(leaseId)]);
+      await docker(['rm', '-f', name(leaseId)], controlOpts);
     },
 
     async output(leaseId) {
@@ -470,7 +476,7 @@ export function dockerRunner(opts: {
     },
 
     async alive(leaseId) {
-      const r = await docker(['inspect', '-f', '{{.State.Running}}', name(leaseId)]);
+      const r = await docker(['inspect', '-f', '{{.State.Running}}', name(leaseId)], controlOpts);
       const out = r.stdout.trim();
       if (r.code === 0 && (out === 'true' || out === 'false')) return out === 'true';
       // Docker 29 prints `error: no such object: <name>`; older ones capitalise it.
@@ -480,13 +486,13 @@ export function dockerRunner(opts: {
     },
 
     async ready() {
+      const readyTimeoutMs = opts.readyTimeoutMs ?? READY_TIMEOUT_MS;
       let timer: NodeJS.Timeout | undefined;
       const timeout = new Promise<false>((res) => {
-        timer = setTimeout(() => res(false), opts.readyTimeoutMs ?? READY_TIMEOUT_MS);
+        timer = setTimeout(() => res(false), readyTimeoutMs);
       });
       try {
-        // On timeout the docker client is left to exit on its own; the answer is false either way.
-        return await Promise.race([docker(['info']).then((r) => r.code === 0), timeout]);
+        return await Promise.race([docker(['info'], { timeoutMs: readyTimeoutMs }).then((r) => r.code === 0), timeout]);
       } finally {
         clearTimeout(timer);
       }
@@ -531,7 +537,7 @@ export function dockerRunner(opts: {
       return serial(async () => {
         // First, so anon never serves a conf whose directory is gone.
         if (h.anon) await retireHiddenService(h.anon, homeId);
-        await removeVolume(exec, volumeName(homeId));
+        await removeVolume(exec, volumeName(homeId), controlTimeoutMs);
         // A deleted image stays attached and holds its blocks until the loop device lets go.
         await detachAttached(h, diskPath(h.homesDir, homeId));
         await rm(join(h.homesDir, homeId), { recursive: true, force: true });

@@ -27,6 +27,8 @@ export const HOME_FREE_FLOOR_BYTES = 3 * 1024 ** 3;
 export const HOME_PORT_BASE = 22000;
 /** The last port a home may take: a bounded range, so a public host opens a known set. */
 export const HOME_PORT_LAST = 22099;
+/** Bound on short home control-plane subprocesses (truncate, losetup, docker volume). */
+export const HOME_CMD_TIMEOUT_MS = 30_000;
 
 export class HomeError extends Error {
   constructor(
@@ -132,11 +134,12 @@ export async function createDisk(
   gib: number,
   /** uid:gid of the disk's top folder: the tenant's for the first layout, root's for a root home. */
   owner = '10001:10001',
+  timeoutMs = HOME_CMD_TIMEOUT_MS,
 ): Promise<void> {
   // Never touch an existing image: mkfs would wipe a paid home.
   const exists = await access(file).then(() => true, () => false);
   if (exists) throw new HomeError('disk_exists', file);
-  const t = await tools.truncate(['-s', `${gib}G`, file], {});
+  const t = await tools.truncate(['-s', `${gib}G`, file], {}, { timeoutMs });
   if (t.code !== 0) throw new HomeError('mkfs_failed', `truncate: ${t.stderr}`);
   // In the first layout nothing in the box can chown, so the tenant uid must own the disk's root from format time.
   const m = await tools.mkfs(['-F', '-q', '-m', '0', '-E', `root_owner=${owner}`, file], {});
@@ -152,35 +155,36 @@ export function loopDevice(out: string): string | undefined {
  * The image's loop device, attaching it when it is not attached. docker's local driver hands its
  * options to mount(2), which has no `loop` option, so the host attaches the image itself.
  */
-export async function attachDisk(losetup: Exec, file: string): Promise<string> {
-  const j = await losetup(['-j', file], {});
+export async function attachDisk(losetup: Exec, file: string, timeoutMs = HOME_CMD_TIMEOUT_MS): Promise<string> {
+  const j = await losetup(['-j', file], {}, { timeoutMs });
   if (j.code !== 0) throw new HomeError('attach_failed', j.stderr.trim());
   const attached = loopDevice(j.stdout);
   if (attached) return attached;
-  const a = await losetup(['--find', '--show', file], {});
+  const a = await losetup(['--find', '--show', file], {}, { timeoutMs });
   if (a.code !== 0) throw new HomeError('attach_failed', a.stderr.trim());
   const dev = loopDevice(a.stdout);
   if (!dev) throw new HomeError('attach_failed', `losetup printed ${JSON.stringify(a.stdout.trim())}`);
   return dev;
 }
 
-export async function detachDisk(losetup: Exec, device: string): Promise<void> {
-  await losetup(['-d', device], {});
+export async function detachDisk(losetup: Exec, device: string, timeoutMs = HOME_CMD_TIMEOUT_MS): Promise<void> {
+  await losetup(['-d', device], {}, { timeoutMs });
 }
 
-export async function ensureVolume(docker: Exec, name: string, device: string): Promise<void> {
-  const inspect = () => docker(['volume', 'inspect', '-f', '{{index .Options "device"}}', name], {});
+export async function ensureVolume(docker: Exec, name: string, device: string, timeoutMs = HOME_CMD_TIMEOUT_MS): Promise<void> {
+  const inspect = () => docker(['volume', 'inspect', '-f', '{{index .Options "device"}}', name], {}, { timeoutMs });
   const r = await inspect();
   if (r.code === 0) {
     if (r.stdout.trim() === device) return;
     // The loop number can change after a reboot: point the volume at the device the disk has now.
     // A volume still in use stays on the old device, which may now back another file: never go on.
-    const rm = await docker(['volume', 'rm', '-f', name], {});
+    const rm = await docker(['volume', 'rm', '-f', name], {}, { timeoutMs });
     if (rm.code !== 0) throw new HomeError('volume_failed', rm.stderr.trim());
   }
   const c = await docker(
     ['volume', 'create', '--driver', 'local', '--opt', 'type=ext4', '--opt', `device=${device}`, name],
     {},
+    { timeoutMs },
   );
   if (c.code !== 0) throw new HomeError('volume_failed', c.stderr.trim());
   // create returns an existing volume of the same name without comparing options: check what it made.
@@ -190,8 +194,8 @@ export async function ensureVolume(docker: Exec, name: string, device: string): 
   }
 }
 
-export async function removeVolume(docker: Exec, name: string): Promise<void> {
-  await docker(['volume', 'rm', '-f', name], {});
+export async function removeVolume(docker: Exec, name: string, timeoutMs = HOME_CMD_TIMEOUT_MS): Promise<void> {
+  await docker(['volume', 'rm', '-f', name], {}, { timeoutMs });
 }
 
 export async function freeBytes(dir: string): Promise<number> {
