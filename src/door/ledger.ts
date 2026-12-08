@@ -1,6 +1,7 @@
 import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Micro, Offer } from '../types.js';
+import { errorReason } from './redact.js';
 
 /** One line per paid exact hour: the Base transaction that settled it. Lives beside the ledger file. */
 export const TICK_TXS_FILE = 'tick-txs.jsonl';
@@ -153,38 +154,66 @@ export class DoorLedger {
     this.depositTimeoutsFile = `${file}.deposittimeouts`;
     const timeouts = readIfThere(this.depositTimeoutsFile);
     if (timeouts !== undefined) {
-      const t = JSON.parse(timeouts) as { day?: unknown; hosts?: Record<string, unknown>; micro?: unknown };
-      if (typeof t.day === 'string' && t.hosts && typeof t.hosts === 'object') {
-        const hosts = new Map<string, number>();
-        for (const [id, v] of Object.entries(t.hosts)) if (Number.isSafeInteger(v) && (v as number) > 0) hosts.set(id, v as number);
-        const micro = typeof t.micro === 'string' && /^\d+$/.test(t.micro) ? BigInt(t.micro) : 0n;
-        this.depositTimeouts = { day: t.day, hosts, micro };
+      try {
+        const t = JSON.parse(timeouts) as { day?: unknown; hosts?: Record<string, unknown>; micro?: unknown };
+        if (typeof t.day === 'string' && t.hosts && typeof t.hosts === 'object') {
+          const hosts = new Map<string, number>();
+          for (const [id, v] of Object.entries(t.hosts)) if (Number.isSafeInteger(v) && (v as number) > 0) hosts.set(id, v as number);
+          const micro = typeof t.micro === 'string' && /^\d+$/.test(t.micro) ? BigInt(t.micro) : 0n;
+          this.depositTimeouts = { day: t.day, hosts, micro };
+        }
+      } catch (e) {
+        console.error(`charter-door: corrupt ledger file ${this.depositTimeoutsFile} ignored (${errorReason(e)}); starting with no deposit-timeout counts`);
       }
     }
     const hostLoss = readIfThere(this.hostLossFile);
     if (hostLoss !== undefined) {
-      const h = JSON.parse(hostLoss) as { day?: unknown; hosts?: Record<string, unknown> };
-      if (typeof h.day === 'string' && h.hosts && typeof h.hosts === 'object') {
-        const hosts = new Map<string, Micro>();
-        for (const [id, v] of Object.entries(h.hosts)) if (typeof v === 'string' && /^\d+$/.test(v)) hosts.set(id, BigInt(v));
-        this.hostLoss = { day: h.day, hosts };
+      try {
+        const h = JSON.parse(hostLoss) as { day?: unknown; hosts?: Record<string, unknown> };
+        if (typeof h.day === 'string' && h.hosts && typeof h.hosts === 'object') {
+          const hosts = new Map<string, Micro>();
+          for (const [id, v] of Object.entries(h.hosts)) if (typeof v === 'string' && /^\d+$/.test(v)) hosts.set(id, BigInt(v));
+          this.hostLoss = { day: h.day, hosts };
+        }
+      } catch (e) {
+        console.error(`charter-door: corrupt ledger file ${this.hostLossFile} ignored (${errorReason(e)}); starting with no host-loss counts`);
       }
     }
     const unpaid = readIfThere(this.unpaidFile);
     if (unpaid !== undefined) {
-      const u = JSON.parse(unpaid) as { day?: unknown; micro?: unknown };
-      if (typeof u.day === 'string' && typeof u.micro === 'string' && /^\d+$/.test(u.micro)) this.unpaid = { day: u.day, micro: BigInt(u.micro) };
+      try {
+        const u = JSON.parse(unpaid) as { day?: unknown; micro?: unknown };
+        if (typeof u.day === 'string' && typeof u.micro === 'string' && /^\d+$/.test(u.micro)) this.unpaid = { day: u.day, micro: BigInt(u.micro) };
+      } catch (e) {
+        console.error(`charter-door: corrupt ledger file ${this.unpaidFile} ignored (${errorReason(e)}); starting with no unpaid spend`);
+      }
     }
     const raw = readIfThere(file);
     if (raw !== undefined) {
-      for (const s of JSON.parse(raw) as Array<Stored & Partial<Pick<DoorLease, 'nextIndex' | 'hostReads'>>>) {
-        this.leases.set(s.leaseId, {
-          ...s,
-          losses: BigInt(s.losses),
-          nextIndex: s.nextIndex ?? s.ticksPaidToHost,
-          hostReads: s.hostReads ?? 0,
-        });
-        if (s.lossKind === 'settle_failed' && s.payer) this.lossPayers.set(s.payer, Math.max(this.lossPayers.get(s.payer) ?? 0, s.lossAt ?? 0));
+      try {
+        const rows = JSON.parse(raw) as Array<Stored & Partial<Pick<DoorLease, 'nextIndex' | 'hostReads'>>>;
+        if (!Array.isArray(rows)) throw new Error('the ledger file must hold an array of leases');
+        for (const s of rows) {
+          if (typeof s !== 'object' || s === null || typeof s.leaseId !== 'string') throw new Error('a ledger row must hold a string leaseId');
+          if (!Number.isSafeInteger(s.ticksPaidToHost) || s.ticksPaidToHost < 0) throw new Error('a ledger row must hold ticksPaidToHost as a non-negative integer');
+          this.leases.set(s.leaseId, {
+            ...s,
+            losses: BigInt(s.losses),
+            nextIndex: s.nextIndex ?? s.ticksPaidToHost,
+            hostReads: s.hostReads ?? 0,
+          });
+          if (s.lossKind === 'settle_failed' && s.payer) this.lossPayers.set(s.payer, Math.max(this.lossPayers.get(s.payer) ?? 0, s.lossAt ?? 0));
+        }
+      } catch (e) {
+        // A corrupt ledger must not keep the door from serving renters — same family as a corrupt
+        // capital.json (#275, fixed by #295) and web-blocks.json (#317). Start empty and say so
+        // loudly: what the file held is forgotten (lease records, payer blocks, the payment-hash
+        // replay set and the day's counts) until renters re-open. The corrupt file is left in
+        // place for the operator to inspect; the next write rewrites it whole. (A half-loaded
+        // ledger is cleared, not kept.)
+        this.leases.clear();
+        this.lossPayers.clear();
+        console.error(`charter-door: corrupt ledger file ${file} ignored (${errorReason(e)}); starting with an empty ledger`);
       }
     }
     const lines = readIfThere(this.paymentsFile)?.split('\n').filter((l) => /^[0-9a-f]{64}$/.test(l)) ?? [];
