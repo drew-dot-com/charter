@@ -390,6 +390,28 @@ test('PayoutLog: a line with an out-of-range at is skipped, so intendedOn never 
   assert.equal(back.get('bad-at'), undefined);
 });
 
+test('terminal payout records retain their state when only the unused timestamp is invalid', async () => {
+  const first = rig();
+  const file = join(first.dir, PAYOUTS_FILE);
+  const sent = first.d.log.intent(A, 200_000n, DAY1);
+  const failed = first.d.log.intent(B, 200_000n, DAY1);
+  // A terminal line's `at` is never used in replay (the stored payout keeps the intent's `at`), so an
+  // out-of-range value there must not discard the recorded outcome: dropping it would hold the referrer
+  // as unresolved and hide a sent transfer from referral history.
+  appendFileSync(file, JSON.stringify({ state: 'sent', id: sent, tx: TX, at: 1e16 }) + '\n');
+  appendFileSync(file, JSON.stringify({ state: 'failed', id: failed, reason: 'not sent', at: -1e16 }) + '\n');
+  const reopened = rig({}, first.dir);
+  await holdOpenIntents(reopened.d);
+  assert.deepEqual(
+    {
+      states: [reopened.d.log.get(sent)?.state, reopened.d.log.get(failed)?.state],
+      sentHistory: reopened.d.log.sentTo(A, 50).length,
+      alerts: reopened.alerts.length,
+    },
+    { states: ['sent', 'failed'], sentHistory: 1, alerts: 0 },
+  );
+});
+
 test('PayoutLog: reads back, skips unparseable lines, intendedOn counts failed intents', () => {
   const dir = mkdtempSync(join(tmpdir(), 'payouts-'));
   const f = join(dir, PAYOUTS_FILE);

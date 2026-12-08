@@ -127,11 +127,14 @@ export class PayoutLog {
   private apply(l: unknown): void {
     if (typeof l !== 'object' || l === null) return;
     const o = l as Record<string, unknown>;
-    // `at` must be a time the Date range can hold: an out-of-range value (e.g. 1e16 from a hand-edited or
-    // corrupt log line) is an Invalid Date, and utcDay() throws on it — which would abort every payout run
-    // (intendedOn) and crash `charter referral` for a sent payout with that `at`.
-    if (typeof o.id !== 'string' || typeof o.at !== 'number' || !Number.isFinite(o.at) || Math.abs(o.at) > 8_640_000_000_000_000) return;
+    if (typeof o.id !== 'string' || typeof o.at !== 'number') return;
     if (o.state === 'intent') {
+      // `at` becomes the stored payout date, and utcDay() throws on one past the Date range (e.g. 1e16 from
+      // a hand-edited or corrupt log line) — which would abort every payout run (intendedOn). A terminal
+      // line's `at` is never stored or used in replay, so it is only checked to be a number above: skipping
+      // a sent/failed line for a bad `at` would discard the recorded outcome, hold the referrer as
+      // unresolved, and hide a sent transfer from referral history.
+      if (!Number.isFinite(o.at) || Math.abs(o.at) > 8_640_000_000_000_000) return;
       if (typeof o.to !== 'string' || typeof o.amount !== 'string' || !/^\d+$/.test(o.amount)) return;
       if (this.payouts.has(o.id)) return;
       this.payouts.set(o.id, { id: o.id, to: o.to.toLowerCase(), amount: BigInt(o.amount), at: o.at, state: 'intent' });
