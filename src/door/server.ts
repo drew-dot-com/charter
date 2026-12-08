@@ -191,9 +191,9 @@ const DECLARES_PER_HOUR = 60;
 /** A lease with no finished output to sign. */
 class NoOutputError extends Error {}
 /** An output part as the host answers it, or undefined when `v` is not one. */
-function asPart(v: unknown): { parts: number; data: string } | undefined {
-  const p = v as { parts?: unknown; data?: unknown } | null;
-  return p && typeof p === 'object' && typeof p.data === 'string' && typeof p.parts === 'number' && Number.isSafeInteger(p.parts) && p.parts >= 1 ? { parts: p.parts, data: p.data } : undefined;
+function asPart(v: unknown): { part: number; parts: number; data: string } | undefined {
+  const p = v as { part?: unknown; parts?: unknown; data?: unknown } | null;
+  return p && typeof p === 'object' && typeof p.part === 'number' && Number.isSafeInteger(p.part) && p.part >= 0 && typeof p.data === 'string' && typeof p.parts === 'number' && Number.isSafeInteger(p.parts) && p.parts >= 1 ? { part: p.part, parts: p.parts, data: p.data } : undefined;
 }
 class BudgetError extends Error {}
 
@@ -1317,7 +1317,7 @@ export function doorApp(deps: DoorDeps): express.Express {
       };
     };
     /** A part kept on disk, or undefined when it is not there (or is not a part). */
-    const storedPart = (id: string, part: number): { parts: number; data: string } | undefined => {
+    const storedPart = (id: string, part: number): { part: number; parts: number; data: string } | undefined => {
       let text: string;
       try {
         text = readFileSync(partFile(id, part), 'utf8');
@@ -1326,9 +1326,12 @@ export function doorApp(deps: DoorDeps): express.Express {
         throw e;
       }
       // A part file the disk (or a hand) damaged is not a part: the callers refetch it from the host
-      // instead of failing on the throw, the same as when the file is not there at all.
+      // instead of failing on the throw, the same as when the file is not there at all. A well-formed
+      // file in the wrong slot is damaged the same way: its part number must match the file's slot,
+      // or the callers would sign or serve another part's bytes under this part's number.
       try {
-        return asPart(JSON.parse(text));
+        const parsed = asPart(JSON.parse(text));
+        return parsed && parsed.part === part ? parsed : undefined;
       } catch {
         return undefined;
       }
@@ -1356,7 +1359,7 @@ export function doorApp(deps: DoorDeps): express.Express {
         stored = [];
         for (let n = 0; n < parts; n++) {
           const p = storedPart(id, n) ?? asPart(await fetchPart(id, n));
-          if (!p || p.parts !== parts) throw new HostError(502, 'bad_host_answer');
+          if (!p || p.part !== n || p.parts !== parts) throw new HostError(502, 'bad_host_answer');
           stored.push(p);
         }
       }
@@ -1431,12 +1434,12 @@ export function doorApp(deps: DoorDeps): express.Express {
     try {
       // A part already fetched is never fetched again, even across a restart — unless the stored
       // file is damaged: unparseable (or wrong-shaped) JSON is treated as missing and refetched
-      // from the host, not served to the renter as-is.
+      // from the host, not served to the renter as-is. A well-formed file whose part number does
+      // not match the requested part is damaged the same way.
       try {
         const text = readFileSync(partFile(id, part), 'utf8');
         const stored = asPart(JSON.parse(text));
-        // The stored file also carries the part number; asPart drops it, so put it back.
-        if (stored) return void res.json({ part, ...stored });
+        if (stored && stored.part === part) return void res.json(stored);
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== 'ENOENT' && !(e instanceof SyntaxError)) throw e;
       }

@@ -2775,6 +2775,51 @@ test('output: a corrupt stored part is refetched from the host instead of served
   }
 });
 
+test('output: a stored part whose number does not match the request is refetched, not served as-is', async () => {
+  // A well-formed file in the wrong slot: 0.json carrying part 1's bytes. The stored
+  // part number must match the requested index before the file is trusted.
+  const host = fakeHost({ status: async () => DONE() });
+  const d = await start(host);
+  try {
+    await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    assert.equal((await d.get(`/v1/leases/${LEASE}/output/0`)).status, 200);
+    writeFileSync(
+      join(d.dir, 'output', LEASE, '0.json'),
+      JSON.stringify({ part: 1, parts: 2, data: Buffer.from('p1').toString('base64') })
+    );
+    const before = host.calls.filter((c) => c === 'part:0').length;
+    const r = await d.get(`/v1/leases/${LEASE}/output/0`);
+    assert.equal(r.status, 200);
+    assert.deepEqual(await r.json(), { part: 0, parts: 2, data: Buffer.from('p0').toString('base64') });
+    assert.equal(host.calls.filter((c) => c === 'part:0').length, before + 1, 'the misplaced part is refetched');
+  } finally {
+    d.close();
+  }
+});
+
+test('receipt: a stored part whose number does not match is refetched instead of signing the wrong bytes', async () => {
+  const state = { now: lease() };
+  const host = receiptHost(state);
+  const d = await start(host, { receiptSigner: RECEIPT_SIGNER });
+  try {
+    await finishedJob(d, state);
+    assert.equal((await d.get(`/v1/leases/${LEASE}/output/0`)).status, 200);
+    writeFileSync(
+      join(d.dir, 'output', LEASE, '0.json'),
+      JSON.stringify({ part: 1, parts: 2, data: Buffer.from('p1').toString('base64') })
+    );
+    const before = host.calls.filter((c) => c === 'part:0').length;
+    const r = await d.get(`/v1/leases/${LEASE}/receipt`);
+    assert.equal(r.status, 200);
+    const s = (await r.json()) as SignedReceipt;
+    assert.equal(s.receipt.sha256, sha256Hex(OUTPUT));
+    assert.equal(await verifyReceipt(s), true);
+    assert.equal(host.calls.filter((c) => c === 'part:0').length, before + 1, 'the misplaced part is refetched');
+  } finally {
+    d.close();
+  }
+});
+
 test('receipt: with every part already on disk the door signs after a restart with the host gone', async () => {
   const state = { now: lease() };
   const d = await start(receiptHost(state), { receiptSigner: RECEIPT_SIGNER });
