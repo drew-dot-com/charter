@@ -182,10 +182,48 @@ export class HostRegistry {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') return;
       throw e;
     }
-    const s = fromJson(raw) as Stored;
-    for (const r of s.hosts) this.hosts.set(r.hostId, r);
-    for (const [home, host] of Object.entries(s.homes)) this.homes.set(home, host);
-    this.firstProbes = s.firstProbes;
+    try {
+      const s = fromJson(raw) as Stored;
+      // The writer only ever writes an object with an array of host records (each with a string hostId),
+      // a home-to-host map of strings, and firstProbes { day, count }: anything else is a hand-edit or
+      // disk corruption, not a registry to trust.
+      if (s === null || typeof s !== 'object' || Array.isArray(s)) throw new Error('top level is not an object');
+      if (!Array.isArray(s.hosts)) throw new Error('hosts is not an array');
+      for (const r of s.hosts) {
+        if (r === null || typeof r !== 'object' || Array.isArray(r) || typeof r.hostId !== 'string') {
+          throw new Error('a host record has no string hostId');
+        }
+        this.hosts.set(r.hostId, r);
+      }
+      if (s.homes === null || typeof s.homes !== 'object' || Array.isArray(s.homes)) throw new Error('homes is not an object');
+      for (const [home, host] of Object.entries(s.homes)) {
+        if (typeof host !== 'string') throw new Error(`home ${home} is not bound to a host string`);
+        this.homes.set(home, host);
+      }
+      if (
+        s.firstProbes === null ||
+        typeof s.firstProbes !== 'object' ||
+        Array.isArray(s.firstProbes) ||
+        typeof s.firstProbes.day !== 'string' ||
+        !Number.isSafeInteger(s.firstProbes.count) ||
+        s.firstProbes.count < 0
+      ) {
+        throw new Error('firstProbes is not { day, count }');
+      }
+      this.firstProbes = s.firstProbes;
+    } catch (e) {
+      // A corrupt host file must not keep the door from serving renters — same family as a corrupt
+      // capital.json (#275, fixed by #295), web-blocks.json (#317), door-ledger.json (#328, #330) and
+      // referrals.json (#347, #348). Start empty and say so loudly: what the file held is forgotten
+      // until the operator restores the quarantined copy. The corrupt file is moved aside to
+      // <file>.corrupt-<ms> for the operator to inspect; the next write rewrites it whole.
+      // (A half-loaded registry is cleared, not kept.)
+      quarantine(this.file);
+      this.hosts.clear();
+      this.homes.clear();
+      this.firstProbes = { day: '', count: 0 };
+      console.error(`charter-door: corrupt host file ${this.file} ignored (${errorReason(e)}); starting with an empty host registry`);
+    }
   }
 
   /**
@@ -386,6 +424,15 @@ export class HostRegistry {
     const tmp = `${this.file}.tmp`;
     writeFileSync(tmp, toJson(s), { mode: 0o600 });
     renameSync(tmp, this.file);
+  }
+}
+
+/** Best effort: move a corrupt file aside so its only copy survives for the operator to inspect. */
+function quarantine(file: string): void {
+  try {
+    renameSync(file, `${file}.corrupt-${Date.now()}`);
+  } catch {
+    // The door must still boot if the rename fails; the next write rewrites the file whole.
   }
 }
 

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import type { ChannelConfig } from '@x402/evm';
 import type { Offer } from '../types.js';
@@ -745,4 +745,70 @@ test('the reaper does not withdraw a newly registered probing host before IDLE_W
   f.clock.t = T0 + 7 * DAY;
   await r.run();
   assert.deepEqual(f.writes, [`initiate ${ch} 100000`]);
+});
+
+/** Captures console.error for the duration of fn. */
+function captureError(fn: () => void): string[] {
+  const logged: string[] = [];
+  const origError = console.error;
+  console.error = (...args: unknown[]) => {
+    logged.push(args.join(' '));
+  };
+  try {
+    fn();
+  } finally {
+    console.error = origError;
+  }
+  return logged;
+}
+
+test('a corrupt hosts.json is quarantined aside and the door starts empty (issue #349)', () => {
+  const { reg, file } = registry();
+  const id = add(reg, 'a');
+  assert.equal(reg.all().length, 1);
+  // A hand-edited or disk-corrupt file: unparseable JSON. The constructor must not throw — the door has
+  // to keep serving renters — but the file is the only copy of the registry, so it is moved aside for
+  // the operator to reconcile, and the loss is logged loudly.
+  writeFileSync(file, '{');
+  let back: HostRegistry | undefined;
+  const logged = captureError(() => {
+    back = new HostRegistry(file);
+  });
+  assert.equal(back!.all().length, 0);
+  assert.equal(back!.get(id), undefined);
+  assert.match(logged.join('\n'), /corrupt host file .* starting with an empty host registry/);
+  assert.equal(existsSync(file), false, 'the corrupt file is moved aside, not left to be overwritten');
+  assert.equal(
+    readdirSync(dirname(file)).filter((n) => /^hosts\.json\.corrupt-\d+$/.test(n)).length,
+    1,
+  );
+});
+
+test('a $bigint that is not a decimal string quarantines the file instead of throwing', () => {
+  const { file } = registry();
+  writeFileSync(
+    file,
+    JSON.stringify({
+      hosts: [{ hostId: 'aa'.repeat(32), offer: { tickPrice: { $bigint: 'abc' } } }],
+      homes: {},
+      firstProbes: { day: '2026-12-08', count: 0 },
+    }),
+  );
+  let back: HostRegistry | undefined;
+  captureError(() => {
+    back = new HostRegistry(file);
+  });
+  assert.equal(back!.all().length, 0);
+  assert.equal(existsSync(file), false);
+});
+
+test('a top-level null quarantines the file instead of throwing', () => {
+  const { file } = registry();
+  writeFileSync(file, 'null');
+  let back: HostRegistry | undefined;
+  captureError(() => {
+    back = new HostRegistry(file);
+  });
+  assert.equal(back!.all().length, 0);
+  assert.equal(existsSync(file), false);
 });
