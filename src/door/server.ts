@@ -1325,7 +1325,13 @@ export function doorApp(deps: DoorDeps): express.Express {
         if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
         throw e;
       }
-      return asPart(JSON.parse(text));
+      // A part file the disk (or a hand) damaged is not a part: the callers refetch it from the host
+      // instead of failing on the throw, the same as when the file is not there at all.
+      try {
+        return asPart(JSON.parse(text));
+      } catch {
+        return undefined;
+      }
     };
     /**
      * The whole output of a job. From disk alone when every part is there (a host lists parts only for a finished
@@ -1423,11 +1429,16 @@ export function doorApp(deps: DoorDeps): express.Express {
     if (!id) return;
     const part = Number(raw);
     try {
-      // A part already fetched is never fetched again, even across a restart.
+      // A part already fetched is never fetched again, even across a restart — unless the stored
+      // file is damaged: unparseable (or wrong-shaped) JSON is treated as missing and refetched
+      // from the host, not served to the renter as-is.
       try {
-        return void res.type('json').send(readFileSync(partFile(id, part), 'utf8'));
+        const text = readFileSync(partFile(id, part), 'utf8');
+        const stored = asPart(JSON.parse(text));
+        // The stored file also carries the part number; asPart drops it, so put it back.
+        if (stored) return void res.json({ part, ...stored });
       } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+        if ((e as NodeJS.ErrnoException).code !== 'ENOENT' && !(e instanceof SyntaxError)) throw e;
       }
       const parts = (await leaseStatus(id)).outputParts;
       if (parts === undefined || part >= parts) return void res.status(404).json({ error: 'not_found' });

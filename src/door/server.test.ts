@@ -2736,6 +2736,45 @@ test('receipt: a job receipt is signed once, kept on disk mode 0600, and served 
   }
 });
 
+test('receipt: a corrupt stored output part is refetched from the host instead of failing the receipt', async () => {
+  // A part file on disk is corrupt JSON (disk damage, a hand edit): storedPart used to throw out of
+  // wholeOutput, so the receipt answered 502 even though the host can still serve the part.
+  const state = { now: lease() };
+  const host = receiptHost(state);
+  const d = await start(host, { receiptSigner: RECEIPT_SIGNER });
+  try {
+    await finishedJob(d, state);
+    assert.equal((await d.get(`/v1/leases/${LEASE}/output/0`)).status, 200);
+    writeFileSync(join(d.dir, 'output', LEASE, '0.json'), '{not json');
+    const before = host.calls.filter((c) => c === 'part:0').length;
+    const r = await d.get(`/v1/leases/${LEASE}/receipt`);
+    assert.equal(r.status, 200);
+    const s = (await r.json()) as SignedReceipt;
+    assert.equal(s.receipt.sha256, sha256Hex(OUTPUT));
+    assert.equal(await verifyReceipt(s), true);
+    assert.equal(host.calls.filter((c) => c === 'part:0').length, before + 1, 'the corrupt part is refetched');
+  } finally {
+    d.close();
+  }
+});
+
+test('output: a corrupt stored part is refetched from the host instead of served as-is', async () => {
+  const host = fakeHost({ status: async () => DONE() });
+  const d = await start(host);
+  try {
+    await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    assert.equal((await d.get(`/v1/leases/${LEASE}/output/0`)).status, 200);
+    writeFileSync(join(d.dir, 'output', LEASE, '0.json'), '{"part":0,"parts":');
+    const before = host.calls.filter((c) => c === 'part:0').length;
+    const r = await d.get(`/v1/leases/${LEASE}/output/0`);
+    assert.equal(r.status, 200);
+    assert.deepEqual(await r.json(), { part: 0, parts: 2, data: Buffer.from('p0').toString('base64') });
+    assert.equal(host.calls.filter((c) => c === 'part:0').length, before + 1, 'the corrupt part is refetched');
+  } finally {
+    d.close();
+  }
+});
+
 test('receipt: with every part already on disk the door signs after a restart with the host gone', async () => {
   const state = { now: lease() };
   const d = await start(receiptHost(state), { receiptSigner: RECEIPT_SIGNER });
