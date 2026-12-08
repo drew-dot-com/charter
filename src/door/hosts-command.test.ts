@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HOSTS_FILE, HostRegistry } from './hosts.js';
@@ -30,4 +30,20 @@ test('hosts drop refuses bad input and an unknown host, and creates nothing with
   new HostRegistry(join(dir, HOSTS_FILE)).register('https://a.example', 1);
   assert.equal(hostsCommand(['drop', 'ab'.repeat(32)], { CHARTER_DATA_DIR: dir }, () => 1, out), 1);
   assert.match(lines.join('\n'), /no host/);
+});
+
+test('hosts drop on a corrupt registry reports it and drops nothing instead of crashing', () => {
+  // A corrupt hosts.json (unparseable, top-level null, hosts not an array) used to throw out of the
+  // command with a stack trace; the registry is the door's, so the command reports it and leaves the
+  // file exactly where it is.
+  const dir = mkdtempSync(join(tmpdir(), 'hosts-cmd-'));
+  const lines: string[] = [];
+  const out = (m: string) => void lines.push(m);
+  for (const content of ['{', 'null', '{"hosts":{},"homes":{},"firstProbes":{"day":"","count":0}}']) {
+    writeFileSync(join(dir, HOSTS_FILE), content);
+    assert.equal(hostsCommand(['drop', 'ab'.repeat(32)], { CHARTER_DATA_DIR: dir }, () => 1, out), 1);
+    assert.equal(readFileSync(join(dir, HOSTS_FILE), 'utf8'), content, 'the corrupt registry is left in place');
+  }
+  assert.match(lines.join('\n'), /does not read/);
+  assert.deepEqual(readdirSync(dir), [HOSTS_FILE], 'no drops file is written');
 });

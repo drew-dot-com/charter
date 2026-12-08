@@ -22,8 +22,19 @@ export function hostsCommand(args: string[], env: NodeJS.ProcessEnv, now: () => 
     out(`no host registry at ${file}: nothing to drop (is CHARTER_DATA_DIR the door's data dir?)`);
     return 1;
   }
-  // Read, never written here: the running door owns the file.
-  const known = (JSON.parse(readFileSync(file, 'utf8')) as { hosts: Array<{ hostId: string }> }).hosts.some((h) => h.hostId === hostId);
+  // Read, never written here: the running door owns the file. A corrupt registry must not crash the
+  // operator's command with a stack trace: report it and drop nothing, leaving the file in place.
+  // A registry whose hosts is not an array is corrupt the same way unparseable JSON is.
+  let known: boolean;
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    const hosts = (parsed as { hosts?: unknown } | null)?.hosts;
+    if (!Array.isArray(hosts)) throw new Error('hosts is not an array');
+    known = hosts.some((h) => typeof h === 'object' && h !== null && (h as { hostId?: unknown }).hostId === hostId);
+  } catch {
+    out(`host registry ${file} does not read (corrupt?): nothing dropped`);
+    return 1;
+  }
   if (!known) {
     out(`no host ${hostId} in ${file}`);
     return 1;
