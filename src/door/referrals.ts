@@ -1,6 +1,7 @@
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { isAddress } from 'viem';
+import { errorReason } from './redact.js';
 
 /**
  * Reads the `referral` a renter named. undefined: none named (null counts as none). 'bad_referral': malformed, a mixed-case address
@@ -53,15 +54,51 @@ export class ReferralStore {
   constructor(private readonly file: string) {
     const raw = readIfThere(file);
     if (raw === undefined) return;
-    const j = JSON.parse(raw) as { referrers?: Record<string, StoredRecord>; homes?: Record<string, string> };
-    for (const [a, r] of Object.entries(j.referrers ?? {})) {
-      const rec: ReferrerRecord = { earned: BigInt(r.earned), paid: BigInt(r.paid), hours: r.hours };
-      if (r.held !== undefined) rec.held = r.held;
-      if (r.owedSince !== undefined) rec.owedSince = r.owedSince;
-      if (r.lastPayoutId !== undefined) rec.lastPayoutId = r.lastPayoutId;
-      this.referrers.set(a, rec);
+    try {
+      const j = JSON.parse(raw) as { referrers?: Record<string, StoredRecord>; homes?: Record<string, string> };
+      if (j === null || typeof j !== 'object' || Array.isArray(j)) throw new Error('top level is not an object');
+      if (j.referrers !== undefined && (typeof j.referrers !== 'object' || j.referrers === null || Array.isArray(j.referrers))) {
+        throw new Error('referrers is not an object');
+      }
+      for (const [a, r] of Object.entries(j.referrers ?? {})) {
+        // The writer only ever writes decimal strings for earned/paid and safe integers for hours: anything
+        // else is a hand-edit or disk corruption, not a record to trust with money owed.
+        if (r === null || typeof r !== 'object' || Array.isArray(r)) throw new Error(`referrer ${a} is not an object`);
+        if (typeof r.earned !== 'string' || !/^\d+$/.test(r.earned) || typeof r.paid !== 'string' || !/^\d+$/.test(r.paid)) {
+          throw new Error(`referrer ${a} has a non-decimal earned/paid`);
+        }
+        if (!Number.isSafeInteger(r.hours) || r.hours < 0) throw new Error(`referrer ${a} has a bad hours`);
+        if (r.held !== undefined && typeof r.held !== 'string') throw new Error(`referrer ${a} has a non-string held`);
+        if (r.owedSince !== undefined && (!Number.isSafeInteger(r.owedSince) || r.owedSince < 0)) {
+          throw new Error(`referrer ${a} has a bad owedSince`);
+        }
+        if (r.lastPayoutId !== undefined && typeof r.lastPayoutId !== 'string') {
+          throw new Error(`referrer ${a} has a non-string lastPayoutId`);
+        }
+        const rec: ReferrerRecord = { earned: BigInt(r.earned), paid: BigInt(r.paid), hours: r.hours };
+        if (r.held !== undefined) rec.held = r.held;
+        if (r.owedSince !== undefined) rec.owedSince = r.owedSince;
+        if (r.lastPayoutId !== undefined) rec.lastPayoutId = r.lastPayoutId;
+        this.referrers.set(a, rec);
+      }
+      if (j.homes !== undefined) {
+        if (typeof j.homes !== 'object' || j.homes === null || Array.isArray(j.homes)) throw new Error('homes is not an object');
+        for (const [h, a] of Object.entries(j.homes)) {
+          if (typeof a !== 'string') throw new Error(`home ${h} is not bound to an address string`);
+          this.homes.set(h, a);
+        }
+      }
+    } catch (e) {
+      // A corrupt referral file must not keep the door from serving renters — same family as a corrupt
+      // capital.json (#275, fixed by #295), web-blocks.json (#317) and door-ledger.json (#328, #330).
+      // Start empty and say so loudly: what the file held is forgotten until the operator restores the
+      // quarantined copy. The corrupt file is moved aside to <file>.corrupt-<ms> for the operator to
+      // inspect; the next write rewrites it whole. (A half-loaded store is cleared, not kept.)
+      quarantine(this.file);
+      this.referrers.clear();
+      this.homes.clear();
+      console.error(`charter-door: corrupt referral file ${this.file} ignored (${errorReason(e)}); starting with an empty referral store`);
     }
-    for (const [h, a] of Object.entries(j.homes ?? {})) this.homes.set(h, a);
   }
 
   accrue(address: string, micro: bigint, at: number): void {
@@ -172,5 +209,14 @@ function readIfThere(file: string): string | undefined {
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw e;
+  }
+}
+
+/** Best effort: move a corrupt file aside so its only copy survives for the operator to inspect. */
+function quarantine(file: string): void {
+  try {
+    renameSync(file, `${file}.corrupt-${Date.now()}`);
+  } catch {
+    // The door must still boot if the rename fails; the next write rewrites the file whole.
   }
 }

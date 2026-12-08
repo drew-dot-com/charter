@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { parseReferral, shareOf, ReferralStore, REFERRALS_FILE } from './referrals.js';
 
 test('parseReferral', () => {
@@ -110,11 +110,73 @@ test('store: a new store on the same file reads everything back', () => {
   assert.equal(t.totalOwed(), 1200n);
 });
 
-test('store: a missing file is empty; unparseable JSON throws', () => {
+test('store: a missing file is empty', () => {
   const f = file();
   const s = new ReferralStore(f);
   assert.equal(s.totalOwed(), 0n);
   assert.deepEqual(s.all(), []);
+});
+
+/** Captures console.error for the duration of fn. */
+function captureError(fn: () => void): string[] {
+  const logged: string[] = [];
+  const origError = console.error;
+  console.error = (...args: unknown[]) => {
+    logged.push(args.join(' '));
+  };
+  try {
+    fn();
+  } finally {
+    console.error = origError;
+  }
+  return logged;
+}
+
+test('store: a corrupt referrals.json is quarantined aside and the door starts empty (issue #347)', () => {
+  const f = file();
+  const s = new ReferralStore(f);
+  s.accrue(R, 1000n, 1);
+  assert.equal(s.totalOwed(), 1000n);
+  // A hand-edited or disk-corrupt file: unparseable JSON. The constructor must not throw — the door
+  // has to keep serving renters — but the file is the only copy of what referrers are owed, so it is
+  // moved aside for the operator to reconcile, and the loss is logged loudly.
   writeFileSync(f, '{');
-  assert.throws(() => new ReferralStore(f));
+  let back: ReferralStore | undefined;
+  const logged = captureError(() => {
+    back = new ReferralStore(f);
+  });
+  assert.equal(back!.totalOwed(), 0n);
+  assert.deepEqual(back!.all(), []);
+  assert.match(logged.join('\n'), /corrupt referral file .* starting with an empty referral store/);
+  assert.equal(existsSync(f), false, 'the corrupt file is moved aside, not left to be overwritten');
+  assert.equal(
+    readdirSync(dirname(f)).filter((n) => /^referrals\.json\.corrupt-\d+$/.test(n)).length,
+    1,
+  );
+  assert.equal(readFileSync(join(dirname(f), readdirSync(dirname(f)).find((n) => n.startsWith('referrals.json.corrupt-'))!), 'utf8'), '{');
+});
+
+test('store: a record whose earned is not a decimal string quarantines the file instead of throwing', () => {
+  const f = file();
+  writeFileSync(
+    f,
+    JSON.stringify({ referrers: { [R]: { earned: 'abc', paid: '0', hours: 1 } }, homes: {} }),
+  );
+  let back: ReferralStore | undefined;
+  captureError(() => {
+    back = new ReferralStore(f);
+  });
+  assert.equal(back!.totalOwed(), 0n);
+  assert.equal(existsSync(f), false);
+});
+
+test('store: a top-level null quarantines the file instead of throwing', () => {
+  const f = file();
+  writeFileSync(f, 'null');
+  let back: ReferralStore | undefined;
+  captureError(() => {
+    back = new ReferralStore(f);
+  });
+  assert.equal(back!.totalOwed(), 0n);
+  assert.equal(existsSync(f), false);
 });
