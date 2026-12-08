@@ -190,6 +190,17 @@ const REFERRAL_HOW =
 const DECLARES_PER_HOUR = 60;
 /** A lease with no finished output to sign. */
 class NoOutputError extends Error {}
+/** A signed receipt as the door writes it, or false when `v` is not one. */
+function isSignedReceipt(v: unknown): v is SignedReceipt {
+  if (typeof v !== 'object' || v === null) return false;
+  const r = (v as { receipt?: unknown }).receipt;
+  if (typeof r !== 'object' || r === null) return false;
+  const rec = r as { v?: unknown; kind?: unknown; sha256?: unknown; at?: unknown };
+  if (rec.v !== 1 || (rec.kind !== 'job' && rec.kind !== 'declared')) return false;
+  if (typeof rec.sha256 !== 'string' || typeof rec.at !== 'number') return false;
+  const s = v as { message?: unknown; signer?: unknown; signature?: unknown };
+  return typeof s.message === 'string' && typeof s.signer === 'string' && typeof s.signature === 'string';
+}
 /** An output part as the host answers it, or undefined when `v` is not one. */
 function asPart(v: unknown): { parts: number; data: string } | undefined {
   const p = v as { parts?: unknown; data?: unknown } | null;
@@ -1316,6 +1327,22 @@ export function doorApp(deps: DoorDeps): express.Express {
         payer: payer !== undefined && !notRenters.includes(payer) ? payer : undefined,
       };
     };
+    /** A signed receipt kept on disk, or undefined when it is not there (or is not a receipt). */
+    const storedReceipt = (id: string): string | undefined => {
+      let text: string;
+      try {
+        text = readFileSync(receiptFile(id), 'utf8');
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+        throw e;
+      }
+      try {
+        if (!isSignedReceipt(JSON.parse(text))) return undefined;
+      } catch {
+        return undefined;
+      }
+      return text;
+    };
     /** A part kept on disk, or undefined when it is not there (or is not a part). */
     const storedPart = (id: string, part: number): { parts: number; data: string } | undefined => {
       let text: string;
@@ -1362,11 +1389,8 @@ export function doorApp(deps: DoorDeps): express.Express {
       const id = known(req, res);
       if (!id) return;
       try {
-        try {
-          return void res.type('json').send(readFileSync(receiptFile(id), 'utf8'));
-        } catch (e) {
-          if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
-        }
+        const stored = storedReceipt(id);
+        if (stored !== undefined) return void res.type('json').send(stored);
         const rec = ledger.get(id)!;
         if (rec.homeId) return void res.status(409).json({ error: 'home_lease', hint: 'a home has no output: POST { sha256 } here for a declared receipt' });
         if (rec.ticksPaidByRenter < 1) return void res.status(409).json({ error: 'unpaid' });
