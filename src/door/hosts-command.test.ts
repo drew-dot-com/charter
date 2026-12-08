@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HOSTS_FILE, HostRegistry } from './hosts.js';
@@ -29,5 +29,21 @@ test('hosts drop refuses bad input and an unknown host, and creates nothing with
   assert.deepEqual(readdirSync(dir), []);
   new HostRegistry(join(dir, HOSTS_FILE)).register('https://a.example', 1);
   assert.equal(hostsCommand(['drop', 'ab'.repeat(32)], { CHARTER_DATA_DIR: dir }, () => 1, out), 1);
+  assert.match(lines.join('\n'), /no host/);
+});
+
+test('hosts drop reports a corrupt or wrong-shape registry instead of throwing', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hosts-cmd-'));
+  const lines: string[] = [];
+  const out = (m: string) => void lines.push(m);
+  const id = 'ab'.repeat(32);
+  writeFileSync(join(dir, HOSTS_FILE), '{not json');
+  assert.equal(hostsCommand(['drop', id], { CHARTER_DATA_DIR: dir }, () => 1, out), 1);
+  assert.match(lines.join('\n'), /cannot read host registry/);
+  writeFileSync(join(dir, HOSTS_FILE), '{"hosts": "nope"}');
+  assert.equal(hostsCommand(['drop', id], { CHARTER_DATA_DIR: dir }, () => 1, out), 1);
+  assert.match(lines.join('\n'), /cannot read host registry/);
+  writeFileSync(join(dir, HOSTS_FILE), JSON.stringify({ hosts: [{ hostId: 'cd'.repeat(32) }] }));
+  assert.equal(hostsCommand(['drop', id], { CHARTER_DATA_DIR: dir }, () => 1, out), 1);
   assert.match(lines.join('\n'), /no host/);
 });
