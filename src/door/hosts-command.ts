@@ -29,6 +29,9 @@ export function hostsCommand(args: string[], env: NodeJS.ProcessEnv, now: () => 
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8')) as { hosts?: unknown };
     if (!parsed || !Array.isArray(parsed.hosts)) throw new Error('not a host registry');
+    // A malformed entry makes the whole registry corrupt: skipping it and
+    // dropping anyway would act on a file we refuse to trust.
+    if (parsed.hosts.some((h) => typeof h !== 'object' || h === null || typeof (h as { hostId?: unknown }).hostId !== 'string')) throw new Error('not a host registry');
     hosts = parsed.hosts as Array<{ hostId: string }>;
   } catch {
     out(`cannot read host registry at ${file}: the file is corrupt or not a host registry`);

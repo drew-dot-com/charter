@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HOSTS_FILE, HostRegistry } from './hosts.js';
@@ -47,3 +47,22 @@ test('hosts drop reports a corrupt or wrong-shape registry instead of throwing',
   assert.equal(hostsCommand(['drop', id], { CHARTER_DATA_DIR: dir }, () => 1, out), 1);
   assert.match(lines.join('\n'), /no host/);
 });
+
+// A malformed entry anywhere in the registry makes the whole file corrupt:
+// the command must refuse (exit 1, no drops file) instead of skipping the
+// entry and dropping a host from a file it does not trust.
+for (const entry of [null, {}, { hostId: 123 }]) {
+  test(`hosts drop refuses a registry with a malformed entry: ${JSON.stringify(entry)}`, () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hosts-cmd-'));
+    const file = join(dir, HOSTS_FILE);
+    const { hostId } = new HostRegistry(file).register('https://a.example', 1) as { hostId: string };
+    const stored = JSON.parse(readFileSync(file, 'utf8'));
+    stored.hosts.unshift(entry);
+    writeFileSync(file, JSON.stringify(stored));
+    const lines: string[] = [];
+    const code = hostsCommand(['drop', ` ${hostId.toUpperCase()} `],
+      { CHARTER_DATA_DIR: dir }, () => 2, (line) => lines.push(line));
+    assert.deepEqual({ code, files: readdirSync(dir), reportedCorruption: lines.some((line) => /corrupt/.test(line)) },
+      { code: 1, files: [HOSTS_FILE], reportedCorruption: true });
+  });
+}
