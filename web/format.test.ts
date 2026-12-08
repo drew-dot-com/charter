@@ -157,6 +157,18 @@ test('clock formats a local time of day with seconds', () => {
   assert.match(clock(1_000_000_000), /^\d\d:\d\d:\d\d$/);
 });
 
+test('clock shows no time instead of throwing on an out-of-range paidThrough (#332)', () => {
+  // A host may answer paidThrough past the Date range (a safe integer, so it passes the door's
+  // shape check, #308); getHours() on an Invalid Date returns NaN, so clock() renders
+  // 'NaN:NaN:NaN' as the lease page's paid-through time.
+  assert.equal(clock(9e15), '');
+  assert.equal(clock(1e16), '');
+  assert.equal(clock(-9e15), '');
+  assert.equal(clock(Number.NaN), '');
+  assert.equal(clock(Number.POSITIVE_INFINITY), '');
+  assert.match(clock(8_640_000_000_000_000), /^\d\d:\d\d:\d\d$/, 'the largest valid Date still shows');
+});
+
 test('parseOffer keeps the door-side stats and the egress flag when they are there', () => {
   const o = parseOffer({ offerId: 'a:b', cpu: 1, memoryMiB: 1024, intervalSeconds: 30, tickPrice: '5000', hiddenHost: true, hiddenEgress: true, images: [], expiresAt: 5, leases: 7, lastLeaseAt: 4 });
   assert.equal(o?.hiddenEgress, true);

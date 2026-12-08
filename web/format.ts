@@ -324,9 +324,10 @@ export function duration(seconds: number): string {
   return m % 60 === 0 ? `${h} h` : `${h} h ${m % 60} min`;
 }
 
-/** Local time of day, hh:mm:ss. */
+/** Local time of day, hh:mm:ss. Blank for a time no clock can show (an out-of-range paidThrough from a host answer, #332). */
 export function clock(at: number): string {
   const d = new Date(at);
+  if (Number.isNaN(d.getTime())) return '';
   const two = (n: number) => String(n).padStart(2, '0');
   return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
 }
