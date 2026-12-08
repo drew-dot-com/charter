@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { BEFORE_YOU_START, clampAllowance, errorWords, formatUsdc, hoursFor, stateWords, stopWords } from './allow-copy.js';
+import { BEFORE_YOU_START, clampAllowance, day, errorWords, formatUsdc, hoursFor, stateWords, stopWords } from './allow-copy.js';
 
 test('formatUsdc is exact decimal, no dollar sign', () => {
   assert.equal(formatUsdc(5208000n), '5.208');
@@ -51,6 +51,14 @@ test('the page passes a start an hour back and gates its cancel words', () => {
   assert.match(src, /stopWords\(CANCEL_TESTED\)/);
   assert.doesNotMatch(src, /and only to pay for this home/);
   assert.match(src, /Charter uses it only to pay for this home/);
+});
+
+test('day shows no date instead of throwing on an out-of-range timestamp', () => {
+  for (const bad of [1e16, -1e16, 9e15, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    assert.equal(day(bad), '', `day(${bad})`);
+  }
+  assert.equal(day(1_700_000_000_000), '2023-11-14');
+  assert.equal(day(0), '1970-01-01');
 });
 
 test('no copy has an em dash', () => {

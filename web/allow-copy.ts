@@ -65,3 +65,13 @@ const ERRORS: Record<string, string> = {
 export function errorWords(error: string): string {
   return ERRORS[error] ?? `Charter did not accept the approval (${error}). Nothing was charged. Try again, or ask the agent for a new link.`;
 }
+
+/**
+ * An epoch-ms timestamp as a `YYYY-MM-DD` date, or '' when it is not a date the Date range can hold.
+ * An out-of-range timestamp is an Invalid Date, whose toISOString throws and would take the whole
+ * page down: show no date instead.
+ */
+export function day(ms: number): string {
+  const d = new Date(ms);
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
+}

@@ -3,7 +3,7 @@
 import { createBaseAccountSDK } from '@base-org/account';
 import { requestRevoke, requestSpendPermission } from '@base-org/account/spend-permission';
 import { esc } from './grants.js';
-import { BEFORE_YOU_START, clampAllowance, errorWords, formatUsdc, hoursFor, stateWords, stopWords } from './allow-copy.js';
+import { BEFORE_YOU_START, clampAllowance, day, errorWords, formatUsdc, hoursFor, stateWords, stopWords } from './allow-copy.js';
 
 /** The cancel button: the revoke call was proven on mainnet 2026-11-25 (plan Task 9 step 2, docs/demo.md). */
 const CANCEL_TESTED = true;
@@ -42,13 +42,6 @@ async function getView(id: string): Promise<View> {
   const r = await fetch(`/v1/allowances/${encodeURIComponent(id)}`);
   if (!r.ok) throw new Error(((await r.json().catch(() => ({}))) as { error?: string }).error ?? String(r.status));
   return (await r.json()) as View;
-}
-
-function day(ms: number): string {
-  // An out-of-range timestamp is an Invalid Date, whose toISOString throws and would take the
-  // whole page down: show no date instead.
-  const d = new Date(ms);
-  return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
 }
 
 function doneHtml(v: View): string {
