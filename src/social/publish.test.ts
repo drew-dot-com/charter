@@ -161,7 +161,7 @@ test('hasLink is conservative', () => {
   assert.equal(hasLink('Two leases at 0.007 USDC an hour.'), false);
 });
 
-test('DRY_RUN never calls x.post', async () => {
+test('DRY_RUN never calls x.post and reserves nothing', async () => {
   const { deps, x, tg, state } = setup({ dryRun: true });
   assert.equal(await publish(deps, event('e1')), 'dry_run');
   assert.equal(await publish(deps, reply(1)), 'dry_run');
@@ -169,9 +169,31 @@ test('DRY_RUN never calls x.post', async () => {
   assert.ok(tg.sent.some((m) => m.startsWith('would post: Two leases are running.')));
   assert.ok(tg.sent.some((m) => m.startsWith('would reply: A home is 0.007 USDC an hour.')));
   const s = state.get();
-  assert.equal(s.postsToday, 1, 'a dry-run post counts as done');
-  assert.equal(s.repliesToday, 1);
+  assert.equal(s.postsToday, 0, 'a dry-run post counts for nothing');
+  assert.equal(s.repliesToday, 0);
+  assert.deepEqual(s.repliedConversations, []);
+  assert.deepEqual(s.authorRepliesToday, {});
   assert.equal(s.spendUsdToday, 0);
+});
+
+test('a dry-run reply leaves the conversation free, so a later live reply in it posts', async () => {
+  const { state, x, tg, deps } = setup({ dryRun: true });
+  assert.equal(await publish(deps, reply(1)), 'dry_run');
+  const live = { ...deps, cfg: { ...deps.cfg, dryRun: false } };
+  assert.equal(await publish(live, { ...reply(2), conversationId: 'c1' }), 'posted');
+  assert.equal(x.posts.length, 1);
+  assert.deepEqual(state.get().repliedConversations, ['c1']);
+  assert.equal(tg.sent.filter((m) => m.startsWith('would reply')).length, 1);
+});
+
+test('four dry-run event posts leave postsToday at 0, so a live event post that day still posts', async () => {
+  const { state, x, deps } = setup({ dryRun: true });
+  for (let i = 1; i <= 4; i++) assert.equal(await publish(deps, event(`e${i}`)), 'dry_run');
+  assert.equal(state.get().postsToday, 0);
+  const live = { ...deps, cfg: { ...deps.cfg, dryRun: false } };
+  assert.equal(await publish(live, event('e5')), 'posted');
+  assert.equal(x.posts.length, 1);
+  assert.equal(state.get().postsToday, 1);
 });
 
 test('only dryRun === false posts live', async () => {

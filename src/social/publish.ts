@@ -79,8 +79,9 @@ export function countAttempt(state: StateStore, key: string): number {
 /**
  * The one function that may call X's write endpoint. Every check reads the state file fresh, inside one atomic update,
  * in this order: paused, heartbeat (at most 15 minutes old), a key that already used its attempts, the caps for its
- * kind (a summary is exempt from the event cap), the day's spend cap. A reply then reserves its conversation and bumps
- * the reply counters before the X call; those stay reserved whatever X answers. Only `dryRun === false` posts live.
+ * kind (a summary is exempt from the event cap), the day's spend cap. A live reply then reserves its conversation and
+ * bumps the reply counters before the X call; those stay reserved whatever X answers. A dry run reserves nothing: it
+ * only previews, so going live later is not refused as `cap`. Only `dryRun === false` posts live.
  * A failed X call (XError or any other throw) counts one attempt under `item.key`; at MAX_ATTEMPTS Drew is told and the
  * key is done: later calls with it return 'failed' without calling X. Telegram sends are best effort.
  */
@@ -132,13 +133,17 @@ export async function publish(deps: PublishDeps, item: PublishItem): Promise<Pub
         }
         return;
       }
-      // Reserve. Spend is taken now (so a concurrent publish sees it) and given back if the call fails.
-      if (live) s.spendUsdToday += cost;
-      if (item.kind === 'event') s.postsToday += 1;
-      if (isReply) {
-        s.repliedConversations.push(item.conversationId!);
-        s.repliesToday += 1;
-        s.authorRepliesToday[item.author!] = (s.authorRepliesToday[item.author!] ?? 0) + 1;
+      // Reserve, only when live: a dry run only previews, so it must leave the counters and the replied conversations
+      // untouched, or going live later that day (or ever, for that conversation) is refused as `cap`.
+      // Spend is taken now (so a concurrent publish sees it) and given back if the call fails.
+      if (live) {
+        s.spendUsdToday += cost;
+        if (item.kind === 'event') s.postsToday += 1;
+        if (isReply) {
+          s.repliedConversations.push(item.conversationId!);
+          s.repliesToday += 1;
+          s.authorRepliesToday[item.author!] = (s.authorRepliesToday[item.author!] ?? 0) + 1;
+        }
       }
     });
   } catch (e) {
