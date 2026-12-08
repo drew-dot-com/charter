@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { enforceWeb, WEB_BLOCKS_FILE, WebBlocks, webCommand, type WebLease } from './web-blocks.js';
@@ -22,6 +22,58 @@ test('WebBlocks: a block is kept in the file, seen by another instance, and lift
   assert.equal(a.blocked(A), false);
   assert.deepEqual(a.all(), [{ homeId: A, blocked: false, at: T0 + 1 }], 'a lifted block is remembered, so a running lease is turned on again');
   assert.deepEqual(readdirSync(dir), [WEB_BLOCKS_FILE], 'no temp file left');
+});
+
+test('WebBlocks: a corrupt file logs loudly once and starts with no blocks, and stays usable', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'webblocks-'));
+  const file = join(dir, WEB_BLOCKS_FILE);
+  writeFileSync(file, '{"abc": "100');
+  const logged: string[] = [];
+  const origError = console.error;
+  console.error = (...args: unknown[]) => { logged.push(args.join(' ')); };
+  try {
+    const blocks = new WebBlocks(file);
+    assert.equal(blocks.blocked(A), false);
+    assert.deepEqual(blocks.all(), []);
+    assert.equal(blocks.blocked(A), false, 'a second read does not log again');
+    assert.equal(logged.length, 1);
+    assert.match(logged[0]!, /web-blocks\.json/);
+    assert.match(logged[0]!, /starting with no blocks/);
+    // The book stays usable after a corrupt load: a block saves valid JSON again.
+    blocks.set(A, true, T0);
+    assert.equal(new WebBlocks(file).blocked(A), true);
+  } finally {
+    console.error = origError;
+  }
+});
+
+test('WebBlocks: a wrong-shaped file, or an entry with an out-of-Date-range at, is treated as corrupt', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'webblocks-'));
+  const file = join(dir, WEB_BLOCKS_FILE);
+  const origError = console.error;
+  console.error = () => undefined;
+  try {
+    for (const bad of ['null', '{}', JSON.stringify([{ homeId: 1, blocked: 'yes', at: 'x' }]), JSON.stringify([{ homeId: A, blocked: true, at: 1e20 }])]) {
+      writeFileSync(file, bad);
+      assert.deepEqual(new WebBlocks(file).all(), [], bad);
+    }
+  } finally {
+    console.error = origError;
+  }
+});
+
+test('webCommand: list on a corrupt file reports no block instead of crashing', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'webblocks-'));
+  writeFileSync(join(dir, WEB_BLOCKS_FILE), '{"abc": "100');
+  const out: string[] = [];
+  const origError = console.error;
+  console.error = () => undefined;
+  try {
+    assert.equal(webCommand(['list'], { CHARTER_DATA_DIR: dir }, () => T0, (m) => void out.push(m)), 0);
+  } finally {
+    console.error = origError;
+  }
+  assert.equal(out.at(-1), 'no home is blocked');
 });
 
 test('webCommand: block, list and unblock a home id in the data dir', () => {

@@ -19,6 +19,8 @@ export interface WebBlock {
  */
 export class WebBlocks {
   private mem = new Map<string, WebBlock>();
+  /** A corrupt file is logged once per instance, not on every read. */
+  private warned = false;
 
   constructor(private readonly file?: string) {}
 
@@ -31,7 +33,28 @@ export class WebBlocks {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') return new Map();
       throw e;
     }
-    return new Map((JSON.parse(raw) as WebBlock[]).map((b) => [b.homeId, b]));
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!Array.isArray(parsed)) throw new Error('web blocks file is not an array');
+      const map = new Map<string, WebBlock>();
+      for (const b of parsed as unknown[]) {
+        if (typeof b !== 'object' || b === null || Array.isArray(b)) throw new Error('web blocks entry is not an object');
+        const { homeId, blocked, at } = b as { homeId?: unknown; blocked?: unknown; at?: unknown };
+        if (typeof homeId !== 'string' || typeof blocked !== 'boolean' || typeof at !== 'number' || !Number.isFinite(at) || Math.abs(at) > 8_640_000_000_000_000) {
+          throw new Error('web blocks entry has a bad homeId, blocked, or at');
+        }
+        map.set(homeId, { homeId, blocked, at });
+      }
+      this.warned = false;
+      return map;
+    } catch (e) {
+      // A corrupt file must not kill the door's web enforcement (or the CLI that lifts a block): log loudly once and start with no blocks.
+      if (!this.warned) {
+        this.warned = true;
+        console.error(`charter-door web blocks: ${this.file} does not parse: ${(e as Error).message} — starting with no blocks`);
+      }
+      return new Map();
+    }
   }
 
   blocked(homeId: string): boolean {
