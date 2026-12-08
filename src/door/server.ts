@@ -16,7 +16,7 @@ import { CapitalCapError, DepositPendingError, DepositTimeoutError } from './hos
 import { publicRecord, rankOffers, type HostRecord, type HostRegistry } from './hosts.js';
 import { hostRoutes } from './hosts-routes.js';
 import { slidingLimit } from './limit.js';
-import { buildReceipt, declaredBody, leaseRefOf, signReceipt, type ReceiptSigner, type SignedReceipt } from './receipts.js';
+import { buildReceipt, declaredBody, leaseRefOf, signReceipt, verifyReceipt, type ReceiptSigner, type SignedReceipt } from './receipts.js';
 import { safeFetch } from './safe-fetch.js';
 import { logRequests, type RequestSink } from './reqlog.js';
 import { MAX_TIMEOUT_SECONDS, MIN_WINDOW_SECONDS, SETTLE_MARGIN_SECONDS, isPayerFault, microToUsdc, paymentIdOf, settleReasonOf, settleTxOf, type Gate, type PaymentId, type Schemes, type TestHooks, type X402Config } from '../x402/seller.js';
@@ -195,9 +195,10 @@ function isSignedReceipt(v: unknown): v is SignedReceipt {
   if (typeof v !== 'object' || v === null) return false;
   const r = (v as { receipt?: unknown }).receipt;
   if (typeof r !== 'object' || r === null) return false;
-  const rec = r as { v?: unknown; kind?: unknown; sha256?: unknown; at?: unknown };
+  const rec = r as { v?: unknown; kind?: unknown; sha256?: unknown; at?: unknown; leaseRef?: unknown };
   if (rec.v !== 1 || (rec.kind !== 'job' && rec.kind !== 'declared')) return false;
   if (typeof rec.sha256 !== 'string' || typeof rec.at !== 'number') return false;
+  if (typeof rec.leaseRef !== 'string') return false;
   const s = v as { message?: unknown; signer?: unknown; signature?: unknown };
   return typeof s.message === 'string' && typeof s.signer === 'string' && typeof s.signature === 'string';
 }
@@ -1328,7 +1329,7 @@ export function doorApp(deps: DoorDeps): express.Express {
       };
     };
     /** A signed receipt kept on disk, or undefined when it is not there (or is not a receipt). */
-    const storedReceipt = (id: string): string | undefined => {
+    const storedReceipt = async (id: string): Promise<string | undefined> => {
       let text: string;
       try {
         text = readFileSync(receiptFile(id), 'utf8');
@@ -1336,11 +1337,18 @@ export function doorApp(deps: DoorDeps): express.Express {
         if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
         throw e;
       }
+      let parsed: unknown;
       try {
-        if (!isSignedReceipt(JSON.parse(text))) return undefined;
+        parsed = JSON.parse(text);
       } catch {
         return undefined;
       }
+      // Shape alone is not trust: the signature must verify over the stored message, and the
+      // receipt must name this lease. A flipped sha256/signature, or another lease's well-formed
+      // receipt copied into this file, is signed again instead of served.
+      if (!isSignedReceipt(parsed)) return undefined;
+      if (parsed.receipt.leaseRef !== leaseRefOf(id)) return undefined;
+      if (!(await verifyReceipt(parsed))) return undefined;
       return text;
     };
     /** A part kept on disk, or undefined when it is not there (or is not a part). */
@@ -1389,7 +1397,7 @@ export function doorApp(deps: DoorDeps): express.Express {
       const id = known(req, res);
       if (!id) return;
       try {
-        const stored = storedReceipt(id);
+        const stored = await storedReceipt(id);
         if (stored !== undefined) return void res.type('json').send(stored);
         const rec = ledger.get(id)!;
         if (rec.homeId) return void res.status(409).json({ error: 'home_lease', hint: 'a home has no output: POST { sha256 } here for a declared receipt' });

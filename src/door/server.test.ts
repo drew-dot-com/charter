@@ -24,7 +24,7 @@ import { HostQueue } from './host-queue.js';
 import { stubGate } from './x402.js';
 import { facilitatorOffersBatch, isPayerFault, MIN_WINDOW_SECONDS, paymentIdOf } from '../x402/seller.js';
 import { privateKeyToAccount } from 'viem/accounts';
-import { leaseRefOf, verifyReceipt, type SignedReceipt } from './receipts.js';
+import { buildReceipt, leaseRefOf, signReceipt, verifyReceipt, type SignedReceipt } from './receipts.js';
 
 
 const b64 = (o: unknown, pretty = false) => Buffer.from(JSON.stringify(o, null, pretty ? 2 : undefined)).toString('base64');
@@ -2751,6 +2751,65 @@ test('receipt: a damaged receipt on disk is signed again instead of served', asy
     const text = await r.text();
     const s = JSON.parse(text) as SignedReceipt;
     assert.equal(await verifyReceipt(s), true);
+    assert.equal(s.receipt.sha256, sha256Hex(OUTPUT));
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), JSON.parse(text));
+  } finally {
+    d.close();
+  }
+});
+
+test('receipt: a well-formed receipt with a flipped sha256 is signed again instead of served', async () => {
+  const state = { now: lease() };
+  const host = receiptHost(state);
+  const d = await start(host, { receiptSigner: RECEIPT_SIGNER });
+  try {
+    await finishedJob(d, state);
+    await (await d.get(`/v1/leases/${LEASE}/receipt`)).text();
+    const file = join(d.dir, 'receipts', `${LEASE}.json`);
+    // The kept receipt still parses and has the right shape, but one hex digit of the
+    // output hash flipped: the signature no longer covers it, so the door must not serve it.
+    const kept = JSON.parse(readFileSync(file, 'utf8')) as SignedReceipt;
+    kept.receipt.sha256 = kept.receipt.sha256[0] === 'a' ? `b${kept.receipt.sha256.slice(1)}` : `a${kept.receipt.sha256.slice(1)}`;
+    writeFileSync(file, JSON.stringify(kept));
+    const r = await d.get(`/v1/leases/${LEASE}/receipt`);
+    assert.equal(r.status, 200);
+    const text = await r.text();
+    const s = JSON.parse(text) as SignedReceipt;
+    assert.equal(await verifyReceipt(s), true);
+    assert.equal(s.receipt.sha256, sha256Hex(OUTPUT));
+    assert.equal(s.receipt.leaseRef, leaseRefOf(LEASE));
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), JSON.parse(text));
+  } finally {
+    d.close();
+  }
+});
+
+test('receipt: a well-formed receipt for another lease is signed again instead of served', async () => {
+  const state = { now: lease() };
+  const host = receiptHost(state);
+  const d = await start(host, { receiptSigner: RECEIPT_SIGNER });
+  try {
+    await finishedJob(d, state);
+    await (await d.get(`/v1/leases/${LEASE}/receipt`)).text();
+    const file = join(d.dir, 'receipts', `${LEASE}.json`);
+    // A well-formed receipt for a different lease, validly signed by the same door, copied
+    // into this lease's file: it names the wrong lease, so the door must not serve it.
+    const other = await signReceipt(
+      buildReceipt({
+        kind: 'job', door: 'https://charterhome.dev', leaseRef: leaseRefOf('b'.repeat(32)),
+        hostId: OFFER.hostId, image: 'charter-job-fetch', ticksPaid: 1,
+        intervalSeconds: OFFER.intervalSeconds, payer: '0xabc',
+        sha256: sha256Hex(OUTPUT), bytes: OUTPUT.length, at: d.clock.t,
+      }),
+      RECEIPT_SIGNER,
+    );
+    writeFileSync(file, JSON.stringify(other));
+    const r = await d.get(`/v1/leases/${LEASE}/receipt`);
+    assert.equal(r.status, 200);
+    const text = await r.text();
+    const s = JSON.parse(text) as SignedReceipt;
+    assert.equal(await verifyReceipt(s), true);
+    assert.equal(s.receipt.leaseRef, leaseRefOf(LEASE));
     assert.equal(s.receipt.sha256, sha256Hex(OUTPUT));
     assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), JSON.parse(text));
   } finally {
