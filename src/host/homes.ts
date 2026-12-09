@@ -41,11 +41,14 @@ export class HomeError extends Error {
 /** Home records by id; same temp-and-rename file pattern as LeaseStore. */
 export class HomeStore {
   private mem = new Map<string, HomeRecord>();
+  /** Set once a corrupt file was quarantined: the store never silently starts empty. */
+  private corrupt?: string;
 
   constructor(private readonly file?: string) {}
 
   private load(): Map<string, HomeRecord> {
     if (!this.file) return this.mem;
+    if (this.corrupt) throw new Error(this.corrupt);
     let raw: string;
     try {
       raw = readFileSync(this.file, 'utf8');
@@ -53,8 +56,38 @@ export class HomeStore {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') return new Map();
       throw e;
     }
-    const list = JSON.parse(raw) as HomeRecord[];
-    return new Map(list.map((r) => [r.homeId, r]));
+    let list: unknown;
+    try {
+      list = JSON.parse(raw);
+    } catch (e) {
+      throw this.quarantine(`is not JSON (${(e as Error).message})`);
+    }
+    if (!Array.isArray(list) || !list.every((r) => typeof r === 'object' && r !== null && typeof (r as { homeId?: unknown }).homeId === 'string')) {
+      throw this.quarantine('does not hold a list of homes with string ids');
+    }
+    return new Map((list as HomeRecord[]).map((r) => [r.homeId, r]));
+  }
+
+  /**
+   * Moves the corrupt file aside and reports it, so the host refuses to start with no home
+   * record instead of crashing on a bare parse error, and never silently forgets live homes.
+   * Starting empty would be worse than refusing: a paid home's disk and port would be
+   * forgotten, and a new home could reuse them while the old box still runs.
+   */
+  private quarantine(detail: string): Error {
+    const file = this.file!;
+    const aside = `${file}.corrupt-${Date.now()}`;
+    let moved = false;
+    try {
+      renameSync(file, aside);
+      moved = true;
+    } catch {
+      // the file stays where it is; the error below still names it
+    }
+    this.corrupt = moved
+      ? `home file ${file} is corrupt (${detail}); moved aside to ${aside} - restore a good copy there, or delete it, before starting the host`
+      : `home file ${file} is corrupt (${detail}); it could not be moved aside - restore a good copy or delete it before starting the host`;
+    return new Error(this.corrupt);
   }
 
   private save(map: Map<string, HomeRecord>): void {
