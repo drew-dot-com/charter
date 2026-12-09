@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { access, readdir, stat, statfs } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Exec } from '../exec.js';
@@ -69,24 +69,25 @@ export class HomeStore {
   }
 
   /**
-   * Moves the corrupt file aside and reports it, so the host refuses to start with no home
-   * record instead of crashing on a bare parse error, and never silently forgets live homes.
-   * Starting empty would be worse than refusing: a paid home's disk and port would be
-   * forgotten, and a new home could reuse them while the old box still runs.
+   * Copies the corrupt file aside and reports it, leaving the corrupt file in place so
+   * a restart re-detects it and refuses again, instead of seeing a missing file and
+   * silently starting with no home record. Starting empty would be worse than refusing:
+   * a paid home's disk and port would be forgotten, and a new home could reuse them
+   * while the old box still runs.
    */
   private quarantine(detail: string): Error {
     const file = this.file!;
     const aside = `${file}.corrupt-${Date.now()}`;
-    let moved = false;
+    let copied = false;
     try {
-      renameSync(file, aside);
-      moved = true;
+      copyFileSync(file, aside);
+      copied = true;
     } catch {
       // the file stays where it is; the error below still names it
     }
-    this.corrupt = moved
-      ? `home file ${file} is corrupt (${detail}); moved aside to ${aside} - restore a good copy there, or delete it, before starting the host`
-      : `home file ${file} is corrupt (${detail}); it could not be moved aside - restore a good copy or delete it before starting the host`;
+    this.corrupt = copied
+      ? `home file ${file} is corrupt (${detail}); a copy is saved at ${aside} - restore a good copy at ${file}, or delete ${file}, before starting the host`
+      : `home file ${file} is corrupt (${detail}); it could not be copied aside - restore a good copy at ${file}, or delete ${file}, before starting the host`;
     return new Error(this.corrupt);
   }
 
