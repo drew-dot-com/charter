@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Lease } from '../types.js';
@@ -73,4 +73,28 @@ test('a leases file that is not a list of leases is quarantined the same way', a
   const s = new LeaseStore(file);
   assert.throws(() => s.all(), /is corrupt/);
   assert.equal((await readdir(dir)).length, 1);
+});
+
+test('a fresh store refuses to start empty while a quarantined file is stranded', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'charter-store-'));
+  const file = join(dir, 'leases.json');
+  await writeFile(file, '{not json');
+  const first = new LeaseStore(file);
+  assert.throws(() => first.all(), /is corrupt/);
+  // Simulate a host restart: a brand-new store on the same directory.
+  const restarted = new LeaseStore(file);
+  assert.throws(() => restarted.all(), /quarantined copy exists/);
+  assert.throws(() => restarted.get('a'), /quarantined copy exists/);
+});
+
+test('deleting the stranded file lets a fresh store start empty again', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'charter-store-'));
+  const file = join(dir, 'leases.json');
+  await writeFile(file, '{not json');
+  const first = new LeaseStore(file);
+  assert.throws(() => first.all(), /is corrupt/);
+  const [stranded] = await readdir(dir);
+  await rm(join(dir, stranded!));
+  const restarted = new LeaseStore(file);
+  assert.deepEqual(restarted.all(), []);
 });
