@@ -31,6 +31,14 @@ def fail(message):
         f.write(str(message)[:4096])
     sys.exit(2)
 
+def signal_name(code):
+    """The signal a negative exit code names; SIG<n> when the signal has no name (32, 33, 65+)."""
+    if code >= 0:
+        return None
+    try:
+        return signal.Signals(-code).name
+    except ValueError:
+        return f'SIG{-code}'
 
 def drain(stream, cap, sink):
     """Keep the first `cap` bytes, read and drop the rest so the script never blocks on a full pipe."""
@@ -125,7 +133,7 @@ def main():
     result = {
         'kind': 'python',
         'exitCode': code if code >= 0 else None,
-        'signal': signal.Signals(-code).name if code < 0 else None,
+        'signal': signal_name(code),
         'timedOut': timed_out,
         'seconds': round(seconds, 3),
         'stdout': out.get('bytes', b'').decode('utf-8', errors='replace'),
