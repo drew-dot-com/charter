@@ -157,6 +157,48 @@ export function permissionKey(account: string, salt: string): string {
   return `${account.toLowerCase()}:${n}`;
 }
 
+/**
+ * Why a stored line is not a usable allowance, or null when it is one. The store is append-only
+ * JSONL written by this door, so a line is normally well-typed — but a torn write, a disk
+ * glitch, or a hand edit can leave a line that parses as JSON with the wrong field types, and
+ * that used to load silently and throw later: a non-decimal `tickMicro` throws out of
+ * `pageView` (BigInt), a state outside the table throws out of `update` (ALLOWED_MOVES), and
+ * a mistyped `signed.permission.account` throws out of `permissionHolder` (toLowerCase). The
+ * torn-line skip below already drops lines that do not parse; a wrong-typed line is the same
+ * class and is skipped the same way, loudly, instead of poisoning the store.
+ */
+function storedAllowanceProblem(a: unknown): string | null {
+  if (typeof a !== 'object' || a === null) return 'not an object';
+  const r = a as Record<string, unknown>;
+  if (typeof r.allowanceId !== 'string') return 'allowanceId is not a string';
+  if (typeof r.state !== 'string' || !Object.prototype.hasOwnProperty.call(ALLOWED_MOVES, r.state)) return 'state is not a known allowance state';
+  if (typeof r.homeId !== 'string') return 'homeId is not a string';
+  if (!Array.isArray(r.sshKeys) || !r.sshKeys.every((k) => typeof k === 'string')) return 'sshKeys is not a list of strings';
+  if (r.image !== 'charter-home' && r.image !== 'charter-hermes') return 'image is not charter-home or charter-hermes';
+  if (typeof r.tickMicro !== 'string' || !/^\d+$/.test(r.tickMicro)) return 'tickMicro is not a decimal string';
+  if (typeof r.tokenHash !== 'string') return 'tokenHash is not a string';
+  if (!Number.isSafeInteger(r.createdAt) || !Number.isSafeInteger(r.updatedAt)) return 'createdAt or updatedAt is not a safe integer';
+  if (!Number.isSafeInteger(r.hoursPaid) || (r.hoursPaid as number) < 0) return 'hoursPaid is not a non-negative integer';
+  if (r.signed !== undefined) {
+    const s = r.signed as Record<string, unknown>;
+    if (typeof s !== 'object' || s === null) return 'signed is not an object';
+    if (typeof s.signature !== 'string' || typeof s.chainId !== 'number') return 'signed has a mistyped signature or chainId';
+    const p = s.permission as Record<string, unknown>;
+    if (typeof p !== 'object' || p === null) return 'signed.permission is not an object';
+    for (const k of ['account', 'spender', 'token', 'allowance', 'salt', 'extraData']) if (typeof p[k] !== 'string') return `signed.permission.${k} is not a string`;
+    if (typeof p.period !== 'number' || typeof p.start !== 'number' || typeof p.end !== 'number') return 'signed.permission has a mistyped period, start, or end';
+  }
+  if (r.account !== undefined && typeof r.account !== 'string') return 'account is not a string';
+  if (r.reason !== undefined && typeof r.reason !== 'string') return 'reason is not a string';
+  if (r.endReason !== undefined && typeof r.endReason !== 'string') return 'endReason is not a string';
+  if (r.remainingMicro !== undefined && (typeof r.remainingMicro !== 'string' || !/^\d+$/.test(r.remainingMicro))) return 'remainingMicro is not a decimal string';
+  if (r.creditMicro !== undefined && (typeof r.creditMicro !== 'string' || !/^\d+$/.test(r.creditMicro))) return 'creditMicro is not a decimal string';
+  if (r.periodEndsAt !== undefined && !Number.isSafeInteger(r.periodEndsAt)) return 'periodEndsAt is not a safe integer';
+  if (r.lastPullTx !== undefined && typeof r.lastPullTx !== 'string') return 'lastPullTx is not a string';
+  if (r.leaseId !== undefined && typeof r.leaseId !== 'string') return 'leaseId is not a string';
+  return null;
+}
+
 export class AllowanceStore {
   private readonly items = new Map<string, Allowance>();
 
@@ -167,7 +209,11 @@ export class AllowanceStore {
       if (!line.trim()) continue;
       try {
         const a = JSON.parse(line) as Allowance;
-        if (typeof a !== 'object' || a === null || typeof a.allowanceId !== 'string') continue;
+        const problem = storedAllowanceProblem(a);
+        if (problem !== null) {
+          console.error(`skipping a wrong-typed allowance line in ${file}: ${problem}`);
+          continue;
+        }
         this.items.set(a.allowanceId, a);
       } catch {
         // a torn line: skip it

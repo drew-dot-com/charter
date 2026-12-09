@@ -101,6 +101,19 @@ test('add then reload from file returns the same grant', () => {
   assert.equal(statSync(file).mode & 0o777, 0o600);
 });
 
+test('a wrong-typed line on load is skipped, the good lines still load', () => {
+  const { s, file, now } = store();
+  const g = s.add(pitch(good()), 'tok');
+  // A leaseId that is not a string: publicView would throw slicing it, breaking the grants list route.
+  appendFileSync(file, JSON.stringify({ ...g, grantId: 'b'.repeat(32), leaseId: 42 }) + '\n');
+  // A state outside the table: update would throw reading ALLOWED_MOVES for it.
+  appendFileSync(file, JSON.stringify({ ...g, grantId: 'c'.repeat(32), state: 'bogus' }) + '\n');
+  const s2 = new GrantStore(file, () => now.t);
+  assert.equal(s2.all().length, 1);
+  assert.equal(s2.get(g.grantId)?.state, 'queued');
+  assert.doesNotThrow(() => s2.all().map(publicView));
+});
+
 test('update refuses a move not in ALLOWED_MOVES', () => {
   const { s } = store();
   const g = s.add(pitch(good()), 'tok');

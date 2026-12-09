@@ -88,6 +88,39 @@ export function validatePitch(body: unknown): { ok: true; pitch: NewPitch } | { 
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 
+/**
+ * Why a stored line is not a usable grant, or null when it is one. The store is append-only
+ * JSONL written by this door, so a line is normally well-typed — but a torn write, a disk
+ * glitch, or a hand edit can leave a line that parses as JSON with the wrong field types, and
+ * that used to load silently and throw later: a non-string `leaseId` throws out of
+ * `publicView` (slice), which the grants list route maps over the whole store, and a state
+ * outside the table throws out of `update` (ALLOWED_MOVES). The torn-line skip below already
+ * drops lines that do not parse; a wrong-typed line is the same class and is skipped the
+ * same way, loudly, instead of poisoning the store. Every field checked here has been
+ * written by `add` since the store was created, so no legitimate old line is dropped.
+ */
+function storedGrantProblem(g: unknown): string | null {
+  if (typeof g !== 'object' || g === null) return 'not an object';
+  const r = g as Record<string, unknown>;
+  if (typeof r.grantId !== 'string') return 'grantId is not a string';
+  if (typeof r.state !== 'string' || !Object.prototype.hasOwnProperty.call(ALLOWED_MOVES, r.state)) return 'state is not a known grant state';
+  if (typeof r.name !== 'string') return 'name is not a string';
+  if (r.image !== 'charter-home' && r.image !== 'charter-hermes') return 'image is not charter-home or charter-hermes';
+  if (!Array.isArray(r.sshKeys) || !r.sshKeys.every((k) => typeof k === 'string')) return 'sshKeys is not a list of strings';
+  if (typeof r.homeId !== 'string') return 'homeId is not a string';
+  if (typeof r.tokenHash !== 'string') return 'tokenHash is not a string';
+  if (!Number.isSafeInteger(r.createdAt) || !Number.isSafeInteger(r.updatedAt)) return 'createdAt or updatedAt is not a safe integer';
+  if (!Number.isSafeInteger(r.paidHours) || (r.paidHours as number) < 0) return 'paidHours is not a non-negative integer';
+  if (typeof r.renewedByGrantee !== 'boolean') return 'renewedByGrantee is not a boolean';
+  if (r.link !== undefined && typeof r.link !== 'string') return 'link is not a string';
+  if (r.pitch !== undefined && typeof r.pitch !== 'string') return 'pitch is not a string';
+  if (r.decidedAt !== undefined && !Number.isSafeInteger(r.decidedAt)) return 'decidedAt is not a safe integer';
+  if (r.summary !== undefined && typeof r.summary !== 'string') return 'summary is not a string';
+  if (r.reason !== undefined && typeof r.reason !== 'string') return 'reason is not a string';
+  if (r.leaseId !== undefined && typeof r.leaseId !== 'string') return 'leaseId is not a string';
+  return null;
+}
+
 export class GrantStore {
   private readonly grants = new Map<string, Grant>();
 
@@ -98,7 +131,11 @@ export class GrantStore {
       if (!line.trim()) continue;
       try {
         const g = JSON.parse(line) as Grant;
-        if (typeof g !== 'object' || g === null || typeof g.grantId !== 'string') continue;
+        const problem = storedGrantProblem(g);
+        if (problem !== null) {
+          console.error(`skipping a wrong-typed grant line in ${file}: ${problem}`);
+          continue;
+        }
         this.grants.set(g.grantId, g);
       } catch {
         // a torn line: skip it

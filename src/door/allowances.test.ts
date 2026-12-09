@@ -69,6 +69,29 @@ test('the store reloads from its file and survives a torn last line', () => {
   assert.equal(s3.all().length, 2);
 });
 
+test('a wrong-typed line on load is skipped, the good lines still load', () => {
+  const { s, file, now } = store();
+  const a = s.add(req(), 'tok');
+  // A tickMicro that is not a decimal string: pageView would throw converting it to a BigInt.
+  appendFileSync(file, JSON.stringify({ ...a, allowanceId: 'b'.repeat(32), tickMicro: 'abc' }) + '\n');
+  // A state outside the table: update would throw reading ALLOWED_MOVES for it.
+  appendFileSync(file, JSON.stringify({ ...a, allowanceId: 'c'.repeat(32), state: 'bogus' }) + '\n');
+  const s2 = new AllowanceStore(file, () => now.t);
+  assert.equal(s2.all().length, 1);
+  assert.equal(s2.get(a.allowanceId)?.state, 'waiting');
+  assert.doesNotThrow(() => pageView(s2.all()[0]!, SPENDER));
+});
+
+test('a line with a mistyped signed permission is skipped instead of crashing permissionHolder', () => {
+  const { s, file, now } = store();
+  const a = s.add(req(), 'tok');
+  const bad = { ...a, allowanceId: 'b'.repeat(32), signed: { ...perm(), permission: { ...perm().permission, account: 42 } } };
+  appendFileSync(file, JSON.stringify(bad) + '\n');
+  const s2 = new AllowanceStore(file, () => now.t);
+  assert.equal(s2.all().length, 1);
+  assert.doesNotThrow(() => s2.permissionHolder(ACCOUNT, '0x1'));
+});
+
 test('liveForHome expires a waiting allowance after 7 days', () => {
   const { s, now } = store();
   const a = s.add(req(), 'tok');
