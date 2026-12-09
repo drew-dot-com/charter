@@ -1,5 +1,5 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { isLive, leaseTickPrice } from '../lease.js';
 import type { Lease, Micro } from '../types.js';
 
@@ -23,7 +23,15 @@ export class LeaseStore {
     try {
       raw = readFileSync(this.file, 'utf8');
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return new Map();
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+        // A quarantined file with no live file means an earlier boot already refused:
+        // never silently start empty across a restart either.
+        const stranded = this.strandedQuarantine();
+        if (stranded) {
+          throw new Error(`lease file ${this.file} is missing but a quarantined copy exists at ${stranded} - restore a good copy there, or delete it, before starting the host`);
+        }
+        return new Map();
+      }
       throw e;
     }
     let list: unknown;
@@ -58,6 +66,25 @@ export class LeaseStore {
       ? `lease file ${file} is corrupt (${detail}); moved aside to ${aside} - restore a good copy there, or delete it, before starting the host`
       : `lease file ${file} is corrupt (${detail}); it could not be moved aside - restore a good copy or delete it before starting the host`;
     return new Error(this.corrupt);
+  }
+
+  /**
+   * Finds a quarantined leases file left behind with no live file. A fresh process
+   * has no in-memory record of the earlier quarantine, so this is what makes the
+   * refusal durable across a restart: with a stranded copy present, boot refuses
+   * instead of starting with an empty lease store.
+   */
+  private strandedQuarantine(): string | undefined {
+    const file = this.file!;
+    const prefix = `${basename(file)}.corrupt-`;
+    let names: string[];
+    try {
+      names = readdirSync(dirname(file));
+    } catch {
+      return undefined;
+    }
+    const hit = names.filter((n) => n.startsWith(prefix)).sort().at(0);
+    return hit ? join(dirname(file), hit) : undefined;
   }
 
   get(id: string): Lease | undefined {
