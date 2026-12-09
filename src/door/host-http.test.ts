@@ -384,6 +384,26 @@ test('a paid tick keeps its channel config on disk, so the door can withdraw the
   }
 });
 
+test('a corrupt channel config is skipped, so one torn file never stalls the reaper door-wide', async () => {
+  const g = challengeGate([ASK], { settle: 'on2xx' });
+  const t = await setup(g.gate);
+  try {
+    const payer = t.payerFor();
+    const api = t.apiFor({ payer });
+    const { leaseId } = await api.open(JOB);
+    await api.tick(leaseId, 0);
+    const [good] = await payer.channels(HOST_ID);
+    assert.ok(good, 'a channel was kept');
+    // A second channel config, torn by a crash or a hand edit: unreadable JSON.
+    const badId = `0x${'cd'.repeat(32)}.json`;
+    writeFileSync(join(t.channelDir, HOST_ID, 'config', badId), '{not json');
+    // The good channel still lists; the corrupt one is skipped, not thrown.
+    assert.deepEqual(await payer.channels(HOST_ID), [good]);
+  } finally {
+    t.done();
+  }
+});
+
 test('R11: two hosts sharing one payTo get different channels, and dropping one never touches the other\'s', async () => {
   const g = challengeGate([ASK], { settle: 'on2xx' });
   const t = await setup(g.gate);

@@ -397,7 +397,14 @@ export function doorPayer(o: {
       const out: DoorChannel[] = [];
       for (const f of files.sort()) {
         const channelId = f.slice(0, -'.json'.length) as `0x${string}`;
-        const config = JSON.parse(await readFile(join(configDir(dir), f), 'utf8')) as ChannelConfig;
+        let config: ChannelConfig;
+        try {
+          config = JSON.parse(await readFile(join(configDir(dir), f), 'utf8')) as ChannelConfig;
+        } catch {
+          // A config torn by a crash or a hand edit: the channel cannot be withdrawn without it, so it is
+          // left out here (the reaper logs nothing for it) rather than stalling every host's withdrawals.
+          continue;
+        }
         const rec = await storage.get(channelId);
         out.push({ channelId, config, balance: amountOf(rec?.balance), charged: amountOf(rec?.chargedCumulativeAmount) });
       }
