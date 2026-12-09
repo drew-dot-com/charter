@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, open, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Exec } from '../exec.js';
@@ -228,9 +228,25 @@ test('a corrupt homes file is quarantined and the store refuses to start empty',
   assert.throws(() => s.all(), /is corrupt/);
   // A second read still refuses; it never silently comes back empty.
   assert.throws(() => s.get('a'), /is corrupt/);
+  // The corrupt file stays in place and a copy is saved aside: a restart must re-detect it.
   const names = await readdir(dir);
-  assert.equal(names.length, 1);
-  assert.match(names[0]!, /^homes\.json\.corrupt-\d+$/);
+  assert.equal(names.length, 2);
+  assert.ok(names.includes('homes.json'));
+  const aside = names.find((n) => /^homes\.json\.corrupt-\d+$/.test(n))!;
+  assert.equal(await readFile(join(dir, aside), 'utf8'), '{not json');
+});
+
+test('a quarantined homes file still refuses after a restart', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'charter-homes-'));
+  const file = join(dir, 'homes.json');
+  await writeFile(file, '{not json');
+  assert.throws(() => new HomeStore(file).all(), /is corrupt/);
+  // A new store, as a restarted host would build it, still refuses: the corrupt file was
+  // left in place, so the restart sees it instead of an empty store.
+  assert.throws(() => new HomeStore(file).all(), /is corrupt/);
+  const names = await readdir(dir);
+  assert.ok(names.includes('homes.json'));
+  assert.ok(names.some((n) => /^homes\.json\.corrupt-\d+$/.test(n)));
 });
 
 test('a homes file that is not a list of homes is quarantined the same way', async () => {
@@ -239,7 +255,10 @@ test('a homes file that is not a list of homes is quarantined the same way', asy
   await writeFile(file, '{"homeId": "a"}');
   const s = new HomeStore(file);
   assert.throws(() => s.all(), /is corrupt/);
-  assert.equal((await readdir(dir)).length, 1);
+  const names = await readdir(dir);
+  assert.equal(names.length, 2);
+  assert.ok(names.includes('homes.json'));
+  assert.ok(names.some((n) => /^homes\.json\.corrupt-\d+$/.test(n)));
 });
 
 test('sweepDue: an unpaid home with no live lease is due at once, a paid one exactly 7 days after its close, a live one never', () => {
