@@ -73,6 +73,14 @@ test('a script past the wall cap is killed with its children and reported as tim
   assert.equal(r.result.stdout, 'started\n');
 });
 
+test('a script killed by an unnamed signal still reports: the wrapper exits 0 with SIG<n>, not a wrapper error', opts, () => {
+  const r = run('import os; os.kill(os.getpid(), 33)');
+  assert.equal(r.code, 0);
+  assert.equal(r.result.exitCode, null);
+  assert.equal(r.result.signal, 'SIG33');
+  assert.equal(r.result.timedOut, false);
+});
+
 test('an empty or oversize script is a bad input: error.txt and exit 2, no result', opts, () => {
   const empty = run('   ');
   assert.equal(empty.code, 2);
