@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir } from 'node:fs/promises';
+import { mkdtemp, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Lease } from '../types.js';
@@ -51,4 +51,26 @@ test('leasePrices: a raised host price never reaches a lease fixed lower; an unk
   assert.equal(price('nope'), 11000n);
   current = 6000n;
   assert.equal(price('a'), 6000n);
+});
+
+test('a corrupt leases file is quarantined and the store refuses to start empty', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'charter-store-'));
+  const file = join(dir, 'leases.json');
+  await writeFile(file, '{not json');
+  const s = new LeaseStore(file);
+  assert.throws(() => s.all(), /is corrupt/);
+  // A second read still refuses; it never silently comes back empty.
+  assert.throws(() => s.get('a'), /is corrupt/);
+  const names = await readdir(dir);
+  assert.equal(names.length, 1);
+  assert.match(names[0]!, /^leases\.json\.corrupt-\d+$/);
+});
+
+test('a leases file that is not a list of leases is quarantined the same way', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'charter-store-'));
+  const file = join(dir, 'leases.json');
+  await writeFile(file, '{"id": "a"}');
+  const s = new LeaseStore(file);
+  assert.throws(() => s.all(), /is corrupt/);
+  assert.equal((await readdir(dir)).length, 1);
 });
