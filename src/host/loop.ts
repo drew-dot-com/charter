@@ -250,7 +250,13 @@ export async function reconcile(deps: LoopDeps): Promise<void> {
       deps.log?.(`reconcile: lease ${l.id} left as it is, docker unavailable: ${e.message}`);
       continue;
     }
-    if (alive) continue;
+    if (alive) {
+      // A running container whose start was never stamped: the host died between `runner.start`
+      // and the `store.put` that writes `startedAt` (see src/host/server.ts). Without this the
+      // tick never watches its exit, nor tends a home, because both paths gate on `startedAt`.
+      if (l.state === 'running' && l.startedAt === undefined) deps.store.put({ ...l, startedAt: deps.now() });
+      continue;
+    }
     const now = deps.now();
     if (isHome(l) && l.state === 'running') {
       await restartHome(deps, l, now);

@@ -443,6 +443,28 @@ test('reconcile keeps a home docker already brought back', async () => {
   assert.deepEqual(store.get('h'), before);
 });
 
+test('reconcile stamps startedAt on a running lease whose container is alive, so the next tick watches it', async () => {
+  const store = new LeaseStore();
+  store.put(lease({ id: 'a', paidThrough: T0 + 30_000, bootedAt: T0, startedAt: undefined }));
+  const calls: string[] = [];
+  const note = (name: string) => async () => void calls.push(name);
+  let waits = 0;
+  const { r, stops } = fakeRunner({
+    alive: async () => true,
+    create: note('create'), start: note('start'),
+    exited: () => { waits++; return new Promise<number>(() => undefined); },
+  });
+  await reconcile({ store, runner: r, now: () => T0 + 1000 });
+  assert.equal(store.get('a')!.state, 'running');
+  assert.equal(store.get('a')!.startedAt, T0 + 1000);
+  // No re-create: the container is already running.
+  assert.deepEqual(calls, []);
+  assert.deepEqual(stops, []);
+  // The repair unblocks the tick: its exit is now watched.
+  await windowTick({ store, runner: r, now: () => T0 + 1000 });
+  assert.equal(waits, 1);
+});
+
 test('reconcile closes a home still waiting on its first tick as a job is', async () => {
   const store = new LeaseStore();
   store.put(homeLease({ id: 'h', state: 'awaiting_first_tick', paidIntervals: 0, paidThrough: undefined, startedAt: undefined }));
