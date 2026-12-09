@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, open, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Exec } from '../exec.js';
@@ -218,6 +218,28 @@ test('HomeStore round-trips through its file like LeaseStore', async () => {
   assert.equal(again.all().length, 1);
   again.delete('h1');
   assert.equal(new HomeStore(file).get('h1'), undefined);
+});
+
+test('a corrupt homes file is quarantined and the store refuses to start empty', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'charter-homes-'));
+  const file = join(dir, 'homes.json');
+  await writeFile(file, '{not json');
+  const s = new HomeStore(file);
+  assert.throws(() => s.all(), /is corrupt/);
+  // A second read still refuses; it never silently comes back empty.
+  assert.throws(() => s.get('a'), /is corrupt/);
+  const names = await readdir(dir);
+  assert.equal(names.length, 1);
+  assert.match(names[0]!, /^homes\.json\.corrupt-\d+$/);
+});
+
+test('a homes file that is not a list of homes is quarantined the same way', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'charter-homes-'));
+  const file = join(dir, 'homes.json');
+  await writeFile(file, '{"homeId": "a"}');
+  const s = new HomeStore(file);
+  assert.throws(() => s.all(), /is corrupt/);
+  assert.equal((await readdir(dir)).length, 1);
 });
 
 test('sweepDue: an unpaid home with no live lease is due at once, a paid one exactly 7 days after its close, a live one never', () => {
