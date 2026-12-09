@@ -11,11 +11,14 @@ import type { Lease, Micro } from '../types.js';
  */
 export class LeaseStore {
   private mem = new Map<string, Lease>();
+  /** Set once a corrupt file was quarantined: the store never silently starts empty. */
+  private corrupt?: string;
 
   constructor(private readonly file?: string) {}
 
   private load(): Map<string, Lease> {
     if (!this.file) return this.mem;
+    if (this.corrupt) throw new Error(this.corrupt);
     let raw: string;
     try {
       raw = readFileSync(this.file, 'utf8');
@@ -23,8 +26,38 @@ export class LeaseStore {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') return new Map();
       throw e;
     }
-    const list = JSON.parse(raw) as Lease[];
-    return new Map(list.map((l) => [l.id, l]));
+    let list: unknown;
+    try {
+      list = JSON.parse(raw);
+    } catch (e) {
+      throw this.quarantine(`is not JSON (${(e as Error).message})`);
+    }
+    if (!Array.isArray(list) || !list.every((l) => typeof l === 'object' && l !== null && typeof (l as { id?: unknown }).id === 'string')) {
+      throw this.quarantine('does not hold a list of leases with string ids');
+    }
+    return new Map((list as Lease[]).map((l) => [l.id, l]));
+  }
+
+  /**
+   * Moves the corrupt file aside and reports it, so the host refuses to start with no lease
+   * record instead of crashing on a bare parse error, and never silently forgets live leases.
+   * Starting empty would be worse than refusing: a running home's box would keep serving
+   * unpaid, and a new lease on its keys could mount the same disk twice.
+   */
+  private quarantine(detail: string): Error {
+    const file = this.file!;
+    const aside = `${file}.corrupt-${Date.now()}`;
+    let moved = false;
+    try {
+      renameSync(file, aside);
+      moved = true;
+    } catch {
+      // the file stays where it is; the error below still names it
+    }
+    this.corrupt = moved
+      ? `lease file ${file} is corrupt (${detail}); moved aside to ${aside} - restore a good copy there, or delete it, before starting the host`
+      : `lease file ${file} is corrupt (${detail}); it could not be moved aside - restore a good copy or delete it before starting the host`;
+    return new Error(this.corrupt);
   }
 
   get(id: string): Lease | undefined {
