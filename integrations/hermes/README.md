@@ -12,7 +12,7 @@ refusal above them), so the skill tells the agent to leave those alone.
 
 ## Install on a stock Hermes Agent
 
-Needs Node 22 or newer (`charter-mcp`'s own floor), for `npx`. The skill's commands download `charter-mcp@0.9.0` on first use.
+Needs Node 22 or newer (`charter-mcp`'s own floor), for `npx`. The skill's commands download `charter-mcp@0.10.0` on first use.
 
 From the repository, once this is on `main`:
 
@@ -55,11 +55,12 @@ preinstalled. It does not ship this skill: install it in the box after you rent 
    paid command (one interval).
 
    ```sh
-   npx -y charter-mcp@0.9.0 offers
-   npx -y charter-mcp@0.9.0 rent-home keys.pub --image charter-hermes
+   npx -y charter-mcp@0.10.0 offers
+   npx -y charter-mcp@0.10.0 rent-home keys.pub --image charter-hermes
    ```
 
-2. Log in with the `host` and `port` from the lease's `access.ssh`:
+2. Log in with `lease`'s `ssh` (`host`, `port`, `user`; read it about once a minute until it
+   shows one):
 
    ```sh
    ssh -p <port> tenant@<host>
@@ -87,7 +88,7 @@ use `~/.charter/mcp.key`. Funding one does not fund the other.
 - **Never print the key file.** `~/.charter/mcp.key` (`CHARTER_MCP_KEY_FILE` to pick another path)
   is an unencrypted private key: whoever holds it holds the USDC. Do not show it in a terminal, a
   transcript, a log, a paste or a pull request; show the wallet's public `address` from
-   `npx -y charter-mcp@0.9.0 wallet` instead.
+   `npx -y charter-mcp@0.10.0 wallet` instead.
 - **Never pay above the cap.** Leave `CHARTER_MAX_USDC_PER_HOUR` (0.02) and `CHARTER_MAX_USDC_PER_DAY`
   (0.50) where your operator set them, do not rerun a paid command to chase a slow answer, and stop
   after two paid failures in a row. If a job costs more than the cap allows, report that instead.
@@ -105,4 +106,4 @@ description within Hermes's 60-character limit, a `## When to Use` section, the 
 node --test integrations/hermes/charter-compute.test.mjs
 ```
 
-It runs with the repository's `npm test` too.
+It needs only Node's own test runner and no install; nothing else in the repository runs it.

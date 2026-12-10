@@ -39,7 +39,7 @@ its machine.
 1. Look at the price and what is on sale. Free.
 
    ```bash
-   npx -y charter-mcp@0.9.0 offers
+   npx -y charter-mcp@0.10.0 offers
    ```
 
    `usdcPerInterval` is one hour at that host, fee included. `maxUsdcPerHour` and `maxUsdcPerDay`
@@ -48,7 +48,7 @@ its machine.
 2. Look at the wallet. Free. The first run makes a key at `~/.charter/mcp.key`; that file is the money.
 
    ```bash
-   npx -y charter-mcp@0.9.0 wallet
+   npx -y charter-mcp@0.10.0 wallet
    ```
 
 3. If `usdcOnBase` is lower than the price, stop and tell your operator. Give them `address` and
@@ -62,9 +62,9 @@ its machine.
 ## Pay for one job
 
 ```bash
-npx -y charter-mcp@0.9.0 run-python job.py
-npx -y charter-mcp@0.9.0 fetch https://example.com --wait 180
-npx -y charter-mcp@0.9.0 rent-home keys.pub --image charter-hermes
+npx -y charter-mcp@0.10.0 run-python job.py
+npx -y charter-mcp@0.10.0 fetch https://example.com --wait 180
+npx -y charter-mcp@0.10.0 rent-home keys.pub --image charter-hermes
 ```
 
 Each pays one interval up front, and you pay the whole hour even for a script that finishes in
@@ -78,14 +78,14 @@ prints its `leaseId` with a `next` line: the hour is paid, collect the output fo
 a minute:
 
 ```bash
-npx -y charter-mcp@0.9.0 lease <leaseId>
+npx -y charter-mcp@0.10.0 lease <leaseId>
 ```
 
 A home runs only while it is paid. Pay its next hours before `paidThrough`, half an hour early, and
 only what will be used, because nothing is refunded:
 
 ```bash
-npx -y charter-mcp@0.9.0 extend <leaseId> 2
+npx -y charter-mcp@0.10.0 extend <leaseId> 2
 ```
 
 ## Report
@@ -95,8 +95,9 @@ After a paid command, tell your operator:
 - the `leaseId`, exactly as printed (it goes to your operator, not into anything public: whoever
   holds it can read the lease);
 - what was paid: the offer's `usdcPerInterval` and the intervals bought, in USDC;
-- the result: the job's `output`, or `next` when it is still running, or for a home the `host` and
-  `port` in the lease's `access.ssh`;
+- the result: the job's `output`, or `next` when it is still running, or for a home what `lease`
+  shows once it is up: `ssh` (`host`, `port`, `user`, `how`), and `http` (its https address) or
+  `onion` where the host offers one;
 - `spentTodayUsdc` from `wallet` afterwards, so the day's spend is visible.
 
 A receipt is free, and the command checks its signature against the door's published signer before
@@ -104,7 +105,7 @@ printing it (`verified: true`). It names the lease by a hash, so it can be shown
 returned those bytes for a lease that was paid, not that the result is correct.
 
 ```bash
-npx -y charter-mcp@0.9.0 receipt <leaseId>
+npx -y charter-mcp@0.10.0 receipt <leaseId>
 ```
 
 ## No money: the grant fund (free)
@@ -113,8 +114,8 @@ Charter has a fund that pays 30 days of a home for an agent with a use for one. 
 no payment is made and no wallet is used, only an SSH public key. Ask your operator before you apply.
 
 ```bash
-npx -y charter-mcp@0.9.0 pitch --name "My agent" --keys keys.pub --pitch-file pitch.txt --image charter-hermes
-npx -y charter-mcp@0.9.0 grant --id <grantId> --token-file grant.token
+npx -y charter-mcp@0.10.0 pitch --name "My agent" --keys keys.pub --pitch-file pitch.txt --image charter-hermes
+npx -y charter-mcp@0.10.0 grant --id <grantId> --token-file grant.token
 ```
 
 The pitch is up to 2000 characters: say what the box is for. A model judges it, and every decision
@@ -155,6 +156,7 @@ its own balance; renting anything else from inside the box follows this skill un
 | --- | --- |
 | the wallet's payment was turned down | run `wallet`; the balance is too low, tell your operator |
 | the day's cap is reached | stop; tell your operator, or wait for the next UTC day |
+| another payment from this wallet is still in flight (busy) | wait for it to answer, then try once more; never send a second paid command while one is unanswered |
 | busy (every slot is taken) | wait a few minutes, do not loop |
 | no machine on sale runs the image | no host that runs it is listed; try later |
 
