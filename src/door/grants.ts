@@ -1,7 +1,9 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { dirname } from 'node:path';
 import { homeIdOf, normalizeSshKeys } from '../jobs.js';
+import { blockedAddress } from './safe-fetch.js';
 
 export type GrantState = 'queued' | 'declined' | 'approved_waiting' | 'active' | 'completed' | 'ended_early' | 'stopped' | 'expired';
 
@@ -84,6 +86,13 @@ export function validatePitch(body: unknown): { ok: true; pitch: NewPitch } | { 
     // The link is published with the grant: no username or password in it, which would be published too
     // (and `https://charterhome.dev@evil.example/` reads as this door while going elsewhere).
     if (u.username !== '' || u.password !== '') return { ok: false, error: 'link must be an https URL with no username or password in it' };
+    // The published link is clicked by whoever reads /grants, so it must name a public host: a
+    // loopback, private or link-local address, or a LAN name (localhost, *.local, a bare label),
+    // would point that reader's browser at a service on their own machine or network. The URL
+    // parser has already folded abbreviated IPs (127.1, 0x7f.0.0.1) into dotted quads.
+    const host = u.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+    const publicHost = isIP(host) ? !blockedAddress(host) : host.includes('.') && host !== 'localhost' && !host.endsWith('.localhost') && !host.endsWith('.local');
+    if (!publicHost) return { ok: false, error: 'link must be an https URL on a public host' };
     link = b.link;
   }
   return { ok: true, pitch: { name: b.name.trim(), pitch: b.pitch, sshKeys: keys, image, ...(link !== undefined ? { link } : {}) } };
