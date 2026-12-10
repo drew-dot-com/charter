@@ -542,3 +542,19 @@ test('POST /v1/allowances/:id/permission rejects an expired waiting allowance as
   assert.equal(s.allowances.get(j.allowanceId)!.state, 'expired');
   s.close();
 });
+
+test('GET /v1/allowances/:id expires a stale waiting allowance instead of offering its approval', async () => {
+  const s = await start();
+  const j = await made(s);
+  s.clock.t += 7 * 86_400_000 + 1;
+  // The approve page's read (no token) and the owner's read both see it ended, so nobody is
+  // sent through a signing ceremony the permission POST would then refuse as not_waiting.
+  const page = await s.call('GET', `/v1/allowances/${j.allowanceId}`);
+  assert.equal(page.status, 200);
+  assert.equal(((await page.json()) as { state: string }).state, 'expired');
+  const owner = await s.call('GET', `/v1/allowances/${j.allowanceId}`, undefined, { 'x-allowance-token': j.ownerToken });
+  assert.equal(owner.status, 200);
+  assert.equal(((await owner.json()) as { state: string }).state, 'expired');
+  assert.equal(s.allowances.get(j.allowanceId)!.state, 'expired');
+  s.close();
+});

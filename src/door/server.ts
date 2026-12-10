@@ -685,8 +685,13 @@ export function doorApp(deps: DoorDeps): express.Express {
     });
     app.get('/v1/allowances/:id', (req, res) => {
       const id = String(req.params.id);
-      const a = allowances.get(id);
-      if (!a) return void res.status(404).json({ error: 'not_found' });
+      const initial = allowances.get(id);
+      if (!initial) return void res.status(404).json({ error: 'not_found' });
+      // Expire a stale waiting allowance before answering, as the permission POST does: the
+      // approve page reads this first, and a link past its week must say expired there instead
+      // of offering a signing ceremony the POST would refuse as not_waiting.
+      allowances.liveForHome(initial.homeId);
+      const a = allowances.get(id)!;
       const token = req.get('x-allowance-token');
       if (token === undefined) return void res.json(allowancePageView(a, spender));
       if (!allowances.tokenOk(id, token)) return void res.status(403).json({ error: 'bad_token' });
