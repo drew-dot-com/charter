@@ -16,7 +16,7 @@ import { doorApp, MAX_TICK_PRICE } from './server.js';
 const HOUR = 3_600_000;
 
 /** A host's offer at `url`, as its `GET /v1/offer` would answer it: an hourly one, as the door lists. */
-const offerAt = (url: string, over: Partial<Offer> = {}): Offer => ({ ...HOURLY, hostId: hostIdOf(url), url, ...over });
+const offerAt = (url: string, over: Partial<Offer> = {}): Offer => ({ ...HOURLY, hostId: hostIdOf(url), url, images: ['charter-job-fetch', 'charter-job-python'], ...over });
 
 /**
  * A door with a real registry whose registrations fetch offers from `answers` (by host URL): an Offer, raw
@@ -94,6 +94,7 @@ test('bad_offer when openPrice is not 0, and for every other offer the door will
     [at('tick'), offerAt(at('tick'), { tickPrice: MAX_TICK_PRICE + 1n }), 'tick_price'],
     [at('payto'), offerToJson(offerAt(at('payto'))).replace(/"payTo":"0x3+"/, '"payTo":"0x123"'), 'pay_to'],
     [at('other'), offerAt(at('elsewhere')), 'url_mismatch'],
+    [at('fetchonly'), offerAt(at('fetchonly'), { images: ['charter-job-fetch'] }), 'images'],
     [at('junk'), 'not json', 'unparseable'],
   ];
   const d = await door(new Map(cases.map(([u, a]) => [u, a])));

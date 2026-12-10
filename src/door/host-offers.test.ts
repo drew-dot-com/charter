@@ -11,7 +11,7 @@ import { HostRegistry, hostIdOf } from './hosts.js';
 const URL_A = 'https://a.example';
 const offerOf = (url: string, over: Partial<Offer> = {}): Offer => ({
   id: 'o1', hostId: hostIdOf(url), url, payTo: `0x${'3'.repeat(40)}`, cpu: 1, memoryMiB: 1024, intervalSeconds: 3600,
-  firstTickGraceSeconds: 90, tickPrice: 7000n, openPrice: 0n, statusPrice: 0n, images: ['charter-job-fetch'],
+  firstTickGraceSeconds: 90, tickPrice: 7000n, openPrice: 0n, statusPrice: 0n, images: ['charter-job-fetch', 'charter-job-python'],
   hiddenHost: false, hiddenEgress: false, expiresAt: 9_999_999_999_000, ...over,
 });
 const answer = (body: string, status = 200): typeof fetch => (async () => new Response(body, { status })) as typeof fetch;
@@ -42,6 +42,18 @@ test('checkHostOffer refuses an offer whose tick is not one hour', async () => {
     );
   }
   assert.deepEqual(await checkHostOffer(URL_A, answer(offerToJson(offerOf(URL_A)))), offerOf(URL_A));
+});
+
+/** The probe is a python job (README): a host that does not offer it can never pass, so it is refused up front. */
+test('checkHostOffer refuses an offer without charter-job-python', async () => {
+  for (const images of [['charter-job-fetch'], ['charter-home'], []]) {
+    assert.deepEqual(
+      await checkHostOffer(URL_A, answer(offerToJson(offerOf(URL_A, { images })))),
+      { refused: 'images' },
+      `images ${JSON.stringify(images)}`,
+    );
+  }
+  assert.deepEqual(await checkHostOffer(URL_A, answer(offerToJson(offerOf(URL_A, { images: ['charter-job-python'] })))), offerOf(URL_A, { images: ['charter-job-python'] }));
 });
 
 test('listedOffers: listed hosts only, refetched at most every 60 s; a failing host keeps its offer 10 minutes, then is hidden until it answers', async () => {
