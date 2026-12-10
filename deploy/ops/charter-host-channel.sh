@@ -42,7 +42,14 @@ CHAN="${HOST_CHANNEL_ID:-}"
 MIN="${HOST_HEADROOM_MIN:-300000}"
 WRITE_COST="${HOST_WRITE_COST:-1000}"        # micro-USDC per relay write
 WRITES_PER_DAY="${HOST_WRITES_PER_DAY:-72}"  # one every 20 minutes
-alert=0; [ "${1:-}" = "--alert" ] && alert=1
+# A typoed --alert in the timer would otherwise run the check print-only forever,
+# never alerting: refuse anything but no argument or --alert alone.
+alert=0
+case "$#" in
+  0) ;;
+  1) [ "$1" = "--alert" ] && alert=1 || { echo "usage: charter-host-channel.sh [--alert]" >&2; exit 2; } ;;
+  *) echo "usage: charter-host-channel.sh [--alert]" >&2; exit 2 ;;
+esac
 here="$(cd "$(dirname "$0")" && pwd)"
 title="Charter host channel low"
 

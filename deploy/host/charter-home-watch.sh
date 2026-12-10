@@ -81,8 +81,14 @@ ONION_MISSES="${HOME_ONION_MISSES:-3}"
 mkdir -p "$CHARTER_OPS_STATE"
 ALERT="${CHARTER_ALERT:-$here/charter-alert.sh}"
 [ -x "$ALERT" ] || ALERT=/usr/local/bin/charter-alert.sh
+# A typoed --alert in the timer would otherwise run the check print-only forever,
+# never alerting: refuse anything but no argument or --alert alone.
 alert=0
-[ "${1:-}" = "--alert" ] && alert=1
+case "$#" in
+  0) ;;
+  1) [ "$1" = "--alert" ] && alert=1 || { echo "usage: charter-home-watch.sh [--alert]" >&2; exit 2; } ;;
+  *) echo "usage: charter-home-watch.sh [--alert]" >&2; exit 2 ;;
+esac
 
 # A read that fails says nothing about any home: no state changes.
 [ -r "$DATA/leases.json" ] && [ -r "$DATA/homes.json" ] || { echo "home-watch: cannot read $DATA/leases.json or homes.json"; exit 1; }

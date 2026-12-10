@@ -30,7 +30,14 @@ fi
 DATA="${CHARTER_DOOR_DATA:-/root/charter-door/data}"
 HEADROOM_MIN="${HEADROOM_MIN:-300000}"
 UNPAID_MAX="${UNPAID_MAX:-400000}"
-alert=0; [ "${1:-}" = "--alert" ] && alert=1
+# A typoed --alert in the timer would otherwise run the check print-only forever,
+# never alerting: refuse anything but no argument or --alert alone.
+alert=0
+case "$#" in
+  0) ;;
+  1) [ "$1" = "--alert" ] && alert=1 || { echo "usage: charter-headroom.sh [--alert]" >&2; exit 2; } ;;
+  *) echo "usage: charter-headroom.sh [--alert]" >&2; exit 2 ;;
+esac
 here="$(cd "$(dirname "$0")" && pwd)"
 rc=0
 

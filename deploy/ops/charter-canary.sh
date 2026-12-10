@@ -24,7 +24,14 @@ if [ -r "$ENV_FILE" ]; then
 fi
 DOOR="${CHARTER_DOOR_URL:-https://charterhome.dev}"
 OFFER_MIN_MINUTES="${OFFER_MIN_MINUTES:-5}"
-alert=0; [ "${1:-}" = "--alert" ] && alert=1
+# A typoed --alert in the timer would otherwise run the check print-only forever,
+# never alerting: refuse anything but no argument or --alert alone.
+alert=0
+case "$#" in
+  0) ;;
+  1) [ "$1" = "--alert" ] && alert=1 || { echo "usage: charter-canary.sh [--alert]" >&2; exit 2; } ;;
+  *) echo "usage: charter-canary.sh [--alert]" >&2; exit 2 ;;
+esac
 here="$(cd "$(dirname "$0")" && pwd)"
 
 body="$(mktemp)"; trap 'rm -f "$body"' EXIT

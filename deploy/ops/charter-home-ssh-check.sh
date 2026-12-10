@@ -29,7 +29,14 @@ DATA="${CHARTER_DOOR_DATA:-/root/charter-door/data}"
 DOOR="${CHARTER_DOOR_URL:-}"
 STATE="${CHARTER_OPS_STATE:-/var/lib/charter-ops}"
 MISSES_MAX="${HOME_SSH_MISSES:-3}"
-alert=0; [ "${1:-}" = "--alert" ] && alert=1
+# A typoed --alert in the timer would otherwise run the check print-only forever,
+# never alerting: refuse anything but no argument or --alert alone.
+alert=0
+case "$#" in
+  0) ;;
+  1) [ "$1" = "--alert" ] && alert=1 || { echo "usage: charter-home-ssh-check.sh [--alert]" >&2; exit 2; } ;;
+  *) echo "usage: charter-home-ssh-check.sh [--alert]" >&2; exit 2 ;;
+esac
 here="$(cd "$(dirname "$0")" && pwd)"
 LEDGER="$DATA/door-ledger.json"
 mkdir -p "$STATE"

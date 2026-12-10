@@ -30,7 +30,14 @@ fi
 STATE="${CHARTER_OPS_STATE:-/var/lib/charter-ops}"
 DATA="${CHARTER_DOOR_DATA:-/root/charter-door/data}"
 mkdir -p "$STATE"
-alert=0; [ "${1:-}" = --alert ] && alert=1
+# A typoed --alert in the timer would otherwise run the check print-only forever,
+# never alerting: refuse anything but no argument or --alert alone.
+alert=0
+case "$#" in
+  0) ;;
+  1) [ "$1" = "--alert" ] && alert=1 || { echo "usage: charter-usage-check.sh [--alert]" >&2; exit 2; } ;;
+  *) echo "usage: charter-usage-check.sh [--alert]" >&2; exit 2 ;;
+esac
 
 # Python prints one message per event, separated by a NUL, and saves the seen set only with --alert.
 out="$(mktemp)"; trap 'rm -f "$out"' EXIT
