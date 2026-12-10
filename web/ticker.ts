@@ -66,11 +66,19 @@ function merge(local: Lease | undefined, polled: Lease): Lease {
   return { ...state, paidIntervals: paid.paidIntervals, paidThrough: paid.paidThrough };
 }
 
-/** A status read arrived. It lifts the hold on ticks; it does not clear a halt. */
-export function applyStatus(s: TickState, polled: Lease): void {
+/**
+ * A status read arrived. It lifts the hold on ticks; it does not clear a halt. `doorStopped` is the status's
+ * `stopped`: the door refuses every further tick (409 stopped), so the page halts now with that answer's words,
+ * not at the next tick, which may be most of an interval away. A halt with no retry already says why, and is kept.
+ */
+export function applyStatus(s: TickState, polled: Lease, doorStopped = false): void {
   s.lease = merge(s.lease, polled);
   s.nextIndex = Math.max(s.nextIndex, s.lease.paidIntervals);
   s.holdTicks = false;
+  if (doorStopped && !isFinal(s.lease) && (!s.halt || s.halt.retry)) {
+    const out = tickOutcome(409, { error: 'stopped' });
+    if (out.kind === 'halt') s.halt = { message: out.message, retry: out.retry };
+  }
 }
 
 /** The renter pressed "Try again". A fresh status is still needed before the next tick. */
