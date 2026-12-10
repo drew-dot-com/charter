@@ -46,6 +46,17 @@ test('validatePitch refuses a link that is not https', () => {
   assert.equal(validatePitch({ ...good(), link: 'https://user:secret@example.com/a' }).ok, false);
   assert.equal(validatePitch({ ...good(), link: 'https://charterhome.dev@evil.example/a' }).ok, false);
   assert.equal(validatePitch({ ...good(), link: 'https://:secret@example.com/a' }).ok, false);
+  // The published link is clicked by whoever reads /grants: a loopback, private, link-local or
+  // LAN name in it points that reader's browser at a service on their own machine or network.
+  for (const link of [
+    'https://127.0.0.1/a', 'https://127.1/a', 'https://0x7f.0.0.1/a', 'https://10.0.0.5/a',
+    'https://192.168.1.1/a', 'https://169.254.169.254/a', 'https://[::1]/a',
+    'https://[::ffff:127.0.0.1]/a', 'https://localhost/a', 'https://localhost./a',
+    'https://foo.localhost/a', 'https://router.local/a', 'https://router/a',
+  ]) assert.equal(validatePitch({ ...good(), link }).ok, false, link);
+  // A public name, and a public IP literal, still pass.
+  assert.equal(validatePitch({ ...good(), link: 'https://8.8.8.8/a' }).ok, true);
+  assert.equal(validatePitch({ ...good(), link: 'https://sub.example.co.uk/a' }).ok, true);
 });
 
 test('validatePitch refuses nine keys', () => {
