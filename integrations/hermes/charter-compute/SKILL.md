@@ -95,6 +95,8 @@ After a paid command, tell your operator:
 - the `leaseId`, exactly as printed (it goes to your operator, not into anything public: whoever
   holds it can read the lease);
 - what was paid: the offer's `usdcPerInterval` and the intervals bought, in USDC;
+- the `tx` in the answer (`txs` after `extend`), when there is one: the Base transaction that
+  settled it. It is public, and it is how your operator checks the payment on a Base explorer;
 - the result: the job's `output`, or `next` when it is still running, or for a home what `lease`
   shows once it is up: `ssh` (`host`, `port`, `user`, `how`), and `http` (its https address) or
   `onion` where the host offers one;
