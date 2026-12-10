@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { enforceWeb, WEB_BLOCKS_FILE, WebBlocks, webCommand, type WebLease } from './web-blocks.js';
+import { enforceWeb, startWebEnforcement, WEB_BLOCKS_FILE, WebBlocks, webCommand, type WebLease } from './web-blocks.js';
 
 const A = '0123456789abcdef';
 const B = 'fedcba9876543210';
@@ -113,4 +113,33 @@ test('enforceWeb: a lease its host says is over (409) is done with: not sent aga
   await pass();
   assert.deepEqual(calls, ['dead', 'l1'], 'each asked once');
   assert.deepEqual(logs, ['web off for lease l1 (home 0123456789abcdef)'], 'only the live lease is reported');
+});
+
+test('startWebEnforcement: a pass still calling a host is not started again by the timer', async () => {
+  const blocks = new WebBlocks();
+  blocks.set(A, true, T0);
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const calls: Array<[string, boolean]> = [];
+  const web = async (leaseId: string, on: boolean) => {
+    calls.push([leaseId, on]);
+    await gate;
+  };
+  const applied = new Map<string, boolean>();
+  const stop = startWebEnforcement({ blocks, leases: () => [lease('l1', A)], web, applied, onGrant: () => false }, 5);
+  try {
+    // Many timer rounds pass while the first pass's host call has no answer: it is the only pass,
+    // so the blocked lease is told once, not once per round.
+    await new Promise((r) => setTimeout(r, 60));
+    assert.deepEqual(calls, [['l1', false]]);
+    release();
+    // Once it settles, a later round runs: lifting the block is enforced without a restart.
+    await new Promise((r) => setTimeout(r, 30));
+    blocks.set(A, false, T0 + 1);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.deepEqual(calls, [['l1', false], ['l1', true]]);
+  } finally {
+    release();
+    stop();
+  }
 });

@@ -30,7 +30,7 @@ import { GrantStore, readFundPublic } from './grants.js';
 import { BASE_USDC, buildSchemes, facilitatorOffersBatch, parseClaimKey, type Schemes, type X402Config } from '../x402/seller.js';
 import { baseUsdcWallet, startSweep } from './sweep.js';
 import { unblockCommand } from './unblock.js';
-import { enforceWeb, WEB_BLOCKS_FILE, WebBlocks, webCommand } from './web-blocks.js';
+import { startWebEnforcement, WEB_BLOCKS_FILE, WebBlocks, webCommand } from './web-blocks.js';
 import { hostsCommand } from './hosts-command.js';
 import { REFERRALS_FILE, ReferralStore } from './referrals.js';
 import { applyReferralOps, baseReferralSend, guardedPayouts, holdOpenIntents, PAYOUTS_FILE, PayoutLog, payoutOnce, REFERRAL_OPS_FILE, waitWhile } from './referral-payouts.js';
@@ -324,23 +324,22 @@ async function main(): Promise<void> {
   opsTimer.unref();
   // A web block or its lifting (`charter-door web block <homeId>`) reaches a running lease's host within a minute.
   const webApplied = new Map<string, boolean>();
-  const webTimer = setInterval(
-    () =>
-      void enforceWeb({
-        blocks: webBlocks,
-        leases: () => ledger.all().map((l) => ({ leaseId: l.leaseId, stopped: l.stopped, http: l.offer.home?.http === true, ...(l.homeId ? { homeId: l.homeId } : {}) })),
-        web: async (leaseId, on) => {
-          const api = apiOf(offerOfSnapshot(ledger.get(leaseId)!.offer));
-          if (!api.web) throw new Error('this host client cannot turn a web address off');
-          await api.web(leaseId, on);
-        },
-        applied: webApplied,
-        onGrant: (homeId) => grants.homeIdOnGrant(homeId),
-        log: (m) => console.log(`charter-door: ${m}`),
-      }).catch((e: unknown) => console.error(`charter-door web blocks: ${e instanceof Error ? e.message : String(e)}`)),
+  const stopWeb = startWebEnforcement(
+    {
+      blocks: webBlocks,
+      leases: () => ledger.all().map((l) => ({ leaseId: l.leaseId, stopped: l.stopped, http: l.offer.home?.http === true, ...(l.homeId ? { homeId: l.homeId } : {}) })),
+      web: async (leaseId, on) => {
+        const api = apiOf(offerOfSnapshot(ledger.get(leaseId)!.offer));
+        if (!api.web) throw new Error('this host client cannot turn a web address off');
+        await api.web(leaseId, on);
+      },
+      applied: webApplied,
+      onGrant: (homeId) => grants.homeIdOnGrant(homeId),
+      log: (m) => console.log(`charter-door: ${m}`),
+    },
     60_000,
+    (e) => console.error(`charter-door web blocks: ${e instanceof Error ? e.message : String(e)}`),
   );
-  webTimer.unref();
   await new Promise<void>((resolve) => {
     const stop = async () => {
       stopSweep();
@@ -353,6 +352,7 @@ async function main(): Promise<void> {
       }
       stopProbes();
       stopReaper();
+      stopWeb();
       void claims.stop();
       server.close();
       resolve();
