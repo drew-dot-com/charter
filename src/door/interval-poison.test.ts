@@ -59,7 +59,7 @@ test('offer validation refuses intervalSeconds past a day: offerFromJson is null
   const offer: Offer = {
     id: 'o-poison', hostId: hostIdOf(normalizeHostUrl(url)!), url, payTo: addr('3'), cpu: 1, memoryMiB: 1024,
     intervalSeconds: POISON, firstTickGraceSeconds: 90, tickPrice: 5000n, openPrice: 0n, statusPrice: 0n,
-    images: ['charter-job-fetch'], hiddenHost: true, hiddenEgress: false, expiresAt: 9_999_999_999_000,
+    images: ['charter-job-fetch', 'charter-job-python'], hiddenHost: true, hiddenEgress: false, expiresAt: 9_999_999_999_000,
   };
   assert.equal(offerFromJson(offerToJson(offer)), null, 'offerFromJson refuses it (past MAX_INTERVAL_SECONDS)');
 
