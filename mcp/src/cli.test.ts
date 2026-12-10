@@ -186,3 +186,32 @@ test('receipt takes one leaseId and asks for that lease\'s receipt', async () =>
   assert.equal((await cli(['receipt', ID, 'extra'], io().i)).code, 2);
   assert.match(USAGE, /charter-mcp receipt <leaseId>/);
 });
+
+test('--wait accepts 10 to 240 and rejects out-of-range values before reading files or making actions', async () => {
+  const t = io({ 'job.py': 'print(1)' });
+  for (const argv of [
+    ['run-python', 'job.py', '--wait', '10'],
+    ['fetch', 'https://a.example', '--wait', '240'],
+  ]) {
+    const r = await cli(argv, t.i);
+    assert.equal(r.code, 0, argv.join(' '));
+  }
+  assert.deepEqual(t.calls, [
+    ['runPython', 'print(1)', 10, undefined],
+    ['fetchPages', ['https://a.example'], 240, undefined],
+  ]);
+
+  const bad = io();
+  for (const w of ['0', '00', '9', '010', '241', '999']) {
+    for (const argv of [
+      ['run-python', 'missing.py', '--wait', w],
+      ['fetch', 'https://a.example', '--wait', w],
+    ]) {
+      const r = await cli(argv, bad.i);
+      assert.equal(r.code, 2, argv.join(' '));
+      assert.match(JSON.parse(r.out).error, /10 to 240.*charter-mcp --help/);
+    }
+  }
+  assert.equal(bad.made(), 0);
+  assert.deepEqual(bad.calls, []);
+});
