@@ -5,7 +5,8 @@
 # rebinding hole at connect time: its guard checks a name, Chromium
 # resolves again, and the bridge refuses the private address either way.
 # Check first: `docker network inspect bridge` should list only charter
-# job containers; the rules bind the whole bridge. A host where only job
+# job containers; the rules bind the whole bridge. install-host.sh refuses
+# to install while a non-charter container sits on the bridge. A host where only job
 # containers use docker0 may prefer charter-job-egress.service (nothing
 # forwarded at all); the two coexist.
 # Install (root): install-host.sh does it. By hand:
@@ -18,6 +19,10 @@
 [Unit]
 Description=Charter job bridge: no private or metadata egress from docker0
 DefaultDependencies=no
+# Ordering only: a firewall service that loads or flushes a ruleset runs first, so it never wipes these rules (the same list as charter-home-fw.service).
+After=local-fs.target nftables.service netfilter-persistent.service ufw.service firewalld.service
+# After charter-home-fw too: both run before docker, and serializing them keeps their iptables edits from racing at boot.
+After=charter-home-fw.service
 Before=docker.service
 
 [Service]

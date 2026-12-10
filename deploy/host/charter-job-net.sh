@@ -39,17 +39,20 @@ gw=${CHARTER_JOB_GW:-172.17.0.1}
 
 # canon <cmd> <chain> <rule>...: each rule as `<cmd> -S <chain>` would print it, in
 # a scratch chain nothing jumps to (so no packet ever sees it), removed after.
+# The name is this script's own: charter-home-net.sh canonicalizes in
+# CHARTER-CANON, and the two units both run before docker, so a shared
+# scratch chain could collide and fail one of them (and docker with it).
 canon() {
   local cmd=$1 chain=$2 r
   shift 2
-  "$cmd" -N CHARTER-CANON 2>/dev/null || "$cmd" -F CHARTER-CANON
+  "$cmd" -N CHARTER-JOB-CANON 2>/dev/null || "$cmd" -F CHARTER-JOB-CANON
   for r in "$@"; do
     # shellcheck disable=SC2086 # each rule is split into its words on purpose
-    "$cmd" -A CHARTER-CANON $r
+    "$cmd" -A CHARTER-JOB-CANON $r
   done
-  "$cmd" -S CHARTER-CANON | sed -n "s/^-A CHARTER-CANON /-A $chain /p"
-  "$cmd" -F CHARTER-CANON
-  "$cmd" -X CHARTER-CANON
+  "$cmd" -S CHARTER-JOB-CANON | sed -n "s/^-A CHARTER-JOB-CANON /-A $chain /p"
+  "$cmd" -F CHARTER-JOB-CANON
+  "$cmd" -X CHARTER-JOB-CANON
 }
 # ordered <cmd> <chain> <rule>...: the rules at the top of the chain, in this
 # order. Nothing changes when the chain already starts with exactly them.

@@ -177,6 +177,13 @@ case "$runtimes" in *'"runsc"'*) ;; *) die "docker does not list the runsc runti
 # container only on the gateway services it is handed, so a fetch job's DNS
 # rebinding cannot connect where its guard refused (charter-job-net.sh).
 # Before docker, fail closed (the unit is RequiredBy=docker.service).
+# The rules bind the whole bridge, so refuse to install while a container
+# that is not a Charter job (charter-<leaseId>, src/host/runner.ts) sits on
+# it: it would lose private egress and host access without being asked.
+# Homes live on the charter-home bridge, not here. An empty bridge (a fresh
+# host) passes; move the named containers to their own network and rerun.
+foreign=$(docker network inspect bridge --format '{{range .Containers}}{{.Name}}{{"\n"}}{{end}}' 2>/dev/null | grep -v '^charter-' | grep -v '^$' || true)
+[ -z "$foreign" ] || die "docker0 holds non-charter containers ($(echo $foreign | tr '\n' ' ')); the job bridge firewall would cut their private egress and host access. Move them to their own docker network, then rerun."
 jobnet_changed=0
 if put "$here/charter-job-net.sh" /usr/local/bin/charter-job-net.sh 0755; then jobnet_changed=1; fi
 if put "$here/charter-job-net.service" /etc/systemd/system/charter-job-net.service 0644; then jobnet_changed=1; fi
