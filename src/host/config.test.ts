@@ -66,6 +66,11 @@ test('loadConfig reads CHARTER_RUNTIME and refuses anything that is not a runtim
   assert.throws(() => loadConfig({ ...ENV, CHARTER_RUNTIME: 'runsc --privileged' }), /CHARTER_RUNTIME/);
 });
 
+test('loadConfig refuses an interval past one day, which the door refuses to list', () => {
+  assert.equal(loadConfig({ ...ENV, CHARTER_INTERVAL_SECONDS: '86400' }).offer.intervalSeconds, 86400);
+  assert.throws(() => loadConfig({ ...ENV, CHARTER_INTERVAL_SECONDS: '86401' }), /CHARTER_INTERVAL_SECONDS/);
+});
+
 test('loadConfig names what is missing or malformed', () => {
   for (const k of ['CHARTER_HOST_URL', 'CHARTER_HOST_PAY_TO', 'CHARTER_CLAIM_KEY_FILE']) {
     assert.throws(() => loadConfig({ ...ENV, [k]: '' }), new RegExp(k));

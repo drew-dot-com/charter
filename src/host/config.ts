@@ -3,6 +3,7 @@ import { FIRST_TICK_GRACE_MS } from '../lease.js';
 import { HOME_IMAGES } from '../jobs.js';
 import { hostIdOf, normalizeHostUrl } from '../door/hosts.js';
 import { parseXHandle } from '../door/optin-codes.js';
+import { MAX_INTERVAL_SECONDS } from '../offer.js';
 import type { Micro, Offer } from '../types.js';
 import { HOME_DISK_GIB, HOME_DISK_GIB_MAX, HOME_RETENTION_MS } from './homes.js';
 
@@ -188,6 +189,13 @@ export function loadConfig(env: Record<string, string | undefined>): HostConfig 
   // Optional: the operator's X handle. Serving it in the offer is this host's half of agreeing to be named on X.
   const xHandle = parseXHandle(env.CHARTER_HOST_X_HANDLE, 'CHARTER_HOST_X_HANDLE');
 
+  // The door refuses an offer whose interval is past one day (offerFromJson), so a host started with a
+  // longer one would sit unlisted with no error: refuse it here, at boot, instead.
+  const intervalSeconds = num(env, 'CHARTER_INTERVAL_SECONDS', 3600);
+  if (intervalSeconds > MAX_INTERVAL_SECONDS) {
+    throw new Error(`CHARTER_INTERVAL_SECONDS must be at most ${MAX_INTERVAL_SECONDS} (one day): the door refuses a longer interval`);
+  }
+
   return {
     hostUrl,
     payTo: payTo as `0x${string}`,
@@ -211,7 +219,7 @@ export function loadConfig(env: Record<string, string | undefined>): HostConfig 
       cpu: num(env, 'CHARTER_CPU', 1),
       memoryMiB: num(env, 'CHARTER_MEMORY_MIB', 1024),
       // One hour at 0.011 USDC; with the door's 0.001 fee a renter pays 0.012, about 8.64 USDC for 30 days.
-      intervalSeconds: num(env, 'CHARTER_INTERVAL_SECONDS', 3600),
+      intervalSeconds,
       firstTickGraceSeconds: FIRST_TICK_GRACE_MS / 1000,
       tickPrice: price(env, 'CHARTER_TICK_PRICE', 11000n),
       // The door pays ticks only: opens and status reads are free.
