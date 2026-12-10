@@ -186,3 +186,21 @@ test('receipt takes one leaseId and asks for that lease\'s receipt', async () =>
   assert.equal((await cli(['receipt', ID, 'extra'], io().i)).code, 2);
   assert.match(USAGE, /charter-mcp receipt <leaseId>/);
 });
+
+test('offers and wallet reject extra positional arguments before making actions', async () => {
+  const t = io();
+  for (const argv of [
+    ['offers', 'charter-home'],
+    ['offers', '-h'],
+    ['offers', 'a', 'b'],
+    ['wallet', 'balance'],
+    ['wallet', '-h'],
+    ['wallet', '0x1234'],
+  ]) {
+    const r = await cli(argv, t.i);
+    assert.equal(r.code, 2, argv.join(' '));
+    assert.match(JSON.parse(r.out).error, /takes no arguments.*charter-mcp --help/);
+  }
+  assert.equal(t.made(), 0);
+  assert.deepEqual(t.calls, []);
+});
