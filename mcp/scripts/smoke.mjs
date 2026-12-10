@@ -9,6 +9,14 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// Only --free, alone: anything else (a typoed --free above all) is refused here,
+// before connecting, instead of being read as "not --free, so make the paid call".
+const args = process.argv.slice(2);
+if (args.length > 1 || (args.length === 1 && args[0] !== '--free')) {
+  console.error('usage: node scripts/smoke.mjs [--free]');
+  process.exit(2);
+}
+
 const main = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'main.js');
 const transport = new StdioClientTransport({ command: process.execPath, args: [main], env: process.env, stderr: 'inherit' });
 const client = new Client({ name: 'charter-mcp-smoke', version: '0' });
@@ -23,5 +31,5 @@ const call = async (name, args = {}) => {
 console.log('tools:', (await client.listTools()).tools.map((t) => t.name).join(', '));
 await call('charter_offers');
 await call('charter_wallet');
-if (!process.argv.includes('--free')) await call('charter_run_python', { script: 'import numpy as np\nprint(int(np.arange(10).sum()))' });
+if (args[0] !== '--free') await call('charter_run_python', { script: 'import numpy as np\nprint(int(np.arange(10).sum()))' });
 await client.close();
