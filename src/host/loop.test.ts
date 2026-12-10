@@ -175,7 +175,11 @@ test('reconcile closes a stored running lease whose container is gone as host_re
   store.put(lease({ id: 'wait', state: 'awaiting_first_tick', paidIntervals: 0, bootedAt: T0 }));
   store.put(lease({ id: 'fin', state: 'done', outputParts: 1 }));
   const asked: string[] = [];
-  const { r } = fakeRunner({ alive: async (id) => { asked.push(id); return id === 'alive'; } });
+  const { r } = fakeRunner({
+    alive: async (id) => { asked.push(id); return id === 'alive'; },
+    // A gone container's docker wait errors at once; it never hangs reconcile.
+    exited: async () => { throw new RunnerError('boot_failed', 'wait: no such container'); },
+  });
   const { stops } = (() => ({ stops: [] as string[] }))();
   r.stop = async (id) => void stops.push(id);
   await reconcile({ store, runner: r, now: () => T0 });
@@ -188,6 +192,35 @@ test('reconcile closes a stored running lease whose container is gone as host_re
   assert.equal(store.get('alive')!.state, 'running');
   assert.equal(store.get('fin')!.state, 'done');
   assert.ok(!asked.includes('fin'));
+});
+
+test('reconcile marks a stored running lease whose container exited 0 as done with its output parts', async () => {
+  const store = new LeaseStore();
+  store.put(lease({ id: 'fin', paidThrough: T0 + 30_000 }));
+  const { r, stops } = fakeRunner({
+    alive: async () => false,
+    exited: async () => 0,
+    output: async () => Buffer.alloc(100 * 1024),
+  });
+  await reconcile({ store, runner: r, now: () => T0 });
+  // The job finished while the host was down; its result is still on the host's disk.
+  assert.equal(store.get('fin')!.state, 'done');
+  assert.equal(store.get('fin')!.outputParts, 3);
+  assert.deepEqual(stops, []);
+});
+
+test('reconcile closes a stored running lease whose container exited non-zero as done with 0 parts', async () => {
+  const store = new LeaseStore();
+  store.put(lease({ id: 'bad', paidThrough: T0 + 30_000 }));
+  const { r, stops } = fakeRunner({
+    alive: async () => false,
+    exited: async () => 3,
+  });
+  await reconcile({ store, runner: r, now: () => T0 });
+  // Like the exit watch: a non-zero exit is still a finished job, not a host failure.
+  assert.equal(store.get('bad')!.state, 'done');
+  assert.equal(store.get('bad')!.outputParts, 0);
+  assert.deepEqual(stops, []);
 });
 
 test('windowTick decides each lease from a fresh read: a tick paid during an earlier stop is kept', async () => {
@@ -626,7 +659,12 @@ test('reconcile proceeds once docker answers after two misses', async () => {
   store.put(lease({ id: 'gone', paidThrough: T0 + 30_000 }));
   let asks = 0;
   let sleeps = 0;
-  const { r, stops } = fakeRunner({ ready: async () => ++asks > 2, alive: async () => false });
+  const { r, stops } = fakeRunner({
+    ready: async () => ++asks > 2,
+    alive: async () => false,
+    // A gone container's docker wait errors at once; it never hangs reconcile.
+    exited: async () => { throw new RunnerError('boot_failed', 'wait: no such container'); },
+  });
   await reconcile({ store, runner: r, now: () => T0, sleep: async () => void sleeps++ });
   assert.equal(asks, 3);
   assert.equal(sleeps, 2);
@@ -647,6 +685,8 @@ test('reconcile leaves a lease alone when alive says docker is unavailable', asy
       if (id === 'h') throw new RunnerError('docker_unavailable', 'Cannot connect to the Docker daemon');
       return false;
     },
+    // A gone container's docker wait errors at once; it never hangs reconcile.
+    exited: async () => { throw new RunnerError('boot_failed', 'wait: no such container'); },
     create: async () => void creates++,
   });
   await reconcile({ store, runner: r, homes, now: () => T0 + 1000, log: (m) => void logs.push(m) });
