@@ -412,6 +412,44 @@ test('status on a home prints the onion way in and the https address the host pu
   assert.equal(publicOnion.at(-1), 'ssh -p 22003 tenant@host.example.com', 'a public host in the onion slot is not printed');
 });
 
+test('rent --home and renew print each way into the home once, the onion when a later read first shows it', async () => {
+  const keys = join(mkdtempSync(join(tmpdir(), 'charter-cli-')), 'keys.pub');
+  writeFileSync(keys, 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl a@b\n');
+  const onion = `${'x'.repeat(56)}.anyone`;
+  const ssh = { host: 'host.example.com', port: 22003, user: 'tenant' };
+  const http = { url: 'https://habc123.homes.example.com', port: 8080 };
+  const sshText = 'ssh -p 22003 tenant@host.example.com';
+  const httpText = 'https://habc123.homes.example.com (port 8080 in the home)';
+  // The host publishes ssh and http at once, and the onion beside them once anon writes its hostname (host/loop.ts).
+  const run = async (argv: string[], early: unknown, late: unknown) => {
+    const clock = { t: 1_000_000 };
+    const door = fakeDoor({ clock, paidIntervals: argv[0] === 'renew' ? 1 : 0, offers: [offer(`${HOST}:o1`, { home: { diskGiB: 2, retentionDays: 7, slots: 1, free: 1 } })] });
+    const get = door.client.get;
+    let reads = 0;
+    door.client.get = async (path) => {
+      const a = await get(path);
+      if (path !== `/v1/leases/${LEASE}`) return a;
+      const access = ++reads <= 2 ? early : late;
+      return { ...a, body: { ...a.body, lease: { ...a.body.lease, access } } };
+    };
+    const r = await cli(argv, { CHARTER_KEY_FILE: keyFile() }, door, clock);
+    assert.equal(r.code, 0, r.err);
+    assert.ok(reads > 3, `reads ${reads}`);
+    return r.err.split('\n');
+  };
+  const count = (lines: string[], want: (l: string) => boolean) => lines.filter(want).length;
+  const isOnion = (l: string) => l.includes(`tenant@${onion}`) && l.includes('ProxyCommand');
+  for (const argv of [['rent', '--home', keys, '--max-intervals', '2'], ['renew', '--lease', LEASE, '--max-intervals', '2']]) {
+    const err = await run(argv, { ssh, http }, { ssh, http, onion: { host: onion, port: 22, user: 'tenant' } });
+    assert.equal(count(err, (l) => l === sshText), 1, err.join('\n'));
+    assert.equal(count(err, (l) => l === httpText), 1, err.join('\n'));
+    assert.equal(count(err, isOnion), 1, err.join('\n'));
+
+    const plain = await run(argv, { ssh }, { ssh });
+    assert.deepEqual(plain.filter((l) => !/^(opened lease|paid tick) /.test(l)), [sshText], 'an ssh-only home prints what it printed before');
+  }
+});
+
 test('address prints the key file\'s address', async () => {
   const r = await cli(['address'], { CHARTER_KEY_FILE: keyFile(`0x${KEY_HEX}`) });
   assert.equal(r.code, 0, r.err);
