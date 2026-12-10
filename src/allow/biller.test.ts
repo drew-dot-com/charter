@@ -28,7 +28,7 @@ function signed(): SignedPermission {
   };
 }
 
-interface FakeLease { state: string; paidIntervals: number; paidThrough: number }
+interface FakeLease { state: string; paidIntervals: number; paidThrough: number; offerId: string }
 
 /** The door as the biller sees it: allowances, homes and leases in memory, answering as server.ts does. */
 class FakeDoor implements DoorClient {
@@ -56,7 +56,7 @@ class FakeDoor implements DoorClient {
     const id = hex();
     const homeId = randomBytes(8).toString('hex');
     const leaseId = hex();
-    this.leases.set(leaseId, { state: 'running', paidIntervals: 3, paidThrough: this.clock.t + 10 * 60_000, ...lease });
+    this.leases.set(leaseId, { state: 'running', paidIntervals: 3, paidThrough: this.clock.t + 10 * 60_000, offerId: OFFER, ...lease });
     this.homes.set(homeId, { leaseId, offerId: OFFER, hostKnown: true, grantLive: false });
     this.allowances.set(id, {
       allowanceId: id,
@@ -121,7 +121,7 @@ class FakeDoor implements DoorClient {
       if (json.offerId !== OFFER) return { status: 404, body: { error: 'not_found' } };
       const leaseId = hex();
       const paidThrough = this.clock.t + HOUR;
-      this.leases.set(leaseId, { state: 'running', paidIntervals: 1, paidThrough });
+      this.leases.set(leaseId, { state: 'running', paidIntervals: 1, paidThrough, offerId: OFFER });
       for (const h of this.homes.values()) if (h.offerId === json.offerId) h.leaseId = leaseId;
       return { status: 200, body: { leaseId, state: 'running', paidIntervals: 1, paidThrough }, paid: 7000n };
     }
@@ -1096,6 +1096,60 @@ test('M2: a tick price above what the person approved is not paid', async () => 
   await r.run();
   assert.equal(r.door.tickPays().length, 1);
   assert.equal(r.door.a(id).reason, '');
+});
+
+test('M3: does not pay ticks on a lease another renter opened', async () => {
+  const r = rig();
+  const { id, homeId, leaseId } = r.door.home();
+  r.state.entries[id] = { allowanceId: id, creditMicro: '14000' };
+  await r.run();
+  // The first run pays our own lease's tick and pins that lease.
+  assert.deepEqual(r.door.tickPays().map((p) => p.path), [`/v1/leases/${leaseId}/ticks`]);
+  assert.equal(r.credit(id), '7000');
+  assert.equal(r.state.entries[id]?.leaseId, leaseId);
+  // Our lease closed and another renter took the home before we re-opened it.
+  const stranger = hex();
+  r.door.leases.set(stranger, { state: 'running', paidIntervals: 1, paidThrough: r.clock.t + 10 * 60_000, offerId: OFFER });
+  r.door.leases.get(leaseId)!.state = 'closed';
+  r.door.homes.get(homeId)!.leaseId = stranger;
+  r.clock.t += HOUR;
+  await r.run();
+  assert.deepEqual(r.door.tickPays().map((p) => p.path), [`/v1/leases/${leaseId}/ticks`]);
+  assert.equal(r.credit(id), '7000');
+  assert.ok(r.problems.some((p) => p.key === 'lease' && /not this allowance/.test(p.msg)));
+});
+
+test('M3: a fresh state adopts the lease the door record names', async () => {
+  const r = rig();
+  const { id, homeId, leaseId } = r.door.home();
+  r.door.a(id).leaseId = leaseId; // the door record remembers the lease this allowance opened
+  r.state.entries[id] = { allowanceId: id, creditMicro: '14000' }; // no pin yet: the state was lost
+  await r.run();
+  assert.deepEqual(r.door.tickPays().map((p) => p.path), [`/v1/leases/${leaseId}/ticks`]);
+  assert.equal(r.state.entries[id]?.leaseId, leaseId);
+  const stranger = hex();
+  r.door.leases.set(stranger, { state: 'running', paidIntervals: 1, paidThrough: r.clock.t + 10 * 60_000, offerId: OFFER });
+  r.door.leases.get(leaseId)!.state = 'closed';
+  r.door.homes.get(homeId)!.leaseId = stranger;
+  r.clock.t += HOUR;
+  await r.run();
+  assert.deepEqual(r.door.tickPays().map((p) => p.path), [`/v1/leases/${leaseId}/ticks`]);
+  assert.equal(r.credit(id), '7000');
+});
+
+test('M3: a lost re-open is not booked to a lease on another offer', async () => {
+  const r = rig();
+  const { id, homeId, leaseId } = r.door.home();
+  const other = hex();
+  r.door.leases.set(other, { state: 'running', paidIntervals: 1, paidThrough: T0 + HOUR, offerId: 'otherhost:offer9' });
+  r.door.homes.get(homeId)!.leaseId = other;
+  r.state.entries[id] = { allowanceId: id, creditMicro: '14000', openInFlight: { offerId: OFFER, prevLeaseId: leaseId, micro: '7000', at: T0 - 60_000 } };
+  await r.run();
+  assert.equal(r.credit(id), '14000');
+  assert.equal(r.state.entries[id]?.openInFlight, undefined);
+  assert.equal(r.door.a(id).leaseId, undefined);
+  assert.equal(r.door.a(id).hoursPaid, 0);
+  assert.ok(r.problems.some((p) => p.key === 'open' && /another offer/.test(p.msg)));
 });
 
 test('M7: a door that names another spender gets nothing done but a spender_mismatch problem', async () => {

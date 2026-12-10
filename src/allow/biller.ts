@@ -353,6 +353,13 @@ class One {
     return true;
   }
 
+  /** The lease this allowance opened or adopted, or undefined when none is pinned yet. The door's record carries the lease the biller last opened; the local pin survives a state rewrite. */
+  private pinnedLease(): string | undefined {
+    if (typeof this.e.leaseId === 'string' && ID.test(this.e.leaseId)) return this.e.leaseId;
+    const fromDoor = this.a.leaseId;
+    return typeof fromDoor === 'string' && ID.test(fromDoor) ? fromDoor : undefined;
+  }
+
   /** A tick sent last time whose answer never came: counted once the host's count passed its index. */
   private async settleTick(endPending: boolean): Promise<void> {
     const f = this.e.tickInFlight;
@@ -392,10 +399,19 @@ class One {
       return;
     }
     if (lease && lease.paidIntervals >= 1) {
+      // The newest lease must be on the offer this open was sent for: a lease on another offer is someone
+      // else's, not this re-open, so the open did not land there and nothing is booked for it.
+      if (typeof lease.offerId !== 'string' || lease.offerId !== f.offerId) {
+        delete this.e.openInFlight;
+        this.save();
+        this.problem('open', `allowance ${short(this.id)}: the home's newest lease is on another offer (${typeof lease.offerId === 'string' ? lease.offerId : 'no offer'}), not the ${f.offerId} this re-open was sent for; the open did not land there`);
+        return;
+      }
       this.spend(BigInt(f.micro));
       this.hours += 1;
       delete this.e.lapsedSince;
       delete this.e.openInFlight;
+      if (h.leaseId !== null) this.e.leaseId = h.leaseId;
       this.save();
       await this.post({ leaseId: h.leaseId, hoursPaid: this.hours, creditMicro: this.e.creditMicro });
       return;
@@ -544,6 +560,20 @@ class One {
       this.readAgainAt(lease.paidThrough, interval);
       this.save();
       return;
+    }
+    // The door names the home's newest lease whoever opened it: pay only the lease this allowance opened
+    // or adopted. A home another renter took is not paid for, and its ticks never become ours by adoption.
+    const pinned = this.pinnedLease();
+    if (pinned !== undefined && leaseId !== pinned) {
+      return this.backOff('lease', `lease ${short(leaseId)} is not this allowance's lease (the one it opened or adopted is ${short(pinned)}); its ticks are not paid`);
+    }
+    if (pinned === undefined) {
+      this.e.leaseId = leaseId;
+      this.save();
+    } else if (this.e.leaseId === undefined) {
+      // The pin came from the door record (a state file lost or predating the pin): keep it locally now.
+      this.e.leaseId = pinned;
+      this.save();
     }
     if (!(await this.haveCredit(tick, st))) {
       this.e.nextReadAt = this.t + BACKOFF_MS;
@@ -694,9 +724,15 @@ class One {
       this.hours += 1;
       delete this.e.lapsedSince;
       this.readAgainAt(isObj(a.body) ? a.body.paidThrough : undefined, interval);
-      this.save();
       const leaseId = isObj(a.body) && typeof a.body.leaseId === 'string' && ID.test(a.body.leaseId) ? a.body.leaseId : undefined;
-      if (!leaseId) this.problem('open', `allowance ${short(this.id)}: the re-open was paid but answered no usable lease id`);
+      if (leaseId) this.e.leaseId = leaseId;
+      else {
+        // The open was paid but answered no usable lease id: the next read adopts whatever lease the home
+        // shows, which this rent just opened. Keeping the old pin would refuse to pay our own new lease.
+        delete this.e.leaseId;
+        this.problem('open', `allowance ${short(this.id)}: the re-open was paid but answered no usable lease id`);
+      }
+      this.save();
       await this.post({ leaseId, hoursPaid: this.hours, creditMicro: this.e.creditMicro, ...(this.a.reason === PRICE_ROSE ? { reason: '' } : {}) });
       return;
     }

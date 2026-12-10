@@ -36,7 +36,8 @@ export interface AllowEntry {
   tickInFlight?: { leaseId: string; index: number; micro: string; at?: number };
   /**
    * A re-open sent whose answer has not come: counted when the door's newest lease for the home is no longer
-   * `prevLeaseId` and that lease has a paid interval.
+   * `prevLeaseId`, that lease has a paid interval, and it is on the offer this open was sent for. A newest
+   * lease on another offer is someone else's, not this re-open.
    */
   openInFlight?: { offerId: string; prevLeaseId: string; micro: string; at: number };
   /**
@@ -53,6 +54,13 @@ export interface AllowEntry {
    * answer lost, or a pull given up that landed later) and is booked to credit at the next status read.
    */
   periodPulled?: { periodEndsAt: number; micro: string };
+  /**
+   * The lease this allowance is paying: the one it opened, or the person's own lease it adopted on first
+   * sight. The door names the home's newest lease whoever opened it, so without this pin the biller would
+   * pay a stranger's ticks when another renter takes the home. Seeded from the door record's leaseId when
+   * the local pin is missing (a state file lost or predating the pin).
+   */
+  leaseId?: string;
   /** The end decided for this allowance; set before its refund and kept until the door takes it. */
   ending?: Ending;
   /**
@@ -85,6 +93,7 @@ function check(s: unknown): string | undefined {
     if (!isMicro(e.creditMicro)) return `entry ${id} creditMicro`;
     if (e.periodSpentSeen !== undefined && !isMicro(e.periodSpentSeen)) return `entry ${id} periodSpentSeen`;
     if (![e.lapsedSince, e.nextTryAt, e.nextReadAt].every(optTime)) return `entry ${id} times`;
+    if (e.leaseId !== undefined && (typeof e.leaseId !== 'string' || !/^[0-9a-f]{32}$/.test(e.leaseId))) return `entry ${id} leaseId`;
     const p = e.pullInFlight;
     if (p !== undefined && !(isObj(p) && isMicro(p.micro) && isTime(p.at) && optTime(p.periodEndsAt))) return `entry ${id} pullInFlight`;
     const t = e.tickInFlight;
