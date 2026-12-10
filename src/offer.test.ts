@@ -109,3 +109,14 @@ test('an offer carries home.http, only as true: homes on that host have a public
     assert.equal(offerFromJson(json({ home: { diskGiB: 10, retentionDays: 7, slots: 6, http: bad } })), null, String(bad));
   }
 });
+
+test('the id and image names are plain names: no line breaks or terminal escapes a CLI would print raw', () => {
+  assert.equal(offerFromJson(json({ id: 'hel1-1' }))!.id, 'hel1-1');
+  for (const bad of ['x\nfake 0.001 USDC a tick', 'x\u001b[2J', 'has space', '-leading', 'a'.repeat(65), 'a:b']) {
+    assert.equal(offerFromJson(json({ id: bad })), null, JSON.stringify(bad));
+  }
+  assert.deepEqual(offerFromJson(json({ images: ['charter-job-python', 'alpine:3.20'] }))!.images, ['charter-job-python', 'alpine:3.20']);
+  for (const bad of [['charter-job-python', 'evil\nfake'], ['\u001b[2J'], ['has space'], [''], ['a'.repeat(129)], Array(33).fill('charter-job-python')]) {
+    assert.equal(offerFromJson(json({ images: bad })), null, JSON.stringify(bad).slice(0, 60));
+  }
+});

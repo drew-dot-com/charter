@@ -42,8 +42,18 @@ function isIntervalSeconds(v: unknown): v is number {
   return isPositiveInt(v) && v <= MAX_INTERVAL_SECONDS;
 }
 
-function isStringArray(v: unknown): v is string[] {
-  return Array.isArray(v) && v.every((x) => typeof x === 'string');
+/**
+ * The offer's id and image names are plain names: the door republishes them in `GET /v1/offers` and
+ * `charter offers` prints them raw, one offer per line, so a line break or a terminal escape in either
+ * would let one host forge another offer's line in a renter's terminal. The names in use are `main`,
+ * `hel1-1` and the `charter-*` job images; the bounds leave room for a tagged name (`alpine:3.20`).
+ */
+const OFFER_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const IMAGE_NAME = /^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,127}$/;
+const MAX_IMAGES = 32;
+
+function isImageNames(v: unknown): v is string[] {
+  return Array.isArray(v) && v.length <= MAX_IMAGES && v.every((x) => typeof x === 'string' && IMAGE_NAME.test(x));
 }
 
 /**
@@ -59,7 +69,7 @@ export function offerFromJson(text: string): Offer | null {
   } catch {
     return null;
   }
-  if (typeof c.id !== 'string' || !c.id) return null;
+  if (typeof c.id !== 'string' || !OFFER_ID.test(c.id)) return null;
   if (typeof c.hostId !== 'string' || !/^[0-9a-f]{64}$/.test(c.hostId)) return null;
   if (!isHttpUrl(c.url)) return null;
   if (typeof c.payTo !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(c.payTo)) return null;
@@ -74,7 +84,7 @@ export function offerFromJson(text: string): Offer | null {
   if (!isPositiveInt(c.cpu) || !isPositiveInt(c.memoryMiB) || !isIntervalSeconds(c.intervalSeconds) || !isPositiveInt(c.firstTickGraceSeconds)) {
     return null;
   }
-  if (!isStringArray(c.images)) return null;
+  if (!isImageNames(c.images)) return null;
   if (typeof c.hiddenHost !== 'boolean' || typeof c.hiddenEgress !== 'boolean') return null;
 
   let home: Offer['home'];
