@@ -281,6 +281,30 @@ export async function reconcile(deps: LoopDeps): Promise<void> {
       await restartHome(deps, l, now);
       continue;
     }
+    if (!isHome(l) && l.state === 'running' && l.startedAt !== undefined) {
+      // The container started and is gone: it may have finished while the host was down.
+      // docker wait answers at once for a container that already exited (and errors for one
+      // that was removed), so this cannot stall reconcile; a never-started container is never
+      // asked, for the same reason windowTick never watches one. Only an exit 0 is a finished
+      // job whose result is still on the host's disk: it is marked done instead of closing
+      // the lease and losing a result the renter paid for. A non-zero exit may be a container
+      // killed by a docker or machine shutdown, so it keeps host_restart below.
+      let code: number | undefined;
+      try {
+        code = await deps.runner.exited(l.id);
+      } catch {
+        code = undefined;
+      }
+      if (code === 0) {
+        const parts = await partsFor(deps, l.id);
+        const cur = deps.store.get(l.id);
+        if (cur) {
+          const next = onJobExit(cur, parts);
+          if (next !== cur) deps.store.put(next);
+        }
+        continue;
+      }
+    }
     await closeAndStop(deps, l, 'host_restart', now);
   }
 }
