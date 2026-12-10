@@ -49,6 +49,8 @@ const isCount = (x: unknown): x is number => typeof x === 'number' && Number.isS
 const errText = (e: unknown): string => String((e as Error)?.message ?? e).slice(0, 300);
 const errOf = (a: Answer): string => (isObj(a.body) && typeof a.body.error === 'string' ? a.body.error.slice(0, 64) : 'no error field');
 const short = (id: string): string => id.slice(0, 8);
+/** The bare offer id behind a door-qualified `<hostId>:<id>` reference; a bare id passes through. */
+const bareOfferId = (id: string): string => /^([0-9a-f]{64}):(.+)$/.exec(id)?.[2] ?? id;
 
 /** A tick price the biller will pay: a decimal string, more than 0, at most MAX_TICK_MICRO. */
 export function billablePrice(x: unknown): bigint | undefined {
@@ -400,8 +402,10 @@ class One {
     }
     if (lease && lease.paidIntervals >= 1) {
       // The newest lease must be on the offer this open was sent for: a lease on another offer is someone
-      // else's, not this re-open, so the open did not land there and nothing is booked for it.
-      if (typeof lease.offerId !== 'string' || lease.offerId !== f.offerId) {
+      // else's, not this re-open, so the open did not land there and nothing is booked for it. The two
+      // sides arrive in different formats — the host names a lease's offer bare (`offer.id`, src/lease.ts),
+      // the door qualifies it (`<hostId>:<id>`, src/door/server.ts `offerIdOf`) — so the bare ids are compared.
+      if (typeof lease.offerId !== 'string' || bareOfferId(lease.offerId) !== bareOfferId(f.offerId)) {
         delete this.e.openInFlight;
         this.save();
         this.problem('open', `allowance ${short(this.id)}: the home's newest lease is on another offer (${typeof lease.offerId === 'string' ? lease.offerId : 'no offer'}), not the ${f.offerId} this re-open was sent for; the open did not land there`);

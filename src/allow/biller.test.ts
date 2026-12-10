@@ -1137,6 +1137,22 @@ test('M3: a fresh state adopts the lease the door record names', async () => {
   assert.equal(r.credit(id), '7000');
 });
 
+test('M3: a lost re-open is booked when the lease names the offer bare and the door names it qualified', async () => {
+  const r = rig();
+  const { id, homeId, leaseId } = r.door.home();
+  const landed = hex();
+  // The host names the lease's offer bare (`offer.id`, src/lease.ts); the door's home record names the
+  // same offer qualified (`<hostId>:<id>`, src/door/server.ts `offerIdOf`). Both name offer1 here.
+  r.door.leases.set(landed, { state: 'running', paidIntervals: 1, paidThrough: T0 + HOUR, offerId: 'offer1' });
+  r.door.homes.get(homeId)!.leaseId = landed;
+  r.state.entries[id] = { allowanceId: id, creditMicro: '14000', openInFlight: { offerId: `${'a'.repeat(64)}:offer1`, prevLeaseId: leaseId, micro: '7000', at: T0 - 60_000 } };
+  await r.run();
+  assert.equal(r.credit(id), '7000');
+  assert.equal(r.state.entries[id]?.openInFlight, undefined);
+  assert.equal(r.state.entries[id]?.leaseId, landed);
+  assert.equal(r.door.a(id).hoursPaid, 1);
+});
+
 test('M3: a lost re-open is not booked to a lease on another offer', async () => {
   const r = rig();
   const { id, homeId, leaseId } = r.door.home();
