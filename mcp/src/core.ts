@@ -382,13 +382,15 @@ export function sshHow(ssh: { host?: unknown; port?: unknown; user?: unknown }):
 const way = (a: { host?: unknown; port?: unknown; user?: unknown }) => ({ host: String(a.host), port: Number(a.port ?? 22), user: String(a.user ?? 'tenant'), how: sshHow(a) });
 
 /**
- * A home's https address as a host publishes it (https://<name>, no userinfo, port or path), or undefined: a URL of
- * any other shape is not repeated.
+ * A home's https address as a host publishes it (https://<public name or address>, no userinfo, port or path),
+ * or undefined: the same public-host rules sshHow applies, so a loopback, private, .local or abbreviated-IP
+ * address a host publishes is not repeated as the home's public address, and neither is any other shape.
  */
 function httpAccess(h: { url?: unknown; port?: unknown } | null | undefined): { url: string; port: number } | undefined {
   if (typeof h?.url !== 'string' || !h.url.startsWith('https://')) return undefined;
   const name = h.url.slice('https://'.length);
-  if (!HOSTNAME.test(name) || !name.includes('.') || name.toLowerCase().endsWith('.anyone')) return undefined;
+  const plain = IPV4.test(name) ? isPublicIPv4(name) : HOSTNAME.test(name) && isPublicHostname(name);
+  if (!plain || name.toLowerCase().endsWith('.anyone')) return undefined;
   return { url: h.url, port: typeof h.port === 'number' && Number.isInteger(h.port) && h.port >= 1 && h.port <= 65535 ? h.port : 8080 };
 }
 

@@ -353,7 +353,7 @@ test('a home\'s lease view keeps the https address and the onion way in the host
   assert.match(view.onion!.how, new RegExp(`Anyone client.*tenant@${onion}`));
   assert.equal(view.ssh?.how, 'Plain SSH: ssh -p 22003 tenant@37.27.86.235');
 
-  for (const url of ['http://habc.example.com', 'https://u:p@habc.example.com', 'https://habc.example.com/x', 'https://-x.example.com', 'https://h.anyone', 'javascript:alert(1)', 42]) {
+  for (const url of ['https://127.0.0.1', 'https://10.0.0.5', 'https://192.168.1.1', 'https://169.254.169.254', 'https://router.local', 'https://foo.localhost', 'https://127.1', 'https://0x7f.0.0.1', 'http://habc.example.com', 'https://u:p@habc.example.com', 'https://habc.example.com/x', 'https://-x.example.com', 'https://h.anyone', 'javascript:alert(1)', 42]) {
     const bad = fake({ [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals: 1, access: { ...access, http: { url, port: 8080 } } } } } });
     const { view: v } = await lease(bad, ID);
     assert.equal(v.http, undefined, `no https address repeated: ${String(url)}`);
