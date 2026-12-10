@@ -44,6 +44,20 @@ test('checkHostOffer refuses an offer whose tick is not one hour', async () => {
   assert.deepEqual(await checkHostOffer(URL_A, answer(offerToJson(offerOf(URL_A)))), offerOf(URL_A));
 });
 
+/** An offer already expired at the door can never be rented (every renter path filters expiresAt > now), so it is refused like the other unlistable shapes instead of earning a paid probe. */
+test('checkHostOffer refuses an offer that has already expired', async () => {
+  const t = 1_800_000_000_000;
+  for (const expiresAt of [0, t - 1, t]) {
+    assert.deepEqual(
+      await checkHostOffer(URL_A, answer(offerToJson(offerOf(URL_A, { expiresAt }))), () => t),
+      { refused: 'expired' },
+      `expiresAt ${expiresAt}`,
+    );
+    assert.equal(await fetchHostOffer(URL_A, answer(offerToJson(offerOf(URL_A, { expiresAt }))), () => t), 'bad_offer');
+  }
+  assert.deepEqual(await checkHostOffer(URL_A, answer(offerToJson(offerOf(URL_A, { expiresAt: t + 1 }))), () => t), offerOf(URL_A, { expiresAt: t + 1 }));
+});
+
 test('listedOffers: listed hosts only, refetched at most every 60 s; a failing host keeps its offer 10 minutes, then is hidden until it answers', async () => {
   const reg = new HostRegistry(join(mkdtempSync(join(tmpdir(), 'hostoffers-')), 'hosts.json'));
   const clock = { t: 1_000_000 };
