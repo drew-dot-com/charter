@@ -38,7 +38,7 @@ export function hostRoutes(d: {
     if (!allowUrl(url)) return void res.status(429).json({ error: 'rate_limited' });
     let checked: Awaited<ReturnType<typeof checkHostOffer>>;
     try {
-      checked = await checkHostOffer(url, d.fetch);
+      checked = await checkHostOffer(url, d.fetch, d.now);
     } catch (e) {
       // Resolving inward (or redirecting) is the URL's fault; anything else is a host that did not answer.
       if (e instanceof SafeFetchError && (e.code === 'bad_url' || e.code === 'redirect')) return void res.status(400).json({ error: 'bad_url' });

@@ -11,16 +11,18 @@ export const OFFER_KEEP_MS = 10 * 60_000;
 export const LISTED_INTERVAL_SECONDS = 3600;
 
 /** Why the door refuses a host's offer. */
-export type OfferRefusal = `status_${number}` | 'pay_to' | 'unparseable' | 'url_mismatch' | 'open_price' | 'status_price' | 'interval';
+export type OfferRefusal = `status_${number}` | 'pay_to' | 'unparseable' | 'url_mismatch' | 'open_price' | 'status_price' | 'interval' | 'expired';
 
 /**
  * A host's offer from `GET {url}/v1/offer`, where `url` is the host's normalized URL, or why it is refused: a
  * non-200 answer, a payTo that is not an address, one that does not parse, one that names another host (its
- * `url` or `hostId`), one that prices an open or a status read (the door pays ticks only), or one whose tick
- * is not one hour (the door prices a tick as an hour everywhere, so a shorter tick is not a cheaper hour).
+ * `url` or `hostId`), one that prices an open or a status read (the door pays ticks only), one whose tick
+ * is not one hour (the door prices a tick as an hour everywhere, so a shorter tick is not a cheaper hour),
+ * or one already expired at `now` (every renter path filters `expiresAt > now`, so it could only earn a
+ * paid probe, never a lease; a real host stamps 45 minutes ahead on every answer).
  * Throws when the fetch does.
  */
-export async function checkHostOffer(url: string, f: typeof fetch): Promise<Offer | { refused: OfferRefusal }> {
+export async function checkHostOffer(url: string, f: typeof fetch, now: () => number = Date.now): Promise<Offer | { refused: OfferRefusal }> {
   const res = await f(`${url}/v1/offer`, { headers: { accept: 'application/json' } });
   const text = await res.text();
   if (res.status !== 200) return { refused: `status_${res.status}` };
@@ -42,12 +44,13 @@ export async function checkHostOffer(url: string, f: typeof fetch): Promise<Offe
   if (o.openPrice !== 0n) return { refused: 'open_price' };
   if (o.statusPrice !== 0n) return { refused: 'status_price' };
   if (o.intervalSeconds !== LISTED_INTERVAL_SECONDS) return { refused: 'interval' };
+  if (o.expiresAt <= now()) return { refused: 'expired' };
   return o;
 }
 
 /** checkHostOffer, with every refusal as 'bad_offer'. */
-export async function fetchHostOffer(url: string, f: typeof fetch): Promise<Offer | 'bad_offer'> {
-  const o = await checkHostOffer(url, f);
+export async function fetchHostOffer(url: string, f: typeof fetch, now: () => number = Date.now): Promise<Offer | 'bad_offer'> {
+  const o = await checkHostOffer(url, f, now);
   return 'refused' in o ? 'bad_offer' : o;
 }
 
