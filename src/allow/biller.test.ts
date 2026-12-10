@@ -516,6 +516,40 @@ test('a tick whose answer was lost is counted once the host shows it', async () 
   assert.equal(r.door.tickPays().length, 1);
 });
 
+test('a tick not yet counted is kept, then booked once the host counts it', async () => {
+  const r = rig();
+  const { id, leaseId } = r.door.home();
+  r.state.entries[id] = { allowanceId: id, creditMicro: '14000', tickInFlight: { leaseId, index: 3, micro: '7000', at: T0 } };
+  // The lease reads fine but the host has not counted the tick yet: the door may still be paying the
+  // host after the biller's call timed out, so nothing is sent again this cycle.
+  await r.run();
+  assert.ok(r.state.entries[id]?.tickInFlight, 'kept while uncounted');
+  assert.equal(r.credit(id), '14000');
+  assert.equal(r.door.pays.length, 0);
+  assert.ok(r.problems.some((p) => p.key === 'tick' && /not counted by the host yet/.test(p.msg)));
+  // The host counts it later: the next cycle books it, and no second tick is sent for the hour.
+  r.door.leases.get(leaseId)!.paidIntervals = 4;
+  r.door.leases.get(leaseId)!.paidThrough += HOUR;
+  r.clock.t += 60_000;
+  await r.run();
+  assert.equal(r.state.entries[id]?.tickInFlight, undefined);
+  assert.equal(r.credit(id), '7000');
+  assert.equal(r.door.a(id).hoursPaid, 1);
+  assert.equal(r.door.tickPays().length, 0);
+});
+
+test('a tick not yet counted is booked as spent when the allowance is stopping', async () => {
+  const r = rig();
+  const { id, leaseId } = r.door.home({ state: 'stopping' });
+  r.state.entries[id] = { allowanceId: id, creditMicro: '21000', tickInFlight: { leaseId, index: 3, micro: '7000', at: T0 } };
+  await r.run();
+  // The end must finish: the person bears the one tick that may have been paid, the rest goes back.
+  assert.deepEqual(r.chain.sends(), ['revoke', `refund:${ACCOUNT}:14000`]);
+  assert.equal(r.door.stateOf(id), 'ended');
+  assert.equal(r.state.entries[id]?.tickInFlight, undefined);
+  assert.ok(r.problems.some((p) => p.key === 'tick' && /booked as spent/.test(p.msg)));
+});
+
 test('spent_for_period when the permission has less than a tick left', async () => {
   const r = rig();
   const { id } = r.door.home();
@@ -662,6 +696,40 @@ test('re-opens a closed home on its own offer only', async () => {
   assert.equal(r.door.a(id).hoursPaid, 1);
   assert.equal(r.state.entries[id]?.lapsedSince, undefined);
   assert.deepEqual(JSON.parse(r.door.savedAtPay[0]!).entries[id].openInFlight.offerId, OFFER);
+});
+
+test('a re-open not yet landed is kept, then booked once the new lease appears', async () => {
+  const r = rig();
+  const { id, homeId, leaseId } = r.door.home({}, { state: 'closed' });
+  r.state.entries[id] = { allowanceId: id, creditMicro: '14000', openInFlight: { offerId: OFFER, prevLeaseId: leaseId, micro: '7000', at: T0 } };
+  // The home still shows the old lease: the rent may still be landing, so nothing is sent again.
+  await r.run();
+  assert.ok(r.state.entries[id]?.openInFlight, 'kept while unlanded');
+  assert.equal(r.credit(id), '14000');
+  assert.equal(r.door.pays.filter((p) => p.path === '/v1/rent').length, 0);
+  assert.ok(r.problems.some((p) => p.key === 'open' && /has not landed yet/.test(p.msg)));
+  // The rent lands late: the next cycle books it, and the home is not re-opened again.
+  const newLeaseId = hex();
+  r.door.leases.set(newLeaseId, { state: 'running', paidIntervals: 1, paidThrough: r.clock.t + HOUR });
+  r.door.homes.get(homeId)!.leaseId = newLeaseId;
+  r.clock.t += 60_000;
+  await r.run();
+  assert.equal(r.state.entries[id]?.openInFlight, undefined);
+  assert.equal(r.credit(id), '7000');
+  assert.equal(r.door.a(id).hoursPaid, 1);
+  assert.equal(r.door.pays.filter((p) => p.path === '/v1/rent').length, 0);
+});
+
+test('a re-open not yet landed is booked as spent when the allowance is stopping', async () => {
+  const r = rig();
+  const { id, leaseId } = r.door.home({ state: 'stopping' }, { state: 'closed' });
+  r.state.entries[id] = { allowanceId: id, creditMicro: '14000', openInFlight: { offerId: OFFER, prevLeaseId: leaseId, micro: '7000', at: T0 } };
+  await r.run();
+  // The end must finish: the person bears the one re-open that may have landed, the rest goes back.
+  assert.deepEqual(r.chain.sends(), ['revoke', `refund:${ACCOUNT}:7000`]);
+  assert.equal(r.door.stateOf(id), 'ended');
+  assert.equal(r.state.entries[id]?.openInFlight, undefined);
+  assert.ok(r.problems.some((p) => p.key === 'open' && /booked as spent/.test(p.msg)));
 });
 
 test('a re-open pulls first when credit is short of a tick', async () => {

@@ -215,6 +215,10 @@ class One {
     const endPending = this.e.ending !== undefined || stopping || this.d.stops.has(this.id) || st.isRevoked || st.isExpired;
     await this.settleTick(endPending);
     await this.settleOpen(endPending);
+    // A tick or re-open sent last time whose answer never came and which the host has not counted yet:
+    // nothing more this cycle — paying again now would send blind while the first may still land.
+    if (this.e.tickInFlight) return this.problem('tick', `allowance ${short(this.id)}: a tick of ${this.e.tickInFlight.micro} micro-USDC sent without an answer is not counted by the host yet; nothing more until it is, or until ${IN_FLIGHT_GIVE_UP_MS / 60_000} minutes pass`);
+    if (this.e.openInFlight) return this.problem('open', `allowance ${short(this.id)}: a re-open of ${this.e.openInFlight.micro} micro-USDC sent without an answer has not landed yet; nothing more until it has, or until ${IN_FLIGHT_GIVE_UP_MS / 60_000} minutes pass`);
     // An end already decided: finish it, and pay, open or pull nothing more.
     if (this.e.ending) return this.finish(this.e.ending, st);
 
@@ -373,6 +377,20 @@ class One {
         await this.post({ hoursPaid: this.hours, creditMicro: this.e.creditMicro });
         return;
       }
+      // Not counted yet: the send may still land (the door can still be paying the host after the
+      // biller's call timed out), so the record stays while it is young. Past the hour it is given up:
+      // with an end pending the person bears the one tick, as for an unreadable lease; otherwise the
+      // host's own record says the tick never landed, so the record is dropped without charge and the
+      // tick is paid fresh by the pass below.
+      if (!endPending && (f.at === undefined || this.t - f.at < IN_FLIGHT_GIVE_UP_MS)) return;
+      if (endPending) {
+        this.spend(BigInt(f.micro));
+        delete this.e.tickInFlight;
+        this.save();
+        this.problem('tick', `allowance ${short(this.id)}: a tick of ${f.micro} micro-USDC got no answer and the host never counted it; booked as spent so the end can finish`);
+        await this.post({ creditMicro: this.e.creditMicro });
+        return;
+      }
     }
     delete this.e.tickInFlight;
     this.save();
@@ -398,6 +416,18 @@ class One {
       delete this.e.openInFlight;
       this.save();
       await this.post({ leaseId: h.leaseId, hoursPaid: this.hours, creditMicro: this.e.creditMicro });
+      return;
+    }
+    // Not landed yet: the rent may still be opening the lease, so the record stays while it is young.
+    // Past the hour it is given up, as for a tick: booked as spent when an end is pending, dropped
+    // without charge otherwise, and the home is re-opened fresh by the pass below.
+    if (!endPending && (f.at === undefined || this.t - f.at < IN_FLIGHT_GIVE_UP_MS)) return;
+    if (endPending) {
+      this.spend(BigInt(f.micro));
+      delete this.e.openInFlight;
+      this.save();
+      this.problem('open', `allowance ${short(this.id)}: a re-open of ${f.micro} micro-USDC got no answer and no new lease ever appeared; booked as spent so the end can finish`);
+      await this.post({ creditMicro: this.e.creditMicro });
       return;
     }
     delete this.e.openInFlight;
