@@ -404,7 +404,9 @@ async function renewCommand(rest: string[], env: Env, d: CliDeps): Promise<numbe
 
 /**
  * The other ways into a home the host published beside `access.ssh`: the onion login (only for a real onion
- * name, through sshLine) and the public https address (only https://<name>, as the MCP server keeps it). A
+ * name, through sshLine) and the public https address (only https://<public name or address>, as the MCP
+ * server keeps it: the same public-host rules sshLine applies, so a loopback, private, .local or
+ * abbreviated-IP address a host publishes is not handed to the renter as the home's public address). A
  * shape outside those rules is host-sent text and is not printed.
  */
 function moreAccessLines(a: HomeAccess): string[] {
@@ -417,7 +419,8 @@ function moreAccessLines(a: HomeAccess): string[] {
   const url = a.http?.url;
   if (typeof url === 'string' && url.startsWith('https://')) {
     const name = url.slice('https://'.length);
-    if (HOSTNAME.test(name) && name.includes('.') && !name.toLowerCase().endsWith('.anyone')) {
+    const plain = IPV4.test(name) ? isPublicIPv4(name) : HOSTNAME.test(name) && isPublicHostname(name);
+    if (plain && !name.toLowerCase().endsWith('.anyone')) {
       const port = a.http?.port;
       lines.push(`${url} (port ${typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 8080} in the home)`);
     }
