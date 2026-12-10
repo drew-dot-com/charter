@@ -41,10 +41,24 @@ export async function sweepOnce(d: SweepDeps): Promise<`0x${string}` | null> {
   }
 }
 
-/** Sweeps now and then every `everyMs`. Returns the stop function. */
+/**
+ * Sweeps now and then every `everyMs`, never two at once. A transfer whose receipt wait has no answer yet
+ * still holds its amount in the balance the next round would read, so a second sweep would send that
+ * amount again and eat into `keep` and the reserve. Returns the stop function.
+ */
 export function startSweep(d: SweepDeps, everyMs = 86_400_000): () => void {
-  void sweepOnce(d);
-  const timer = setInterval(() => void sweepOnce(d), everyMs);
+  let busy = false;
+  const round = async (): Promise<void> => {
+    if (busy) return;
+    busy = true;
+    try {
+      await sweepOnce(d);
+    } finally {
+      busy = false;
+    }
+  };
+  void round();
+  const timer = setInterval(() => void round(), everyMs);
   timer.unref();
   return () => clearInterval(timer);
 }
