@@ -675,6 +675,10 @@ export function doorApp(deps: DoorDeps): express.Express {
       const own = ownLease(homeId);
       const paid = ledger.all().some((l) => l.homeId === homeId && l.ticksPaidByRenter > 0);
       if (!own || !paid) return void res.status(404).json({ error: 'no_home' });
+      // The biller re-opens this disk with the allowance's image, so a link naming (or
+      // defaulting to) another image would boot the home plain. A legacy lease with no
+      // recorded image keeps taking the body's image.
+      if (own.image !== undefined && own.image !== v.image) return void res.status(400).json({ error: 'image_mismatch' });
       // A waiting allowance is not the singleton: anyone who knows a home's public keys can ask for
       // one, so it must not block the owner (or a lost first response) from getting a usable link.
       // Only an approved-or-later allowance refuses, and never by naming it.

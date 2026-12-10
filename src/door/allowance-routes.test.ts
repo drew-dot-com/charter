@@ -132,6 +132,28 @@ test('no_home when the lease has no paid tick or no host holds the home', async 
   t.close();
 });
 
+test('an allowance naming a different image than the home\'s own lease is refused', async () => {
+  const s = await start({ paid: false });
+  try {
+    s.ledger.open({ leaseId: LEASE, offerId: `${OFFER.hostId}:${OFFER.id}`, createdAt: 5, offer: snapshotOffer(OFFER), fee: '100', homeId: HOME, image: 'charter-hermes' });
+    s.ledger.renterTick(LEASE, '0xpayer');
+    s.registry.setHomeHost(HOME, OFFER.hostId);
+    // The biller re-opens the disk with the allowance's image, so a link that
+    // defaults to (or names) charter-home would boot this hermes disk plain.
+    for (const body of [{ sshKeys: [KEY] }, { sshKeys: [KEY], image: 'charter-home' }]) {
+      const r = await s.create(body);
+      assert.equal(r.status, 400);
+      assert.deepEqual(await r.json(), { error: 'image_mismatch' });
+    }
+    const r = await s.create({ sshKeys: [KEY], image: 'charter-hermes' });
+    assert.equal(r.status, 201);
+    const j = (await r.json()) as Made;
+    assert.equal(s.allowances.get(j.allowanceId)!.image, 'charter-hermes');
+  } finally {
+    s.close();
+  }
+});
+
 test('a bad body is 400', async () => {
   const s = await start();
   assert.equal((await s.create({ sshKeys: [] })).status, 400);
