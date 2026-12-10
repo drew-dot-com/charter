@@ -1,3 +1,4 @@
+import { NO_FLOORS } from './facts.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -34,6 +35,7 @@ const cfg: SocialConfig = {
   dryRun: false,
   spendCapUsdDay: 2,
   geminiCallsCapDay: 200,
+  floors: NO_FLOORS,
 };
 
 const LEADS: LeadsConfig = { queries: ['host my agent'], maxPerDay: 5, maxReadsPerDay: 40, everyHours: 6 };
@@ -180,6 +182,18 @@ test('paused or a dead kill switch: no read, and the run is not used up', async 
   t.state.update((s) => { s.paused = false; s.heartbeatAt = NOW - 16 * 60_000; });
   await leadsTick(t.deps);
   assert.deepEqual(t.searches, []);
+});
+
+test('a facts failure does not spend the schedule slot: the next tick retries', async () => {
+  const t = setup();
+  let offersCalls = 0;
+  t.deps.offers = async () => { offersCalls += 1; throw new Error('door down'); };
+  await leadsTick(t.deps);
+  assert.equal(offersCalls, 1);
+  assert.equal(t.state.get().leads.lastRunAt, undefined);
+  assert.deepEqual(t.searches, []);
+  await leadsTick(t.deps);
+  assert.equal(offersCalls, 2);
 });
 
 test('an author is never sent twice, even from another query on a later day', async () => {

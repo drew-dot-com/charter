@@ -12,7 +12,7 @@ change (the toon2 host, the door's Solana channel, the payer service) and stay a
 
 | what | where | schedule | alerts |
 | --- | --- | --- | --- |
-| door canary + door headroom + daily spend + host channel + grant fund + homes' outside SSH (`charter-ops-check.sh`) | the Hetzner box, `charter-ops.timer` | every 5 min | Telegram DM to Drew from the Edison bot, once down, once back |
+| door canary + daily spend + host channel + grant fund + homes' outside SSH (`charter-ops-check.sh`) | the Hetzner box, `charter-ops.timer` | every 5 min | Telegram DM to Drew from the Edison bot, once down, once back |
 | door data backup (`charter-backup-pull.sh`) | the Air, launchd `com.drew.charter-backup` | nightly 03:40 Air local | none yet: `~/charter-backups/pull.log` records each run |
 | the first host (`charter-host`) | hel1 since the open-hosts cut-over, registered like any host (the `toon2` VM on the Air before) | always on | the canary sees its offer vanish |
 | the grant fund (`charter-fund`, container) | the Hetzner box, beside `charter-door` | loop, one cycle every 60 s | `charter-fund-check.sh`, in the 5 minute check |
@@ -46,7 +46,7 @@ newest expires in 26 min / was down 0 min" at 20:50:47Z. A variable set on the c
 
 Alerting is `charter-alert.sh`: one message when a condition goes from ok to fail, one when it comes back, a
 reminder once a day while it stays down (`REALERT_MINUTES`), nothing else. Each condition has its own key
-(`door`, `headroom`, `unpaid`, `hostchannel`) so they never mask each other. Channels come from `/etc/charter-ops/env`:
+(`door`, `unpaid`, `hostchannel`) so they never mask each other. Channels come from `/etc/charter-ops/env`:
 Telegram (`TELEGRAM_BOT_TOKEN_FILE` + `TELEGRAM_CHAT_ID`) and, if set, `NTFY_URL` like the box's other
 alerts (refuel, node-record, slop). With no channel set the state still changes and the send is only logged.
 
@@ -78,24 +78,12 @@ jq -r '.ua // "(none)"' /root/charter-door/data/requests.jsonl | sort | uniq -c 
 jq -r 'select(.paid or .p == "/v1/rent" or .p == "/openapi.json" or .p == "/llms.txt") | [.t,.m,.p,.s,.paid,.ua] | @tsv' /root/charter-door/data/requests.jsonl | tail -40
 ```
 
-## Headroom and daily spend (TOON era)
+## Daily spend (headroom retired)
 
-The headroom half reads the door's Solana channel, which the open-hosts change retired: the door now pays
-hosts from Base channels it funds itself ("The door's wallet" below). The daily spend half still holds.
+The headroom half of `charter-headroom.sh` is gone: it read the door's Solana channel (`channels.peers.json` / `channels.json`), which the open-hosts change retired — the door now pays hosts from Base channels it funds itself ("The door's wallet" below), and writes neither file. The daily spend half still holds.
 
 
-`charter-headroom.sh` reads the same files the door reads, with no TOON client and no chain read:
-`channels.peers.json` (the open x402 channel and its `depositTotal`), `channels.json` (`signedCeiling`, what
-the door has signed on it) and `door-ledger.json.unpaid` (`{day, micro}`, today's door-paid spend). Headroom
-is `depositTotal - signedCeiling`, the number the door logs at boot (`channel ready, headroom N`). It fails
-under `HEADROOM_MIN` (300000) and when today's unpaid spend reaches `UNPAID_MAX` (400000 of the door's fixed
-500000 cap). Run it by hand on the box: `charter-headroom.sh`.
-
-"Charter door headroom low": a Solana channel cannot be topped up, so rotate it (docs/demo.md, "Channel
-rotation"): Drew sends 2 USDC to the payer `DRSB3XhJ…` first, then `channel rotate` with the door stopped.
-At 300000 the door still pays about 45 more leases of one tick, so there is time. The door itself refuses
-opens under open + tick + 10000 (16000) and ticks under tick + 10000, so the alert comes long before renters
-see 503 `capacity`.
+`charter-headroom.sh` reads `door-ledger.json.unpaid` (`{day, micro}`, today's door-paid spend) from the door's data dir. It fails when today's unpaid spend reaches `UNPAID_MAX` (400000 of the door's fixed 500000 cap). Run it by hand on the box: `charter-headroom.sh`. (The name is from the retired headroom half; the check itself is now the unpaid half only.)
 
 "Charter door daily spend high": someone is running up what no renter pays for (opens, free reads, the
 status read before each tick, losses). `jq` the ledger for the day's leases and `losses`; a payer who caused a
@@ -307,7 +295,7 @@ Nightly at 03:40 Air local, `charter-backup-pull.sh` on the Air pulls `/root/cha
 `~/charter-backups/door-data-<UTC stamp>.tgz` (the ledger and its `.payments`, `.unpaid`, `.unblocks`
 sidecars, `hosts.json`, `capital.json`, `host-channels/`, `x402-channels/`, `output/`, and from the TOON era
 `channels.json` and `channels.peers.json`; never `secrets/`), checks that
-the tarball lists `data/channels.json`, and deletes tarballs older than 30 days. Zero cost, no account.
+the tarball lists `data/door-ledger.json`, and deletes tarballs older than 30 days. Zero cost, no account.
 The same tarball carries the grant fund's `data/state.json` and `data/stops.json` (under
 `charter-fund/data/`, only when they exist; never the fund's `secrets/`), and `pull.log` says `fund state.json
 included` or `no fund state` on each run. `charter-backup-stream.sh` on the box is what adds them, so after
@@ -346,7 +334,7 @@ addition to the pull script once there is an account for it.
 Anyone can run a host; hel1 is set up the same way as a stranger's. The steps are in README.md, "Run a
 host"; every variable is in `docs/env.md`. In short:
 
-1. `sudo HOST_NAME=<name> bash deploy/host/install-host.sh` on Ubuntu 24.04 amd64: docker, gVisor, Node 22,
+1. `sudo HOST_NAME=<name> bash deploy/host/install-host.sh` on Ubuntu 24.04 (amd64 or arm64): docker, gVisor, Node 22,
    anon, the `charter` user, Caddy (pinned `caddy:2.10.2` image on the host network, unit
    `charter-caddy.service`, config `/etc/charter-caddy/Caddyfile`) terminating TLS for `https://<name>` in
    front of `127.0.0.1:7401`, and `~charter/.config/charter/env` from `deploy/host/env.example` when there is
@@ -493,7 +481,7 @@ plain SSH in at the host's public address (`access.ssh`; an onion is optional). 
 
 **A home paid through the door (TOON era).** Each tick a tenant pays the door by x402, the door pays the host 7000 out of its own Solana channel: about 0.17 USDC a day for one home. On 2026-11-16 that channel had 1.82 USDC of headroom, so one x402 home brings "Charter door headroom low" (under 0.30) in about 9 days, and a second halves that. The door earns the same amount on Base meanwhile; the outbound side still has to be rotated by hand (docs/demo.md, "Channel rotation"), with the door stopped. Rotate before a long-lived tenant arrives, not when the alert fires.
 
-**Home watch.** `deploy/host/charter-home-watch.sh` reads the host's own `leases.json` and `homes.json` and says, for each home's newest paid lease: `fail` when it is running with under 20 minutes of paid time left (a tenant pays 30 minutes early, so the tick is at least 10 minutes late), `fail` once when it closed `missed_tick` with its disk still kept, `ok` otherwise. With `--alert` it sends through `charter-alert.sh` (keys `home-<homeId>` and `lapsed-<homeId>`): one message when a tick is late, one when the home lapses, one when a tick lands again. It runs in the host's VM, where the leases are, so it covers a home paid over TOON as well as one paid through the door. Run by hand: `charter-home-watch.sh` prints one line a home and changes nothing. To keep a test lease from paging, put its homeId (or the first 8 characters) in `HOME_WATCH_SKIP` in `ops.env`, space or comma separated; the watch then prints `skip` for it and drops its alert state without a "recovered". Installed on toon2 2026-11-16 18:19Z with the box's alert bot token (`~/.config/charter/telegram.token`, a third copy of the Edison bot token: see "Still open for Drew"). To install elsewhere: copy `charter-home-watch.sh` and `deploy/ops/charter-alert.sh` to `~/.local/bin/` in toon2, write `~/.config/charter/ops.env` from `deploy/host/ops.env.example` (a bot token file, or an `NTFY_URL`), copy the `.service` and `.timer` to `~/.config/systemd/user/` and `systemctl --user enable --now charter-home-watch.timer`. State and `alerts.log` are in `~/.local/state/charter-ops/`. Why: on 2026-11-16 Edison's home lapsed at 02:48Z and nobody knew for 14 hours. A tenant sees its own clock in the box: `/charter/paid-through`, or `charter-x402 status`.
+**Home watch.** `deploy/host/charter-home-watch.sh` reads the host's own `leases.json` and `homes.json` and says, for each home's newest paid lease: `fail` when it is running with under 20 minutes of paid time left (a tenant pays 30 minutes early, so the tick is at least 10 minutes late), `fail` once when it closed `missed_tick` with its disk still kept, `ok` otherwise. With `--alert` it sends through `charter-alert.sh` (keys `home-<homeId>` and `lapsed-<homeId>`): one message when a tick is late, one when the home lapses, one when a tick lands again. It runs in the host's VM, where the leases are, so it covers a home paid over TOON as well as one paid through the door. Run by hand: `charter-home-watch.sh` prints one line a home and changes nothing. To keep a test lease from paging, put its homeId (or the first 8 characters) in `HOME_WATCH_SKIP` in `ops.env`, space or comma separated; the watch then prints `skip` for it and drops its alert state without a "recovered". To page only for the operator's own homes, list them in `HOME_WATCH_PAGE` (same format): every other home's late tick then says nothing, and its lapse is one plain "Charter renter left home <id>" message, sent once under `left-<homeId>` with no red and no recovery, because a renter who stops paying is ordinary business. Unset, every home pages as before. SSH reachability alerts cover every home either way. hel1 lists the bots home since 2026-12-06. Installed on toon2 2026-11-16 18:19Z with the box's alert bot token (`~/.config/charter/telegram.token`, a third copy of the Edison bot token: see "Still open for Drew"). To install elsewhere: copy `charter-home-watch.sh` and `deploy/ops/charter-alert.sh` to `~/.local/bin/` in toon2, write `~/.config/charter/ops.env` from `deploy/host/ops.env.example` (a bot token file, or an `NTFY_URL`), copy the `.service` and `.timer` to `~/.config/systemd/user/` and `systemctl --user enable --now charter-home-watch.timer`. State and `alerts.log` are in `~/.local/state/charter-ops/`. Why: on 2026-11-16 Edison's home lapsed at 02:48Z and nobody knew for 14 hours. A tenant sees its own clock in the box: `/charter/paid-through`, or `charter-x402 status`.
 
 A reload of Charter's anon (a new home's first publish, or a home's retire) resets every onion's circuits, so a tenant with an open SSH session on another home may have to reconnect, and a client whose Anyone circuit went stale needs a minute or two before the onion answers again.
 
@@ -765,7 +753,7 @@ alerting until it is stopped; that is intended.
 
 **Alerts.** `charter-fund-check.sh` (in `charter-ops-check.sh`) alerts under key `fund` when `problems` is not
 empty or `health.json` is older than 10 minutes (the process is down: `docker logs charter-fund`). Run it by
-hand: `charter-fund-check.sh` prints the state and alerts nothing; `--alert` alerts.
+hand: `charter-fund-check.sh` prints the state and alerts nothing; `--alert` alerts. It alerts on the second failed check in a row (`FUND_FAIL_AFTER`, default 2), so the one 502 a door restart causes says nothing.
 
 ## Allowances
 
@@ -798,7 +786,7 @@ the home's hourly tick through the door, exactly as the grant fund does. Design:
 
 **Alerts.** `charter-allow-check.sh` (in `charter-ops-check.sh`) alerts under key `allow` when `problems` is
 not empty or `health.json` is older than 10 minutes (the process is down: `docker logs charter-allow`). Run
-it by hand: no argument prints the state and alerts nothing; `--alert` alerts.
+it by hand: no argument prints the state and alerts nothing; `--alert` alerts. It alerts on the second failed check in a row (`ALLOW_FAIL_AFTER`, default 2), as the fund check does.
 
 **The commands.** From the box; each takes effect at the start of the next cycle (within a minute):
 
@@ -828,9 +816,12 @@ hand. `abandon` only applies to an allowance whose end is already decided (stop 
 
 **Editing state.json by hand.** Only with the container stopped: the running loop rewrites the file every
 cycle and would overwrite the edit. `docker compose -f deploy/allow/docker-compose.yml stop charter-allow`,
-copy `data/state.json` aside, edit, check it parses (`jq . data/state.json`), then `start`. The one problem
-that asks for this: a pull lost across a period reset (key `pull`, "the permission's period has reset
-since"): if Basescan shows the pull landed, add its amount to that allowance's `creditMicro`.
+copy `data/state.json` aside, edit, check it parses (`jq . data/state.json`), then `start`. Two problems
+ask for this, both key `pull`. A pull lost across a period reset ("the permission's period has reset
+since"): if Basescan shows the pull landed, add its amount to that allowance's `creditMicro`. A pull lost
+across the permission's end ("the permission has expired since"): the allowance is held, not ended, until
+this is done — if Basescan shows the pull landed, add its amount to `creditMicro`, and delete the entry's
+`pullInFlight` and `periodSpentSeen` either way; the next cycle then ends it and refunds the credit.
 
 **ETH for gas.** The biller pays gas for every pull, revoke and refund (on the spike an approve, two pulls and
 a revoke used about 0.0000022 ETH together). Below 0.0001 ETH it reports `low_eth` with its
@@ -1015,6 +1006,53 @@ it is, so nothing is lost (the 24 hour age limit still applies). Hours in every 
 timed out or failed after X accepted it can be posted again on the next attempt; X refuses an exact
 duplicate text, so at worst a reworded second post goes out: `/delete` it. The Monday report lists posts,
 replies, mentions seen and skipped by reason, and spend; the state keeps only today's spend, not the week's.
+
+## Web names for homes
+
+Off unless the operator turns it on. With `CHARTER_HOME_WEB_DOMAIN=<name>` in the host's env, each home
+gets `https://h<homeId>.<name>`: what listens on port 8080 in the home answers there while a lease is
+running in it. The offer then says `home.http: true` and a running home's status carries `access.http`.
+
+**What you take on.** You serve to the public, from your address and under your name, whatever a renter
+publishes: it can be a phishing page or malware, and the complaint comes to you. Turn it on only if you
+will answer such mail. Use a name apart from `CHARTER_HOST_URL`'s, so a bad home does not hurt the
+reputation of the host's own address or share cookies with it.
+
+**Taking one home's address down (the door).** On the box:
+`docker compose -f deploy/door/docker-compose.yml run --rm charter-door node dist/door/main.js web block <homeId>`
+(`web unblock <homeId>`, `web list`). The home id is the 16 hex in the name after the `h`. The running door
+reads the file (`web-blocks.json` in its data dir): a lease already running is turned off at its host
+within a minute (the door's signed `POST /v1/leases/:id/web`), and every later lease on that home is
+opened with no web address. Off means the name answers 404, no certificate is ordered for it, and the
+lease status carries no `access.http`; SSH and the lease itself are untouched. `unblock` turns a running
+lease on again within a minute.
+
+**Grant homes have none.** A home the fund has approved or is paying for is opened with no web address
+(job arg `WEB=0`), and unblocking never turns one on. A lease its renter opens after the grant is over is
+an ordinary one.
+
+**How it is wired.** The home's port 8080 is published on the host's loopback only (`127.0.0.1:<SSH
+port + 1000>`, so 23000 to 23099), never on the public address. `charter-host` runs a web router on
+`127.0.0.1:7402` (`CHARTER_HOME_WEB_LISTEN_PORT`): it reads the home from the `Host` header and sends
+the request to that loopback port. Caddy terminates TLS for `*.<name>` and proxies to the router, with
+on-demand certificates: before ordering one it asks the router (`GET /ask?domain=<name>`), which says
+yes only for a home this host holds and whose address is not off. A home still cannot start a connection: the firewall
+(`charter-home-net.sh`) only lets its answers to the router out, as with SSH.
+
+**Setting it up.**
+1. DNS: a wildcard record `*.<name>` to the machine's address.
+2. Caddy: `sudo HOST_NAME=<host name> HOME_WEB_DOMAIN=<name> bash deploy/host/install-host.sh` writes the
+   Caddyfile with both sites. On a host whose Caddy was set up by hand, add the global `on_demand_tls`
+   block and the `*.<name>` site from that script to its Caddyfile and reload.
+3. Firewall: `sudo bash deploy/host/charter-home-net.sh` once, for the answer rule.
+4. Env: `CHARTER_HOME_WEB_DOMAIN=<name>`, then restart `charter-host`.
+
+A home that was already running keeps its container, which has no web port: it gets one the next time
+its container is made (a new lease, or a restart of the home by the host).
+
+**Limits.** Plain HTTP requests only (no WebSocket), 1 MB request bodies (Caddy), a 60 s wait for the
+home to start answering. One certificate per home name, so a host is bounded by its CA's limits on new
+certificates per registered domain in a week.
 
 ## Still open for Drew
 

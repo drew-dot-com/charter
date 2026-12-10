@@ -207,6 +207,12 @@ class One {
     }
     this.settlePull(st);
     if (this.e.pullInFlight) {
+      if (st.isExpired) {
+        return this.problem(
+          'pull',
+          `allowance ${this.id}: a pull of ${this.e.pullInFlight.micro} micro-USDC sent at ${new Date(this.e.pullInFlight.at).toISOString()} got no answer and the permission has expired since; after its end the chain's period spend cannot show whether it landed, so the allowance is held, not ended and nothing refunded, until Drew resolves it. Drew: look for that spend from ${this.p.permission.account}; then stop the container (docker compose stop charter-allow), add the amount to this allowance's creditMicro in data/state.json if it landed, delete its pullInFlight and periodSpentSeen either way, then start it again (docs/ops.md, Allowances).`,
+        );
+      }
       return this.problem('pull', `allowance ${short(this.id)}: a pull of ${this.e.pullInFlight.micro} micro-USDC sent without an answer is not on chain yet; nothing more until it is, or until ${PULL_SETTLE_MS / 60_000} minutes pass`);
     }
     const stopping = this.a.state === 'stopping';
@@ -315,9 +321,14 @@ class One {
 
   /** Books what the chain shows, then settles the record of a pull sent last time whose answer never came. */
   private settlePull(st: Status): void {
-    this.book(st);
     const e = this.e;
     const f = e.pullInFlight;
+    // Past the permission's end, status reports a period spend of 0 landed or not (chain.ts), so a lost
+    // pull can neither be booked nor given up from it: keep the record, and `run` holds the end with it.
+    // Ending here would refund the credit without the pull and leave the hand edit the alert asks for
+    // nothing to act on, the allowance already ended.
+    if (f && st.isExpired) return;
+    this.book(st);
     if (!f) return;
 
     const micro = BigInt(f.micro);
@@ -514,25 +525,34 @@ class One {
 
     const lapsedOut = this.e.lapsedSince !== undefined && this.t - this.e.lapsedSince > LAPSE_END_MS;
     if ((this.e.nextReadAt ?? 0) > this.t && !lapsedOut) return;
+    // A failed read backs off the next *attempt* even once lapsed: the lapsed-out bypass above exists so a
+    // closed lease is re-read until it finishes, but a dead door host must not be re-read every 60s cycle.
+    if ((this.e.nextReadAttemptAt ?? 0) > this.t) return;
     const leaseId = h.leaseId;
-    const { lease, body } = await this.readLease(leaseId);
-    const interval = isObj(body.offer) && Number.isSafeInteger(body.offer.intervalSeconds) && body.offer.intervalSeconds > 0 ? (body.offer.intervalSeconds as number) : 3600;
-    const tick = isObj(body.offer) ? billablePrice(body.offer.tickPrice) : undefined;
-    // Never more an hour than the price the person saw when they approved.
-    const approved = billablePrice(this.a.tickMicro);
-    if (tick !== undefined && (approved === undefined || tick > approved)) {
-      await this.post({ reason: PRICE_ROSE });
-      return this.backOff('price', `lease ${short(leaseId)} asks ${tick} micro-USDC an hour, above the ${String(this.a.tickMicro)} the person approved; nothing paid or re-opened`);
+    let lease: Record<string, any>;
+    let body: Record<string, any>;
+    try {
+      ({ lease, body } = await this.readLease(leaseId));
+    } catch (e) {
+      this.e.nextReadAttemptAt = this.t + BACKOFF_MS;
+      return this.backOff('lease', `reading lease ${short(leaseId)} failed (${errText(e)}); trying again in 5 minutes`);
     }
-
+    delete this.e.nextReadAttemptAt;
+    const interval = isObj(body.offer) && Number.isSafeInteger(body.offer.intervalSeconds) && body.offer.intervalSeconds > 0 ? (body.offer.intervalSeconds as number) : 3600;
     if (lease.state === 'closed' || lease.state === 'done') {
       if (this.e.lapsedSince === undefined) {
         this.e.lapsedSince = this.t;
         this.save();
       }
       if (this.t - this.e.lapsedSince > LAPSE_END_MS) return this.finish({ state: 'ended', endReason: 'home_gone' }, st);
-      if (tick === undefined) return this.backOff('price', `lease ${short(leaseId)} has no usable tick price; not re-opened`);
-      return this.reopen(h, leaseId, tick, interval, st);
+      return this.reopen(h, leaseId, interval, st);
+    }
+    const tick = isObj(body.offer) ? billablePrice(body.offer.tickPrice) : undefined;
+    // Never more an hour than the price the person saw when they approved.
+    const approved = billablePrice(this.a.tickMicro);
+    if (tick !== undefined && (approved === undefined || tick > approved)) {
+      await this.post({ reason: PRICE_ROSE });
+      return this.backOff('price', `lease ${short(leaseId)} asks ${tick} micro-USDC an hour, above the ${String(this.a.tickMicro)} the person approved; nothing paid or re-opened`);
     }
     if (this.e.lapsedSince !== undefined) {
       delete this.e.lapsedSince;
@@ -658,11 +678,17 @@ class One {
   }
 
   /** Re-opens the closed home on its own offer, with its own keys and image. Never on another offer. */
-  private async reopen(h: Home, prevLeaseId: string, tick: bigint, interval: number, st: Status): Promise<void> {
+  private async reopen(h: Home, prevLeaseId: string, interval: number, st: Status): Promise<void> {
     const offerId = h.offerId;
     if (offerId === null) return this.backOff('open', `home ${this.a.homeId} has no offer on record; not re-opened anywhere`);
     // A closed lease shows its open-time price; the re-open pays the offer's price now, so check that one too.
-    const listed = await this.d.door.get('/v1/offers');
+    let listed: Answer;
+    try {
+      listed = await this.d.door.get('/v1/offers');
+    } catch (e) {
+      // A bad answer is already backed off below; a throw must not escape and re-read the lease every cycle.
+      return this.backOff('open', `reading the offers failed (${errText(e)}); trying again in 5 minutes`);
+    }
     const row = listed.status === 200 && Array.isArray(listed.body) ? listed.body.find((o: unknown) => isObj(o) && o.offerId === offerId) : undefined;
     if (!isObj(row)) return this.backOff('open', `offer ${offerId} is not listed now (GET /v1/offers answered ${listed.status}); not re-opened`);
     const now = billablePrice(row.tickPrice);
@@ -671,7 +697,7 @@ class One {
       await this.post({ reason: PRICE_ROSE });
       return this.backOff('price', `offer ${offerId} asks ${String(row.tickPrice)} micro-USDC an hour, above the ${String(this.a.tickMicro)} the person approved; not re-opened`);
     }
-    tick = now;
+    const tick = now;
     if (!(await this.haveCredit(tick, st))) {
       this.e.nextReadAt = this.t + BACKOFF_MS;
       this.save();

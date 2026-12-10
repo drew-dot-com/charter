@@ -148,6 +148,10 @@ export function tickHandler(deps: HostDeps): express.RequestHandler {
     if (r.duplicate) return void res.json(answer);
     // Written before the start, so a repeat of tick 0 meanwhile is a duplicate, not a second start.
     store.put(r.lease);
+    // The lease as it was, for undoTick: the tick is only good once its payment settles, after this answer.
+    // Set now, so a refusal below (start failure, no longer running) is also taken back: the gate
+    // settles only a 2xx answer, so a 409 tick was never paid.
+    res.locals.tickBefore = lease;
     const homeId = isHome(lease) ? lease.homeId! : undefined;
     if (homeId) {
       // The tick is paid, so it answers 200 even if the box cannot be told how long it has.
@@ -158,9 +162,10 @@ export function tickHandler(deps: HostDeps): express.RequestHandler {
       try {
         await runner.start(leaseId);
       } catch {
-        // Tick 0 is paid, so a home keeps its disk as paid: the loop's close and release, not a bare close.
+        // The 409 below settles nothing, so tick 0 was never paid: close the lease as it was before
+        // the tick, so a never-paid home is removed instead of kept as paid.
         const loopDeps = { store, runner, now, log, ...(deps.homes ? { homes: deps.homes } : {}), ...(deps.published ? { published: deps.published } : {}) };
-        await closeAndStop(loopDeps, store.get(leaseId)!, 'boot_failed', now());
+        await closeAndStop(loopDeps, lease, 'boot_failed', now());
         return void res.status(409).json({ error: 'not_running' });
       }
       const cur = store.get(leaseId)!;
@@ -182,10 +187,59 @@ export function tickHandler(deps: HostDeps): express.RequestHandler {
   };
 }
 
+/**
+ * Takes back a tick the host accepted whose payment then did not settle (the paid gate replaced the 200
+ * with a refusal). The handler has to run before the settlement, since only an accepted tick is charged;
+ * so when the settlement fails, the interval it recorded was never paid. `before` is the lease as the
+ * tick found it. A first tick started the job: it is stopped and the lease closes `missed_tick` with
+ * nothing paid, exactly as if the tick had never come (a home that never paid is released, so its keys
+ * can open again at once). A later tick: the lease goes back to the time it had paid for and runs on.
+ * A lease that changed again meanwhile (another tick, a close) is left alone.
+ */
+export async function undoTick(deps: HostDeps, before: Lease): Promise<void> {
+  const { store, runner, now } = deps;
+  const log = deps.log ?? ((msg: string) => console.error(msg));
+  const cur = store.get(before.id);
+  if (!cur || cur.paidIntervals !== before.paidIntervals + 1 || cur.state === 'closed') return;
+  const { paidThrough: _paid, ...rest } = cur;
+  const unpaid: Lease = { ...rest, paidIntervals: before.paidIntervals, ...(before.paidThrough === undefined ? {} : { paidThrough: before.paidThrough }) };
+  if (before.state === 'awaiting_first_tick') {
+    log(`tick ${before.paidIntervals} of ${before.id} did not settle: the lease is stopped and closed unpaid`);
+    const loopDeps = { store, runner, now, log, ...(deps.homes ? { homes: deps.homes } : {}), ...(deps.published ? { published: deps.published } : {}) };
+    await closeAndStop(loopDeps, unpaid, 'missed_tick', now());
+    return;
+  }
+  log(`tick ${before.paidIntervals} of ${before.id} did not settle: taken back, paid time unchanged`);
+  store.put(unpaid);
+  if (isHome(unpaid) && unpaid.homeId && unpaid.paidThrough !== undefined) {
+    await runner.writePaidThrough(unpaid.homeId, unpaid.paidThrough).catch((e) => log(`home ${unpaid.homeId}: paid time not written: ${String(e)}`));
+  }
+}
+
 /** The lease named by `:id`, or undefined for an unknown or malformed id. */
 export function leaseOf(deps: HostDeps, req: express.Request): Lease | undefined {
   const id = String(req.params.id ?? '');
   return LEASE_ID.test(id) ? deps.store.get(id) : undefined;
+}
+
+/**
+ * `POST :id/web` with `{ web: boolean }`, the door's alone: turns the lease's web address off (job arg
+ * WEB=0, see webOff) or on again. The stored access is dropped, so the next pass writes it again with or
+ * without its https address; the web router reads the lease on every request, so off is off at once.
+ */
+export function webHandler(deps: HostDeps): express.RequestHandler {
+  return (req, res) => {
+    const lease = leaseOf(deps, req);
+    if (!lease) return void res.status(404).json({ error: 'not_found' });
+    const { web } = (req.body ?? {}) as { web?: unknown };
+    if (typeof web !== 'boolean') return void res.status(400).json({ error: 'bad_request' });
+    // A lease that is over has no web address to turn off: the door stops asking.
+    if (!isLive(lease)) return void res.status(409).json({ error: 'not_live' });
+    const { WEB: _was, ...args } = lease.job.args;
+    const { access: _access, ...rest } = lease;
+    deps.store.put({ ...rest, job: { ...lease.job, args: web ? args : { ...args, WEB: '0' } } });
+    res.json({ web });
+  };
 }
 
 /** `GET` status of `:id`: `{ lease }`. */

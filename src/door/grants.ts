@@ -81,6 +81,9 @@ export function validatePitch(body: unknown): { ok: true; pitch: NewPitch } | { 
       return { ok: false, error: 'link must be an https URL' };
     }
     if (u.protocol !== 'https:') return { ok: false, error: 'link must be an https URL' };
+    // The link is published with the grant: no username or password in it, which would be published too
+    // (and `https://charterhome.dev@evil.example/` reads as this door while going elsewhere).
+    if (u.username !== '' || u.password !== '') return { ok: false, error: 'link must be an https URL with no username or password in it' };
     link = b.link;
   }
   return { ok: true, pitch: { name: b.name.trim(), pitch: b.pitch, sshKeys: keys, image, ...(link !== undefined ? { link } : {}) } };
@@ -164,6 +167,11 @@ export class GrantStore {
   /** True once any grant on this home left the queue for approved_waiting (or on from there). */
   homeIdGranted(homeId: string): boolean {
     return this.all().some((g) => g.homeId === homeId && g.state !== 'queued' && g.state !== 'declined');
+  }
+
+  /** True while a grant on this home is approved or being paid by the fund: such a home gets no web address. */
+  homeIdOnGrant(homeId: string): boolean {
+    return this.all().some((g) => g.homeId === homeId && (g.state === 'approved_waiting' || g.state === 'active'));
   }
 
   tokenOk(id: string, token: string): boolean {

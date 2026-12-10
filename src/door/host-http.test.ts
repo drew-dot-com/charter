@@ -16,7 +16,7 @@ import { signDoorRequest } from '../door-auth.js';
 import { SendTimeoutError } from '../errors.js';
 import { hostHttpApp } from '../host/http.js';
 import type { Runner } from '../host/runner.js';
-import { LeaseStore } from '../host/store.js';
+import { LeaseStore, leasePrices } from '../host/store.js';
 import { onJobExit } from '../lease.js';
 import { HostError } from '../tenant/host-api.js';
 import type { JobSpec, Offer } from '../types.js';
@@ -225,7 +225,7 @@ test('a 402 asking more than the snapshot, another payTo, network, asset or exac
   const keep = paysOnly({ payTo: PAY_TO }, PRICE);
   const variants: Array<[string, PaymentRequirements]> = [
     ['more than the snapshot', { ...ASK, amount: String(PRICE + 1n) }],
-    ['less than the snapshot', { ...ASK, amount: String(PRICE - 1n) }],
+    ['zero', { ...ASK, amount: '0' }],
     ['not a whole number', { ...ASK, amount: '5000.0' }],
     ['another payTo', { ...ASK, payTo: '0x' + '9'.repeat(40) }],
     ['another network', { ...ASK, network: 'eip155:84532' }],
@@ -239,8 +239,9 @@ test('a 402 asking more than the snapshot, another payTo, network, asset or exac
   ];
   for (const [why, r] of variants) assert.deepEqual(keep(2, [r]), [], why);
   const oneDay = { ...ASK, extra: { ...ASK.extra, withdrawDelay: 86_400 } };
+  const cut = { ...ASK, amount: String(PRICE - 1n) };
   const upper = { ...ASK, payTo: PAY_TO.toUpperCase().replace('0X', '0x'), asset: BASE_USDC.toLowerCase() };
-  assert.deepEqual(keep(2, [ASK, oneDay, upper]), [ASK, oneDay, upper], 'the exact ask is kept; addresses compare case-insensitively');
+  assert.deepEqual(keep(2, [ASK, cut, oneDay, upper]), [ASK, cut, oneDay, upper], 'asks up to the snapshot are kept; addresses compare case-insensitively');
   const longest = { ...ASK, maxTimeoutSeconds: 300 };
   assert.equal(DOOR_MAX_TIMEOUT_SECONDS, 300);
   assert.deepEqual(keep(2, [longest]), [longest], 'a maxTimeoutSeconds of 300 is kept');
@@ -587,6 +588,40 @@ test('R5: resyncAll rebuilds a missing client record when config/<channelId>.jso
   }
 });
 
+test('R5: resyncAll keeps going when one channel\'s chain read fails, instead of leaving every later host unresynced', async () => {
+  const t = await setup();
+  try {
+    // Two hosts, each with one stale channel record. The chain read throws once (an RPC flake for
+    // whichever channel is resynced first) and answers the rest, so the order readdir returns the
+    // hosts in cannot change the verdict: exactly one record must still be resynced.
+    const HOST2 = 'cd'.repeat(32);
+    const records = [];
+    for (const hostId of [HOST_ID, HOST2]) {
+      const channelId = askChannelId(hostId);
+      const storage = new FileClientChannelStorage({ directory: join(t.channelDir, hostId) });
+      await storage.set(channelId, { chargedCumulativeAmount: '35000', balance: '500000' });
+      records.push({ hostId, channelId, storage });
+    }
+    let calls = 0;
+    const readContract: ReadContract = async (args) => {
+      assert.equal(args.functionName, 'channels');
+      calls += 1;
+      if (calls === 1) throw new Error('rpc down');
+      return [600_000n, 50_000n];
+    };
+    const payer = t.payerFor({ readContract });
+    await assert.rejects(payer.resyncAll(), /rpc down/, 'the failed read is still reported');
+    let updated = 0;
+    for (const r of records) {
+      const rec = await r.storage.get(r.channelId);
+      if (rec?.balance === '600000' && rec?.chargedCumulativeAmount === '50000') updated += 1;
+    }
+    assert.equal(updated, 1, 'the channel whose read succeeded is resynced even though the other read failed');
+  } finally {
+    t.done();
+  }
+});
+
 test('C2: the first deposit pins the host\'s channel config; a 402 naming another is refused while capital is at risk', async () => {
   const OTHER_AUTH = { ...ASK, extra: { ...ASK.extra, receiverAuthorizer: '0x' + '6'.repeat(40) } };
   const OTHER_DELAY = { ...ASK, extra: { ...ASK.extra, withdrawDelay: 7200 } };
@@ -717,5 +752,97 @@ test('output reads stop at MAX_OUTPUT_PARTS', async () => {
     await assert.rejects(api.outputPart('a'.repeat(32), MAX_OUTPUT_PARTS), (e: unknown) => e instanceof HostError && e.status === 404);
   } finally {
     t.done();
+  }
+});
+
+test('web: the door turns a lease\'s web address off and on at its host, signed like every other call', async () => {
+  const t = await setup();
+  try {
+    const api = t.apiFor();
+    const { leaseId } = await api.open(JOB);
+    await api.web!(leaseId, false);
+    assert.equal(t.store.get(leaseId)!.job.args.WEB, '0');
+    await api.web!(leaseId, true);
+    assert.equal('WEB' in t.store.get(leaseId)!.job.args, false);
+    await assert.rejects(api.web!('f'.repeat(32), false), (e: unknown) => e instanceof HostError && e.status === 404);
+  } finally {
+    t.done();
+  }
+});
+
+test('a tick whose settlement the host\'s facilitator refused names the facilitator\'s reason, not "unknown"', async () => {
+  // As the x402 middleware answers a failed settlement: 402, an empty body, the reason in PAYMENT-RESPONSE.
+  const gate: Gate = async (req, res) => {
+    if (req.get('payment-signature') === undefined && req.get('x-payment') === undefined) {
+      res.setHeader('PAYMENT-REQUIRED', encodePaymentRequiredHeader({ x402Version: 2, resource: { url: req.originalUrl }, accepts: [ASK] }));
+      return void res.status(402).json({});
+    }
+    res.setHeader('PAYMENT-RESPONSE', encodePaymentResponseHeader({ success: false, errorReason: 'deposit_transaction_failed', transaction: '', network: 'eip155:8453' }));
+    res.status(402).json({});
+  };
+  const t = await setup(gate);
+  try {
+    const api = t.apiFor();
+    const { leaseId } = await api.open(JOB);
+    await assert.rejects(api.tick(leaseId, 0), (e: unknown) => e instanceof HostError && e.status === 402 && e.error === 'deposit_transaction_failed');
+  } finally {
+    t.done();
+  }
+});
+
+test('after a host cuts its tick price, an open lease\'s next tick pays the lower ask instead of refusing unexpected_payment', async () => {
+  const store = new LeaseStore();
+  let currentPrice = PRICE;
+  const priceOf = leasePrices(store, () => currentPrice);
+  let charged = 0n;
+  const gate: Gate = async (req, res, next) => {
+    const id = /^\/v1\/leases\/([^/]+)\/ticks$/.exec(req.path)?.[1] ?? '';
+    const ask = priceOf(id);
+    const header = req.get('payment-signature') ?? req.get('x-payment');
+    if (header === undefined) {
+      res.setHeader('PAYMENT-REQUIRED', encodePaymentRequiredHeader({ x402Version: 2, resource: { url: req.originalUrl }, accepts: [{ ...ASK, amount: String(ask) }] }));
+      return void res.status(402).json({});
+    }
+    const end = res.end.bind(res);
+    res.end = ((...a: unknown[]) => {
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        charged += ask;
+        const extra = { chargedAmount: String(ask), channelState: { chargedCumulativeAmount: String(charged) } };
+        res.setHeader('PAYMENT-RESPONSE', encodePaymentResponseHeader({ success: true, transaction: '', network: 'eip155:8453', extra }));
+      }
+      return (end as (...x: unknown[]) => typeof res)(...a);
+    }) as typeof res.end;
+    next();
+  };
+  let base = '';
+  const app = hostHttpApp({
+    store, runner: fakeRunner(), offer: offerAt('https://unused'), now: () => T0, log: () => undefined,
+    door: () => DOOR.address, origin: () => base, tickGate: gate, offerJson: () => ({}),
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((res) => server.once('listening', res));
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const channelDir = mkdtempSync(join(tmpdir(), 'door-host-http-cut-'));
+  try {
+    const payer = doorPayer({ key: KEY, channelDir, depositFor: () => 500_000n, atRisk: () => 0n });
+    const api = httpHostApi(offerAt(base), { payer, queue: new HostQueue(), now: () => T0 });
+    const { leaseId } = await api.open(JOB);
+
+    assert.equal((await api.tick(leaseId, 0)).paidIntervals, 1);
+    assert.equal(api.spent(), PRICE);
+
+    // Host lowers CHARTER_TICK_PRICE: leasePrices asks the lower price and the door pays it.
+    const cutPrice = 3000n;
+    currentPrice = cutPrice;
+    assert.equal((await api.tick(leaseId, 1)).paidIntervals, 2);
+    assert.equal(api.spent(), PRICE + cutPrice);
+
+    // Host raises CHARTER_TICK_PRICE above the open price: leasePrices holds the open price.
+    currentPrice = PRICE + 2000n;
+    assert.equal((await api.tick(leaseId, 2)).paidIntervals, 3);
+    assert.equal(api.spent(), PRICE + cutPrice + PRICE);
+  } finally {
+    server.closeAllConnections();
+    server.close();
   }
 });

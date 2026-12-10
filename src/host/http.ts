@@ -1,7 +1,8 @@
 import express from 'express';
 import { rawJson, requireDoor } from '../door-auth.js';
 import type { Gate } from '../x402/seller.js';
-import { finish, leaseOf, openHandler, outputHandler, statusHandler, tickHandler, type HostDeps } from './server.js';
+import type { Lease } from '../types.js';
+import { finish, leaseOf, openHandler, outputHandler, statusHandler, tickHandler, undoTick, webHandler, type HostDeps } from './server.js';
 
 export interface HostHttpDeps extends HostDeps {
   /** The door's address: the only caller a host answers on its lease routes. */
@@ -35,7 +36,27 @@ export function hostHttpApp(deps: HostHttpDeps): express.Express {
     if (!leaseOf(deps, req)) return void res.status(404).json({ error: 'not_found' });
     next();
   };
-  app.post('/v1/leases/:id/ticks', ...door, known, deps.tickGate, tickHandler(deps));
+  // The gate settles the payment after the handler has answered, and replaces a 200 whose settlement
+  // failed with a refusal. A tick the handler accepted is then taken back (undoTick). The gate resolves
+  // once that is decided, also when the door has stopped waiting (its send timed out and the socket is
+  // gone, so the refusal never finishes): the answer's status is read then, not on 'finish'.
+  // A gate that throws (its facilitator could not be reached) leaves the tick unsettled too.
+  const paidTick: express.RequestHandler = async (req, res, next) => {
+    const undo = () => {
+      const before = res.locals.tickBefore as Lease | undefined;
+      if (before === undefined) return;
+      void undoTick(deps, before).catch((e: unknown) => (deps.log ?? console.error)(`undo of tick on ${before.id} failed: ${String(e)}`));
+    };
+    try {
+      await deps.tickGate(req, res, next);
+    } catch (e) {
+      undo();
+      throw e;
+    }
+    if (res.statusCode >= 400) undo();
+  };
+  app.post('/v1/leases/:id/ticks', ...door, known, paidTick, tickHandler(deps));
+  app.post('/v1/leases/:id/web', ...door, known, webHandler(deps));
 
   return finish(app);
 }

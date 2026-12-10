@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { privateKeyToAccount } from 'viem/accounts';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { BASE, BASE_USDC, CapError } from './core.js';
+import { BASE, BASE_USDC, CapError, MAX_PARTS } from './core.js';
 import { build, fileSpendBook, loadKey, optionsFromEnv, type Options } from './server.js';
 
 const ID = 'c'.repeat(32);
@@ -109,6 +111,20 @@ test('the server lists its fourteen tools, and every paid one says PAID first', 
   }
 });
 
+test('the server names the version in package.json: to the MCP client and in its user-agent to the door', async () => {
+  const published = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
+  const agents: (string | null)[] = [];
+  const d = door({ '/v1/offers': [OFFER] });
+  const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    agents.push(new Request(input, init).headers.get('user-agent'));
+    return d.fetchFn(input, init);
+  }) as typeof fetch;
+  const { client, call } = await connect(options(), fetchFn);
+  assert.equal(client.getServerVersion()?.version, published);
+  assert.equal((await call('charter_offers')).isError, false);
+  assert.deepEqual(agents, [`charter-mcp/${published}`]);
+});
+
 test('a paid python run signs one exact payment for the price, to the door payee, and returns the output', async () => {
   const o = options();
   const d = door({ '/v1/offers': [OFFER], ...done('4\n') });
@@ -138,6 +154,44 @@ test('a 402 that asks more than the price read beforehand is never signed, even 
   assert.equal(fileSpendBook(o.spendFile, o.maxDay).spent(today()), 0n);
 });
 
+test('charter_rent_home pays a returning home pinned to a dearer listed host within maxHour, books only what was signed when cheaper, and refuses above the listed home ceiling', async () => {
+  const cheap = { ...OFFER, offerId: 'host:cheap', tickPrice: '5000', home: { diskGiB: 2, retentionDays: 7, slots: 2, free: 1 } };
+  const pinned = { ...OFFER, offerId: 'host:pinned', tickPrice: '9000', home: { diskGiB: 2, retentionDays: 7, slots: 2, free: 1 } };
+  const keys = ['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL6GHRl6kuACvtyvt4Dact1/vOFOty0ZmRPBMUeSCR2k test@charter'];
+
+  // Returning home pinned to host:pinned (9000 > cheap's 5000).
+  const o1 = options({ maxHour: 10_000n });
+  const d1 = door({ '/v1/offers': [cheap, pinned] }, {
+    ask: '9000',
+    onPaid: () => new Response(JSON.stringify({ leaseId: ID, state: 'running', paidIntervals: 1, paidThrough: Date.now() + 3_600_000, offer: pinned }), { status: 200 }),
+  });
+  const r1 = await (await connect(o1, d1.fetchFn)).call('charter_rent_home', { sshKeys: keys });
+  assert.equal(r1.isError, false, r1.text);
+  assert.equal(JSON.parse(r1.text).offerId, 'host:pinned');
+  assert.equal(JSON.parse(r1.text).paidUsdc, '0.009');
+  assert.equal(fileSpendBook(o1.spendFile, o1.maxDay).spent(today()), 9000n);
+
+  // Fresh home opened on host:cheap (5000), even if the door's JSON body lies and claims tickPrice '1000': booked from the signed payment header (5000).
+  const o2 = options({ maxHour: 10_000n });
+  const d2 = door({ '/v1/offers': [cheap, pinned] }, {
+    ask: '5000',
+    onPaid: () => new Response(JSON.stringify({ leaseId: ID, state: 'running', paidIntervals: 1, paidThrough: Date.now() + 3_600_000, offer: { ...cheap, tickPrice: '1000' } }), { status: 200 }),
+  });
+  const r2 = await (await connect(o2, d2.fetchFn)).call('charter_rent_home', { sshKeys: keys });
+  assert.equal(r2.isError, false, r2.text);
+  assert.equal(JSON.parse(r2.text).offerId, 'host:cheap');
+  assert.equal(JSON.parse(r2.text).paidUsdc, '0.005');
+  assert.equal(fileSpendBook(o2.spendFile, o2.maxDay).spent(today()), 5000n);
+
+  // A 402 asking 9500 (under maxHour 10000, but above every listed home offer's 9000) is still refused without signing.
+  const o3 = options({ maxHour: 10_000n });
+  const d3 = door({ '/v1/offers': [cheap, pinned] }, { ask: '9500' });
+  const r3 = await (await connect(o3, d3.fetchFn)).call('charter_rent_home', { sshKeys: keys });
+  assert.equal(r3.isError, true);
+  assert.deepEqual(d3.seen.signed, []);
+  assert.equal(fileSpendBook(o3.spendFile, o3.maxDay).spent(today()), 0n);
+});
+
 test('a 402 that names another payee is never signed', async () => {
   // The door says one payee at /v1/door and asks for another in the 402.
   const d = door({ '/v1/offers': [OFFER] });
@@ -151,7 +205,7 @@ test('a 402 that names another payee is never signed', async () => {
     return new Response('{}', { status: 402, headers: { 'payment-required': Buffer.from(JSON.stringify(req)).toString('base64') } });
   }) as typeof fetch;
   const { call } = await connect(options(), lying);
-  const r = await call('charter_rent_home', { sshKeys: ['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeFakeFakeFakeFakeFakeFakeFakeFakeFakeFake me'] });
+  const r = await call('charter_rent_home', { sshKeys: ['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL6GHRl6kuACvtyvt4Dact1/vOFOty0ZmRPBMUeSCR2k test@charter'] });
   assert.equal(r.isError, true);
   assert.deepEqual(d.seen.signed, []);
 });
@@ -234,6 +288,45 @@ test('a key file that is not a key stops the server instead of being replaced', 
   assert.equal(readFileSync(o.keyFile, 'utf8'), 'not a key\n');
 });
 
+test('an empty key file left by an interrupted first run says so, instead of the generic key error', () => {
+  const o = options();
+  writeFileSync(o.keyFile, '');
+  assert.throws(() => loadKey(o.keyFile, true), /holds no key: an interrupted first run left it empty/);
+  assert.equal(readFileSync(o.keyFile, 'utf8'), '');
+});
+
+test('servers starting at the same moment on a fresh install share the one key', async () => {
+  const o = options();
+  const dir = dirname(o.keyFile);
+  const child = () =>
+    new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+      const p = spawn(
+        process.execPath,
+        ['--import', 'tsx', '-e', `import { loadKey } from './src/server.js'; console.log(loadKey(process.argv[1], true));`, o.keyFile],
+        { cwd: join(dirname(fileURLToPath(import.meta.url)), '..') },
+      );
+      let stdout = '';
+      let stderr = '';
+      p.stdout.on('data', (d) => void (stdout += d));
+      p.stderr.on('data', (d) => void (stderr += d));
+      p.on('error', reject);
+      p.on('close', (code) => resolve({ code, stdout, stderr }));
+    });
+  const runs = await Promise.all([child(), child(), child(), child(), child(), child()]);
+  const keys = runs.map((r) => {
+    assert.equal(r.code, 0, r.stderr);
+    return r.stdout.trim();
+  });
+  assert.ok(keys.every((k) => k === keys[0]), 'every server read the same key');
+  assert.match(keys[0]!, /^0x[0-9a-f]{64}$/);
+  assert.equal(statSync(o.keyFile).mode & 0o777, 0o600);
+  assert.deepEqual(
+    readdirSync(dir).filter((f) => f.endsWith('.tmp')),
+    [],
+    'no publish temp file is left behind',
+  );
+});
+
 test('with no key and key making off, the free tools work and the paid ones refuse without sending', async () => {
   const d = door({ '/v1/offers': [OFFER] });
   const { call, address } = await connect(options({ makeKey: false }), d.fetchFn);
@@ -258,6 +351,16 @@ test('charter_offers passes each host\'s operator and record through', async () 
   assert.deepEqual(offers.offers[0].record, record);
 });
 
+test('charter_offers passes hiddenEgress and hiddenHost through, as charter_fetch_pages tells the agent to read them', async () => {
+  const d = door({ '/v1/offers': [{ ...OFFER, hiddenHost: true, hiddenEgress: true }, { ...OFFER, offerId: 'host:two', hiddenHost: false, hiddenEgress: false }] });
+  const { call } = await connect(options({ makeKey: false }), d.fetchFn);
+  const offers = JSON.parse((await call('charter_offers')).text);
+  assert.equal(offers.offers[0].hiddenEgress, true);
+  assert.equal(offers.offers[0].hiddenHost, true);
+  assert.equal(offers.offers[1].hiddenEgress, false);
+  assert.equal(offers.offers[1].hiddenHost, false);
+});
+
 test('a private key handed to charter_rent_home is refused before anything is sent', async () => {
   const d = door({ '/v1/offers': [OFFER] });
   const { call } = await connect(options(), d.fetchFn);
@@ -266,6 +369,8 @@ test('a private key handed to charter_rent_home is refused before anything is se
   assert.match(priv.text, /private key.*PUBLIC/s);
   const junk = await call('charter_rent_home', { sshKeys: ['hello'] });
   assert.match(junk.text, /one public key line/);
+  const junkBlob = await call('charter_rent_home', { sshKeys: ['ssh-ed25519 AAAA'] });
+  assert.match(junkBlob.text, /one public key line/, 'a base64 payload that is not a key blob is refused before anything is sent');
   assert.deepEqual(d.seen.urls, []);
 });
 
@@ -279,6 +384,41 @@ test('the free tools never send a POST', async () => {
   assert.equal((await call('charter_lease', { leaseId: 'd'.repeat(32) })).isError, true);
   assert.deepEqual(d.seen.unpaidPosts, []);
   assert.deepEqual(d.seen.signed, []);
+});
+
+test('charter_lease still returns the lease when its output cannot be read', async () => {
+  const d = door({ '/v1/offers': [OFFER], ...done('4\n') });
+  const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.includes(`/v1/leases/${ID}/output/0`)) {
+      return new Response(JSON.stringify({ error: 'rate_limited' }), { status: 429 });
+    }
+    return d.fetchFn(input, init);
+  }) as typeof fetch;
+  const { call } = await connect(options(), fetchFn);
+  const r = await call('charter_lease', { leaseId: ID });
+  assert.equal(r.isError, false, r.text);
+  const out = JSON.parse(r.text);
+  assert.equal(out.lease.state, 'done');
+  assert.equal(out.output, undefined);
+  assert.match(out.outputError, /429/);
+  assert.match(out.next, /Call charter_lease again/);
+});
+
+test('charter_lease does not advise retrying an output over the readable limit', async () => {
+  const d = door({
+    '/v1/offers': [OFFER],
+    [`/v1/leases/${ID}`]: { lease: { state: 'done', paidIntervals: 1, paidThrough: 1, outputParts: MAX_PARTS + 1 }, stopped: false },
+  });
+  const { call } = await connect(options(), d.fetchFn);
+  const r = await call('charter_lease', { leaseId: ID });
+  assert.equal(r.isError, false, r.text);
+  const out = JSON.parse(r.text);
+  assert.equal(out.lease.state, 'done');
+  assert.equal(out.output, undefined);
+  assert.match(out.outputError, /at most 64 are read/);
+  assert.doesNotMatch(out.next, /Call charter_lease again/);
+  assert.match(out.next, /[Dd]o not retry/);
 });
 
 test('the spend book reserves within the cap as one step and survives a restart', () => {
@@ -352,7 +492,7 @@ test('options come from the environment with safe defaults and refuse a cap that
   assert.throws(() => optionsFromEnv({ CHARTER_MAX_USDC_PER_HOUR: 'lots' }), /not a USDC amount/);
 });
 
-const PITCH = { name: 'Ada', pitch: 'I run a small bot', sshKeys: ['ssh-ed25519 AAAA one'] };
+const PITCH = { name: 'Ada', pitch: 'I run a small bot', sshKeys: ['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL6GHRl6kuACvtyvt4Dact1/vOFOty0ZmRPBMUeSCR2k test@charter'] };
 
 test('the pitch tool lists as free and passes the door error through', async () => {
   const { client, call } = await connect(options(), door({}, { post: () => new Response(JSON.stringify({ error: 'fund_closed' }), { status: 503 }) }).fetchFn);
@@ -406,7 +546,7 @@ test('charter_grant_status with a token the door refuses says the token does not
   assert.match(r.text, /the token does not match this grant/);
 });
 
-const AKEY = 'ssh-ed25519 AAAA one';
+const AKEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL6GHRl6kuACvtyvt4Dact1/vOFOty0ZmRPBMUeSCR2k test@charter';
 const AID = 'b'.repeat(32);
 
 test('charter_allowance_link is a free POST and hands back the message and token', async () => {

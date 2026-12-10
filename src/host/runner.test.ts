@@ -486,6 +486,19 @@ test('create for a home puts the box on its network with its disk, its port and 
   assert.equal(a.indexOf('--network'), a.indexOf('--dns') - 2);
 });
 
+test('create takes a home job whose keys fail the blob check: a restart must not close a live home opened with a junk key', async () => {
+  const t = await homeSetup();
+  // A home opened before the blob check, with a key the door now refuses: the host re-validates the
+  // stored job on every create, including a restart (loop.ts restartHome), so create must not throw.
+  const junkKeys = normalizeSshKeys(['ssh-ed25519 AAAA'], { checkBlob: false })!;
+  const junkHomeId = homeIdOf(junkKeys);
+  await t.r.ensureHome(junkHomeId);
+  const junk = { image: 'charter-home', args: { SSH_KEYS: 'ssh-ed25519 AAAA' } };
+  await t.r.create('l2', junk);
+  const created = t.calls.some((c) => c.args.some((x, i) => x === '-e' && c.args[i + 1] === 'SSH_KEYS=ssh-ed25519 AAAA'));
+  assert.equal(created, true, 'the junk-key job reached docker create instead of throwing bad_input');
+});
+
 const ROOT_CAPS = ['CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'SETUID', 'SETGID', 'KILL', 'SYS_CHROOT'];
 
 test('on a root host a new home is recorded as layout 2 and its disk is formatted for root', async () => {
@@ -675,7 +688,7 @@ test('ensureHome makes the disk and volume once and refuses a new disk under the
   assert.deepEqual(t.calls.map((c) => c.args.join(' ')), [`volume inspect -f {{index .Options "device"}} ${vol}`]);
 
   // A second home takes the next port.
-  const other = homeIdOf(normalizeSshKeys(['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVy'])!);
+  const other = homeIdOf(normalizeSshKeys(['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH+5Xa19Jlvv6pYWZvtogKJnlgJAemUowB0YRufXZuwQ'])!);
   assert.equal((await t.r.ensureHome(other)).port, 22001);
 
   const low = await homeSetup(2 * GIB);
@@ -777,7 +790,7 @@ test('two concurrent ensureHome calls for one id make its disk once and agree on
 
 test('two concurrent ensureHome calls for new ids take different ports', async () => {
   const t = await homeSetup();
-  const other = homeIdOf(normalizeSshKeys(['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVy'])!);
+  const other = homeIdOf(normalizeSshKeys(['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH+5Xa19Jlvv6pYWZvtogKJnlgJAemUowB0YRufXZuwQ'])!);
   const [a, b] = await Promise.all([t.r.ensureHome(HOME_ID), t.r.ensureHome(other)]);
   assert.deepEqual([a.port, b.port], [22000, 22001]);
 });
@@ -951,5 +964,64 @@ test('public host with onion on: access carries both, ssh first', async () => {
   assert.deepEqual(await t.r.homeAccess(HOME_ID), {
     ssh: { host: PUBLIC_IP, port: 22000, user: 'tenant' },
     onion: { host, port: 22, user: 'tenant' },
+  });
+});
+
+const WEB_DOMAIN = 'homes.example.net';
+
+test('web domain: the home\'s web port is published on loopback only, at its SSH port plus 1000', async () => {
+  const t = await homeSetup();
+  t.home.publicHost = PUBLIC_IP;
+  t.home.webDomain = WEB_DOMAIN;
+  await t.r.ensureHome(HOME_ID);
+  t.calls.length = 0;
+  await t.r.create('l1', HOME);
+  const a = t.calls[0]!.args;
+  assert.ok(a.some((x, i) => x === '-p' && a[i + 1] === '127.0.0.1:23000:8080'), a.join(' '));
+  assert.ok(!a.some((x) => x.startsWith(`${PUBLIC_IP}:`) && x.endsWith(':8080')), 'never on the public address');
+});
+
+test('no web domain: no web port is published', async () => {
+  const t = await homeSetup();
+  t.home.publicHost = PUBLIC_IP;
+  await t.r.ensureHome(HOME_ID);
+  t.calls.length = 0;
+  await t.r.create('l1', HOME);
+  assert.ok(!t.calls[0]!.args.some((x) => x.endsWith(':8080')));
+});
+
+test('web domain: a home the door opened with WEB=0 (a grant\'s, or a blocked one) is created, and the box is not handed WEB', async () => {
+  const t = await homeSetup();
+  t.home.publicHost = PUBLIC_IP;
+  t.home.webDomain = WEB_DOMAIN;
+  await t.r.ensureHome(HOME_ID);
+  t.calls.length = 0;
+  // The job the door sends (jobFor) and the one webHandler stores, which restartHome creates again after a reboot.
+  await t.r.create('l1', { ...HOME, args: { ...HOME.args, WEB: '0' } });
+  const a = t.calls[0]!.args;
+  assert.equal(a[0], 'create');
+  assert.ok(a.includes(`SSH_KEYS=${KEYS.join('\n')}`));
+  assert.ok(!a.some((x) => x.startsWith('WEB=')), 'WEB is the host\'s, not an env of the box');
+});
+
+test('WEB is taken only as the door sets it, on a home: any other value, or on a job, is refused', async () => {
+  const t = await homeSetup();
+  await t.r.ensureHome(HOME_ID);
+  await assert.rejects(t.r.create('l1', { ...HOME, args: { ...HOME.args, WEB: '1' } }), (e: unknown) => e instanceof RunnerError && e.code === 'arg_not_allowed');
+  const { exec, calls } = fake();
+  const r = dockerRunner({ exec, outRoot: await outRoot(), allow: ['charter-job-fetch'] });
+  await assert.rejects(r.create('l2', { ...JOB, args: { ...JOB.args, WEB: '0' } }), (e: unknown) => e instanceof RunnerError && e.code === 'arg_not_allowed');
+  assert.equal(calls.length, 0);
+});
+
+test('web domain: homeAccess carries the home\'s https address', async () => {
+  const t = await homeSetup();
+  delete t.home.anon;
+  t.home.publicHost = PUBLIC_IP;
+  t.home.webDomain = WEB_DOMAIN;
+  await t.r.ensureHome(HOME_ID);
+  assert.deepEqual(await t.r.homeAccess(HOME_ID), {
+    ssh: { host: PUBLIC_IP, port: 22000, user: 'tenant' },
+    http: { url: `https://h${HOME_ID}.${WEB_DOMAIN}`, port: 8080 },
   });
 });

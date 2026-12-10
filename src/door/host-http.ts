@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { decodePaymentRequiredHeader } from '@x402/core/http';
+import { decodePaymentRequiredHeader, decodePaymentResponseHeader } from '@x402/core/http';
 import type { ChannelConfig, ClientEvmSigner } from '@x402/evm';
 import { BatchSettlementEvmScheme, computeChannelId, readChannelBalanceAndTotalClaimed } from '@x402/evm/batch-settlement/client';
 import { FileClientChannelStorage } from '@x402/evm/batch-settlement/client/file-storage';
@@ -29,8 +29,8 @@ export const DOOR_MAX_TIMEOUT_SECONDS = 300;
 export const HOST_TIMEOUT_MS = 30_000;
 /** A tick that carries a deposit: the facilitator puts the deposit on chain before the host answers. */
 export const DEPOSIT_TICK_TIMEOUT_MS = 60_000;
-/** The most output parts the door reads of one lease (64 parts of 48 KiB: 3 MiB). */
-export const MAX_OUTPUT_PARTS = 64;
+/** The most output parts the door reads of one lease (171 parts of 48 KiB: 8 MiB, the host's own output bound). */
+export const MAX_OUTPUT_PARTS = 171;
 /** A pending deposit is checked against the chain at most this often per host. */
 export const PENDING_CHECK_MS = 15_000;
 
@@ -82,7 +82,7 @@ export interface DoorPayer {
   /** Signs door requests (`signDoorRequest`) and, as the channel's payer, deposits and vouchers. */
   account: LocalAccount;
   /**
-   * fetch that pays one host's 402 for one tick at `tickPrice`, from that host's channel, and nothing else.
+   * fetch that pays one host's 402 for one tick at most `tickPrice`, from that host's channel, and nothing else.
    * `onDeposit` is called when a payment it signs carries a deposit.
    */
   paidFetch(offer: Offer, tickPrice: Micro, onDeposit?: () => void): typeof fetch;
@@ -130,19 +130,21 @@ interface PendingDeposit {
 const sameAddress = (a: unknown, b: string): boolean => typeof a === 'string' && a.toLowerCase() === b.toLowerCase();
 
 /**
- * One tick, as the door pays it: batch-settlement on Base in USDC to the offer's payTo, for exactly the snapshotted
- * price, with a maxTimeoutSeconds of at most DOOR_MAX_TIMEOUT_SECONDS.
+ * One tick, as the door pays it: batch-settlement on Base in USDC to the offer's payTo, for at most the
+ * snapshotted price (and above zero: a host's price cut reaches open leases, a rise never does), with a
+ * maxTimeoutSeconds of at most DOOR_MAX_TIMEOUT_SECONDS.
  */
 function isTheTick(r: PaymentRequirements, payTo: string, tickPrice: Micro): boolean {
   const extra = (r.extra ?? {}) as Record<string, unknown>;
   const delay = extra.withdrawDelay;
   const method = extra.assetTransferMethod;
+  const amount = typeof r.amount === 'string' && /^\d+$/.test(r.amount) ? BigInt(r.amount) : 0n;
   return (
     r.scheme === 'batch-settlement' &&
     r.network === DOOR_NETWORK &&
     sameAddress(r.asset, BASE_USDC) &&
     sameAddress(r.payTo, payTo) &&
-    typeof r.amount === 'string' && /^\d+$/.test(r.amount) && BigInt(r.amount) === tickPrice &&
+    amount > 0n && amount <= tickPrice &&
     // Absent, the client uses the library's floor; present, a host may not lock the door's deposit past a day.
     (delay === undefined || (typeof delay === 'number' && Number.isSafeInteger(delay) && delay >= 0 && delay <= MAX_WITHDRAW_DELAY_SECONDS)) &&
     // The door deposits by EIP-3009 only, as it is paid: no Permit2 approvals.
@@ -379,11 +381,21 @@ export function doorPayer(o: {
     clearPendingDeposit: (hostId) => void pending.delete(hostId),
     async resyncAll() {
       if (!o.readContract) return;
+      // One channel's chain read failing (an RPC flake) must not leave every later host unresynced:
+      // each channel is retried on its own, and the first failure is reported only once all are done.
+      let firstError: unknown;
       for (const hostId of await hostDirs(o.channelDir)) {
-        for (const key of await resyncKeys(hostChannelDir(o.channelDir, hostId))) await resyncChannel(hostId, key);
+        for (const key of await resyncKeys(hostChannelDir(o.channelDir, hostId))) {
+          try {
+            await resyncChannel(hostId, key);
+          } catch (e) {
+            firstError ??= e;
+          }
+        }
         const p = pending.get(hostId);
         if (p && amountOf((await storageOf(hostId).get(p.channelId))?.balance) >= p.balanceAfter) pending.delete(hostId);
       }
+      if (firstError !== undefined) throw firstError;
     },
     async channels(hostId) {
       const dir = hostChannelDir(o.channelDir, hostId);
@@ -496,7 +508,7 @@ export function doorPayer(o: {
             return d;
           },
         });
-        // No spend controls: `isTheTick` fixes the amount, and `depositFor` alone sizes a deposit (the default
+        // No spend controls: `isTheTick` caps the amount, and `depositFor` alone sizes a deposit (the default
         // controls would cap it at five times $1 without a word).
         const client = new x402Client().register(DOOR_NETWORK, scheme).setSpendControls(false);
         client
@@ -587,11 +599,28 @@ async function withTimeout<T>(ms: number, fn: (signal: AbortSignal) => Promise<T
 interface Answer {
   status: number;
   body: unknown;
+  /** Why the host's facilitator refused to settle the payment, when the answer says (settleReasonOfAnswer). */
+  reason?: string;
+}
+
+/**
+ * The facilitator's reason for a failed settlement, from the PAYMENT-RESPONSE header of a host's answer. The
+ * x402 middleware answers a failed settlement 402 with an empty body, so this header is the only place the
+ * reason is. Only a plain code is taken (letters, digits, `_`, `-`, `.`, `:`, up to 120): it is logged and shown.
+ */
+export function settleReasonOfAnswer(header: string | null): string | undefined {
+  if (!header) return undefined;
+  try {
+    const r = decodePaymentResponseHeader(header) as { success?: unknown; errorReason?: unknown };
+    return r.success !== true && typeof r.errorReason === 'string' && /^[A-Za-z0-9_.:-]{1,120}$/.test(r.errorReason) ? r.errorReason : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function hostErrorOf(a: Answer): HostError {
   const e = (a.body as { error?: unknown } | null)?.error;
-  return new HostError(a.status, typeof e === 'string' ? e : 'unknown');
+  return new HostError(a.status, typeof e === 'string' ? e : (a.reason ?? 'unknown'));
 }
 
 const ok = (a: Answer): boolean => a.status >= 200 && a.status < 300;
@@ -651,7 +680,9 @@ export function httpHostApi(
       } catch {
         // Not JSON: kept as text.
       }
-      return { status: res.status, body: parsed };
+      const reason = res.status >= 400 ? settleReasonOfAnswer(res.headers.get('payment-response')) : undefined;
+      if (reason !== undefined) console.error(`charter-door: host ${o.hostId} did not settle a payment on ${path}: ${reason}`);
+      return { status: res.status, body: parsed, ...(reason === undefined ? {} : { reason }) };
     }, longer && { ms: longMs, hook: longer });
   }
 
@@ -708,6 +739,7 @@ export function httpHostApi(
     },
     // Free and unqueued: `priority` has nothing to jump. A deadline still bounds the read.
     status: async (leaseId, opts) => ((await call('GET', `/v1/leases/${leaseId}`, undefined, opts?.deadline)) as { lease: Lease }).lease,
+    web: async (leaseId, on) => void (await call('POST', `/v1/leases/${leaseId}/web`, { web: on })),
     outputPart: part,
     output: async (leaseId) => {
       const first = await part(leaseId, 0);

@@ -7,6 +7,11 @@ export type AllowanceState = 'waiting' | 'approved' | 'active' | 'short' | 'spen
 
 export const LIVE_STATES: AllowanceState[] = ['waiting', 'approved', 'active', 'short', 'spent_for_period', 'stopping'];
 
+/** Live states past approval: the one allowance a home may have once money can start moving. A merely
+ *  `waiting` allowance is not in here, so anyone who knows a home's public keys cannot block its owner
+ *  from getting an approval link by asking for one first. */
+export const CLAIMED_STATES: AllowanceState[] = ['approved', 'active', 'short', 'spent_for_period', 'stopping'];
+
 export const ALLOWED_MOVES: Record<AllowanceState, AllowanceState[]> = {
   waiting: ['approved', 'expired'],
   approved: ['active', 'refused', 'stopping'],
@@ -123,6 +128,7 @@ export function validatePermission(
   if (q.start > nowSec + MAX_START_AHEAD_S) return no(`start must not be more than ${MAX_START_AHEAD_S / 60} minutes ahead of Charter's clock; check this device's clock and sign again`);
   if (typeof q.end !== 'number' || !Number.isSafeInteger(q.end) || q.end >= UINT48) return no('end must be a unix time in seconds that fits a uint48');
   if (q.end <= o.now / 1000) return no('end must be in the future');
+  if (q.end <= q.start) return no('end must be after start');
   if (typeof q.salt !== 'string' || !/^0x[0-9a-fA-F]{1,128}$/.test(q.salt) || BigInt(q.salt) >= UINT256) return no('salt must be a 0x hex number that fits a uint256');
   if (typeof q.extraData !== 'string' || q.extraData.length > MAX_EXTRA_DATA_CHARS || !BYTES.test(q.extraData)) return no('extraData must be 0x and whole bytes of hex, at most 1024 bytes');
   const signed: SignedPermission = {
@@ -210,18 +216,36 @@ export class AllowanceStore {
     return [...this.items.values()].map((a) => ({ ...a }));
   }
 
-  /** The newest live allowance for the home, after expiring any `waiting` one older than EXPIRE_MS. */
-  liveForHome(homeId: string): Allowance | undefined {
+  private newestForHome(homeId: string, states: AllowanceState[]): Allowance | undefined {
     const t = this.now();
     for (const a of [...this.items.values()]) {
       if (a.homeId === homeId && a.state === 'waiting' && t - a.createdAt > EXPIRE_MS) this.update(a.allowanceId, { state: 'expired' });
     }
     let best: Allowance | undefined;
     for (const a of this.items.values()) {
-      if (a.homeId !== homeId || !LIVE_STATES.includes(a.state)) continue;
+      if (a.homeId !== homeId || !states.includes(a.state)) continue;
       if (!best || a.createdAt >= best.createdAt) best = a;
     }
     return best ? { ...best } : undefined;
+  }
+
+  /** The newest live allowance for the home, after expiring any `waiting` one older than EXPIRE_MS. */
+  liveForHome(homeId: string): Allowance | undefined {
+    return this.newestForHome(homeId, LIVE_STATES);
+  }
+
+  /** The home's claimed allowance (approved or later), if any. Issuing a link refuses only on this:
+   *  a `waiting` allowance nobody approved yet never blocks a fresh link. */
+  claimedForHome(homeId: string): Allowance | undefined {
+    return this.newestForHome(homeId, CLAIMED_STATES);
+  }
+
+  /** Expire every other `waiting` allowance for the home: approval is the claim, so the links that
+   *  lost can no longer be approved into a second allowance for the same home. */
+  expireWaitingForHome(homeId: string, exceptId: string): void {
+    for (const a of [...this.items.values()]) {
+      if (a.homeId === homeId && a.state === 'waiting' && a.allowanceId !== exceptId) this.update(a.allowanceId, { state: 'expired' });
+    }
   }
 
   update(id: string, patch: Partial<Omit<Allowance, 'allowanceId' | 'homeId' | 'sshKeys' | 'image' | 'tokenHash' | 'createdAt'>>): Allowance {

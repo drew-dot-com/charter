@@ -6,8 +6,8 @@ import type { JobSpec, Lease, Micro } from '../types.js';
 import { HostError, type HostApi, type OpenResult, type OutputPart, type TickResult } from './host-api.js';
 import type { LeaseOffer } from './run-lease.js';
 
-/** The most output parts the door serves of one lease. */
-const MAX_OUTPUT_PARTS = 64;
+/** The most output parts the door serves of one lease: the host accepts outputs up to 8 MiB in 48 KiB parts, so 171. */
+const MAX_OUTPUT_PARTS = 171;
 
 /** An offer as the door shows it: what `GET /v1/offers` lists and a lease's status carries. `tickPrice` is what the renter pays. */
 export interface DoorOffer {
@@ -91,7 +91,17 @@ export function doorHostApi(c: DoorClient, offerId?: string, referral?: string):
       const r = a.body as OpenResult;
       // A home opens on the host that holds its disk, whatever offer was named: read which one, before paying.
       if (isHomeImage(job.image) && r.state !== 'closed') {
-        const offer = ((await read(leasePath(r.leaseId))) as { offer?: DoorOffer }).offer;
+        let offer: DoorOffer | undefined;
+        try {
+          offer = ((await read(leasePath(r.leaseId))) as { offer?: DoorOffer }).offer;
+        } catch (e) {
+          // The lease is open on the door and nothing was paid, but the caller never saw its id:
+          // name it, or the lease can neither be renewed nor read once the door answers again.
+          throw new Error(
+            `the door opened lease ${r.leaseId} but reading it back failed (${e instanceof Error ? e.message : String(e)}); ` +
+              `nothing was paid: renew it by id, charter renew --lease ${r.leaseId} --max-intervals <n>`,
+          );
+        }
         if (offer && offer.offerId !== offerId) throw new DoorOfferMovedError(r.leaseId, offer);
       }
       return r;

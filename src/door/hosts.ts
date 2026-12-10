@@ -4,6 +4,7 @@ import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFil
 import { isIP } from 'node:net';
 import { dirname } from 'node:path';
 import type { Offer } from '../types.js';
+import { MAX_INTERVAL_SECONDS } from '../offer.js';
 import type { CapitalBook } from './capital.js';
 import type { ChannelChain, DoorChannel } from './channel-chain.js';
 import type { DepositFor } from './host-http.js';
@@ -52,6 +53,7 @@ export function normalizeHostUrl(u: string): string | null {
   if (u.includes('?') || u.includes('#')) return null;
   if (!/^\/*$/.test(url.pathname)) return null;
   const host = url.hostname.replace(/\.$/, '');
+  if (!host || host.startsWith('.') || host.endsWith('.') || host.includes('..')) return null;
   const bare = host.replace(/^\[|\]$/g, '');
   if (isIP(bare)) {
     if (blockedAddress(bare)) return null;
@@ -466,10 +468,12 @@ export const TICKING_GRACE_MS = 10_000;
 /**
  * Whether a lease still ticks on this host: not stopped, with a host tick within two of its intervals and
  * TICKING_GRACE_MS. Two, because a renter may pay an interval ahead; the grace, because a tick may be late.
+ * The interval is capped at MAX_INTERVAL_SECONDS, as in idleMsFor: a lease snapshot written before the
+ * bound existed cannot stretch the window past two days.
  */
 export function leasesTicking(leases: DoorLease[], hostId: string, now: number): boolean {
   return leases.some(
-    (l) => l.offer.hostId === hostId && !l.stopped && l.lastTickAt !== undefined && now - l.lastTickAt < 2 * l.offer.intervalSeconds * 1000 + TICKING_GRACE_MS,
+    (l) => l.offer.hostId === hostId && !l.stopped && l.lastTickAt !== undefined && now - l.lastTickAt < 2 * Math.min(l.offer.intervalSeconds, MAX_INTERVAL_SECONDS) * 1000 + TICKING_GRACE_MS,
   );
 }
 
@@ -530,19 +534,23 @@ export async function reapChannels(d: ReaperDeps): Promise<void> {
           await d.payer.resync(r.hostId, c.channelId);
           resynced = true;
         }
-        // The mark follows the chain: set while a withdrawal is pending, cleared once none is and the record follows.
-        if (s.withdrawInitiatedAt > 0 && !marked.has(c.channelId)) await d.payer.markWithdrawing(r.hostId, c.channelId);
-        if (s.withdrawInitiatedAt === 0 && marked.has(c.channelId)) {
+        // What the door's vouchers already owe the host stays in the channel for it to claim.
+        const free = s.balance - bigMax(s.totalClaimed, c.charged);
+        const initiating = withdraw && s.withdrawInitiatedAt === 0 && free > 0n;
+        // The mark follows the chain and is written before initiateWithdraw so concurrent paidFetch calls
+        // see it while the tx is in flight and stay closed if the receipt wait throws.
+        if ((s.withdrawInitiatedAt > 0 || initiating) && !marked.has(c.channelId)) {
+          await d.payer.markWithdrawing(r.hostId, c.channelId);
+          marked.add(c.channelId);
+        }
+        if (s.withdrawInitiatedAt === 0 && !initiating && marked.has(c.channelId)) {
           if (!resynced) await d.payer.resync(r.hostId, c.channelId);
           await d.payer.clearWithdrawing(r.hostId, c.channelId);
         }
-        // What the door's vouchers already owe the host stays in the channel for it to claim.
-        const free = s.balance - bigMax(s.totalClaimed, c.charged);
         if (free <= 0n && s.withdrawInitiatedAt === 0) continue;
         empty = false;
-        if (withdraw && s.withdrawInitiatedAt === 0) {
+        if (initiating) {
           await d.chain.initiateWithdraw(c, free);
-          await d.payer.markWithdrawing(r.hostId, c.channelId);
           d.log(`channel ${c.channelId} of host ${r.url}: withdrawal of ${free} micro-USDC asked (${idle ? 'idle' : due ? 'dropped' : 'not the pinned channel'})`);
         }
       } catch (e) {

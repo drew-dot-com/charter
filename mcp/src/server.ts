@@ -8,7 +8,7 @@
  * stdout belongs to the MCP transport; every log line here goes to stderr.
  */
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -30,6 +30,7 @@ import {
   allowanceLink,
   allowanceStatus,
   allowanceStop,
+  isSshKeyLine,
   lease,
   microToUsdc,
   onlyDoorExact,
@@ -47,7 +48,8 @@ import {
   type SpendBook,
 } from './core.js';
 
-export const VERSION = '0.7.0';
+/** The version in the package's own package.json, one folder above this file in src/ and in dist/, so a release cannot leave it behind. */
+export const VERSION: string = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
 
 export interface Options {
   door: string;
@@ -85,14 +87,36 @@ export function loadKey(file: string, make: boolean): `0x${string}` | undefined 
   if (!existsSync(file)) {
     if (!make) return undefined;
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    // Publish through a temp file plus a hard link, so the key path is either absent or holds the
+    // whole key, never an empty file. A plain `wx` create leaves the path existing-but-empty while
+    // the key bytes are still being written, so a second server starting at the same moment reads
+    // an empty file and exits, and a crash in that window bricks every later start on the empty
+    // file. Linking never overwrites, so the never-replace-a-key guarantee holds: the loser of a
+    // concurrent first start gets EEXIST and reads the winner's complete key.
+    const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
     try {
-      writeFileSync(file, `0x${randomBytes(32).toString('hex')}\n`, { mode: 0o600, flag: 'wx' });
-    } catch (e) {
-      // Another server started at the same moment and made it first: use that one.
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      writeFileSync(tmp, `0x${randomBytes(32).toString('hex')}\n`, { mode: 0o600, flag: 'wx' });
+      try {
+        linkSync(tmp, file);
+      } catch (e) {
+        // Another server started at the same moment and made it first: use that one.
+        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      }
+    } finally {
+      try {
+        unlinkSync(tmp);
+      } catch {
+        // Already linked away, or never created: nothing to clean up.
+      }
     }
   }
   const key = readFileSync(file, 'utf8').trim();
+  if (key === '') {
+    // Only reachable from an interrupted create by the old non-atomic publish: the file was left
+    // empty and no key was ever stored. It is not deleted here, since an older server might still
+    // be mid-write; the operator can remove it and start again.
+    throw new Error(`${file} holds no key: an interrupted first run left it empty. Delete the file and start again to make a new key.`);
+  }
   if (!KEY.test(key)) throw new Error(`${file} must hold one private key: 0x and 64 hex digits`);
   return key as `0x${string}`;
 }
@@ -198,8 +222,6 @@ async function body(res: Response): Promise<any> {
 const text = (o: unknown) => ({ content: [{ type: 'text' as const, text: typeof o === 'string' ? o : JSON.stringify(o, null, 2) }] });
 const fail = (e: unknown) => ({ content: [{ type: 'text' as const, text: `Error: ${(e as Error)?.message ?? String(e)}` }], isError: true });
 
-const SSH_KEY = /^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/=]+( .*)?$/;
-
 /** What the server can do, as plain functions: the MCP tools and the command line both call these. */
 export interface Actions {
   offers(): Promise<unknown>;
@@ -237,11 +259,25 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
    * Every request this server makes: to the door's own origin only, never following a redirect (a
    * redirect could carry a signed payment to another host), and never waiting for ever.
    */
-  const guarded = (ms: number, onSend?: (signed: boolean) => void): typeof fetch =>
+  const signedMicro = (req: Request): bigint | undefined => {
+    const h = req.headers.get('payment-signature') ?? req.headers.get('x-payment');
+    if (!h) return undefined;
+    try {
+      const p = JSON.parse(Buffer.from(h, 'base64').toString('utf8')) as {
+        accepted?: { amount?: unknown };
+        payload?: { authorization?: { value?: unknown } };
+      };
+      const raw = p.payload?.authorization?.value ?? p.accepted?.amount;
+      return typeof raw === 'string' && /^\d{1,15}$/.test(raw) ? BigInt(raw) : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const guarded = (ms: number, onSend?: (signed: boolean, micro?: bigint) => void): typeof fetch =>
     (async (input: RequestInfo | URL, init?: RequestInit) => {
       const req = new Request(input, init);
       if (new URL(req.url).origin !== origin) throw new Error(`refusing a request to ${new URL(req.url).origin}: this server talks to ${origin} only`);
-      onSend?.(req.headers.has('payment-signature') || req.headers.has('x-payment'));
+      onSend?.(req.headers.has('payment-signature') || req.headers.has('x-payment'), signedMicro(req));
       return fetchFn(new Request(req, { redirect: 'error', signal: AbortSignal.timeout(ms) }));
     }) as typeof fetch;
 
@@ -272,13 +308,17 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
 
   const pay = async (path: string, json: unknown, limit: bigint): Promise<Answer> => {
     let signed = false;
+    let paid: bigint | undefined;
     let res: Response;
     let parsed: any;
     try {
       const to = await payTo();
       // One client a call, so each signs at most what this call reserved (and never over the hourly cap).
       const paidFetch = wrapFetchWithPaymentFromConfig(
-        guarded(PAY_TIMEOUT_MS, (s) => void (signed ||= s)),
+        guarded(PAY_TIMEOUT_MS, (s, m) => {
+          signed ||= s;
+          if (m !== undefined) paid = m;
+        }),
         {
           schemes: [{ network: BASE, client: new ExactEvmScheme(account!) }],
           policies: [onlyDoorExact(to, limit < o.maxHour ? limit : o.maxHour)],
@@ -293,7 +333,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
         signed,
       );
     }
-    const out: Answer = { status: res.status, body: parsed, signed };
+    const out: Answer = { status: res.status, body: parsed, signed, ...(paid !== undefined ? { paid } : {}) };
     const receipt = res.headers.get('payment-response');
     if (receipt) {
       try {
@@ -361,6 +401,8 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
           cpu: x.cpu,
           memoryMiB: x.memoryMiB,
           images: x.images,
+          hiddenHost: x.hiddenHost,
+          hiddenEgress: x.hiddenEgress,
           home: x.home ?? null,
           operator: x.operator ?? null,
           record: x.record ?? null,
@@ -399,7 +441,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
     rentHome: async (sshKeys, image, referral) => {
       const keys = (Array.isArray(sshKeys) ? sshKeys : []).map((k) => String(k).trim()).filter(Boolean);
       if (keys.length < 1 || keys.length > 8) throw new Error('give 1 to 8 SSH public keys; nothing was paid');
-      const bad = keys.find((k) => k.length > 1023 || !SSH_KEY.test(k));
+      const bad = keys.find((k) => k.length > 1023 || !isSshKeyLine(k));
       if (bad !== undefined) {
         throw new Error(
           /PRIVATE KEY/.test(bad)
@@ -416,7 +458,27 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
     },
     lease: async (leaseId) => {
       const { view } = await lease(deps, leaseId);
-      if ((view.state === 'done' || view.state === 'closed') && view.outputParts > 0) return { lease: view, output: await output(deps, leaseId, view.outputParts) };
+      if ((view.state === 'done' || view.state === 'closed') && view.outputParts > 0) {
+        try {
+          return { lease: view, output: await output(deps, leaseId, view.outputParts) };
+        } catch (e) {
+          // A finished lease's status is free and kept for good, but reading its output spends budget
+          // and can fail (429 once the budget is spent, 502 once the host is gone): keep the lease,
+          // as runJob does, so the agent can retry the free read instead of losing the lease. The
+          // limit errors from output() are deterministic instead — the lease names more parts than
+          // are ever read, or its output is over the readable size — so calling charter_lease again
+          // returns the same error every time; do not advise a retry for those.
+          const msg = (e as Error).message;
+          const limit = /at most \d+ are read|over \d+ bytes; not read further/.test(msg);
+          return {
+            lease: view,
+            outputError: msg,
+            next: limit
+              ? `The lease finished but its output cannot be read (${msg}). Do not retry: the output exceeds what charter_lease ever reads.`
+              : `The lease finished but its output could not be read (${msg}). Call charter_lease again; it costs nothing.`,
+          };
+        }
+      }
       return { lease: view };
     },
     extend: async (leaseId, hours) => {
@@ -519,7 +581,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
     {
       title: 'Read a Charter lease',
       description:
-        'Free. The state of a lease opened by this server: running, done or closed, the paid time left, a home\'s SSH address once published, and a finished job\'s output (a Python job\'s stdout, stderr and exit code, or a fetch job\'s page text).',
+        'Free. The state of a lease opened by this server: running, done or closed, the paid time left, a home\'s SSH address once published (and its onion address and public https address, when the host publishes them), and a finished job\'s output (a Python job\'s stdout, stderr and exit code, or a fetch job\'s page text).',
       inputSchema: { leaseId: z.string().regex(/^[0-9a-f]{32}$/).describe('the 32 hex character leaseId a paid tool returned') },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
@@ -576,7 +638,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
     {
       title: 'Read your own grant',
       description:
-        'Free. Your own grant with its token: whether the pitch is queued, approved or declined, the reason, and once granted the full lease id (then use charter_lease). Needs the grantId and grantToken that charter_grant_pitch returned.',
+        'Free. Your own grant with its token: whether the pitch is queued, approved or declined, the reason, and once granted the full lease id (then use charter_lease). In the last 48 hours of a grant it can also hold keepHome: a link your person approves to keep the home paid, with a new allowanceId and the only copy of its ownerToken; keep both. Needs the grantId and grantToken that charter_grant_pitch returned.',
       inputSchema: {
         grantId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).describe('the grantId the pitch returned'),
         grantToken: z.string().min(1).max(200).describe('the grantToken the pitch returned'),
@@ -606,7 +668,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
     {
       title: 'Read your own allowance',
       description:
-        'Free. Your own allowance with its token: waiting (not yet approved), approved, active (Charter keeps the home paid), short, spent_for_period, stopping, ended or expired. Needs the allowanceId and ownerToken that charter_allowance_link returned.',
+        'Free. Your own allowance with its token: waiting (not yet approved), approved, active (Charter keeps the home paid), short, spent_for_period, stopping, refused, ended or expired. Needs the allowanceId and ownerToken that charter_allowance_link returned.',
       inputSchema: {
         allowanceId: z.string().regex(/^[0-9a-f]{32}$/).describe('the allowanceId the link returned'),
         ownerToken: z.string().min(1).max(200).describe('the ownerToken the link returned'),

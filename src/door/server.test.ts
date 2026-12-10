@@ -1061,10 +1061,22 @@ test('the directory ownership proof is served as plain text at /.well-known/x402
     assert.equal(r.status, 200);
     assert.equal(r.headers.get('content-type')?.split(';')[0], 'text/plain');
     assert.equal(await r.text(), '# proof\nx402list-verify-abc\n');
-    // Only that one file: nothing else under a dot path is served.
+    // SealKeeper's claim file is absent here, so it answers 404.
+    assert.equal((await d.get('/.well-known/sealkeeper-claim.txt')).status, 404);
+    // Only the named files: nothing else under a dot path is served.
     assert.equal((await d.get('/.well-known/other.txt')).status, 404);
   } finally {
     d.close();
+  }
+  writeFileSync(join(web, 'well-known', 'sealkeeper-claim.txt'), 'sk-token-abc');
+  const d3 = await start(fakeHost(), { webDir: web });
+  try {
+    const r = await d3.get('/.well-known/sealkeeper-claim.txt');
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get('content-type')?.split(';')[0], 'text/plain');
+    assert.equal(await r.text(), 'sk-token-abc');
+  } finally {
+    d3.close();
   }
 });
 
@@ -1778,6 +1790,40 @@ test('F-I1: at most 30 opens an hour across all IPs; the 31st answers 503 capaci
   }
 });
 
+test('F-I1: rejected rent payments do not spend the door-wide open quota, and 503 capacity releases claimed payment and payer lock', async () => {
+  let n = 0;
+  const host = fakeHost({ open: async () => ({ leaseId: (++n).toString(16).padStart(32, '0'), state: 'awaiting_first_tick' }) });
+  const d = await start(host, { trustProxy: true });
+  try {
+    // 30 locally rejected rent payments across 3 IPs must not consume any door-wide open slot.
+    for (let i = 0; i < 30; i++) {
+      const r = await d.post('/v1/rent', { urls: URLS }, { 'x-forwarded-for': `10.0.${i % 3}.1`, 'payment-signature': '' });
+      assert.equal(r.status, 400, `rejected rent ${i}`);
+      assert.deepEqual(await r.json(), { error: 'bad_payment' });
+    }
+    assert.equal(n, 0);
+    // All 30 door-wide open slots are still available to legitimate opens.
+    for (let i = 0; i < 30; i++) {
+      const r = await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS }, { 'x-forwarded-for': `10.1.${i % 5}.1` });
+      assert.equal(r.status, 200, `legitimate open ${i}`);
+    }
+    assert.equal(n, 30);
+    // The 31st rent hits 503 capacity after admitPayment, and must release both claimed paymentKey and renting lock.
+    const auth = { from: pad('0xaa', 40), to: pad('2', 40), value: '5000', validAfter: '0', validBefore: '9999999999', nonce: pad('0x99', 64) };
+    const sig = b64({ x402Version: 2, payload: { authorization: auth } });
+    const over = await d.post('/v1/rent', { urls: URLS }, { 'x-forwarded-for': '10.9.9.9', 'payment-signature': sig });
+    assert.equal(over.status, 503);
+    assert.deepEqual(await over.json(), { error: 'capacity' });
+    // Once the window slides, retrying the exact same authorization succeeds (neither 409 busy nor 409 payment_reused).
+    d.clock.t += 3_600_001;
+    const retry = await d.post('/v1/rent', { urls: URLS }, { 'x-forwarded-for': '10.9.9.9', 'payment-signature': sig });
+    assert.equal(retry.status, 200);
+    assert.equal(n, 31);
+  } finally {
+    d.close();
+  }
+});
+
 test('F-I1: door spend no renter paid for (opens, reads) is counted per UTC day and kept across a restart; a host_refused loss is the host\'s', async () => {
   const host = fakeHost({}, new HostError(500, 'internal'), { open: 1000n, status: 100n });
   const d = await start(host);
@@ -2061,6 +2107,11 @@ test('readBudget: 40 free reads, 8 more per tick, and one per paid minute', () =
   assert.equal(readBudget(1, 3600), 108);
 });
 
+test('readBudget: a poisoned pre-bound interval is capped at one day', () => {
+  assert.equal(readBudget(1, 1_000_000_000), 1488, 'one day of paid minutes, not ~16.7m reads');
+  assert.equal(readBudget(1, 86_400), 1488);
+});
+
 // ---------------------------------------------------------------------------
 // POST /v1/rent: open a lease and pay its first tick in one x402 call
 
@@ -2273,6 +2324,23 @@ test('GET /openapi.json describes the paid rent route for x402 indexes, with the
       assert.equal(doc.paths[p]![m]!['x-payment-info'], undefined);
     }
     assert.equal(doc.paths['/v1/leases/{leaseId}/ticks'], undefined, 'the tick route is in the guidance, not probed: it needs a live lease');
+    for (const [p, m] of [['/v1/grants', 'post'], ['/v1/grants', 'get'], ['/v1/grants/{id}', 'get']] as const) {
+      assert.deepEqual(doc.paths[p]![m]!.security, [], `${m} ${p} is public`);
+      assert.equal(doc.paths[p]![m]!['x-payment-info'], undefined);
+    }
+    const pitch = doc.paths['/v1/grants']!.post!;
+    assert.ok(pitch.requestBody);
+    assert.ok(pitch.responses['201'] && pitch.responses['400'] && pitch.responses['409'] && pitch.responses['429'] && pitch.responses['503']);
+    assert.ok(doc.paths['/v1/grants']!.get!.responses['200']);
+    const getGrant = doc.paths['/v1/grants/{id}']!.get!;
+    assert.ok(getGrant.responses['200'] && getGrant.responses['403'] && getGrant.responses['404']);
+    // The fund and keepHome objects always carry every field when present (src/door/grants.ts `readFundPublic`,
+    // src/door/server.ts keepHome), so the doc must say so — generated clients would otherwise treat them as optional.
+    type Schema = { content: { 'application/json': { schema: { properties: Record<string, { required?: string[] }> } } } };
+    const grants200 = (doc.paths['/v1/grants']!.get!.responses['200'] as Schema).content['application/json'].schema;
+    assert.deepEqual(grants200.properties.fund.required, ['address', 'balanceMicro', 'grantsLeft', 'open']);
+    const grant200 = (getGrant.responses['200'] as Schema).content['application/json'].schema;
+    assert.deepEqual(grant200.properties.keepHome.required, ['allowanceId', 'ownerToken', 'approveUrl', 'state', 'message']);
     for (const m of ['get', 'post'] as const) {
       const op = doc.paths['/v1/leases/{leaseId}/receipt']![m]!;
       assert.deepEqual(op.security, [], `${m} receipt is public`);
@@ -2280,6 +2348,69 @@ test('GET /openapi.json describes the paid rent route for x402 indexes, with the
       assert.ok(op.responses['200']);
     }
     assert.ok(doc.paths['/v1/leases/{leaseId}/receipt']!.post!.requestBody);
+  } finally {
+    d.close();
+  }
+});
+
+test('GET /openapi.json documents GET /v1/door and GET /v1/recent as free routes', async () => {
+  const d = await start(fakeHost());
+  try {
+    const doc = (await (await d.get('/openapi.json')).json()) as {
+      paths: Record<string, Record<string, {
+        operationId?: string;
+        security?: unknown[];
+        'x-payment-info'?: unknown;
+        responses: Record<string, { content: { 'application/json': { schema: {
+          type?: string;
+          properties?: Record<string, unknown>;
+          required?: string[];
+          items?: { type?: string; properties?: Record<string, unknown>; required?: string[] };
+        } } } }>;
+      }>>;
+    };
+    // /v1/door names the payee and the receipt signer an agent checks before paying (src/door/server.ts:520).
+    const door = doc.paths['/v1/door']!.get!;
+    assert.deepEqual(door.security, [], 'GET /v1/door is public');
+    assert.equal(door['x-payment-info'], undefined);
+    const door200 = door.responses['200']!.content['application/json'].schema;
+    assert.deepEqual(door200.required, ['payTo', 'network']);
+    for (const f of ['payTo', 'network', 'payer', 'receiptSigner', 'referral']) assert.ok(door200.properties![f], `door 200 carries ${f}`);
+    // /v1/recent lists the 12 newest leases a renter paid for (src/door/server.ts:787).
+    const recent = doc.paths['/v1/recent']!.get!;
+    assert.deepEqual(recent.security, [], 'GET /v1/recent is public');
+    assert.equal(recent['x-payment-info'], undefined);
+    const recent200 = recent.responses['200']!.content['application/json'].schema;
+    assert.equal(recent200.type, 'array');
+    assert.deepEqual(recent200.items!.required, ['id', 'createdAt', 'ticks']);
+    for (const f of ['id', 'createdAt', 'ticks', 'payer', 'state', 'landing']) assert.ok(recent200.items!.properties![f], `recent item carries ${f}`);
+  } finally {
+    d.close();
+  }
+});
+
+test('GET /openapi.json requires a job for POST /v1/leases and lists its errors', async () => {
+  const d = await start(fakeHost());
+  try {
+    const doc = (await (await d.get('/openapi.json')).json()) as {
+      paths: Record<string, Record<string, {
+        security?: unknown[];
+        requestBody?: { content: { 'application/json': { schema: { required?: string[]; oneOf?: unknown } } } };
+        responses: Record<string, { content: { 'application/json': { schema: { properties?: Record<string, unknown> } } } }>;
+      }>>;
+    };
+    // A body with no job always 400s (src/door/server.ts:811-813, src/jobs.ts:77-93), so the doc must require exactly one of the three.
+    const post = doc.paths['/v1/leases']!.post!;
+    const body = post.requestBody!.content['application/json'].schema;
+    assert.ok(body.required!.includes('offerId'));
+    assert.deepEqual(body.oneOf, [{ required: ['python'] }, { required: ['urls'] }, { required: ['home'] }]);
+    for (const code of ['200', '400', '404', '409', '429', '502', '503']) assert.ok(post.responses[code], `POST /v1/leases documents ${code}`);
+    const props = post.responses['200']!.content['application/json'].schema.properties!;
+    for (const f of ['leaseId', 'state', 'closedReason', 'error', 'referral']) assert.ok(props[f], `leases 200 carries ${f}`);
+    // Reads can hit the free-read budget, capacity, or a silent host too (src/door/server.ts:1221-1225).
+    for (const p of ['/v1/leases/{leaseId}', '/v1/leases/{leaseId}/output/{part}']) {
+      for (const code of ['429', '502', '503']) assert.ok(doc.paths[p]!.get!.responses[code], `GET ${p} documents ${code}`);
+    }
   } finally {
     d.close();
   }
@@ -2588,6 +2719,46 @@ test('lease outcomes reach the host record: opened, finished once, host failures
     assert.equal((await d.post(`/v1/leases/${home}/ticks`, { index: 1 })).status, 502);
     assert.equal(rec().leases.hostFailed, 1);
     assert.equal(rec().state, 'listed', 'one failure does not hide a host');
+  } finally {
+    d.close();
+  }
+});
+
+test('an unpaid lease reported done or max_intervals never credits finished or clears host failures', async () => {
+  const states = new Map<string, Partial<Lease>>();
+  const m = multiHost(
+    { status: async (id) => lease({ id, ...states.get(id) }) },
+    (n) => (n === 1 ? new HostError(500, 'boom') : undefined),
+  );
+  const registry = listedRegistry(mkdtempSync(join(tmpdir(), 'reg-')));
+  const d = await start(m.host, { api: m.api, registry });
+  const rec = () => registry.get(OFFER.hostId)!;
+  try {
+    // One real failed tick leaves consecutiveHostFailed at 1.
+    assert.equal((await d.post('/v1/rent', { urls: URLS })).status, 502);
+    assert.equal(rec().leases.finished, 0);
+    assert.equal(rec().leases.consecutiveHostFailed, 1);
+
+    // Free unpaid opens whose host claims done or max_intervals must not count as finished or reset consecutiveHostFailed.
+    for (const fakeEnd of [{ state: 'done' as const, outputParts: 1 }, { state: 'closed' as const, closedReason: 'max_intervals' as const }]) {
+      const open = await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+      assert.equal(open.status, 200);
+      const unpaidId = m.ids.at(-1)!;
+      states.set(unpaidId, fakeEnd);
+      assert.equal((await d.get(`/v1/leases/${unpaidId}`)).status, 200);
+      assert.equal(rec().leases.finished, 0, `unpaid ${fakeEnd.state} must not credit finished`);
+      assert.equal(rec().leases.consecutiveHostFailed, 1, 'unpaid lease must not clear consecutiveHostFailed');
+    }
+
+    // A genuinely paid lease that finishes does credit finished and clears consecutiveHostFailed.
+    assert.equal((await d.post('/v1/rent', { urls: URLS })).status, 200);
+    const paidId = m.ids.at(-1)!;
+    states.set(paidId, { state: 'done', outputParts: 1 });
+    d.clock.t += 5_000;
+    assert.equal((await d.get(`/v1/leases/${paidId}`)).status, 200);
+    assert.equal(rec().leases.finished, 1);
+    assert.equal(rec().intervalsPaid, 1);
+    assert.equal(rec().leases.consecutiveHostFailed, 0);
   } finally {
     d.close();
   }
@@ -2921,6 +3092,31 @@ test('receipt: a lease may declare 60 times an hour, then 429 until the hour tur
   }
 });
 
+test('receipt: a rate-limited declare spends no paid host read', async () => {
+  const h = { now: runningHome({ paidThrough: 50_000_000 }) };
+  const host = receiptHost(h);
+  const d = await start(host, { receiptSigner: RECEIPT_SIGNER, offers: async () => [HOME_OFFER] });
+  try {
+    await paidHome(d);
+    const hash = 'cd'.repeat(32);
+    // The clock moves past the 5 s status cache between declares, so each one
+    // spends a paid host read when the rate limit is checked after the status read.
+    for (let i = 0; i < 60; i++) {
+      assert.equal((await d.post(`/v1/leases/${LEASE}/receipt`, { sha256: hash })).status, 200, `declare ${i}`);
+      d.clock.t += 30_000;
+    }
+    const reads = d.ledger.get(LEASE)!.hostReads;
+    const statusCalls = host.calls.filter((c) => c === 'status').length;
+    const over = await d.post(`/v1/leases/${LEASE}/receipt`, { sha256: hash });
+    assert.equal(over.status, 429);
+    assert.deepEqual(await over.json(), { error: 'rate_limited' });
+    assert.equal(d.ledger.get(LEASE)!.hostReads, reads, 'a refused declare must not spend a paid host read');
+    assert.equal(host.calls.filter((c) => c === 'status').length, statusCalls, 'a refused declare must not call the host');
+  } finally {
+    d.close();
+  }
+});
+
 test('receipt: /v1/door names the receipt signer; without one the routes do not exist', async () => {
   await withRealDoor(async (d) => {
     assert.deepEqual(await (await d.get('/v1/door')).json(), { payTo: PAY_TO, network: 'eip155:8453', receiptSigner: RECEIPT_SIGNER.address });
@@ -2931,6 +3127,75 @@ test('receipt: /v1/door names the receipt signer; without one the routes do not 
     await finishedJob(d, state);
     assert.equal((await d.get(`/v1/leases/${LEASE}/receipt`)).status, 404);
     assert.equal((await d.post(`/v1/leases/${LEASE}/receipt`, { sha256: 'cd'.repeat(32) })).status, 404);
+  } finally {
+    d.close();
+  }
+});
+
+test('a home is opened with WEB=0 when the door says it gets no web address, on a host that gives homes one', async () => {
+  const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl';
+  const id = homeIdOf(normalizeSshKeys([key])!);
+  const terms = { diskGiB: 10, retentionDays: 7, slots: 6 };
+  const asked: string[] = [];
+  const run = async (home: Offer['home'], off: boolean) => {
+    const host = fakeHost();
+    const d = await start(host, { offers: async () => [{ ...OFFER, images: ['charter-home'], home }], webOff: (h: string) => (asked.push(h), off) });
+    try {
+      assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: [key] } })).status, 200);
+      return host.opened[0]!.args;
+    } finally {
+      await d.close();
+    }
+  };
+  assert.deepEqual(await run({ ...terms, http: true }, true), { SSH_KEYS: key, WEB: '0' });
+  assert.equal(asked.at(-1), id, 'asked by the home\'s id');
+  assert.deepEqual(await run({ ...terms, http: true }, false), { SSH_KEYS: key }, 'any other home keeps its web address');
+  assert.deepEqual(await run(terms, true), { SSH_KEYS: key }, 'a host with no web names is sent nothing new');
+});
+
+test('output and receipt: a malformed host 200 part answers 502 bad_host_answer without poisoning disk or signing wrong bytes', async () => {
+  const badAnswers: unknown[] = [
+    '<html>maintenance</html>',
+    { part: 1, parts: 2, data: Buffer.from('p0').toString('base64') },
+    { part: 0, parts: 3, data: Buffer.from('p0').toString('base64') },
+    { part: 0, parts: 2, data: 'not-base64!' },
+  ];
+  let idx = 0;
+  const state = { now: lease() };
+  const host = receiptHost(state, {
+    outputPart: async (_id, part): Promise<OutputPart> => {
+      if (idx < badAnswers.length) return badAnswers[idx++] as OutputPart;
+      if (part === 1 && idx === badAnswers.length) {
+        idx++;
+        return { part: 0, parts: 2, data: Buffer.from('p0').toString('base64') };
+      }
+      return { part, parts: 2, data: Buffer.from(`p${part}`).toString('base64') };
+    },
+  });
+  const d = await start(host, { receiptSigner: RECEIPT_SIGNER });
+  try {
+    await finishedJob(d, state);
+    for (let i = 0; i < badAnswers.length; i++) {
+      const r = await d.get(`/v1/leases/${LEASE}/output/0`);
+      assert.equal(r.status, 502, `bad part ${i}`);
+      assert.deepEqual(await r.json(), { error: 'bad_host_answer' });
+      assert.equal(existsSync(join(d.dir, 'output', LEASE, '0.json')), false, 'bad part never cached on disk');
+    }
+    // Host recovers for part 0, then returns part 0 again when asked for part 1 during receipt signing.
+    const ok0 = await d.get(`/v1/leases/${LEASE}/output/0`);
+    assert.equal(ok0.status, 200);
+    assert.deepEqual(await ok0.json(), { part: 0, parts: 2, data: Buffer.from('p0').toString('base64') });
+
+    const badReceipt = await d.get(`/v1/leases/${LEASE}/receipt`);
+    assert.equal(badReceipt.status, 502);
+    assert.deepEqual(await badReceipt.json(), { error: 'bad_host_answer' });
+    assert.equal(existsSync(join(d.dir, 'receipts', `${LEASE}.json`)), false);
+
+    // Once part 1 is valid too, the receipt signs the true joined output.
+    const goodReceipt = await d.get(`/v1/leases/${LEASE}/receipt`);
+    assert.equal(goodReceipt.status, 200);
+    const s = (await goodReceipt.json()) as SignedReceipt;
+    assert.equal(s.receipt.sha256, sha256Hex(OUTPUT));
   } finally {
     d.close();
   }

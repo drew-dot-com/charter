@@ -93,6 +93,30 @@ export function allocatePort(taken: Iterable<number>): number {
   return p;
 }
 
+/** The port in a home that its public web name reaches. */
+export const HOME_WEB_PORT = 8080;
+/** A home's web server is published on the host's loopback at its SSH port plus this: 23000 to 23099. */
+export const HOME_WEB_PORT_OFFSET = 1000;
+
+export function webPortOf(rec: HomeRecord): number {
+  return rec.port + HOME_WEB_PORT_OFFSET;
+}
+
+/** A home's public name under the host's web domain: fixed for the home, like its port. */
+export function webNameOf(homeId: string, domain: string): string {
+  return `h${homeId}.${domain}`;
+}
+
+/** The home a Host header names, or undefined when it is not exactly one home's name under `domain`. */
+export function homeIdOfWebName(host: string | undefined, domain: string): string | undefined {
+  if (!host) return undefined;
+  const name = host.toLowerCase().replace(/:\d+$/, '');
+  const suffix = `.${domain.toLowerCase()}`;
+  if (!name.endsWith(suffix)) return undefined;
+  const m = /^h([0-9a-f]{16})$/.exec(name.slice(0, -suffix.length));
+  return m ? m[1] : undefined;
+}
+
 export function volumeName(homeId: string): string {
   return `charter-home-${homeId}`;
 }
@@ -193,14 +217,17 @@ export async function pendingGrowthBytes(homesDir: string): Promise<number> {
   return total;
 }
 
+/** Whether one home record is due for removal under the retention rules. */
+export function isSweepDue(rec: HomeRecord, liveHomeIds: Set<string>, now: number): boolean {
+  if (liveHomeIds.has(rec.homeId)) return false;
+  if (!rec.paidOnce) return true;
+  return rec.lastClosedAt !== undefined && rec.lastClosedAt + HOME_RETENTION_MS <= now;
+}
+
 /**
  * Homes to remove: no live lease, and either never paid (a disk left by a failed create or an
  * unpaid lapse) or paid and closed for HOME_RETENTION_MS.
  */
 export function sweepDue(store: HomeStore, liveHomeIds: Set<string>, now: number): HomeRecord[] {
-  return store.all().filter((r) => {
-    if (liveHomeIds.has(r.homeId)) return false;
-    if (!r.paidOnce) return true;
-    return r.lastClosedAt !== undefined && r.lastClosedAt + HOME_RETENTION_MS <= now;
-  });
+  return store.all().filter((r) => isSweepDue(r, liveHomeIds, now));
 }

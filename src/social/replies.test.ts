@@ -1,3 +1,4 @@
+import { NO_FLOORS } from './facts.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
@@ -179,6 +180,7 @@ const cfg: SocialConfig = {
   dryRun: false,
   spendCapUsdDay: 2,
   geminiCallsCapDay: 200,
+  floors: NO_FLOORS,
 };
 
 const noOptins: Optins = { renters: {}, grants: {}, hosts: {} };
@@ -339,6 +341,21 @@ test("a receipt for a 600 s lease states whole hours, not ticks", async () => {
   const { deps } = loop({ model, optins: { renters: { [WALLET]: { name: 'Teeny', handle: 'Teeny' } }, grants: {}, hosts: {} }, sources });
   assert.equal(await handleMention(deps, mention({ authorHandle: 'teeny', text: 'my box is up' })), 'replied');
   assert.ok(writerPrompts(model)[0]?.includes('Teeny has paid for 2 hours in total'));
+});
+
+test('a receipt for a lease with one paid tick does not say the renter came back', async () => {
+  const link = 'https://basescan.org/tx/0xaaa2';
+  const model = fakeModel({ label: { label: 'tenant' }, write: { candidates: [`Rent's current. ${link}`] }, check: { claims: [{ claim: 'receipt', factId: 'event:tx' }] } });
+  const sources = (): Sources => {
+    const s = receiptSources();
+    s.leases = s.leases.map((l) => (l.leaseId === 'NEW' ? { ...l, ticksPaidByRenter: 1 } : l));
+    return s;
+  };
+  const { deps } = loop({ model, optins: { renters: { [WALLET]: { name: 'Teeny', handle: 'Teeny' } }, grants: {}, hosts: {} }, sources });
+  assert.equal(await handleMention(deps, mention({ authorHandle: 'teeny', text: 'my box is up' })), 'replied');
+  const [w] = writerPrompts(model);
+  assert.ok(w?.includes('Teeny opened a lease and paid for 1 hour'), 'one paid tick is an opening, not a return');
+  assert.ok(!w?.includes('came back for more'));
 });
 
 test('a grants-only tenant gets no receipt', async () => {

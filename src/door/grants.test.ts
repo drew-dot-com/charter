@@ -41,10 +41,26 @@ test('validatePitch refuses a link that is not https', () => {
   assert.equal(validatePitch({ ...good(), link: 'javascript:alert(1)' }).ok, false);
   assert.equal(validatePitch({ ...good(), link: 'https://example.com/' + 'a'.repeat(200) }).ok, false);
   assert.equal(validatePitch({ ...good(), link: 'https://example.com/a' }).ok, true);
+  // The link is published (publicView, the /grants page): a username or password in it would be too,
+  // and `https://charterhome.dev@evil.example/` reads as this door while going elsewhere.
+  assert.equal(validatePitch({ ...good(), link: 'https://user:secret@example.com/a' }).ok, false);
+  assert.equal(validatePitch({ ...good(), link: 'https://charterhome.dev@evil.example/a' }).ok, false);
+  assert.equal(validatePitch({ ...good(), link: 'https://:secret@example.com/a' }).ok, false);
 });
 
 test('validatePitch refuses nine keys', () => {
-  const keys = Array.from({ length: 9 }, (_, i) => `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${String(i).repeat(5)}`);
+  // Nine real keys: the refusal is the count, not the key bytes.
+  const keyN = (i: number) => {
+    const field = (b: Buffer) => {
+      const h = Buffer.alloc(4);
+      h.writeUInt32BE(b.length, 0);
+      return Buffer.concat([h, b]);
+    };
+    const key = Buffer.alloc(32);
+    key.writeUInt32BE(i, 28);
+    return `ssh-ed25519 ${Buffer.concat([field(Buffer.from('ssh-ed25519')), field(key)]).toString('base64')}`;
+  };
+  const keys = Array.from({ length: 9 }, (_, i) => keyN(i));
   assert.equal(validatePitch({ ...good(), sshKeys: keys }).ok, false);
   assert.equal(validatePitch({ ...good(), sshKeys: [] }).ok, false);
 });
@@ -207,4 +223,16 @@ test('dropOldPitches removes pitch text older than 30 days and keeps summary and
   assert.equal(again.get(old.grantId)?.pitch, undefined);
   assert.equal(again.get(old.grantId)?.reason, 'why');
   assert.ok(again.get(fresh.grantId)?.pitch);
+});
+
+test('homeIdOnGrant: true only while the fund has approved or is paying a grant on that home', () => {
+  const { s } = store();
+  const g = s.add(pitch(good()), 'tok');
+  assert.equal(s.homeIdOnGrant(g.homeId), false, 'queued');
+  s.update(g.grantId, { state: 'approved_waiting' });
+  assert.equal(s.homeIdOnGrant(g.homeId), true);
+  s.update(g.grantId, { state: 'active', leaseId: 'a'.repeat(32) });
+  assert.equal(s.homeIdOnGrant(g.homeId), true);
+  s.update(g.grantId, { state: 'completed' });
+  assert.equal(s.homeIdOnGrant(g.homeId), false, 'over: a later lease on this home is its renter\'s own');
 });

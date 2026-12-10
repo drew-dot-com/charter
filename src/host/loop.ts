@@ -1,6 +1,6 @@
-import { due, isHome, isLive, onBootFailed, onHomeRestarted, onJobExit } from '../lease.js';
+import { due, isHome, isLive, onBootFailed, onHomeRestarted, onJobExit, webOff } from '../lease.js';
 import type { Lease } from '../types.js';
-import { sweepDue, type HomeStore } from './homes.js';
+import { isSweepDue, sweepDue, type HomeStore } from './homes.js';
 import { RunnerError, type Runner } from './runner.js';
 import type { LeaseStore } from './store.js';
 
@@ -57,6 +57,24 @@ function liveHomeIds(deps: LoopDeps): Set<string> {
   return ids;
 }
 
+function heldByOther(deps: LoopDeps, leaseId: string, homeId: string): boolean {
+  return deps.store.all().some((l) => l.id !== leaseId && isLive(l) && l.homeId === homeId);
+}
+
+/**
+ * Marks a paid home retained before its lease becomes non-live (or before retiring its onion), so
+ * a concurrent homeSweep — or a sweep after a crash mid-stop — never sees a closed paid home with
+ * `paidOnce: false` and deletes its disk instead of keeping it for HOME_RETENTION_MS.
+ */
+function markPaidClosed(deps: LoopDeps, homeId: string, now: number): boolean {
+  const rec = deps.homes?.get(homeId);
+  if (!rec) return false;
+  if (!rec.paidOnce || rec.lastClosedAt !== now) {
+    deps.homes!.put({ ...rec, paidOnce: true, lastClosedAt: now });
+  }
+  return true;
+}
+
 /** Anon or docker trouble with one home is logged, never thrown: it must not stall the loop. */
 async function tryHome(deps: LoopDeps, what: string, f: () => Promise<void>): Promise<boolean> {
   try {
@@ -93,19 +111,20 @@ async function releaseHome(deps: LoopDeps, l: Lease, now: number): Promise<void>
     deps.homes?.delete(homeId);
     return;
   }
-  await tryHome(deps, `retire ${homeId}`, () => deps.runner.retireHome(homeId));
-  if (!rec) {
+  if (!markPaidClosed(deps, homeId, now)) {
     deps.log?.(`home ${homeId}: no record to mark closed`);
-    return;
   }
-  deps.homes!.put({ ...(deps.homes!.get(homeId) ?? rec), paidOnce: true, lastClosedAt: now });
+  await tryHome(deps, `retire ${homeId}`, () => deps.runner.retireHome(homeId));
 }
 
 /**
  * Close, stop, and for a home release it. Exported for the tick handler, so a home whose container
- * cannot start after a paid tick 0 is released the same way: onion retired, disk kept as paid.
+ * cannot start on tick 0 is released the same way; that tick never settles, so it closes unpaid.
  */
 export async function closeAndStop(deps: LoopDeps, l: Lease, reason: NonNullable<Lease['closedReason']>, now: number): Promise<void> {
+  if (isHome(l) && l.homeId && l.paidIntervals > 0 && !heldByOther(deps, l.id, l.homeId)) {
+    markPaidClosed(deps, l.homeId, now);
+  }
   const closed = close(deps, l, reason);
   await stop(deps, l.id);
   if (isHome(closed)) await releaseHome(deps, closed, now);
@@ -141,6 +160,8 @@ async function tendHome(deps: LoopDeps, l: Lease): Promise<void> {
     // Re-read: a tick may have been paid while anon was asked. A refill is written only once it adds the onion.
     const cur = deps.store.get(l.id);
     if (access && cur?.state === 'running' && (cur.access == null || (access.onion && !cur.access.onion))) {
+      // A lease with its web address off (webOff) is told of no https address.
+      if (webOff(cur)) delete access.http;
       deps.store.put({ ...cur, access });
     }
   }
@@ -176,8 +197,14 @@ function watchExit(deps: LoopDeps, id: string): void {
     let code: number;
     try {
       code = await deps.runner.exited(id);
-    } catch {
-      // The container was removed (closed lease) or docker could not say. Nothing to record.
+    } catch (e) {
+      // A failed `docker wait` is not a finished container: the wait threw on a non-zero docker
+      // exit or unparseable output, not only when the container is gone. Drop the id from the
+      // watched set so the next tick starts a fresh wait instead of abandoning exit detection
+      // forever and leaving the lease `running` until it closes as `missed_tick`. A closed lease
+      // is never re-watched, so dropping it here is safe when the container really is gone.
+      deps.watched?.delete(id);
+      deps.log?.(`exit watch ${id} failed: ${String(e)}; retrying next tick`);
       return;
     }
     const parts = code === 0 ? await partsFor(deps, id) : 0;
@@ -291,12 +318,24 @@ async function restartHome(deps: LoopDeps, l: Lease, now: number): Promise<void>
   }
 }
 
-/** Removes every home the retention rules say is done with. Returns the removed ids. */
+/**
+ * Removes every home the retention rules say is done with. Returns the removed ids.
+ * `POST /v1/leases` can re-open a home while an earlier removal or its own runs, so liveness and
+ * retention are read again before each removal and before deleting the record.
+ */
 export async function homeSweep(deps: LoopDeps): Promise<string[]> {
   if (!deps.homes) return [];
   const removed: string[] = [];
   for (const rec of sweepDue(deps.homes, liveHomeIds(deps), deps.now())) {
+    const cur = deps.homes.get(rec.homeId);
+    if (!cur || !isSweepDue(cur, liveHomeIds(deps), deps.now())) continue;
     if (await tryHome(deps, `remove ${rec.homeId}`, () => deps.runner.removeHome(rec.homeId))) {
+      const live = liveHomeIds(deps);
+      const after = deps.homes.get(rec.homeId);
+      if (live.has(rec.homeId) || (after !== undefined && !isSweepDue(after, live, deps.now()))) {
+        deps.log?.(`home ${rec.homeId}: re-opened while it was being removed; record kept`);
+        continue;
+      }
       deps.homes.delete(rec.homeId);
       removed.push(rec.homeId);
     }

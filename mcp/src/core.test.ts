@@ -6,6 +6,7 @@ import {
   CapError,
   MAX_PARTS,
   MAX_TEXT,
+  POLL_MS,
   PayError,
   firstFitOffer,
   extend,
@@ -162,6 +163,79 @@ test('rent pays one interval on the first fitting offer and books it against the
   assert.equal(d.spend.spent('2026-11-18'), 7000n);
 });
 
+test('renting a returning home succeeds when the door pins it to a dearer listed host within maxHour, and releases unused reservation when opened cheaper', async () => {
+  const cheap = { ...OFFER, offerId: 'host:cheap', tickPrice: '5000', home: { slots: 1, free: 1 } };
+  const pinned = { ...OFFER, offerId: 'host:pinned', tickPrice: '9000', home: { slots: 1, free: 1 } };
+  const routes = { '/v1/offers': { status: 200, body: [cheap, pinned] } };
+
+  // Returning home: the door prices the 402 at host:pinned (9000), above firstFitOffer's 5000.
+  let askedLimit = 0n;
+  const returning = fake(routes, (_path, _json) => {
+    if (askedLimit < 9000n) throw new PayError('no payment option within limit', false);
+    return {
+      status: 200,
+      paid: 9000n,
+      body: { leaseId: ID, state: 'running', paidIntervals: 1, paidThrough: Date.UTC(2026, 10, 18, 13), offer: pinned },
+      tx: '0xpinned',
+    };
+  }, { maxHour: 10_000n });
+  const origPay = returning.pay!;
+  returning.pay = async (path, json, limit) => {
+    askedLimit = limit;
+    return origPay(path, json, limit);
+  };
+  const r1 = await rent(returning, { home: { sshKeys: ['ssh-ed25519 AAAA one'] } });
+  assert.equal(r1.offerId, 'host:pinned');
+  assert.equal(r1.paidUsdc, '0.009');
+  assert.equal(returning.spend.spent('2026-11-18'), 9000n);
+
+  // Fresh home: the door opens on host:cheap (5000); the excess 4000 reservation is released back to the day's book.
+  const fresh = fake(routes, () => ({
+    status: 200,
+    paid: 5000n,
+    body: { leaseId: ID, state: 'running', paidIntervals: 1, paidThrough: Date.UTC(2026, 10, 18, 13), offer: cheap },
+    tx: '0xcheap',
+  }), { maxHour: 10_000n });
+  const r2 = await rent(fresh, { home: { sshKeys: ['ssh-ed25519 AAAA two'] } });
+  assert.equal(r2.offerId, 'host:cheap');
+  assert.equal(r2.paidUsdc, '0.005');
+  assert.equal(fresh.spend.spent('2026-11-18'), 5000n);
+
+  // Tight remaining day budget (6000 left: >= cheap 5000, < ceiling 9000): reservation clamps to 6000 so a
+  // fresh home at 5000 still succeeds while a returning home pinned to 9000 is refused without signing.
+  let tightLimit = 0n;
+  const tightFresh = fake(routes, () => ({
+    status: 200,
+    paid: 5000n,
+    body: { leaseId: ID, state: 'running', paidIntervals: 1, paidThrough: Date.UTC(2026, 10, 18, 13), offer: cheap },
+    tx: '0xtight',
+  }), { maxHour: 10_000n, maxDay: 10_000n });
+  tightFresh.spend.reserve('2026-11-18', 4000n);
+  const origTightPay = tightFresh.pay!;
+  tightFresh.pay = async (path, json, limit) => {
+    tightLimit = limit;
+    return origTightPay(path, json, limit);
+  };
+  const r3 = await rent(tightFresh, { home: { sshKeys: ['ssh-ed25519 AAAA three'] } });
+  assert.equal(tightLimit, 6000n);
+  assert.equal(r3.offerId, 'host:cheap');
+  assert.equal(r3.paidUsdc, '0.005');
+  assert.equal(tightFresh.spend.spent('2026-11-18'), 9000n);
+
+  const tightPinned = fake(routes, () => {
+    throw new PayError('no payment option within limit', false);
+  }, { maxHour: 10_000n, maxDay: 10_000n });
+  tightPinned.spend.reserve('2026-11-18', 4000n);
+  await assert.rejects(rent(tightPinned, { home: { sshKeys: ['ssh-ed25519 AAAA four'] } }), /no payment option within limit/);
+  assert.equal(tightPinned.spend.spent('2026-11-18'), 4000n);
+
+  // When even firstFitOffer (5000) exceeds remaining day budget (1000 left), CapError names 0.005 without sending.
+  await assert.rejects(
+    rent(tightFresh, { home: { sshKeys: ['ssh-ed25519 AAAA five'] } }),
+    (e) => e instanceof CapError && /0.009 of 0.01 USDC spent today.*costs 0.005/.test(e.message),
+  );
+});
+
 test('a price over the hourly cap is refused before anything is sent', async () => {
   const d = fake({ '/v1/offers': offers }, rentOk, { maxHour: 6999n });
   await assert.rejects(rent(d, { python: { script: 'x' } }), (e) => e instanceof CapError && /over this server's cap of 0.006999/.test(e.message));
@@ -233,6 +307,17 @@ test('a lease view gives no ssh command for an address that is not a valid login
     { host: '-oProxyCommand=sh', port: 22003, user: 'tenant' },
     { host: 'box;rm -rf ~', port: 22003, user: 'tenant' },
     { host: 'fake.anyone', port: 22003, user: 'tenant' },
+    { host: '127.0.0.1', port: 22003, user: 'tenant' },
+    { host: '10.0.0.5', port: 22003, user: 'tenant' },
+    { host: '192.168.1.1', port: 22003, user: 'tenant' },
+    { host: '169.254.169.254', port: 22003, user: 'tenant' },
+    { host: '0.0.0.0', port: 22003, user: 'tenant' },
+    { host: 'localhost', port: 22003, user: 'tenant' },
+    { host: 'router.local', port: 22003, user: 'tenant' },
+    { host: '127.1', port: 22003, user: 'tenant' },
+    { host: '0x7f.0.0.1', port: 22003, user: 'tenant' },
+    { host: '0x7f.1', port: 22003, user: 'tenant' },
+    { host: '0xa9.0xfe.0xa9.0xfe', port: 22003, user: 'tenant' },
     { host: '37.27.86.235', port: 0, user: 'tenant' },
     { host: '37.27.86.235', port: 70000, user: 'tenant' },
     { host: '37.27.86.235', port: '22003', user: 'tenant' },
@@ -249,7 +334,33 @@ test('a lease view gives no ssh command for an address that is not a valid login
     assert.ok(!view.ssh!.how.includes(String(ssh.port)), `no port repeated: ${JSON.stringify(ssh)}`);
   }
   assert.equal(sshHow({ host: 'box.example.com', port: 22003, user: 'tenant' }), 'Plain SSH: ssh -p 22003 tenant@box.example.com');
+  // A hex-looking label beside a real name is still a DNS name, not an inet_aton address.
+  assert.equal(sshHow({ host: '0x7f.example.com', port: 22003, user: 'tenant' }), 'Plain SSH: ssh -p 22003 tenant@0x7f.example.com');
   assert.match(sshHow({ host: onion, port: 22, user: 'tenant' }), new RegExp(`tenant@${onion}`));
+});
+
+test('a home\'s lease view keeps the https address and the onion way in the host published', async () => {
+  const onion = 'x'.repeat(56) + '.anyone';
+  const access = {
+    ssh: { host: '37.27.86.235', port: 22003, user: 'tenant' },
+    onion: { host: onion, port: 22, user: 'tenant' },
+    http: { url: 'https://habc123.homes.example.com', port: 8080 },
+  };
+  const d = fake({ [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals: 1, access } } } });
+  const { view } = await lease(d, ID);
+  assert.deepEqual(view.http, { url: 'https://habc123.homes.example.com', port: 8080 });
+  assert.equal(view.onion?.host, onion);
+  assert.match(view.onion!.how, new RegExp(`Anyone client.*tenant@${onion}`));
+  assert.equal(view.ssh?.how, 'Plain SSH: ssh -p 22003 tenant@37.27.86.235');
+
+  for (const url of ['http://habc.example.com', 'https://u:p@habc.example.com', 'https://habc.example.com/x', 'https://-x.example.com', 'https://h.anyone', 'javascript:alert(1)', 42]) {
+    const bad = fake({ [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals: 1, access: { ...access, http: { url, port: 8080 } } } } } });
+    const { view: v } = await lease(bad, ID);
+    assert.equal(v.http, undefined, `no https address repeated: ${String(url)}`);
+  }
+  const plain = fake({ [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals: 1, access: { ssh: access.ssh } } } } });
+  const { view: p } = await lease(plain, ID);
+  assert.ok(!('http' in p) && !('onion' in p), 'no access.http or access.onion: the view has neither');
 });
 
 test('a lease read shows the paid time left and a home\'s way in', async () => {
@@ -315,6 +426,52 @@ test('a paid job whose output cannot be read still hands back its leaseId', asyn
   assert.equal(r.lease.state, 'done');
   assert.equal(r.output, undefined);
   assert.match(r.next!, /output could not be read.*charter_lease/);
+});
+
+test('a slow status read does not push runJob past its wait', async () => {
+  let d: Fake;
+  const slow = async () => {
+    await d.sleep(30_000);
+    return { status: 200, body: { lease: { state: 'running', paidIntervals: 1 } } };
+  };
+  d = fake({ '/v1/offers': offers, [`/v1/leases/${ID}`]: slow }, rentOk);
+  const start = d.now();
+  const r = await runJob(d, { python: { script: 'x' } }, 40);
+  assert.ok(d.now() - start <= 40_000, `runJob took ${d.now() - start} ms of fake time`);
+  assert.equal(
+    d.gets.filter((p) => p === `/v1/leases/${ID}`).length,
+    1,
+    'only one status read starts before the wait ends',
+  );
+  assert.equal(r.lease.leaseId, ID);
+  assert.match(r.next!, /charter_lease/);
+  assert.equal(d.paid.length, 1);
+});
+
+test('a status read that never answers still ends runJob at its wait, not a poll past it', async () => {
+  let d: Fake;
+  let reads = 0;
+  const readsLease = async () => {
+    reads++;
+    if (reads === 1) {
+      // Answers 'running' after an odd delay, so the poll grid no longer lines up with the deadline.
+      await d.sleep(4_999);
+      return { status: 200, body: { lease: { state: 'running', paidIntervals: 1 } } };
+    }
+    return new Promise<Answer>(() => {});
+  };
+  d = fake({ '/v1/offers': offers, [`/v1/leases/${ID}`]: readsLease }, rentOk);
+  const start = d.now();
+  const r = await runJob(d, { python: { script: 'x' } }, 40);
+  assert.ok(d.now() - start <= 40_000, `runJob took ${d.now() - start} ms of fake time`);
+  assert.equal(
+    d.gets.filter((p) => p === `/v1/leases/${ID}`).length,
+    2,
+    'two status reads start before the wait ends',
+  );
+  assert.equal(r.lease.leaseId, ID);
+  assert.match(r.next!, /charter_lease/);
+  assert.equal(d.paid.length, 1);
 });
 
 test('fetch output drops the screenshots and long text is cut', async () => {
@@ -387,7 +544,22 @@ test('extend refuses a lease that is over and pays nothing', async () => {
   assert.equal(d.paid.length, 0);
 });
 
-const KEY = 'ssh-ed25519 AAAA one';
+const KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL6GHRl6kuACvtyvt4Dact1/vOFOty0ZmRPBMUeSCR2k test@charter';
+const JUNK_KEY = 'ssh-ed25519 AAAA one';
+test('the door\'s 409 busy is a payment already in flight, not a full machine; the host\'s busy still says full', async () => {
+  const notFull = (e: unknown) => !/slot is taken/.test((e as Error).message);
+  // The door's tick guard: another payment on this lease has not answered yet (src/door/server.ts tickGuard).
+  const leaseRoute = { [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals: 1, paidThrough: 0 }, offer: OFFER } } };
+  const tick = fake(leaseRoute, () => ({ status: 409, body: { error: 'busy' }, signed: true }));
+  await assert.rejects(extend(tick, ID, 1), (e) => notFull(e) && /another payment.*in flight \(busy\)/s.test((e as Error).message));
+  // The door's rent guard: this wallet already has a rent in flight. Nothing was opened.
+  const rentBusy = fake({ '/v1/offers': offers }, () => ({ status: 409, body: { error: 'busy' }, signed: true }));
+  await assert.rejects(rent(rentBusy, { python: { script: 'x' } }), (e) => notFull(e) && /another payment.*in flight \(busy\)/s.test((e as Error).message));
+  // The host had no free slot: the door answers 502 with the lease the host closed.
+  const full = fake({ '/v1/offers': offers }, () => ({ status: 502, body: { error: 'busy', leaseId: ID, state: 'closed', closedReason: 'busy' }, signed: true }));
+  await assert.rejects(rent(full, { python: { script: 'x' } }), /every slot is taken/);
+});
+
 
 test('pitch posts to /v1/grants and returns the token', async () => {
   const d = fake({}, rentOk);
@@ -409,6 +581,7 @@ test('pitch checks its input before any request and names the door error when re
     { ...base, sshKeys: [] },
     { ...base, sshKeys: [KEY, KEY, KEY, KEY, KEY, KEY, KEY, KEY, KEY] },
     { ...base, sshKeys: ['-----BEGIN OPENSSH PRIVATE KEY-----'] },
+    { ...base, sshKeys: [JUNK_KEY] },
     { ...base, image: 'other' as any },
     { ...base, link: 'http://example.com' },
     { ...base, link: 'https://e.com/' + 'a'.repeat(200) },
@@ -459,7 +632,7 @@ test('allowanceLink posts the keys, returns the token and a message for the pers
 
 test('allowanceLink checks keys before any request, refuses private keys, and maps door errors', async () => {
   const d = fake({});
-  for (const keys of [[], [KEY, KEY, KEY, KEY, KEY, KEY, KEY, KEY, KEY], ['-----BEGIN OPENSSH PRIVATE KEY-----'], ['nonsense']]) {
+  for (const keys of [[], [KEY, KEY, KEY, KEY, KEY, KEY, KEY, KEY, KEY], ['-----BEGIN OPENSSH PRIVATE KEY-----'], ['nonsense'], [JUNK_KEY]]) {
     await assert.rejects(allowanceLink(d, { sshKeys: keys }), Error);
   }
   await assert.rejects(allowanceLink(d, { sshKeys: ['-----BEGIN OPENSSH PRIVATE KEY-----'] }), /private key/);
@@ -471,7 +644,7 @@ test('allowanceLink checks keys before any request, refuses private keys, and ma
   await assert.rejects(allowanceLink(d, { sshKeys: [KEY] }), (e: unknown) => {
     const m = (e as Error).message;
     // The door never names the live allowance; the agent is told one exists and to use its saved token.
-    assert.match(m, /already has a live allowance \(already_live\)/);
+    assert.match(m, /already has an approved allowance \(already_live\)/);
     assert.match(m, /ownerToken/);
     assert.doesNotMatch(m, /unknown/);
     return true;

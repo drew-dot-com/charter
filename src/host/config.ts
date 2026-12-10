@@ -43,6 +43,10 @@ export interface HostConfig {
     root: boolean;
     /** A public dotted IPv4 address homes are reached on (docker -p binds it, so not a name). Unset: homes are onion-only. */
     publicHost?: string;
+    /** The DNS name homes' web names live under (CHARTER_HOME_WEB_DOMAIN): `h<homeId>.<this>`. Unset: homes have no web name. */
+    webDomain?: string;
+    /** The loopback port the host's web router listens on (CHARTER_HOME_WEB_LISTEN_PORT), behind the TLS front. */
+    webListenPort?: number;
     /** Publish each home as an onion service. True unless a public host is set and CHARTER_HOME_ONION is off. */
     onion: boolean;
     /** Directory the anon daemon reads onion confs from. Set when `onion` is true. */
@@ -91,10 +95,24 @@ function flag(env: Record<string, string | undefined>, name: string): boolean {
   return v === '1' || v === 'true' || v === 'yes';
 }
 
-/** A dotted IPv4 address, each octet 0-255. `docker run -p <host>:<port>:2222` binds it, and docker takes only an IP there. */
+/** A public dotted IPv4 address: four octets 0-255, and not in a range that is never a rented home on the public internet (this network, private, CGNAT, loopback, link-local, documentation, benchmarking, multicast, reserved). The same ranges the sshLine copies (web/keys.ts, src/cli.ts, mcp/src/core.ts) enforce when printing the line. `docker run -p <host>:<port>:2222` binds it, and docker takes only an IP there. */
 function publicIPv4(v: string): boolean {
   const octets = v.split('.');
-  return octets.length === 4 && octets.every((o) => /^\d{1,3}$/.test(o) && Number(o) <= 255);
+  if (octets.length !== 4 || octets.some((o) => !/^\d{1,3}$/.test(o) || Number(o) > 255)) return false;
+  const a = Number(octets[0]);
+  const b = Number(octets[1]);
+  const c = Number(octets[2]);
+  if (a === 0 || a === 10 || a === 127) return false;
+  if (a === 100 && b >= 64 && b <= 127) return false;
+  if (a === 169 && b === 254) return false;
+  if (a === 172 && b >= 16 && b <= 31) return false;
+  if (a === 192 && b === 168) return false;
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return false;
+  if (a === 198 && b >= 18 && b <= 19) return false;
+  if (a === 198 && b === 51 && c === 100) return false;
+  if (a === 203 && b === 0 && c === 113) return false;
+  if (a >= 224) return false;
+  return true;
 }
 
 export function loadConfig(env: Record<string, string | undefined>): HostConfig {
@@ -140,7 +158,7 @@ export function loadConfig(env: Record<string, string | undefined>): HostConfig 
     }
     const publicHost = env.CHARTER_HOME_PUBLIC_HOST?.trim() || undefined;
     if (publicHost !== undefined && !publicIPv4(publicHost)) {
-      throw new Error('CHARTER_HOME_PUBLIC_HOST must be a dotted IPv4 address (docker binds it; a hostname is not accepted), without a scheme or port');
+      throw new Error('CHARTER_HOME_PUBLIC_HOST must be a public dotted IPv4 address (docker binds it; a hostname is not accepted), without a scheme or port');
     }
     const rawDisk = env.CHARTER_HOME_DISK_GIB?.trim() || String(HOME_DISK_GIB);
     const diskGib = /^\d+$/.test(rawDisk) ? Number(rawDisk) : NaN;
@@ -151,6 +169,16 @@ export function loadConfig(env: Record<string, string | undefined>): HostConfig 
     if (root && runtime !== 'runsc') {
       throw new Error('CHARTER_HOME_ROOT needs CHARTER_RUNTIME=runsc: a root home is only as contained as gVisor makes it');
     }
+    const webDomain = env.CHARTER_HOME_WEB_DOMAIN?.trim().toLowerCase() || undefined;
+    if (webDomain !== undefined) {
+      // A name, not a URL or a wildcard: at least two labels of letters, digits and hyphens.
+      if (webDomain.length > 200 || !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/.test(webDomain)) {
+        throw new Error('CHARTER_HOME_WEB_DOMAIN must be a DNS name such as homes.example.net, without a scheme, path or wildcard');
+      }
+      if (publicHost === undefined) throw new Error('CHARTER_HOME_WEB_DOMAIN needs CHARTER_HOME_PUBLIC_HOST: a web name is for a host with a public address');
+    }
+    const webListenPort = num(env, 'CHARTER_HOME_WEB_LISTEN_PORT', 7402);
+    if (webListenPort > 65535) throw new Error('CHARTER_HOME_WEB_LISTEN_PORT must be a port number');
     const onion = publicHost === undefined || flag(env, 'CHARTER_HOME_ONION');
     const socksPort = num(env, 'CHARTER_HOME_SOCKS_PORT', 9050);
     if (socksPort > 65535) throw new Error('CHARTER_HOME_SOCKS_PORT must be a port number');
@@ -165,6 +193,7 @@ export function loadConfig(env: Record<string, string | undefined>): HostConfig 
       diskGib,
       root,
       ...(publicHost !== undefined ? { publicHost } : {}),
+      ...(webDomain !== undefined ? { webDomain, webListenPort } : {}),
       onion,
       ...(onion ? { anonHsDir: need(env, 'CHARTER_ANON_HS_DIR'), anonPidFile: need(env, 'CHARTER_ANON_PIDFILE') } : {}),
     };
@@ -207,7 +236,7 @@ export function loadConfig(env: Record<string, string | undefined>): HostConfig 
       hiddenEgress: proxy !== undefined,
       expiresAt: 0,
       ...(maxHomes > 0
-        ? { home: { diskGiB: home?.diskGib ?? HOME_DISK_GIB, retentionDays: HOME_RETENTION_MS / 86_400_000, slots: maxHomes, ...(home?.root ? { root: true as const } : {}) } }
+        ? { home: { diskGiB: home?.diskGib ?? HOME_DISK_GIB, retentionDays: HOME_RETENTION_MS / 86_400_000, slots: maxHomes, ...(home?.root ? { root: true as const } : {}), ...(home?.webDomain ? { http: true as const } : {}) } }
         : {}),
       ...(xHandle !== undefined ? { xHandle } : {}),
     },

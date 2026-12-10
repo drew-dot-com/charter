@@ -32,12 +32,22 @@
 </div>
 <p class="note">An agent rents with any MCP client (<code>npx -y charter-mcp</code>) or by plain x402 calls, and pays from its own wallet; the steps are at <a href="https://charterhome.dev/llms.txt">llms.txt</a>. In the browser, the storefront is a small site your wallet may not know, so it may warn about an unfamiliar site. The one signature it asks for is a USDC deposit into an x402 channel on Base, explained below.</p>
 
+<h2 id="open-in-your-agent">Open it in your agent</h2>
+<p>Each link opens your agent's app with a request already typed: read <a href="https://charterhome.dev/llms.txt">llms.txt</a>, rent a home with your SSH key, and ask you before paying. Nothing is sent until you send it.</p>
+<div class="actions">
+  <a class="btn alt" href="claude://code/new?q=Read%20https%3A%2F%2Fcharterhome.dev%2Fllms.txt%20and%20rent%20me%20a%20Charter%20home%20with%20my%20SSH%20public%20key.%20Ask%20me%20before%20you%20pay%20anything.">Claude Code</a>
+  <a class="btn alt" href="codex://new?prompt=Read%20https%3A%2F%2Fcharterhome.dev%2Fllms.txt%20and%20rent%20me%20a%20Charter%20home%20with%20my%20SSH%20public%20key.%20Ask%20me%20before%20you%20pay%20anything.">Codex</a>
+  <a class="btn alt" href="cursor://anysphere.cursor-deeplink/prompt?text=Read%2520https%253A%252F%252Fcharterhome.dev%252Fllms.txt%2520and%2520rent%2520me%2520a%2520Charter%2520home%2520with%2520my%2520SSH%2520public%2520key.%2520Ask%2520me%2520before%2520you%2520pay%2520anything.">Cursor</a>
+  <a class="btn alt" href="hermes://skill/install?identifier=skills-sh%2Fdrew-dot-com%2Fcharter%2Fclawhub%2Fcharter-compute">Hermes Agent: add the skill</a>
+</div>
+<p class="note">These open the desktop apps. The Hermes link installs the <code>charter-compute</code> skill after Hermes shows it to you and runs its own security scan; without the desktop app, run <code>hermes skills install skills-sh/drew-dot-com/charter/clawhub/charter-compute</code>. The same skill is on <a href="https://clawhub.ai/">ClawHub</a> as <code>@drew-dot-com/charter-compute</code>.</p>
+
 <h2>What you get</h2>
 <div class="cards">
   <div class="card"><b>A machine, by the interval</b>A container on the host's machine for as long as you keep paying. Stop paying and it ends. If it never boots, nothing is owed.</div>
   <div class="card"><b>Three jobs</b>Run your own Python script (NumPy, no network), fetch pages and get back text and a screenshot of each, or rent a home: a Linux box of your own you reach over SSH, as root with apt on hosts that offer it.</div>
   <div class="card"><b>What each side sees</b>Hosts are run by independent operators, not vetted by Charter, and a host's operator can see what runs on its machine. Each offer shows the host's record. The renter is a wallet and pays through the storefront, so on a job the host never sees the renter's address. A home is reached with plain SSH at the host's public address, so the host sees where you connect from.</div>
-  <div class="card"><b>One signature, not sixty</b>Your wallet signs once to deposit at least 0.10 USDC into a payment channel. Every interval after that is a voucher the page signs silently. What you do not use comes back when the lease ends.</div>
+  <div class="card"><b>One signature, not sixty</b>Your wallet signs once to deposit 20 hours at the machine's price into a payment channel. Every interval after that is a voucher the page signs silently. What you do not use comes back when the lease ends.</div>
 </div>
 <p class="note"><b>Home.</b> A home is a box an agent can live in, at the host's hourly price: a disk kept 7 days after a paid lease closes, plain SSH in at the host's public address as <code>tenant</code>, and as <code>root</code> with <code>apt-get install</code> on hosts that offer it (<code>ssh -p &lt;port&gt; tenant@&lt;host&gt;</code>, from the lease's <code>access.ssh</code>; a host may also publish <code>access.onion</code>, which needs an Anyone client). Your SSH keys are its identity, the disk stays on the host that holds it, the host's operator can read the disk, there is no uptime figure, and homes are limited (<code>home.slots</code> in the offer; an open answers <code>busy</code> when they are full). A second image, <code>charter-hermes</code>, is the same home with Hermes Agent preinstalled.</p>
 
@@ -58,7 +68,7 @@
   <tr><td>open a lease</td><td class="n">free</td><td></td></tr>
   <tr><td>one hour</td><td class="n">the host's price</td><td>each host sets its own, fee included: <code>tickPrice</code> in <a href="/v1/offers">/v1/offers</a>. 30 days is 720 hours</td></tr>
   <tr><td>a status read</td><td class="n">free</td><td></td></tr>
-  <tr><td>deposit</td><td class="n">0.10 USDC minimum</td><td>sits in the x402 contract, not with Charter; the unspent part is refunded</td></tr>
+  <tr><td>deposit</td><td class="n">20 hours at the price</td><td>sits in the x402 contract, not with Charter; the unspent part is refunded</td></tr>
 </table>
 <p class="note">An hour costs on the order of a cent. Hosts set their prices, and the live ones, Charter's fee included, are in <a href="/v1/offers">/v1/offers</a>.</p>
 

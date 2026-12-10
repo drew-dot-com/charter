@@ -1,13 +1,13 @@
 import type { Lease } from '../src/types.js';
 import { ago, clock, decodeOutput, duration, formatUsdc, landingLink, offerFreshness, parseOffer, perHourNote, recordLabel, shortHex, sizeLabel, type JobOutput, type PublicOffer, type PythonOutput } from './format.js';
 import { call, makePost, type Answer, type DoorInfo } from './pay.js';
-import { nextTickAt, pollMs } from './schedule.js';
+import { leaseSettled, nextTickAt, pollMs } from './schedule.js';
 import { applyStatus, clearHalt, newTickState, runTick, shouldTick, type TickState } from './ticker.js';
-import { CHOOSE_WALLET, NO_WALLET, chooseWallet, discoverWallets, requestAccounts } from './providers.js';
+import { CHOOSE_WALLET, NO_WALLET, chooseWallet, discoverWallets, onWalletChange, requestAccounts } from './providers.js';
 import { BASE_CHAIN_ID_HEX, type Eip1193 } from './wallet.js';
 import { channelSummary, readChannels, type ChannelSummary } from './channel.js';
 import { newTimeline, noteOutput, observe, type Timeline } from './timeline.js';
-import { parseSshKeys, sshLine } from './keys.js';
+import { claudeCodeLink, parseSshKeys, sshLine } from './keys.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -236,6 +236,13 @@ async function connectWallet(silent = false): Promise<Wallet | undefined> {
     throw new Error('Switch your wallet to Base, then try again.');
   }
   wallet = { address: address as `0x${string}`, eth };
+  // The cached wallet is only the connected one while the wallet still holds that account on Base. When
+  // it stops (an account switched or locked, a chain switched), drop it: the lease page then asks for a
+  // connect instead of signing ticks from an address the wallet no longer holds. The guard keeps a
+  // handler from an earlier connect from dropping a newer wallet on the same provider.
+  onWalletChange(eth, address, BASE_CHAIN_ID_HEX, () => {
+    if (wallet?.eth === eth && wallet.address === address) wallet = undefined;
+  });
   return wallet;
 }
 
@@ -276,7 +283,7 @@ async function showHome(token: number): Promise<void> {
     el('p', 'lede', 'A container on a host\'s machine, paid in USDC on Base by the hour while it runs, at the price each host sets. Run your own Python script on it, or have it fetch pages and send back a screenshot and the text of each.'),
     el('p', 'note', 'Hosts are run by independent operators. Charter does not vet them, and an operator can see what runs on its machine. Each host shows its record at this door.'),
     list,
-    el('p', 'note', 'No account. Your wallet signs once to put a deposit of at least 0.10 USDC into an x402 channel on Base. Each interval after that is a voucher this page signs silently, and what you do not use comes back about two hours after the lease goes quiet.'),
+    el('p', 'note', 'No account. Your wallet signs once to put a deposit of 20 hours at the machine\'s price into an x402 channel on Base. Each interval after that is a voucher this page signs silently, and what you do not use comes back about two hours after the lease goes quiet.'),
     dev ? el('p', 'note', 'Local test mode: payments are skipped.') : null,
     recent,
   );
@@ -730,7 +737,7 @@ function step(p: LeasePage): void {
   if (!p.alive) return;
   const now = Date.now();
   const final = isFinal(p.t.lease);
-  const settled = final && !!p.t.lease?.landing && p.output.state !== 'loading' && p.output.state !== 'idle';
+  const settled = leaseSettled(p.t.lease, p.output.state);
   if (!p.polling && !settled && now - p.lastPoll >= (final ? POLL_FINAL_MS : pollMs(p.offer?.intervalSeconds))) void poll(p);
   if ((dev || wallet) && shouldTick(p.t, now)) void payTick(p);
   render(p);
@@ -906,6 +913,8 @@ function render(p: LeasePage): void {
       if (ssh) {
         out.push(el('pre', 'mono', ssh));
         if (ssh.includes('ProxyCommand')) out.push(el('p', 'note', 'needs an Anyone client: replace <your Anyone SOCKS port> with your Anyone client\'s SOCKS port; see the ', link('agents page', '/agents', false)));
+        const cc = claudeCodeLink(lease.access);
+        if (cc) out.push(el('p', 'note', link('Open in Claude Code', cc, false), ' (desktop app 2.110 or later; it asks before it connects and uses your own SSH keys)'));
       } else {
         out.push(el('p', 'muted', 'address pending'));
       }
@@ -937,7 +946,7 @@ function render(p: LeasePage): void {
     const h = el('h2', undefined, 'Your channel');
     if (dev) return [h, el('div', 'channel', 'Local test mode: no channel, nothing is paid.')];
     if (!wallet) return [h, el('div', 'channel', 'Connect your wallet to see what is in your channel.')];
-    if (!summary) return [h, el('div', 'channel', 'No channel yet. The first interval opens one with a single signature: a deposit of at least 0.10 USDC into the x402 contract on Base. Every interval after that is a voucher this page signs silently.')];
+    if (!summary) return [h, el('div', 'channel', 'No channel yet. The first interval opens one with a single signature: a deposit of 20 hours at the machine\'s price into the x402 contract on Base. Every interval after that is a voucher this page signs silently.')];
     const dl = el('dl');
     const row = (k: string, v: string) => dl.append(el('dt', undefined, k), el('dd', undefined, v));
     row('In the channel', formatUsdc(summary.balance));

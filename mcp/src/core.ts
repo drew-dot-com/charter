@@ -39,6 +39,8 @@ export interface Answer {
   reason?: string;
   /** A paid call only: whether a signed payment left this machine. Absent counts as signed. */
   signed?: boolean;
+  /** Micro-USDC the signed payment carried, read off the outgoing payment header. */
+  paid?: bigint;
 }
 
 /** A paid call that failed without an answer. `signed` says whether a signed payment had already left. */
@@ -130,25 +132,33 @@ export function price(raw: unknown): bigint {
 }
 
 /**
- * Reserves `micro` against today's cap, then runs `pay` with `micro` as the most it may sign. The
- * reservation is given back only when nothing was signed, or the signed payment was refused with a 402.
+ * Reserves `micro` (or up to `ceiling` when today's remaining cap permits) against today's cap, then runs `pay`
+ * with the reserved amount as the most it may sign. The reservation is given back only when nothing was signed,
+ * or the signed payment was refused with a 402.
  */
-async function capped(d: Deps, micro: bigint, pay: (limit: bigint) => Promise<Answer>): Promise<Answer> {
+async function capped(
+  d: Deps,
+  micro: bigint,
+  pay: (limit: bigint) => Promise<Answer>,
+  ceiling: bigint = micro,
+): Promise<{ answer: Answer; day: string; reserved: bigint }> {
   const today = day(d.now());
-  if (!d.spend.reserve(today, micro)) {
+  const left = d.spend.maxDay - d.spend.spent(today);
+  const reserved = ceiling > micro && left >= micro ? (left < ceiling ? left : ceiling) : micro;
+  if (!d.spend.reserve(today, reserved)) {
     throw new CapError(
       `the day's cap is reached: ${microToUsdc(d.spend.spent(today))} of ${microToUsdc(d.spend.maxDay)} USDC spent today (UTC) and this call costs ${microToUsdc(micro)}. The operator raises it with CHARTER_MAX_USDC_PER_DAY.`,
     );
   }
   let r: Answer;
   try {
-    r = await pay(micro);
+    r = await pay(reserved);
   } catch (e) {
-    if (e instanceof PayError && !e.signed) d.spend.release(today, micro);
+    if (e instanceof PayError && !e.signed) d.spend.release(today, reserved);
     throw e;
   }
-  if (r.status !== 200 && (r.signed === false || (r.status === 402 && !r.tx))) d.spend.release(today, micro);
-  return r;
+  if (r.status !== 200 && (r.signed === false || (r.status === 402 && !r.tx))) d.spend.release(today, reserved);
+  return { answer: r, day: today, reserved };
 }
 
 export interface Offer {
@@ -173,18 +183,40 @@ const IMAGE_OF = (job: Job): string =>
  * home, with a free slot. When every offer that runs the job is over the cap, the first of those, so rent can say
  * what it costs.
  */
-export async function firstFitOffer(d: Pick<Deps, 'get' | 'maxHour'>, job: Job): Promise<Offer> {
-  const r = await d.get('/v1/offers');
-  if (r.status !== 200 || !Array.isArray(r.body)) throw new Error(`GET /v1/offers answered ${r.status}: cannot read the price, nothing paid`);
+function pickFitOffer(list: unknown[], job: Job, maxHour: bigint): Offer {
   const image = IMAGE_OF(job);
-  const usable = (r.body as Offer[]).filter(
+  const usable = (list as Offer[]).filter(
     (o) =>
       Array.isArray(o?.images) && o.images.includes(image) && /^\d{1,12}$/.test(String(o.tickPrice)) && BigInt(o.tickPrice) > 0n &&
       (o.record as { funding?: unknown } | undefined)?.funding !== 'waiting' &&
       !('home' in job && (o.home as { free?: unknown } | undefined)?.free === 0),
   );
-  if (usable.length === 0) throw new Error(`no machine on sale runs ${image} right now (GET /v1/offers lists ${r.body.length}). Try again later; nothing was paid.`);
-  return usable.find((o) => BigInt(o.tickPrice) <= d.maxHour) ?? usable[0]!;
+  if (usable.length === 0) throw new Error(`no machine on sale runs ${image} right now (GET /v1/offers lists ${list.length}). Try again later; nothing was paid.`);
+  return usable.find((o) => BigInt(o.tickPrice) <= maxHour) ?? usable[0]!;
+}
+
+/**
+ * The highest listed tickPrice <= maxHour on any funded host that runs this home image, so a returning home
+ * pinned to another listed host can be paid. Deliberately does not skip `home.free === 0`: a pinned host
+ * whose cached `/v1/offers` entry still shows `free: 0` after the previous lease closed still opens the home.
+ */
+function homeReserveCeiling(list: unknown[], job: Job, fallback: bigint, maxHour: bigint): bigint {
+  const image = IMAGE_OF(job);
+  let top = fallback;
+  for (const o of list as Offer[]) {
+    if (!Array.isArray(o?.images) || !o.images.includes(image)) continue;
+    if ((o.record as { funding?: unknown } | undefined)?.funding === 'waiting') continue;
+    if (!/^\d{1,12}$/.test(String(o.tickPrice))) continue;
+    const p = BigInt(o.tickPrice);
+    if (p > top && p <= maxHour) top = p;
+  }
+  return top;
+}
+
+export async function firstFitOffer(d: Pick<Deps, 'get' | 'maxHour'>, job: Job): Promise<Offer> {
+  const r = await d.get('/v1/offers');
+  if (r.status !== 200 || !Array.isArray(r.body)) throw new Error(`GET /v1/offers answered ${r.status}: cannot read the price, nothing paid`);
+  return pickFitOffer(r.body, job, d.maxHour);
 }
 
 function needWallet(d: Deps): NonNullable<Deps['pay']> {
@@ -197,6 +229,9 @@ function refusal(what: string, r: Answer): Error {
   const why =
     r.status === 402
       ? `the wallet's payment was turned down${r.reason ? ` (${r.reason})` : ''}. Most often the wallet holds too little USDC on Base: call charter_wallet for the balance and the address to fund`
+      : error === 'busy' && r.status === 409
+        ? // The door's own guard: one rent per wallet and one payment per lease at a time (src/door/server.ts).
+          'another payment from this wallet (a rent, or a payment on this lease) is still in flight (busy). Wait for it to answer, then try again'
       : error === 'busy'
         ? 'the machine is busy (every slot is taken). Try again in a few minutes'
         : error === 'bad_referral'
@@ -228,17 +263,29 @@ export function referralArg(referral: unknown): string {
 export async function rent(d: Deps, job: Job, referral?: string | null): Promise<Rented> {
   const ref = referral === undefined || referral === null ? undefined : referralArg(referral);
   const pay = needWallet(d);
-  const offer = await firstFitOffer(d, job);
+  const offersRes = await d.get('/v1/offers');
+  if (offersRes.status !== 200 || !Array.isArray(offersRes.body)) throw new Error(`GET /v1/offers answered ${offersRes.status}: cannot read the price, nothing paid`);
+  const offer = pickFitOffer(offersRes.body, job, d.maxHour);
   const cost = price(offer.tickPrice);
   if (cost > d.maxHour) {
     throw new CapError(`one interval costs ${microToUsdc(cost)} USDC, over this server's cap of ${microToUsdc(d.maxHour)} (CHARTER_MAX_USDC_PER_HOUR). Nothing was paid.`);
   }
-  const r = await capped(d, cost, (limit) => pay('/v1/rent', { ...job, offerId: offer.offerId, ...(ref ? { referral: ref } : {}) }, limit));
+  const ceiling = 'home' in job ? homeReserveCeiling(offersRes.body, job, cost, d.maxHour) : cost;
+  const { answer: r, day: reservedDay, reserved: reserveCost } = await capped(
+    d,
+    cost,
+    (limit) => pay('/v1/rent', { ...job, offerId: offer.offerId, ...(ref ? { referral: ref } : {}) }, limit),
+    ceiling,
+  );
   if (r.status !== 200 || !LEASE_ID.test(String(r.body?.leaseId))) throw refusal('the rent', r);
+  const settledOffer = r.body?.offer as { offerId?: unknown; tickPrice?: unknown } | undefined;
+  const actualOfferId = typeof settledOffer?.offerId === 'string' && settledOffer.offerId.length > 0 ? settledOffer.offerId : offer.offerId;
+  const settled = r.paid !== undefined && r.paid > 0n && r.paid <= reserveCost ? r.paid : reserveCost;
+  if (settled < reserveCost) d.spend.release(reservedDay, reserveCost - settled);
   return {
     leaseId: r.body.leaseId,
-    offerId: offer.offerId,
-    paidUsdc: microToUsdc(cost),
+    offerId: actualOfferId,
+    paidUsdc: microToUsdc(settled),
     paidThrough: iso(r.body.paidThrough),
     ...(r.tx ? { tx: r.tx } : {}),
   };
@@ -259,6 +306,10 @@ export interface LeaseView {
   minutesLeft: number | null;
   /** A home's way in, once the host has published it. */
   ssh?: { host: string; port: number; user: string; how: string };
+  /** A second way in over the Anyone network, when the host publishes one beside a public `ssh`. */
+  onion?: { host: string; port: number; user: string; how: string };
+  /** A home's public https address, on a host whose offer says home.http: what listens on `port` in the home answers at `url`. */
+  http?: { url: string; port: number };
   outputParts: number;
   note?: string;
 }
@@ -267,6 +318,45 @@ export interface LeaseView {
 const ONION = /^[a-z2-7]{56}\.anyone$/;
 const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
 const HOSTNAME = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+
+/**
+ * Whether a shape-checked dotted quad is a public IPv4 address: the ranges that are never a rented home on
+ * the public internet — this network, private, CGNAT, loopback, link-local, documentation, benchmarking,
+ * multicast and reserved. The same list as the other sshLine copies (web/keys.ts, src/cli.ts) and the host
+ * config's publicIPv4 (src/host/config.ts), which enforces it at publish.
+ */
+function isPublicIPv4(host: string): boolean {
+  const o = host.split('.').map(Number);
+  const a = o[0]!;
+  const b = o[1]!;
+  const c = o[2]!;
+  if (a === 0 || a === 10 || a === 127) return false;
+  if (a === 100 && b >= 64 && b <= 127) return false;
+  if (a === 169 && b === 254) return false;
+  if (a === 172 && b >= 16 && b <= 31) return false;
+  if (a === 192 && b === 168) return false;
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return false;
+  if (a === 198 && b >= 18 && b <= 19) return false;
+  if (a === 198 && b === 51 && c === 100) return false;
+  if (a === 203 && b === 0 && c === 113) return false;
+  if (a >= 224) return false;
+  return true;
+}
+
+/**
+ * Whether a shape-checked hostname can be a public DNS name: dotted, not localhost/.localhost/.local, and
+ * not all-numeric-or-hex (an abbreviated IP such as 127.1, or a hex form such as 0x7f.0.0.1, which
+ * inet_aton reads as 127.0.0.1). A hex label beside a real name (0x7f.example.com) is still a DNS name. A
+ * public name can still resolve to a private address; only the literal cases are visible here.
+ */
+function isPublicHostname(host: string): boolean {
+  const lower = host.toLowerCase();
+  if (lower === 'localhost' || lower.endsWith('.localhost') || lower.endsWith('.local')) return false;
+  const labels = lower.split('.');
+  if (labels.length < 2) return false;
+  if (labels.every((l) => /^\d+$/.test(l) || /^0x[0-9a-f]+$/.test(l))) return false;
+  return true;
+}
 const BAD_SSH = 'The host sent an address that is not a valid ssh login, so no command is given. Do not build one from it.';
 
 /**
@@ -282,8 +372,24 @@ export function sshHow(ssh: { host?: unknown; port?: unknown; user?: unknown }):
     return `The host is an onion address on the Anyone network. With an Anyone client running: ssh -o ProxyCommand="nc -x 127.0.0.1:<your Anyone SOCKS port> %h %p" tenant@${host}. No Anyone client, no way in.`;
   }
   if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) return BAD_SSH;
-  if (host.toLowerCase().endsWith('.anyone') || host.startsWith('-') || !(IPV4.test(host) || HOSTNAME.test(host))) return BAD_SSH;
+  const plain = IPV4.test(host)
+    ? isPublicIPv4(host)
+    : HOSTNAME.test(host) && !host.startsWith('-') && isPublicHostname(host);
+  if (host.toLowerCase().endsWith('.anyone') || host.startsWith('-') || !plain) return BAD_SSH;
   return `Plain SSH: ssh -p ${port} tenant@${host}`;
+}
+
+const way = (a: { host?: unknown; port?: unknown; user?: unknown }) => ({ host: String(a.host), port: Number(a.port ?? 22), user: String(a.user ?? 'tenant'), how: sshHow(a) });
+
+/**
+ * A home's https address as a host publishes it (https://<name>, no userinfo, port or path), or undefined: a URL of
+ * any other shape is not repeated.
+ */
+function httpAccess(h: { url?: unknown; port?: unknown } | null | undefined): { url: string; port: number } | undefined {
+  if (typeof h?.url !== 'string' || !h.url.startsWith('https://')) return undefined;
+  const name = h.url.slice('https://'.length);
+  if (!HOSTNAME.test(name) || !name.includes('.') || name.toLowerCase().endsWith('.anyone')) return undefined;
+  return { url: h.url, port: typeof h.port === 'number' && Number.isInteger(h.port) && h.port >= 1 && h.port <= 65535 ? h.port : 8080 };
 }
 
 /** A free read of a lease. */
@@ -296,6 +402,7 @@ export async function lease(d: Pick<Deps, 'get' | 'now'>, leaseId: string): Prom
   if (r.status !== 200 || !l) throw new Error(`the status read answered ${r.status}`);
   const through = typeof l.paidThrough === 'number' ? l.paidThrough : undefined;
   const ssh = l.access?.ssh;
+  const http = httpAccess(l.access?.http);
   const view: LeaseView = {
     leaseId,
     state: String(l.state),
@@ -303,16 +410,9 @@ export async function lease(d: Pick<Deps, 'get' | 'now'>, leaseId: string): Prom
     paidIntervals: Number(l.paidIntervals ?? 0),
     paidThrough: iso(through),
     minutesLeft: through === undefined ? null : Math.round((through - d.now()) / 60_000),
-    ...(ssh?.host
-      ? {
-          ssh: {
-            host: String(ssh.host),
-            port: Number(ssh.port ?? 22),
-            user: String(ssh.user ?? 'tenant'),
-            how: sshHow(ssh),
-          },
-        }
-      : {}),
+    ...(ssh?.host ? { ssh: way(ssh) } : {}),
+    ...(l.access?.onion?.host ? { onion: way(l.access.onion) } : {}),
+    ...(http ? { http } : {}),
     outputParts: Number.isSafeInteger(l.outputParts) && l.outputParts > 0 ? l.outputParts : 0,
     ...(r.body.stopped ? { note: 'stopped by the door' } : {}),
   };
@@ -356,6 +456,26 @@ export async function output(d: Pick<Deps, 'get'>, leaseId: string, parts: numbe
   return out;
 }
 
+/** How long one status read is given to answer before the wait gives up on it, in steps: the clock here is the injected one, so a single sleep to the deadline would let a fast read lose the race in tests, where a sleep resolves at once. The last step is shortened to land exactly on the deadline instead of up to one step past it. */
+const READ_POLL_MS = 50;
+
+/**
+ * A status read that gives up at `deadline` instead of running past it. A read that answers late
+ * is ignored; its rejection is swallowed so it never surfaces as an unhandled rejection.
+ */
+async function leaseBefore(d: Deps, leaseId: string, deadline: number): Promise<LeaseView | undefined> {
+  const read = lease(d, leaseId);
+  read.catch(() => {});
+  for (;;) {
+    const settled = await Promise.race([read.then(
+      () => true,
+      () => true,
+    ), d.sleep(Math.min(READ_POLL_MS, Math.max(0, deadline - d.now()))).then(() => false)]);
+    if (settled) return (await read).view;
+    if (d.now() >= deadline) return undefined;
+  }
+}
+
 export interface JobResult {
   lease: LeaseView;
   rented: Rented;
@@ -364,16 +484,19 @@ export interface JobResult {
   next?: string;
 }
 
-/** Rents a python or fetch job, waits for it to finish (it has one paid hour), and hands back the output. */
+/** Rents a python or fetch job, waits for it to finish (it has one paid hour), and hands back the output. A status read that has not answered by the end of the wait is abandoned: the leaseId comes back so the client can collect the output with charter_lease, instead of the tool running past the client's timeout with nothing to show for it. */
 export async function runJob(d: Deps, job: Job, waitSeconds: number, referral?: string | null): Promise<JobResult> {
   const rented = await rent(d, job, referral);
   const until = d.now() + waitSeconds * 1000;
   let seen: LeaseView | undefined;
   let lastError = '';
   while (d.now() < until) {
-    await d.sleep(POLL_MS);
+    await d.sleep(Math.min(POLL_MS, until - d.now()));
+    if (d.now() >= until) break;
     try {
-      seen = (await lease(d, rented.leaseId)).view;
+      const view = await leaseBefore(d, rented.leaseId, until);
+      if (!view) break;
+      seen = view;
       if (seen.state === 'done' || seen.state === 'closed') break;
     } catch (e) {
       // One failed look does not end the wait: the lease is paid and the job is running.
@@ -428,7 +551,7 @@ export async function extend(d: Deps, leaseId: string, hours: number): Promise<E
   for (; paid < hours; paid++, index++) {
     let r: Answer;
     try {
-      r = await capped(d, cost, (limit) => pay(`/v1/leases/${leaseId}/ticks`, { index }, limit));
+      ({ answer: r } = await capped(d, cost, (limit) => pay(`/v1/leases/${leaseId}/ticks`, { index }, limit)));
     } catch (e) {
       if (paid === 0) throw e;
       stopped = (e as Error).message;
@@ -445,7 +568,49 @@ export async function extend(d: Deps, leaseId: string, hours: number): Promise<E
   return { leaseId, hoursPaid: paid, paidUsdc: microToUsdc(cost * BigInt(paid)), paidThrough: through, txs, ...(stopped ? { stopped } : {}) };
 }
 
-const SSH_KEY = /^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/=]+( .*)?$/;
+const SSH_KEY = /^(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) ([A-Za-z0-9+/]+={0,2})( .*)?$/;
+
+/**
+ * Whether `b64` is a real SSH public key blob of `type` — the same rules as the door's src/jobs.ts
+ * isSshKeyBlob: canonical base64 that decodes to length-prefixed wire-format fields which exactly
+ * consume the blob, the first naming the declared type, and the fields that key type requires.
+ */
+function isSshKeyBlob(type: string, b64: string): boolean {
+  const raw = Buffer.from(b64, 'base64');
+  if (raw.toString('base64') !== b64) return false; // non-canonical base64
+  const fields: Buffer[] = [];
+  let off = 0;
+  while (off < raw.length) {
+    if (off + 4 > raw.length) return false;
+    const n = raw.readUInt32BE(off);
+    off += 4;
+    if (off + n > raw.length) return false;
+    fields.push(raw.subarray(off, off + n));
+    off += n;
+  }
+  if (fields.length < 2 || fields[0]?.toString('utf8') !== type) return false;
+  if (type === 'ssh-ed25519') return fields.length === 2 && fields[1]?.length === 32;
+  if (type === 'ssh-rsa') return fields.length === 3 && (fields[1]?.length ?? 0) > 0 && (fields[2]?.length ?? 0) > 0;
+  const ECDSA: Record<string, { curve: string; point: number }> = {
+    'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65 },
+    'ecdsa-sha2-nistp384': { curve: 'nistp384', point: 97 },
+    'ecdsa-sha2-nistp521': { curve: 'nistp521', point: 133 },
+  };
+  const ecdsa = ECDSA[type];
+  if (!ecdsa) return false;
+  const curveField = fields[1];
+  const pointField = fields[2];
+  if (curveField === undefined || pointField === undefined) return false;
+  return fields.length === 3 && curveField.toString('utf8') === ecdsa.curve
+    && pointField.length === ecdsa.point && pointField[0] === 0x04;
+}
+
+/** Whether a line is one real SSH public key: the right shape and a real key blob behind it. */
+export function isSshKeyLine(k: string): boolean {
+  const m = SSH_KEY.exec(k);
+  if (m === null || m[1] === undefined || m[2] === undefined) return false;
+  return isSshKeyBlob(m[1], m[2]);
+}
 const GRANT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 export interface Pitch {
@@ -476,7 +641,7 @@ export async function pitch(d: Pick<Deps, 'post'>, p: Pitch): Promise<{ grantId:
   if (text.length < 1 || text.length > 2000) throw new Error('the pitch is 1 to 2000 characters');
   const keys = (Array.isArray(p.sshKeys) ? p.sshKeys : []).map((k) => String(k).trim()).filter(Boolean);
   if (keys.length < 1 || keys.length > 8) throw new Error('give 1 to 8 SSH public keys');
-  const bad = keys.find((k) => k.length > 1023 || !SSH_KEY.test(k));
+  const bad = keys.find((k) => k.length > 1023 || !isSshKeyLine(k));
   if (bad !== undefined) throw new Error(/PRIVATE KEY/.test(bad) ? 'that is a private key. Pass the PUBLIC key line only (the .pub file); nothing was sent' : 'each key must be one public key line starting with ssh-ed25519, ecdsa-sha2-nistp256/384/521 or ssh-rsa');
   if (p.image !== undefined && p.image !== 'charter-home' && p.image !== 'charter-hermes') throw new Error('the image is charter-home or charter-hermes');
   if (p.link !== undefined && (typeof p.link !== 'string' || p.link.length > 200 || !/^https:\/\//.test(p.link) || !URL.canParse(p.link))) throw new Error('the link is optional, https:// only, at most 200 characters');
@@ -531,7 +696,7 @@ function allowanceRefusal(r: Answer): Error {
   if (code === 'no_home') return new Error('this key set has no home yet: open the home and pay its first hour first (charter_rent_home), then ask for the link again (no_home). Nothing was paid.');
   if (code === 'already_live') {
     // The door does not say which allowance: anyone who knows a home's public keys can ask.
-    return new Error('this home already has a live allowance (already_live). If you asked for it, read it with charter_allowance_status or stop it with charter_allowance_stop, using the allowanceId and ownerToken its link returned. A new link can be asked for once it has ended or expired (an unapproved one expires after 7 days). Nothing was paid.');
+    return new Error('this home already has an approved allowance (already_live). If you asked for it, read it with charter_allowance_status or stop it with charter_allowance_stop, using the allowanceId and ownerToken its link returned. A new link can be asked for once it has ended. Nothing was paid.');
   }
   return new Error(`${ALLOWANCE_ERRORS[code] ?? 'the door refused the allowance request'} (${code}). Nothing was paid.`);
 }
@@ -546,7 +711,7 @@ function allowanceArgs(allowanceId: string, ownerToken: string): string {
 export async function allowanceLink(d: Pick<Deps, 'post'>, p: AllowanceRequest): Promise<AllowanceLink> {
   const keys = (Array.isArray(p.sshKeys) ? p.sshKeys : []).map((k) => String(k).trim()).filter(Boolean);
   if (keys.length < 1 || keys.length > 8) throw new Error('give 1 to 8 SSH public keys');
-  const bad = keys.find((k) => k.length > 1023 || !SSH_KEY.test(k));
+  const bad = keys.find((k) => k.length > 1023 || !isSshKeyLine(k));
   if (bad !== undefined) throw new Error(/PRIVATE KEY/.test(bad) ? 'that is a private key. Pass the PUBLIC key line only (the .pub file); nothing was sent' : 'each key must be one public key line starting with ssh-ed25519, ecdsa-sha2-nistp256/384/521 or ssh-rsa');
   if (p.image !== undefined && p.image !== 'charter-home' && p.image !== 'charter-hermes') throw new Error('the image is charter-home or charter-hermes');
   const r = await d.post('/v1/allowances', { sshKeys: keys, ...(p.image ? { image: p.image } : {}) });

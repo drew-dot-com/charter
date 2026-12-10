@@ -8,6 +8,9 @@ import type { HomeAccess, JobSpec } from '../types.js';
 import { onionHostname, publishHiddenService, retireHiddenService, type AnonDeps } from './anon.js';
 import {
   allocatePort,
+  HOME_WEB_PORT,
+  webNameOf,
+  webPortOf,
   attachDisk,
   createDisk,
   detachDisk,
@@ -115,6 +118,12 @@ export interface HomeRunnerOpts {
   publicHost?: string;
   /** Set when homes are published as onion services. */
   anon?: AnonDeps;
+  /**
+   * The DNS name homes' web names live under (CHARTER_HOME_WEB_DOMAIN). Set: each home's port 8080 is
+   * published on the host's loopback, where the host's web router reaches it, and the home has an https
+   * address. Never published on the public address: TLS and routing are the host's.
+   */
+  webDomain?: string;
   /** losetup runs as root (`sudo -n losetup` on the host): docker gets a loop device, not the image. */
   tools: { truncate: Exec; mkfs: Exec; losetup: Exec };
   /** The door this host registered with (its CHARTER_DOOR_URL): a home renews through it. */
@@ -222,6 +231,7 @@ function homeArgs(profile: JobProfile, rec: HomeRecord, homeId: string, leaseId:
     '--dns', h.gateway,
     // The public address when the host has one; otherwise loopback only, and the onion service is the one way in.
     '-p', `${h.publicHost ?? '127.0.0.1'}:${rec.port}:2222`,
+    ...(h.webDomain ? ['-p', `127.0.0.1:${webPortOf(rec)}:${HOME_WEB_PORT}`] : []),
     ...disk,
     '-v', `${join(h.homesDir, homeId, 'charter')}:/charter:ro`,
     // gVisor cannot reach docker's embedded resolver (127.0.0.11); names must resolve over the host's Anyone DNS port.
@@ -350,6 +360,9 @@ export function dockerRunner(opts: {
       const h = profile.network === 'home' ? needHome() : undefined;
       const env: string[] = [];
       for (const [k, v] of Object.entries(job.args)) {
+        // WEB=0 is the door's word to this host (webOff: no web address), not the tenant's: the host reads it from
+        // the lease and the box is never handed it.
+        if (h && k === 'WEB' && v === '0') continue;
         if (!profile.args.includes(k)) throw new RunnerError('arg_not_allowed', k);
         if (!ENV_NAME.test(k)) throw new RunnerError('bad_input', 'arg name');
         if (v.includes('\0')) throw new RunnerError('bad_input', `${k} has a NUL`);
@@ -358,7 +371,10 @@ export function dockerRunner(opts: {
       }
       let home: { rec: HomeRecord; homeId: string } | undefined;
       if (h) {
-        const keys = normalizeSshKeys((job.args.SSH_KEYS ?? '').split('\n'));
+        // The job's keys were already validated by the door at open; this re-validates the stored job on
+        // every create, including a restart, so the blob check is skipped here: a live home opened with
+        // a junk key before that check must not close after the host upgrades.
+        const keys = normalizeSshKeys((job.args.SSH_KEYS ?? '').split('\n'), { checkBlob: false });
         if (!keys) throw new RunnerError('bad_input', 'SSH_KEYS');
         const homeId = homeIdOf(keys);
         home = { rec: record(h, homeId), homeId };
@@ -508,6 +524,7 @@ export function dockerRunner(opts: {
         return {
           ssh: { host: h.publicHost, port: rec.port, user: 'tenant' },
           ...(onion ? { onion: { host: onion, port: 22, user: 'tenant' } } : {}),
+          ...(h.webDomain ? { http: { url: `https://${webNameOf(homeId, h.webDomain)}`, port: HOME_WEB_PORT } } : {}),
         };
       }
       return onion ? { ssh: { host: onion, port: 22, user: 'tenant' } } : null;

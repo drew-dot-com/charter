@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import type { ChannelConfig } from '@x402/evm';
 import type { Offer } from '../types.js';
 import type { ChannelChain, DoorChannel } from './channel-chain.js';
-import { capitalAllocator, PROBE_RETRY_MS, hostFundingWaiting, HostRegistry, hostIdOf, isProven, leasesTicking, publicRecord, rankOffers, reapChannels, startChannelReaper, successRate } from './hosts.js';
+import { capitalAllocator, PROBE_RETRY_MS, hostFundingWaiting, HostRegistry, hostIdOf, isProven, leasesTicking, normalizeHostUrl, publicRecord, rankOffers, reapChannels, startChannelReaper, successRate } from './hosts.js';
 import { snapshotOffer, type DoorLease } from './ledger.js';
 
 const DAY = 86_400_000;
@@ -34,6 +34,16 @@ test('hostIdOf is the sha256 hex of the normalized url', () => {
   assert.equal(hostIdOf('https://a.example'), createHash('sha256').update('https://a.example').digest('hex'));
   assert.match(hostIdOf('https://a.example'), /^[0-9a-f]{64}$/);
   assert.notEqual(hostIdOf('https://a.example'), hostIdOf('https://b.example'));
+});
+
+test('normalizeHostUrl rejects leading/multiple trailing dots and empty DNS labels', () => {
+  assert.equal(normalizeHostUrl('https://localhost..'), null);
+  assert.equal(normalizeHostUrl('https://foo.localhost..'), null);
+  assert.equal(normalizeHostUrl('https://example.com..'), null);
+  assert.equal(normalizeHostUrl('https://a..example.com'), null);
+  assert.equal(normalizeHostUrl('https://.example.com'), null);
+  assert.equal(normalizeHostUrl('https://.localhost'), null);
+  assert.equal(normalizeHostUrl('https://example.com.'), 'https://example.com');
 });
 
 test('register is idempotent by normalized url and refuses a bad one', () => {
@@ -687,6 +697,67 @@ test('I4: the reaper marks a channel it asked to withdraw, and clears the mark o
   assert.deepEqual([...f.marked], [`${id} ${d}`]);
 });
 
+test('I4: the reaper marks a channel withdrawing before awaiting initiateWithdraw', async () => {
+  const { reg } = registry();
+  const f = fakeChannels();
+  const id = withRecord(reg, 'a', 1, 0);
+  const c = f.open(id, 500_000n, 120_000n);
+  f.clock.t = T0 + 8 * DAY;
+  let markedDuringInitiate = false;
+  const origInitiate = f.chain.initiateWithdraw;
+  f.chain.initiateWithdraw = async (ch, amount) => {
+    markedDuringInitiate = f.marked.has(`${id} ${ch.channelId}`);
+    return origInitiate(ch, amount);
+  };
+  const r = reaperFor(reg, f, new Map([[id, T0]]), new Map([[id, 500_000n]]));
+  await r.run();
+  assert.equal(markedDuringInitiate, true, 'paidFetch must see the withdrawing mark while initiateWithdraw is in flight');
+  assert.deepEqual([...f.marked], [`${id} ${c}`]);
+});
+
+test('I4: a failed initiateWithdraw keeps the mark fail-closed, retries without unmarking, and clears once no longer due', async () => {
+  const { reg } = registry();
+  const f = fakeChannels();
+  const id = withRecord(reg, 'a', 1, 0);
+  const c = f.open(id, 500_000n, 120_000n);
+  f.clock.t = T0 + 8 * DAY;
+  let clears = 0;
+  const origClear = f.payer.clearWithdrawing;
+  f.payer.clearWithdrawing = async (hostId, channelId) => {
+    clears++;
+    return origClear(hostId, channelId);
+  };
+  let failOnce = true;
+  const origInitiate = f.chain.initiateWithdraw;
+  f.chain.initiateWithdraw = async (ch, amount) => {
+    if (failOnce) {
+      failOnce = false;
+      throw new Error('receipt timeout after broadcast');
+    }
+    return origInitiate(ch, amount);
+  };
+  const last = new Map([[id, T0]]);
+  const r = reaperFor(reg, f, last, new Map([[id, 500_000n]]));
+  await r.run();
+  assert.deepEqual([...f.marked], [`${id} ${c}`], 'mark stays set when initiateWithdraw throws');
+
+  // If the host becomes active before the next round and nothing landed on chain, the mark clears cleanly.
+  last.set(id, f.clock.t);
+  await r.run();
+  assert.deepEqual([...f.marked], [], 'mark clears once chain confirms no withdrawal and host is no longer due');
+  assert.equal(clears, 1);
+
+  // If the host stays due across a failed initiateWithdraw and retry, the mark never flaps off.
+  failOnce = true;
+  last.set(id, T0);
+  await r.run();
+  assert.deepEqual([...f.marked], [`${id} ${c}`]);
+  await r.run();
+  assert.equal(clears, 1, 'retrying a still-due withdrawal must not clear the mark first');
+  assert.deepEqual(f.writes, [`initiate ${c} 380000`]);
+  assert.deepEqual([...f.marked], [`${id} ${c}`]);
+});
+
 test('I4: leasesTicking: an unstopped lease on the host with a host tick within two intervals and 10 s', () => {
   const NOW = T0 + DAY;
   const lease = (over: Partial<DoorLease>): DoorLease => ({
@@ -700,6 +771,37 @@ test('I4: leasesTicking: an unstopped lease on the host with a host tick within 
   assert.equal(leasesTicking([lease({ lastTickAt: NOW - 1000, stopped: true })], OFFER.hostId, NOW), false);
   assert.equal(leasesTicking([lease({})], OFFER.hostId, NOW), false, 'never ticked');
   assert.equal(leasesTicking([lease({ lastTickAt: NOW - 1000 })], 'cd'.repeat(32), NOW), false, 'another host');
+});
+
+test('I4: leasesTicking caps a poisoned pre-bound interval at one day', () => {
+  const NOW = T0 + DAY;
+  const lease = (over: Partial<DoorLease>): DoorLease => ({
+    leaseId: 'a'.repeat(32), offerId: `${OFFER.hostId}:o1`, ticksPaidByRenter: 1, ticksPaidToHost: 1, losses: 0n, stopped: false,
+    createdAt: T0, nextIndex: 1, hostReads: 0, offer: snapshotOffer({ ...OFFER, intervalSeconds: 1_000_000_000 }), ...over,
+  });
+  // A snapshot written before MAX_INTERVAL_SECONDS existed: the capped window is two days, not ~63 years.
+  assert.equal(leasesTicking([lease({ lastTickAt: NOW - 3 * DAY })], OFFER.hostId, NOW), false, 'poisoned interval must not stretch the window past two days');
+  assert.equal(leasesTicking([lease({ lastTickAt: NOW - DAY })], OFFER.hostId, NOW), true, 'a tick a day ago is still inside the capped window');
+  assert.equal(leasesTicking([lease({ lastTickAt: NOW - 1000 })], OFFER.hostId, NOW), true, 'a recent tick still counts');
+});
+
+test('I4: the reaper withdraws a dropped host under a poisoned lease whose last tick is past the capped window', async () => {
+  const { reg } = registry();
+  const f = fakeChannels();
+  const dropped = withRecord(reg, 'dropped', 1, 0);
+  for (let i = 1; i <= 3; i++) reg.probeResult(dropped, false, T0 + i * DAY);
+  assert.equal(reg.get(dropped)!.state, 'dropped');
+  const c = f.open(dropped, 100_000n, 7000n);
+  f.clock.t = T0 + 10 * DAY;
+  const poisoned: DoorLease = {
+    leaseId: 'a'.repeat(32), offerId: `${dropped}:o1`, ticksPaidByRenter: 1, ticksPaidToHost: 1, losses: 0n, stopped: false,
+    createdAt: T0, nextIndex: 1, hostReads: 0, offer: snapshotOffer({ ...OFFER, hostId: dropped, intervalSeconds: 1_000_000_000 }),
+    lastTickAt: f.clock.t - 3 * DAY,
+  };
+  const ticking = leasesTicking([poisoned], dropped, f.clock.t) ? new Set([dropped]) : new Set<string>();
+  const r = reaperFor(reg, f, new Map([[dropped, f.clock.t - 3 * DAY]]), new Map(), ticking);
+  await r.run();
+  assert.deepEqual(f.writes, [`initiate ${c} 93000`], 'a dropped host is due once the poisoned lease stops counting as ticking');
 });
 
 test('M1: a reaper log never carries the RPC URL an error names', async () => {

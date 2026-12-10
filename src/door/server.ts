@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import { HostError, type HostApi, type OpenResult } from '../tenant/host-api.js';
+import { HostError, type HostApi, type OpenResult, type OutputPart } from '../tenant/host-api.js';
 import { JOB_IMAGES, homeIdOf, isHomeImage, jobFromBody } from '../jobs.js';
 import { ALLOWED_MOVES as ALLOWANCE_MOVES, KEEP_HOME_FROM_HOURS, BadMove as AllowanceBadMove, LIVE_STATES as ALLOWANCE_LIVE, billerView, personMessage, ownerView as allowanceOwnerView, pageView as allowancePageView, validatePermission, validateRequest as validateAllowanceRequest, type AllowanceState, type AllowanceStore, type EndReason } from './allowances.js';
 import { mountMcp } from './mcp.js';
@@ -12,7 +12,7 @@ import type { JobSpec, Lease, Micro, Offer } from '../types.js';
 import { DeadlinePassedError, SendTimeoutError } from '../errors.js';
 import { socialView, type SocialOptin } from './optin-codes.js';
 import { offerOfSnapshot, snapshotOffer, type DoorLedger, type LeaseOutcome, type LossKind } from './ledger.js';
-import { CapitalCapError, DepositPendingError, DepositTimeoutError } from './host-http.js';
+import { CapitalCapError, DepositPendingError, DepositTimeoutError, MAX_OUTPUT_PARTS } from './host-http.js';
 import { publicRecord, rankOffers, type HostRecord, type HostRegistry } from './hosts.js';
 import { hostRoutes } from './hosts-routes.js';
 import { slidingLimit } from './limit.js';
@@ -20,6 +20,7 @@ import { buildReceipt, declaredBody, leaseRefOf, signReceipt, type ReceiptSigner
 import { safeFetch } from './safe-fetch.js';
 import { logRequests, type RequestSink } from './reqlog.js';
 import { MAX_TIMEOUT_SECONDS, MIN_WINDOW_SECONDS, SETTLE_MARGIN_SECONDS, isPayerFault, microToUsdc, paymentIdOf, settleReasonOf, settleTxOf, type Gate, type PaymentId, type Schemes, type TestHooks, type X402Config } from '../x402/seller.js';
+import { MAX_INTERVAL_SECONDS } from '../offer.js';
 import { realGate, stubGate } from './x402.js';
 import { openApiDoc } from './openapi.js';
 import { parseReferral, shareOf, type ReferralStore } from './referrals.js';
@@ -69,6 +70,11 @@ export interface DoorDeps {
   requestSink?: RequestSink;
   /** Only read when `x402` is 'free-for-tests'. */
   testHooks?: TestHooks;
+  /**
+   * True for a home that gets no web address: one on a grant, or one whose address the door took down.
+   * Asked at open; such a home is opened with the job arg WEB=0 on a host that gives homes a web address.
+   */
+  webOff?: (homeId: string) => boolean;
   /** The grant fund's pitch log. Left out: the /v1/grants routes are not mounted. */
   grants?: GrantStore;
   /** False answers a pitch `503 fund_closed`. Default: open. */
@@ -106,9 +112,9 @@ const READS_BASE = 40;
 const READS_PER_TICK = 8;
 export const READS_PER_PAID_MINUTE = 1;
 
-/** The free host reads a lease has earned: a short interval gets them by the tick, a long one gets a read a minute to watch the job finish. */
+/** The free host reads a lease has earned: a short interval gets them by the tick, a long one gets a read a minute to watch the job finish. The interval is capped at MAX_INTERVAL_SECONDS, as in idleMsFor: a lease snapshot written before the bound existed cannot stretch the budget. */
 export function readBudget(ticks: number, intervalSeconds: number): number {
-  return READS_BASE + READS_PER_TICK * ticks + Math.floor((ticks * intervalSeconds) / 60) * READS_PER_PAID_MINUTE;
+  return READS_BASE + READS_PER_TICK * ticks + Math.floor((ticks * Math.min(intervalSeconds, MAX_INTERVAL_SECONDS)) / 60) * READS_PER_PAID_MINUTE;
 }
 const GETS_PER_MINUTE = 120;
 const TICKS_PER_MINUTE = 30;
@@ -185,10 +191,21 @@ const REFERRAL_HOW =
 const DECLARES_PER_HOUR = 60;
 /** A lease with no finished output to sign. */
 class NoOutputError extends Error {}
-/** An output part as the host answers it, or undefined when `v` is not one. */
-function asPart(v: unknown): { parts: number; data: string } | undefined {
-  const p = v as { parts?: unknown; data?: unknown } | null;
-  return p && typeof p === 'object' && typeof p.data === 'string' && typeof p.parts === 'number' && Number.isSafeInteger(p.parts) && p.parts >= 1 ? { parts: p.parts, data: p.data } : undefined;
+/** Max decoded bytes in one output part (matches src/host/loop.ts OUTPUT_PART_BYTES: 48 KiB). */
+const OUTPUT_PART_BYTES = 48 * 1024;
+const PART_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+/** Max base64 characters in one 48 KiB output part: ceil(49152 / 3) * 4 = 65536. */
+const MAX_PART_DATA_CHARS = Math.ceil(OUTPUT_PART_BYTES / 3) * 4;
+/** An output part as the host answers it for index `part`, or undefined when `v` is not one. */
+function asPart(v: unknown, part: number): OutputPart | undefined {
+  const p = v as { part?: unknown; parts?: unknown; data?: unknown } | null;
+  if (!p || typeof p !== 'object') return undefined;
+  if (p.part !== part || typeof p.parts !== 'number' || !Number.isSafeInteger(p.parts) || p.parts < 1 || p.parts > MAX_OUTPUT_PARTS || part >= p.parts) {
+    return undefined;
+  }
+  if (typeof p.data !== 'string' || p.data.length > MAX_PART_DATA_CHARS || !PART_BASE64.test(p.data)) return undefined;
+  if (Buffer.from(p.data, 'base64').length > OUTPUT_PART_BYTES) return undefined;
+  return { part, parts: p.parts, data: p.data };
 }
 class BudgetError extends Error {}
 
@@ -223,6 +240,15 @@ export function doorApp(deps: DoorDeps): express.Express {
   const priceOf = (leaseId: string): Micro | undefined => (ledger.get(leaseId) ? leaseOffer(leaseId).tickPrice + leaseFee(leaseId) : undefined);
   const withdrawing: (channelId: string) => Promise<boolean> =
     deps.withdrawing ?? (deps.schemes ? async (id) => ((await deps.schemes!.batch.getStorage().get(id))?.withdrawRequestedAt ?? 0) > 0 : async () => false);
+  /**
+   * Whether this request's batch channel is withdrawing, read after the gate: the gate's facilitator
+   * verify is what syncs a withdraw request into the channel record, so a request the guard could not
+   * see (the payer asked on chain after the last sync) is visible here, before the host is paid.
+   */
+  const batchWithdrawing = async (req: express.Request): Promise<boolean> => {
+    const id = paymentIdOf(req);
+    return typeof id === 'object' && id.kind === 'batch' && (await withdrawing(id.channelId));
+  };
   /**
    * The offer each paid rent was guarded against, keyed by its parsed body, so the gate prices exactly the
    * offer the handler opens on. A body with no entry (a bare probe) is priced from the offers as they stand.
@@ -260,6 +286,12 @@ export function doorApp(deps: DoorDeps): express.Express {
   /** The id of the home a job is, or undefined for a job that is not a home. */
   const homeOf = (job: JobSpec | null): string | undefined =>
     job && isHomeImage(job.image) ? homeIdOf((job.args.SSH_KEYS ?? '').split('\n')) : undefined;
+
+  /** The job as its host is sent it: a home with no web address (deps.webOff) carries WEB=0, on a host with web names. */
+  const jobFor = (job: JobSpec, offer: Offer): JobSpec => {
+    const homeId = homeOf(job);
+    return homeId && offer.home?.http && deps.webOff?.(homeId) ? { ...job, args: { ...job.args, WEB: '0' } } : job;
+  };
 
   const referralFailed = (e: unknown): void => console.error(`charter-door referral accrual failed: ${e instanceof Error ? e.message : String(e)}`);
   /** Addresses a renter may not name as its referral: the door's own payer and pay-to, and the fund's. */
@@ -380,9 +412,12 @@ export function doorApp(deps: DoorDeps): express.Express {
   /** What the door last read from the host for each lease, and any read in flight. */
   const statuses = new Map<string, { lease: Lease; at: number }>();
   const statusInflight = new Map<string, Promise<Lease>>();
-  const partInflight = new Map<string, Promise<unknown>>();
+  const partInflight = new Map<string, Promise<OutputPart>>();
   /** Leases with a tick in flight: one at a time. */
   const ticking = new Set<string>();
+  /** The keep-home link last handed to each grant's owner, so repeat reads return the same link
+   *  instead of appending a fresh waiting allowance to the store on every read. */
+  const keepHomeLinks = new Map<string, { allowanceId: string; ownerToken: string }>();
   /** Payment keys claimed by a request that has not finished verifying. */
   const claimed = new Set<string>();
   const partFile = (id: string, part: number): string => join(deps.dataDir, 'output', id, `${part}.json`);
@@ -397,9 +432,10 @@ export function doorApp(deps: DoorDeps): express.Express {
   /** A status the host just answered: kept for reads, and what it says of the host told to the registry. */
   const seen = (id: string, lease: Lease): void => {
     statuses.set(id, { lease, at: now() });
-    if (lease.state === 'done' || (lease.state === 'closed' && lease.closedReason === 'max_intervals')) outcome(id, 'finished');
-    else if (lease.state === 'closed' && lease.closedReason === 'boot_failed') outcome(id, 'host_failed');
     const rec = ledger.get(id);
+    // Only a lease the door paid a tick on can have run to completion; an unpaid open never credits a finish.
+    if ((rec?.ticksPaidToHost ?? 0) > 0 && (lease.state === 'done' || (lease.state === 'closed' && lease.closedReason === 'max_intervals'))) outcome(id, 'finished');
+    else if (lease.state === 'closed' && lease.closedReason === 'boot_failed') outcome(id, 'host_failed');
     const host = rec && registry.get(rec.offer.hostId);
     // A paid home lease running with its access published: the host's homes work.
     if (host && !host.homeTested && rec!.homeId && rec!.ticksPaidToHost > 0 && lease.state === 'running' && lease.access) registry.markHomeTested(host.hostId);
@@ -524,12 +560,23 @@ export function doorApp(deps: DoorDeps): express.Express {
       const view = { ...ownerView(g), ...(deps.social ? { social: socialView(deps.social, 'grant', g.grantId) } : {}) };
       // The last 48 hours of a paid grant: hand the grantee a link its person can use to keep the home paid.
       const tickMicro = g.leaseId ? priceOf(g.leaseId) : undefined;
-      // Offered only when this read can make the allowance itself, so its token always goes with it: a live
-      // allowance someone else asked for (anyone who knows the home's public keys can) is never handed out.
-      if (deps.allowances && deps.allowAddress && deps.allowToken && g.state === 'active' && g.paidHours >= KEEP_HOME_FROM_HOURS && tickMicro !== undefined && !deps.allowances.liveForHome(g.homeId)) {
+      // Offered only when this read can make the allowance itself, so its token always goes with it: an
+      // allowance someone else asked for (anyone who knows the home's public keys can) is never handed
+      // out. A merely waiting one does not block the offer either, or a squatter could suppress the
+      // keep-home link for the grant's whole last 48 hours; only an approved-or-later allowance does.
+      if (deps.allowances && deps.allowAddress && deps.allowToken && g.state === 'active' && g.paidHours >= KEEP_HOME_FROM_HOURS && tickMicro !== undefined && !deps.allowances.claimedForHome(g.homeId)) {
         const pageUrl = deps.allowPageUrl ?? 'https://charterhome.dev/allow';
-        const ownerToken = randomBytes(32).toString('hex');
-        const a = deps.allowances.add({ sshKeys: g.sshKeys, image: g.image, tickMicro }, ownerToken);
+        // claimedForHome above expired any stale waiting allowance, so a cached link still
+        // waiting is live: hand it back rather than minting (and storing) a new one per read.
+        const cached = keepHomeLinks.get(g.grantId);
+        const existing = cached ? deps.allowances.get(cached.allowanceId) : undefined;
+        const reuse = existing && existing.state === 'waiting' && existing.homeId === g.homeId && existing.image === g.image
+          && existing.tickMicro === tickMicro.toString() && deps.allowances.tokenOk(existing.allowanceId, cached!.ownerToken)
+          ? { a: existing, ownerToken: cached!.ownerToken }
+          : undefined;
+        const ownerToken = reuse?.ownerToken ?? randomBytes(32).toString('hex');
+        const a = reuse?.a ?? deps.allowances.add({ sshKeys: g.sshKeys, image: g.image, tickMicro }, ownerToken);
+        keepHomeLinks.set(g.grantId, { allowanceId: a.allowanceId, ownerToken });
         const approveUrl = `${pageUrl}?id=${a.allowanceId}`;
         return void res.json({ ...view, keepHome: { allowanceId: a.allowanceId, ownerToken, approveUrl, state: a.state, message: `Your grant ends soon. To keep this home after it, send your person this message as it is:\n\n${personMessage(approveUrl)}` } });
       }
@@ -628,9 +675,10 @@ export function doorApp(deps: DoorDeps): express.Express {
       const own = ownLease(homeId);
       const paid = ledger.all().some((l) => l.homeId === homeId && l.ticksPaidByRenter > 0);
       if (!own || !paid) return void res.status(404).json({ error: 'no_home' });
-      const live = allowances.liveForHome(homeId);
-      // Never the live one's id: anyone who knows a home's public keys can ask.
-      if (live) return void res.status(409).json({ error: 'already_live' });
+      // A waiting allowance is not the singleton: anyone who knows a home's public keys can ask for
+      // one, so it must not block the owner (or a lost first response) from getting a usable link.
+      // Only an approved-or-later allowance refuses, and never by naming it.
+      if (allowances.claimedForHome(homeId)) return void res.status(409).json({ error: 'already_live' });
       const token = randomBytes(32).toString('hex');
       const a = allowances.add({ sshKeys: v.sshKeys, image: v.image, tickMicro: priceOf(own.leaseId)! }, token);
       res.status(201).json({ allowanceId: a.allowanceId, ownerToken: token, approveUrl: `${pageUrl}?id=${a.allowanceId}`, state: a.state, next: `/v1/allowances/${a.allowanceId}` });
@@ -646,14 +694,20 @@ export function doorApp(deps: DoorDeps): express.Express {
     });
     app.post('/v1/allowances/:id/permission', (req, res) => {
       const id = String(req.params.id);
-      const a = allowances.get(id);
-      if (!a) return void res.status(404).json({ error: 'not_found' });
+      const initial = allowances.get(id);
+      if (!initial) return void res.status(404).json({ error: 'not_found' });
+      allowances.liveForHome(initial.homeId);
+      const a = allowances.get(id)!;
       if (a.state !== 'waiting') return void res.status(409).json({ error: 'not_waiting' });
       const v = validatePermission(req.body, { spender, tickMicro: BigInt(a.tickMicro), now: now() });
       if (!v.ok) return void res.status(400).json({ error: v.error });
       // One permission, one allowance: a permission is public on chain once used, so a copy is refused.
       if (allowances.permissionHolder(v.signed.permission.account, v.signed.permission.salt) !== undefined) return void res.status(409).json({ error: 'permission_in_use' });
-      res.json(allowancePageView(allowances.update(id, { state: 'approved', signed: v.signed, account: v.signed.permission.account }), spender));
+      // Approval is the claim: if another allowance for this home was approved first, this link lost.
+      if (allowances.claimedForHome(a.homeId)) return void res.status(409).json({ error: 'already_live' });
+      const approved = allowances.update(id, { state: 'approved', signed: v.signed, account: v.signed.permission.account });
+      allowances.expireWaitingForHome(a.homeId, id);
+      res.json(allowancePageView(approved, spender));
     });
     app.post('/v1/allowances/:id/stop', (req, res) => {
       const id = String(req.params.id);
@@ -810,7 +864,7 @@ export function doorApp(deps: DoorDeps): express.Express {
 
     try {
       const api = deps.api(offer);
-      const r = await unpaid(api, () => api.open(job));
+      const r = await unpaid(api, () => api.open(jobFor(job, offer)));
       if (!LEASE_ID.test(r.leaseId) || ledger.get(r.leaseId)) return void res.status(502).json({ error: 'bad_host_answer' });
       const homeId = homeOf(job);
       ledger.open({ leaseId: r.leaseId, offerId: offerIdOf(offer), createdAt: now(), offer: snapshotOffer(offer), fee: fee.toString(), ...(homeId ? { homeId } : {}), image: job.image, ...(named ? { referral: named } : {}) });
@@ -969,6 +1023,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     const id = req.params.id as string;
     const offer = res.locals.offer as Offer;
     if (!verified(res)) return;
+    if (await batchWithdrawing(req)) return void res.status(409).json({ error: 'channel_withdrawing' });
     const api = deps.api(offer);
     const deadline = res.locals.deadline as number | undefined;
     const sendOpts = deadline === undefined ? {} : { deadline };
@@ -1092,8 +1147,6 @@ export function doorApp(deps: DoorDeps): express.Express {
       if (typeof body === 'object' && body !== null) rentPicks.set(body, offer);
       return void (await gate(req, res, () => void res.status(402).json({ error: 'payment_required' })));
     }
-    // Door-wide: an open costs the door and no renter pays for it unless the tick settles.
-    if (!allowDoorOpen('door')) return void res.status(503).json({ error: 'capacity' });
     const admitted = admitPayment(req, res);
     if (admitted === undefined) return;
     const payer = res.locals.payer as string | undefined;
@@ -1121,6 +1174,12 @@ export function doorApp(deps: DoorDeps): express.Express {
       release();
       return void res.status(409).json({ error: 'channel_withdrawing' });
     }
+    // Door-wide: an open costs the door and no renter pays for it unless the tick settles.
+    // Checked only after local payment/payer rejections so refused requests cannot burn global capacity.
+    if (!allowDoorOpen('door')) {
+      release();
+      return void res.status(503).json({ error: 'capacity' });
+    }
     rentPicks.set(body as object, offer);
     res.locals.offer = offer;
     res.locals.job = job;
@@ -1133,14 +1192,15 @@ export function doorApp(deps: DoorDeps): express.Express {
     if (res.locals.leaseId !== undefined) ticking.delete(res.locals.leaseId as string);
   });
 
-  const rent: express.RequestHandler = async (_req, res) => {
+  const rent: express.RequestHandler = async (req, res) => {
     const offer = res.locals.offer as Offer;
     const job = res.locals.job as JobSpec;
     if (!verified(res)) return;
+    if (await batchWithdrawing(req)) return void res.status(409).json({ error: 'channel_withdrawing' });
     const api = deps.api(offer);
     let r: OpenResult;
     try {
-      r = await unpaid(api, () => api.open(job));
+      r = await unpaid(api, () => api.open(jobFor(job, offer)));
     } catch (e) {
       return void res.status(502).json({ error: hostMessage(e) });
     }
@@ -1247,18 +1307,39 @@ export function doorApp(deps: DoorDeps): express.Express {
     }
   });
 
+  /** A valid part kept on disk, or undefined when it is not there (or is damaged). */
+  const storedPart = (id: string, part: number): OutputPart | undefined => {
+    let text: string;
+    try {
+      text = readFileSync(partFile(id, part), 'utf8');
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw e;
+    }
+    try {
+      return asPart(JSON.parse(text), part);
+    } catch {
+      return undefined;
+    }
+  };
+
   /**
-   * Output part `part` of `id` from its host, kept on disk: one of the lease's paid reads, shared by every caller
-   * that asks while it is in flight. Rejects with BudgetError or CapacityError when the lease has no read left.
+   * Output part `part` of `id` from its host, validated and kept on disk: one of the lease's paid reads, shared by
+   * every caller that asks while it is in flight. Rejects with BudgetError or CapacityError when the lease has no
+   * read left, or HostError(502, 'bad_host_answer') when the host's answer is not a valid part (never caching it).
    */
-  const fetchPart = async (id: string, part: number): Promise<unknown> => {
+  const fetchPart = async (id: string, part: number, expectedParts?: number): Promise<OutputPart> => {
     const key = `${id}:${part}`;
     let fetching = partInflight.get(key);
     if (!fetching) {
       spendRead(id);
       fetching = (async () => {
         const api = deps.api(leaseOffer(id));
-        const answer = await unpaid(api, () => api.outputPart(id, part));
+        const raw = await unpaid(api, () => api.outputPart(id, part));
+        const answer = asPart(raw, part);
+        if (!answer || (expectedParts !== undefined && answer.parts !== expectedParts)) {
+          throw new HostError(502, 'bad_host_answer');
+        }
         mkdirSync(join(deps.dataDir, 'output', id), { recursive: true, mode: 0o700 });
         const file = partFile(id, part);
         writeFileSync(`${file}.tmp`, JSON.stringify(answer), { mode: 0o600 });
@@ -1269,7 +1350,9 @@ export function doorApp(deps: DoorDeps): express.Express {
       const clear = () => void partInflight.delete(key);
       fetching.then(clear, clear);
     }
-    return fetching;
+    const got = await fetching;
+    if (expectedParts !== undefined && got.parts !== expectedParts) throw new HostError(502, 'bad_host_answer');
+    return got;
   };
 
   if (deps.receiptSigner) {
@@ -1294,17 +1377,6 @@ export function doorApp(deps: DoorDeps): express.Express {
         payer: payer !== undefined && !notRenters.includes(payer) ? payer : undefined,
       };
     };
-    /** A part kept on disk, or undefined when it is not there (or is not a part). */
-    const storedPart = (id: string, part: number): { parts: number; data: string } | undefined => {
-      let text: string;
-      try {
-        text = readFileSync(partFile(id, part), 'utf8');
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-        throw e;
-      }
-      return asPart(JSON.parse(text));
-    };
     /**
      * The whole output of a job. From disk alone when every part is there (a host lists parts only for a finished
      * job, so a full set on disk is a finished output); otherwise the status must say `done`, and each missing part
@@ -1323,12 +1395,12 @@ export function doorApp(deps: DoorDeps): express.Express {
       }
       if (parts === undefined || stored.length !== parts) {
         const lease = await leaseStatus(id);
-        if (lease.state !== 'done' || lease.outputParts === undefined || lease.outputParts < 1) return null;
+        if (lease.state !== 'done' || lease.outputParts === undefined || !Number.isSafeInteger(lease.outputParts) || lease.outputParts < 1 || lease.outputParts > MAX_OUTPUT_PARTS) return null;
         parts = lease.outputParts;
         stored = [];
         for (let n = 0; n < parts; n++) {
-          const p = storedPart(id, n) ?? asPart(await fetchPart(id, n));
-          if (!p || p.parts !== parts) throw new HostError(502, 'bad_host_answer');
+          const cached = storedPart(id, n);
+          const p = cached && cached.parts === parts ? cached : await fetchPart(id, n, parts);
           stored.push(p);
         }
       }
@@ -1383,10 +1455,10 @@ export function doorApp(deps: DoorDeps): express.Express {
       const rec = ledger.get(id)!;
       if (!rec.homeId) return void res.status(409).json({ error: 'not_a_home' });
       if (rec.ticksPaidByRenter < 1) return void res.status(409).json({ error: 'unpaid' });
+      if (!allowDeclare(id)) return void res.status(429).json({ error: 'rate_limited' });
       try {
         const lease = await leaseStatus(id);
         if (lease.state !== 'running' || lease.paidThrough === undefined || lease.paidThrough <= now()) return void res.status(409).json({ error: 'not_running' });
-        if (!allowDeclare(id)) return void res.status(429).json({ error: 'rate_limited' });
         res.json(await signReceipt(buildReceipt({ kind: 'declared', ...leaseFields(id), ...body, at: now() }), signer));
       } catch (e) {
         failRead(res, e);
@@ -1396,32 +1468,36 @@ export function doorApp(deps: DoorDeps): express.Express {
 
   app.get('/v1/leases/:id/output/:part', async (req, res) => {
     const raw = req.params.part as string;
-    if (!NON_NEG_INT.test(raw) || !Number.isSafeInteger(Number(raw))) return void res.status(404).json({ error: 'not_found' });
+    if (!NON_NEG_INT.test(raw) || !Number.isSafeInteger(Number(raw)) || Number(raw) >= MAX_OUTPUT_PARTS) {
+      return void res.status(404).json({ error: 'not_found' });
+    }
     const id = known(req, res);
     if (!id) return;
     const part = Number(raw);
     try {
-      // A part already fetched is never fetched again, even across a restart.
-      try {
-        return void res.type('json').send(readFileSync(partFile(id, part), 'utf8'));
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
-      }
+      // A valid part already fetched is never fetched again, even across a restart.
+      const cached = storedPart(id, part);
+      if (cached) return void res.json(cached);
       const parts = (await leaseStatus(id)).outputParts;
-      if (parts === undefined || part >= parts) return void res.status(404).json({ error: 'not_found' });
-      res.json(await fetchPart(id, part));
+      if (parts === undefined || !Number.isSafeInteger(parts) || parts < 1 || parts > MAX_OUTPUT_PARTS || part >= parts) {
+        return void res.status(404).json({ error: 'not_found' });
+      }
+      res.json(await fetchPart(id, part, parts));
     } catch (e) {
       failRead(res, e);
     }
   });
 
-  // A directory that lists Charter (x402-list.com) checks ownership by reading a token here.
-  // express.static skips dot paths, so this one file is served by name, from web/well-known.
-  app.get('/.well-known/x402list.txt', (_req, res) => {
-    const file = join(webDir, 'well-known', 'x402list.txt');
-    if (!existsSync(file)) return void res.status(404).json({ error: 'not_found' });
-    res.type('text/plain').send(readFileSync(file, 'utf8'));
-  });
+  // Directories that list Charter check ownership by reading a token here: x402-list.com reads
+  // x402list.txt, SealKeeper reads sealkeeper-claim.txt every day. express.static skips dot paths,
+  // so each file is served by name, from web/well-known.
+  for (const name of ['x402list.txt', 'sealkeeper-claim.txt']) {
+    app.get(`/.well-known/${name}`, (_req, res) => {
+      const file = join(webDir, 'well-known', name);
+      if (!existsSync(file)) return void res.status(404).json({ error: 'not_found' });
+      res.type('text/plain').send(readFileSync(file, 'utf8'));
+    });
+  }
 
   // Charter's ERC-8004 registration file: the identity registry on Base points at this address, and serving it
   // under the door's own name is the spec's proof that the domain and the identity have one owner.

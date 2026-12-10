@@ -104,7 +104,18 @@ test('validateRequest takes keys and defaults the image', () => {
   if (v.ok) assert.equal(v.image, 'charter-home');
   assert.equal(validateRequest({ sshKeys: [KEY], image: 'x' }).ok, false);
   assert.equal(validateRequest({ sshKeys: [KEY], image: 'charter-hermes' }).ok, true);
-  const keys = Array.from({ length: 9 }, (_, i) => `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${String(i).repeat(5)}`);
+  // Nine real keys: the refusal is the count, not the key bytes.
+  const keyN = (i: number) => {
+    const field = (b: Buffer) => {
+      const h = Buffer.alloc(4);
+      h.writeUInt32BE(b.length, 0);
+      return Buffer.concat([h, b]);
+    };
+    const key = Buffer.alloc(32);
+    key.writeUInt32BE(i, 28);
+    return `ssh-ed25519 ${Buffer.concat([field(Buffer.from('ssh-ed25519')), field(key)]).toString('base64')}`;
+  };
+  const keys = Array.from({ length: 9 }, (_, i) => keyN(i));
   assert.equal(validateRequest({ sshKeys: keys }).ok, false);
   assert.equal(validateRequest(null).ok, false);
 });
@@ -222,4 +233,28 @@ test('permissionHolder finds the allowance that ever stored a permission, by acc
   assert.equal(s.permissionHolder(ACCOUNT, '0x1'), a.allowanceId);
   assert.equal(new AllowanceStore(file, () => 1).permissionHolder(ACCOUNT, '0x1'), a.allowanceId);
   assert.equal(permissionKey('0xAB', '0x0a'), permissionKey('0xab', '0xA'));
+});
+
+test('validatePermission rejects permissions where end <= start even when end is in the future', () => {
+  const opts = o();
+  const nowSec = Math.floor(opts.now / 1000);
+  const pBefore = perm();
+  pBefore.permission.start = nowSec + 300;
+  pBefore.permission.end = nowSec + 100;
+  const before = validatePermission(pBefore, opts);
+  assert.equal(before.ok, false);
+  if (!before.ok) assert.match(before.error, /end must be after start/);
+
+  const pEqual = perm();
+  pEqual.permission.start = nowSec + 300;
+  pEqual.permission.end = nowSec + 300;
+  const equal = validatePermission(pEqual, opts);
+  assert.equal(equal.ok, false);
+  if (!equal.ok) assert.match(equal.error, /end must be after start/);
+
+  const pValid = perm();
+  pValid.permission.start = nowSec + 300;
+  pValid.permission.end = nowSec + 301;
+  const valid = validatePermission(pValid, opts);
+  assert.equal(valid.ok, true);
 });

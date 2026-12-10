@@ -19,7 +19,7 @@ import { fetchHostOffer, listedOffers } from './host-offers.js';
 import { DEPOSIT_TICK_TIMEOUT_MS, doorPayer, httpHostApi, type DoorPayer, type ReadContract } from './host-http.js';
 import { HostQueue } from './host-queue.js';
 import { capitalAllocator, hostFundingWaiting, HOSTS_FILE, HostRegistry, leasesTicking, startChannelReaper } from './hosts.js';
-import { DoorLedger, LEDGER_FILE } from './ledger.js';
+import { DoorLedger, LEDGER_FILE, offerOfSnapshot } from './ledger.js';
 import { startProbes } from './probe.js';
 import { fileRequestSink } from './reqlog.js';
 import { blockAddresses, safeFetch } from './safe-fetch.js';
@@ -30,6 +30,7 @@ import { GrantStore, readFundPublic } from './grants.js';
 import { BASE_USDC, buildSchemes, facilitatorOffersBatch, parseClaimKey, type Schemes, type X402Config } from '../x402/seller.js';
 import { baseUsdcWallet, startSweep } from './sweep.js';
 import { unblockCommand } from './unblock.js';
+import { enforceWeb, WEB_BLOCKS_FILE, WebBlocks, webCommand } from './web-blocks.js';
 import { hostsCommand } from './hosts-command.js';
 import { REFERRALS_FILE, ReferralStore } from './referrals.js';
 import { applyReferralOps, baseReferralSend, guardedPayouts, holdOpenIntents, PAYOUTS_FILE, PayoutLog, payoutOnce, REFERRAL_OPS_FILE, waitWhile } from './referral-payouts.js';
@@ -66,6 +67,10 @@ function x402Config(env: NodeJS.ProcessEnv, payTo: `0x${string}`): X402Config {
     facilitatorUrl: env.X402_FACILITATOR_URL?.trim() || 'https://facilitator.payai.network',
     claimKey: parseClaimKey(readFileSync(need(env, 'CHARTER_CLAIM_KEY_FILE'), 'utf8')),
     channelDir: join(need(env, 'CHARTER_DATA_DIR'), 'x402-channels'),
+    // Never verify a voucher against mirrored state alone: the facilitator's answer is what tells the
+    // door a payer asked to withdraw, and the door pays the host before it claims. 0 forces that sync
+    // on every voucher (seller.ts says what the field does).
+    onchainStateTtlMs: 0,
     ...cdpExact(env),
   };
 }
@@ -126,6 +131,7 @@ async function main(): Promise<void> {
   blockAddresses(funding.selfAddrs);
 
   const grants = new GrantStore(join(dataDir, 'grants.jsonl'), Date.now);
+  const webBlocks = new WebBlocks(join(dataDir, WEB_BLOCKS_FILE));
   grants.dropOldPitches();
   setInterval(() => grants.dropOldPitches(), 3_600_000).unref();
   // Intake is open only while the fund says so and its last report is under 10 minutes old; a fund that
@@ -237,6 +243,7 @@ async function main(): Promise<void> {
     ledger,
     dataDir,
     grants,
+    webOff: (homeId) => webBlocks.blocked(homeId) || grants.homeIdOnGrant(homeId),
     fundOpen,
     ...(fundToken ? { fundToken } : {}),
     ...(fundAddressRaw ? { fundAddress: fundAddressRaw.toLowerCase() } : {}),
@@ -315,6 +322,25 @@ async function main(): Promise<void> {
   // while a payout run is in flight (the run applies them itself at its start; the first tick after it, the rest).
   const opsTimer = setInterval(() => void payouts.tick(), 60_000);
   opsTimer.unref();
+  // A web block or its lifting (`charter-door web block <homeId>`) reaches a running lease's host within a minute.
+  const webApplied = new Map<string, boolean>();
+  const webTimer = setInterval(
+    () =>
+      void enforceWeb({
+        blocks: webBlocks,
+        leases: () => ledger.all().map((l) => ({ leaseId: l.leaseId, stopped: l.stopped, http: l.offer.home?.http === true, ...(l.homeId ? { homeId: l.homeId } : {}) })),
+        web: async (leaseId, on) => {
+          const api = apiOf(offerOfSnapshot(ledger.get(leaseId)!.offer));
+          if (!api.web) throw new Error('this host client cannot turn a web address off');
+          await api.web(leaseId, on);
+        },
+        applied: webApplied,
+        onGrant: (homeId) => grants.homeIdOnGrant(homeId),
+        log: (m) => console.log(`charter-door: ${m}`),
+      }).catch((e: unknown) => console.error(`charter-door web blocks: ${e instanceof Error ? e.message : String(e)}`)),
+    60_000,
+  );
+  webTimer.unref();
   await new Promise<void>((resolve) => {
     const stop = async () => {
       stopSweep();
@@ -338,6 +364,10 @@ async function main(): Promise<void> {
 
 if (process.argv[2] === 'unblock') {
   process.exit(unblockCommand(process.argv.slice(3), process.env, Date.now, (m) => console.log(m)));
+}
+
+if (process.argv[2] === 'web') {
+  process.exit(webCommand(process.argv.slice(3), process.env, Date.now, (m) => console.log(m)));
 }
 
 if (process.argv[2] === 'hosts') {

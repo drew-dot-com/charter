@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { ALLOWED_MOVES, type GrantState } from '../door/grants.js';
 import type { Answer, DoorClient } from './door-client.js';
 import type { PitchIn, Verdict } from './judge.js';
-import { commitmentOk, cycle, dayCapOk, grantEligible, HOME_USED_REASON, makeJudgeOne, MAX_JUDGE_TRIES, MAX_TICK_MICRO, tickDue } from './paymaster.js';
+import { commitmentOk, cycle, dayCapOk, grantEligible, BACKOFF_MS, HOME_USED_REASON, makeJudgeOne, MAX_JUDGE_TRIES, MAX_TICK_MICRO, tickDue } from './paymaster.js';
 import { writeFileSync } from 'node:fs';
 import { emptyState, loadState, saveState, type FundState } from './state.js';
 
@@ -249,6 +249,31 @@ test('tickDue half an interval early', () => {
 });
 
 // ---- opening ----
+
+test('fund accounts for the amount signed when the offer changes price before the open or re-open', async () => {
+  const r = rig();
+  let paid = 9000n;
+  const pay = r.door.pay.bind(r.door);
+  r.door.pay = async (path, json) => {
+    assert.equal(path, '/v1/rent');
+    r.door.offers[0].tickPrice = paid.toString();
+    const answer = await pay(path, json);
+    assert.equal(answer.status, 200);
+    return { ...answer, paid };
+  };
+
+  const { id, leaseId } = await opened(r);
+  assert.equal(r.state.grants[id]!.daySpend?.micro, '9000');
+  assert.equal(r.state.spend.micro, '9000');
+
+  r.door.close(leaseId);
+  r.clock.t += HOUR;
+  paid = 8000n;
+  await r.run();
+  assert.notEqual(r.state.grants[id]!.leaseId, leaseId);
+  assert.equal(r.state.grants[id]!.daySpend?.micro, '17000');
+  assert.equal(r.state.spend.micro, '17000');
+});
 
 test('opens only when home.free > 0', async () => {
   const r = rig();
@@ -576,6 +601,26 @@ test('a lease is read about once an hour, not every cycle', async () => {
   }
   assert.equal(r.door.paid().length, 3);
   assert.ok(reads() <= 4, `read ${reads()} times in two hours`);
+});
+
+test('a lease read that throws is backed off, not retried every cycle', async () => {
+  const r = rig();
+  const { id, leaseId } = await opened(r);
+  const reads = () => r.door.gets.filter((g) => g.includes(leaseId)).length;
+  r.door.onGet = (path) => {
+    if (path.includes(leaseId)) throw new Error('door unreachable');
+    return undefined;
+  };
+  // The first re-read is due 30 minutes after the open; fail it, then run ten 1-minute cycles.
+  r.clock.t += 31 * 60_000;
+  await r.run();
+  assert.equal(reads(), 1);
+  assert.equal(r.state.grants[id]!.nextReadAt, r.clock.t + BACKOFF_MS, 'a failed read backs off like a bad answer');
+  for (let m = 1; m <= 10; m++) {
+    r.clock.t += 60_000;
+    await r.run();
+  }
+  assert.ok(reads() <= 4, `read ${reads()} times in ten cycles`);
 });
 
 test('payTick: 402 backs off and records a problem', async () => {
@@ -921,6 +966,31 @@ test('a re-open refused for any other reason ends the grant', async () => {
   assert.equal(r.door.g(id).state, 'ended_early');
 });
 
+test('a re-open waits when the offers cannot be read, instead of re-reading the closed lease every cycle', async () => {
+  const r = rig();
+  const { id, leaseId } = await opened(r);
+  r.door.close(leaseId);
+  const leaseReads = () => r.door.gets.filter((g) => g === `/v1/leases/${leaseId}`).length;
+  r.door.onGet = (path) => (path === '/v1/offers' ? { status: 502, body: { error: 'offers_unavailable' } } : undefined);
+  r.clock.t += 2 * HOUR;
+  const before = leaseReads();
+  await r.run();
+  assert.equal(leaseReads() - before, 1);
+  assert.equal(r.state.grants[id]!.nextReadAt, r.clock.t + 5 * 60_000, 'a failed offers read backs off for five minutes');
+  assert.equal(r.state.grants[id]!.reopened, false);
+  for (let m = 1; m <= 10; m++) {
+    r.clock.t += 60_000;
+    await r.run();
+  }
+  assert.ok(leaseReads() - before <= 3, `read the closed lease ${leaseReads() - before} times in ten cycles`);
+  // The offers are readable again: the re-open goes through once the backoff expires.
+  r.door.onGet = undefined;
+  r.clock.t += 5 * 60_000;
+  await r.run();
+  assert.equal(r.state.grants[id]!.reopened, true);
+  assert.equal(r.state.grants[id]!.fundTicks, 2);
+});
+
 test('a re-open waits for a free slot rather than ending', async () => {
   const r = rig();
   const { id, leaseId } = await opened(r);
@@ -938,6 +1008,64 @@ test('a re-open waits for a free slot rather than ending', async () => {
   await r.run();
   assert.equal(r.state.grants[id]!.reopened, true);
   assert.equal(r.state.grants[id]!.fundTicks, 2);
+});
+
+test('a re-open waits while the host holding the home is listed but full, even when another host fits', async () => {
+  const r = rig();
+  const { id, leaseId } = await opened(r);
+  r.door.close(leaseId);
+  // The home's host (hostpub) is still listed but has no free home slot; another host fits a grant.
+  // The door pins a home to the host holding its disk whatever offer is named, so naming the other
+  // host would still open on hostpub, whose full home slots refuse it ('busy').
+  r.door.offers = [
+    offer({ home: { diskGiB: 2, retentionDays: 7, slots: 2, free: 0 } }),
+    offer({ offerId: 'otherhost:offer1' }),
+  ];
+  r.door.onPay = (path) => (path === '/v1/rent' ? { status: 502, body: { error: 'busy', closedReason: 'busy' } } : undefined);
+  r.clock.t += 2 * HOUR;
+  await r.run();
+  assert.equal(r.door.g(id).state, 'active', 'the grant waits; it does not end on the pinned host refusal');
+  assert.equal(r.state.grants[id]!.reopened, false);
+  assert.equal(r.door.pays.filter((p) => p.path === '/v1/rent').length, 1, 'no rent is named on the other host while the holder is listed');
+  assert.ok(r.problems.some((p) => p.msg.includes('waiting')), JSON.stringify(r.problems));
+  // A slot frees on the holding host: the re-open goes there.
+  r.door.offers = [offer(), offer({ offerId: 'otherhost:offer1' })];
+  r.door.onPay = undefined;
+  r.clock.t += 6 * 60_000;
+  await r.run();
+  assert.equal(r.state.grants[id]!.reopened, true);
+  assert.equal(r.state.grants[id]!.fundTicks, 2);
+  assert.equal(r.door.paid().filter((p) => p.path === '/v1/rent').at(-1)!.json.offerId, 'hostpub:offer1');
+});
+
+test('a pinned re-open retry waits while the host holding the home is listed but full', async () => {
+  const r = rig();
+  const { id, leaseId } = await opened(r);
+  r.door.close(leaseId);
+  // An earlier re-open named another host while the holder (hostpub) was absent, and its answer was
+  // lost before the door processed it, so the retry is pinned to the other host. The holder is listed
+  // again now but full: the door would still open on hostpub, whose busy refusal would end the grant.
+  r.state.grants[id]!.reopened = true;
+  r.state.grants[id]!.opening = { offerId: 'otherhost:offer1', at: T0 };
+  r.door.offers = [
+    offer({ home: { diskGiB: 2, retentionDays: 7, slots: 2, free: 0 } }),
+    offer({ offerId: 'otherhost:offer1' }),
+  ];
+  r.door.onPay = (path) => (path === '/v1/rent' ? { status: 502, body: { error: 'busy', closedReason: 'busy' } } : undefined);
+  r.clock.t += 2 * HOUR;
+  await r.run();
+  assert.equal(r.door.g(id).state, 'active', 'the grant waits; it does not end on the pinned host refusal');
+  assert.equal(r.door.pays.filter((p) => p.path === '/v1/rent').length, 1, 'the pinned retry is not sent while the holder is listed but full');
+  assert.deepEqual(r.state.grants[id]!.opening, { offerId: 'otherhost:offer1', at: T0 }, 'the pin is kept, so home_in_use detection is delayed, not lost');
+  assert.ok(r.problems.some((p) => p.msg.includes('waiting')), JSON.stringify(r.problems));
+  // A slot frees on the holding host: the pinned retry runs, still naming the other host's offer.
+  r.door.offers = [offer(), offer({ offerId: 'otherhost:offer1' })];
+  r.door.onPay = undefined;
+  r.clock.t += 6 * 60_000;
+  await r.run();
+  assert.equal(r.state.grants[id]!.opening, undefined);
+  assert.equal(r.state.grants[id]!.fundTicks, 2);
+  assert.equal(r.door.paid().filter((p) => p.path === '/v1/rent').at(-1)!.json.offerId, 'otherhost:offer1');
 });
 
 // ---- grants open only on hosts with a record ----
@@ -1004,7 +1132,7 @@ test('a re-open without a pin picks only a proven host; none waits', async () =>
   await r.run();
   assert.equal(r.door.paid().filter((p) => p.path === '/v1/rent').length, 1);
   assert.equal(r.state.grants[id]!.reopened, false);
-  assert.ok(r.problems.some((p) => p.msg.includes('no host with a record has a free home slot; waiting')));
+  assert.ok(r.problems.some((p) => p.msg.includes('the host that holds the home is listed but does not fit a grant now; waiting')));
 });
 
 test('a pinned re-open keeps going to its offer whatever its record', async () => {
@@ -1033,6 +1161,31 @@ test('home_host_gone on a re-open waits; the grant is not ended', async () => {
   r.clock.t += 6 * 60_000;
   await r.run();
   assert.equal(r.state.grants[id]!.reopened, true);
+});
+
+test('a 402 on a re-open waits; the grant is not ended', async () => {
+  const r = rig();
+  const { id, leaseId } = await opened(r);
+  r.door.close(leaseId);
+  // The host holding the home raised its price past the fund's tick cap, so its offer is not one the
+  // fund can see or pay; another host fits. The door still pins the home to its holder and its 402
+  // challenge asks the holder's price, which the fund's client will not sign: nothing opens, nothing
+  // is paid, and the answer is a bare 402. That must wait, as home_host_gone does, not end the grant.
+  r.door.offers = [offer({ tickPrice: '25000' }), offer({ offerId: 'otherhost:offer1' })];
+  r.clock.t += 2 * HOUR;
+  r.door.onPay = (path) => (path === '/v1/rent' ? { status: 402, body: {} } : undefined);
+  await r.run();
+  assert.equal(r.door.g(id).state, 'active');
+  assert.equal(r.state.grants[id]!.reopened, false);
+  assert.equal(r.state.grants[id]!.opening, undefined);
+  assert.ok(r.problems.some((p) => p.msg.includes('402')), JSON.stringify(r.problems));
+  // The holder's price comes back under the cap: the re-open goes through.
+  r.door.offers = [offer(), offer({ offerId: 'otherhost:offer1' })];
+  r.door.onPay = undefined;
+  r.clock.t += 6 * 60_000;
+  await r.run();
+  assert.equal(r.state.grants[id]!.reopened, true);
+  assert.notEqual(r.state.grants[id]!.leaseId, leaseId);
 });
 
 // ---- stops ----

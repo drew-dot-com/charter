@@ -56,6 +56,28 @@ const signedReceipt = {
   },
 };
 const leaseIdParam = { name: 'leaseId', in: 'path', required: true, schema: { type: 'string', pattern: '^[0-9a-f]{32}$' } };
+const grantIdParam = { name: 'id', in: 'path', required: true, schema: { type: 'string', pattern: '^[0-9a-f]{32}$' } };
+const grantTokenParam = { name: 'x-grant-token', in: 'header', required: false, schema: { type: 'string' }, description: 'The grantToken from pitching: the owner view, with the full lease id.' };
+/** What anyone may see of a grant (src/door/grants.ts `publicView`): no pitch, no keys, no home id, the lease id cut to 8. */
+const grantView = {
+  type: 'object',
+  required: ['grantId', 'state', 'name', 'image', 'createdAt', 'paidHours', 'renewedByGrantee', 'updatedAt'],
+  properties: {
+    grantId: { type: 'string' },
+    state: { type: 'string', enum: ['queued', 'declined', 'approved_waiting', 'active', 'completed', 'ended_early', 'stopped', 'expired'] },
+    name: { type: 'string', description: 'The pitch\'s name, 1 to 80 characters.' },
+    link: { type: 'string', description: 'An https URL the pitch named, at most 200 characters.' },
+    image: { type: 'string', enum: ['charter-home', 'charter-hermes'] },
+    createdAt: { type: 'integer', description: 'Epoch ms the pitch was made.' },
+    decidedAt: { type: 'integer', description: 'Epoch ms the fund decided, when it has.' },
+    summary: { type: 'string', description: 'The fund\'s one-line summary, when it decided.' },
+    reason: { type: 'string', description: 'Why the fund decided as it did, when it decided.' },
+    leaseId: { type: 'string', description: 'The first 8 characters of the home\'s lease id, when the grant has one; the full id with x-grant-token.' },
+    paidHours: { type: 'integer' },
+    renewedByGrantee: { type: 'boolean' },
+    updatedAt: { type: 'integer', description: 'Epoch ms the grant last changed.' },
+  },
+};
 
 /**
  * The door's OpenAPI document, as x402scan reads it (x402scan.com/discovery/spec.md): the paid rent route with
@@ -131,6 +153,27 @@ export function openApiDoc(prices: Micro[], max: Micro, usd: (m: Micro) => strin
           responses: { '200': json({ type: 'array', items: { type: 'object' } }) },
         },
       },
+      '/v1/door': {
+        get: {
+          operationId: 'getDoor',
+          summary: 'Where payments go: the payee, the network, and the receipt signer, so a payment request naming any other payee can be refused',
+          tags: ['Compute'],
+          security: [],
+          responses: {
+            '200': json({
+              type: 'object',
+              properties: {
+                payTo: { type: 'string', description: 'The 0x address on Base payments go to.' },
+                network: { type: 'string', description: 'The network payments settle on: eip155:8453 (Base).' },
+                payer: { type: 'string', description: 'The door\'s own payer address, when the door pays hosts itself.' },
+                receiptSigner: { type: 'string', description: 'The address that signs receipts; absent when the door signs none.' },
+                referral: { type: 'object', properties: { bps: { type: 'integer' }, how: { type: 'string' } }, description: 'How to name a referral that earns a share of every hour paid.' },
+              },
+              required: ['payTo', 'network'],
+            }),
+          },
+        },
+      },
       '/v1/referrals/{address}': {
         get: {
           operationId: 'getReferral',
@@ -182,14 +225,166 @@ export function openApiDoc(prices: Micro[], max: Micro, usd: (m: Micro) => strin
           },
         },
       },
+      '/v1/grants': {
+        post: {
+          operationId: 'pitchGrant',
+          summary: 'Pitch a use for a free home: the fund pays 30 days of it when it approves',
+          tags: ['Grants'],
+          security: [],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    name: { type: 'string', description: '1 to 80 characters.' },
+                    pitch: { type: 'string', description: 'What the home is for, 1 to 2000 characters.' },
+                    sshKeys: { type: 'array', items: { type: 'string' }, description: 'The home\'s SSH public keys, 1 to 8.' },
+                    image: { type: 'string', enum: ['charter-home', 'charter-hermes'], description: 'charter-home when left out.' },
+                    link: { type: 'string', description: 'An optional https URL, at most 200 characters.' },
+                  },
+                  required: ['name', 'pitch', 'sshKeys'],
+                },
+              },
+            },
+          },
+          responses: {
+            '201': json(
+              {
+                type: 'object',
+                properties: {
+                  grantId: { type: 'string' },
+                  grantToken: { type: 'string', description: 'Keep it: it reads the owner view of the grant.' },
+                  state: { type: 'string' },
+                  next: { type: 'string', description: 'The path to read it: /v1/grants/<id>.' },
+                },
+                required: ['grantId', 'grantToken', 'state', 'next'],
+              },
+              'Pitched; the grant is queued for the fund to decide.',
+            ),
+            '400': error('The body is not a valid pitch.'),
+            '409': error('already_granted: this home already has a grant.'),
+            '429': error('rate_limited'),
+            '503': error('fund_closed: the fund is not taking pitches, or full: its queue is full.'),
+          },
+        },
+        get: {
+          operationId: 'listGrants',
+          summary: 'Every grant decision, newest first, and the fund: its balance, the grants left, whether it is open',
+          tags: ['Grants'],
+          security: [],
+          responses: {
+            '200': json(
+              {
+                type: 'object',
+                properties: {
+                  grants: { type: 'array', items: grantView, description: 'At most 200, newest first.' },
+                  fund: {
+                    type: ['object', 'null'],
+                    description: 'Null until the fund has reported.',
+                    properties: {
+                      address: { type: 'string' },
+                      balanceMicro: { type: 'string' },
+                      grantsLeft: { type: 'integer', description: '0 whenever the fund is not open.' },
+                      open: { type: 'boolean' },
+                    },
+                    required: ['address', 'balanceMicro', 'grantsLeft', 'open'],
+                  },
+                },
+                required: ['grants', 'fund'],
+              },
+              'The grants and the fund\'s last report.',
+            ),
+          },
+        },
+      },
+      '/v1/grants/{id}': {
+        get: {
+          operationId: 'getGrant',
+          summary: 'A grant: its state and decision. With x-grant-token, the owner view, with the full lease id',
+          tags: ['Grants'],
+          security: [],
+          parameters: [grantIdParam, grantTokenParam],
+          responses: {
+            '200': json(
+              {
+                type: 'object',
+                properties: {
+                  ...grantView.properties,
+                  leaseId: { type: 'string', description: 'The home\'s full lease id with x-grant-token, its first 8 characters without.' },
+                  keepHome: {
+                    type: 'object',
+                    description: 'In the last 48 hours of a paid grant, with x-grant-token: a monthly allowance your person can approve to keep the home paid after the grant ends.',
+                    properties: {
+                      allowanceId: { type: 'string' },
+                      ownerToken: { type: 'string' },
+                      approveUrl: { type: 'string' },
+                      state: { type: 'string' },
+                      message: { type: 'string' },
+                    },
+                    required: ['allowanceId', 'ownerToken', 'approveUrl', 'state', 'message'],
+                  },
+                },
+                required: ['grantId', 'state', 'name', 'image', 'createdAt', 'paidHours', 'renewedByGrantee', 'updatedAt'],
+              },
+              'The grant, public without a token, owner with one.',
+            ),
+            '403': error('bad_token: the x-grant-token does not match this grant.'),
+            '404': error('not_found'),
+          },
+        },
+      },
       '/v1/leases': {
         post: {
           operationId: 'openLease',
           summary: 'Open a lease without paying (then pay index 0 on the tick route); POST /v1/rent does both',
           tags: ['Compute'],
           security: [],
-          requestBody: { required: true, content: { 'application/json': { schema: { ...RENT_BODY, required: ['offerId'] } } } },
-          responses: { '200': json({ type: 'object', properties: { leaseId: { type: 'string' }, state: { type: 'string' }, referral: { type: 'string', description: 'The address earning a share of this lease, when one is.' } } }) },
+          requestBody: { required: true, content: { 'application/json': { schema: { ...RENT_BODY, required: ['offerId'], oneOf: [{ required: ['python'] }, { required: ['urls'] }, { required: ['home'] }] } } } },
+          responses: {
+            '200': json({
+              type: 'object',
+              properties: {
+                leaseId: { type: 'string' },
+                state: { type: 'string' },
+                closedReason: { type: 'string', description: 'Why the lease closed, when the host said so at open.' },
+                error: { type: 'string', description: 'The host\'s error, when the open answered one.' },
+                referral: { type: 'string', description: 'The address earning a share of this lease, when one is.' },
+              },
+            }),
+            '400': error('bad_request: no job (exactly one of python, urls, home is required), a bad referral, or the offer does not run that image.'),
+            '404': error('not_found: no listed offer for this offerId.'),
+            '409': error('home_host_gone: the host that holds this home\'s disk is not listed.'),
+            '429': error('rate_limited'),
+            '502': error('offers_unavailable, bad_host_answer, or the host failed.'),
+            '503': error('capacity'),
+          },
+        },
+      },
+      '/v1/recent': {
+        get: {
+          operationId: 'listRecentLeases',
+          summary: 'The 12 newest leases a renter paid for, newest first, with a short id',
+          tags: ['Compute'],
+          security: [],
+          responses: {
+            '200': json({
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  id: { type: 'string', description: 'The first 8 hex of the lease id; the full id reads the lease.' },
+                  createdAt: { type: 'integer', description: 'Epoch ms the lease opened.' },
+                  ticks: { type: 'integer', description: 'Intervals the renter paid for.' },
+                  payer: { type: 'string', description: 'The wallet that paid; absent when the grant fund or an allowance paid.' },
+                  state: { type: 'string', description: 'The state the door last saw.' },
+                  landing: { type: 'string', description: 'The landing the door last saw, when it saw one.' },
+                },
+                required: ['id', 'createdAt', 'ticks'],
+              },
+            }),
+          },
         },
       },
       '/v1/leases/{leaseId}': {
@@ -199,7 +394,7 @@ export function openApiDoc(prices: Micro[], max: Micro, usd: (m: Micro) => strin
           tags: ['Compute'],
           security: [],
           parameters: [leaseIdParam],
-          responses: { '200': json({ type: 'object' }), '404': error('not_found') },
+          responses: { '200': json({ type: 'object' }), '404': error('not_found'), '429': error('rate_limited'), '502': error('the host did not answer'), '503': error('capacity') },
         },
       },
       '/v1/leases/{leaseId}/output/{part}': {
@@ -209,7 +404,7 @@ export function openApiDoc(prices: Micro[], max: Micro, usd: (m: Micro) => strin
           tags: ['Compute'],
           security: [],
           parameters: [leaseIdParam, { name: 'part', in: 'path', required: true, schema: { type: 'integer', minimum: 0 } }],
-          responses: { '200': json({ type: 'object' }), '404': error('not_found') },
+          responses: { '200': json({ type: 'object' }), '404': error('not_found'), '429': error('rate_limited'), '502': error('the host did not answer'), '503': error('capacity') },
         },
       },
       '/v1/leases/{leaseId}/receipt': {
@@ -280,7 +475,7 @@ export function openApiDoc(prices: Micro[], max: Micro, usd: (m: Micro) => strin
             ),
             '400': error('The body is not valid.'),
             '404': error('no_home: the home has not paid its first hour yet.'),
-            '409': error('already_live: this home already has a live allowance.'),
+            '409': error('already_live: this home already has an approved allowance. A waiting one does not block a fresh link.'),
             '429': error('rate_limited'),
           },
         },
@@ -303,7 +498,7 @@ export function openApiDoc(prices: Micro[], max: Micro, usd: (m: Micro) => strin
           security: [],
           parameters: [allowanceIdParam],
           requestBody: { required: true, content: { 'application/json': { schema: { type: 'object' } } } },
-          responses: { '200': json({ type: 'object' }), '400': error('The permission does not match the allowance.'), '404': error('not_found'), '409': error('not_waiting, or permission_in_use.') },
+          responses: { '200': json({ type: 'object' }), '400': error('The permission does not match the allowance.'), '404': error('not_found'), '409': error('not_waiting, permission_in_use, or already_live (another allowance for the home was approved first).') },
         },
       },
       '/v1/allowances/{id}/stop': {

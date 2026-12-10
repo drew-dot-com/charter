@@ -398,6 +398,40 @@ test('does not pay a tick that is not due', async () => {
   assert.equal(r.credit(id), '0');
 });
 
+test('a lease read that fails is backed off, not retried every cycle', async () => {
+  const r = rig();
+  const { id, leaseId } = r.door.home();
+  const reads = () => r.door.gets.filter((g) => g.includes(leaseId)).length;
+  r.door.onGet = (path) => (path.includes(leaseId) ? { status: 502, body: { error: 'bad_gateway' } } : undefined);
+  await r.run();
+  assert.equal(reads(), 1);
+  assert.equal(r.state.entries[id]?.nextReadAt, r.clock.t + 5 * 60_000, 'a failed read backs off for five minutes');
+  for (let m = 1; m <= 10; m++) {
+    r.clock.t += 60_000;
+    await r.run();
+  }
+  assert.ok(reads() <= 3, `read ${reads()} times in ten cycles`);
+  assert.equal(r.door.tickPays().length, 0, 'no tick paid without a lease read');
+});
+
+test('a lapsed-out lease read that fails is backed off, not retried every cycle', async () => {
+  const r = rig();
+  const { id, leaseId } = r.door.home();
+  const reads = () => r.door.gets.filter((g) => g.includes(leaseId)).length;
+  r.door.onGet = (path) => (path.includes(leaseId) ? { status: 502, body: { error: 'bad_gateway' } } : undefined);
+  // The lease was seen closed more than LAPSE_END_MS ago, so the lapsed-out bypass would re-read every cycle.
+  r.state.entries[id] = { allowanceId: id, creditMicro: '14000', lapsedSince: T0 - LAPSE_END_MS - 60_000 };
+  await r.run();
+  assert.equal(reads(), 1);
+  assert.equal(r.state.entries[id]?.nextReadAttemptAt, r.clock.t + 5 * 60_000, 'a failed lapsed-out read backs off the next attempt for five minutes');
+  for (let m = 1; m <= 10; m++) {
+    r.clock.t += 60_000;
+    await r.run();
+  }
+  assert.ok(reads() <= 3, `read ${reads()} times in ten cycles`);
+  assert.equal(r.door.tickPays().length, 0, 'no tick paid without a lease read');
+});
+
 test('does not pay while a grant is live', async () => {
   const r = rig();
   const { homeId } = r.door.home();
@@ -478,6 +512,38 @@ test('a pull lost across a period reset is not guessed at', async () => {
   await r.run();
   assert.ok(r.problems.some((p) => /period has reset/.test(p.msg)));
   assert.equal(r.state.entries[id]?.pullInFlight, undefined);
+});
+
+test('a pull lost across the permission end holds the end until Drew resolves it', async () => {
+  // Real-contract values: in the final period the live status reports periodEndsAt (end + 1) * 1000
+  // (the contract truncates the last period's end to the permission end, and the SDK adds a second),
+  // while chain.ts status() after the end reports periodEndsAt end * 1000 and periodSpentMicro 0,
+  // landed or not. Here the end was a minute ago and the lost pull had landed before it.
+  const r = rig();
+  const { id } = r.door.home();
+  r.state.entries[id] = { allowanceId: id, creditMicro: '7000', pullInFlight: { micro: '168000', at: T0 - 6 * 60_000, periodEndsAt: T0 - 59_000 }, periodSpentSeen: '0' };
+  r.chain.expired = true;
+  r.chain.spent = 0n;
+  r.chain.periodEndsAt = T0 - 60_000;
+  await r.run();
+  // Not guessed at and not ended short: nothing refunded, the record kept, Drew told how to resolve it.
+  assert.deepEqual(r.chain.sends(), []);
+  assert.equal(r.door.stateOf(id), 'active');
+  assert.equal(r.state.entries[id]?.pullInFlight?.micro, '168000');
+  assert.equal(r.credit(id), '7000');
+  assert.ok(r.problems.some((p) => /expired/.test(p.msg) && /168000/.test(p.msg)));
+  await r.run();
+  assert.deepEqual(r.chain.sends(), []);
+  assert.equal(r.door.stateOf(id), 'active');
+  // Drew checks the chain, finds the pull landed, adds it to the credit and drops the record:
+  // the end then finishes and refunds the whole amount.
+  r.state.entries[id]!.creditMicro = '175000';
+  delete r.state.entries[id]!.pullInFlight;
+  delete r.state.entries[id]!.periodSpentSeen;
+  await r.run();
+  assert.deepEqual(r.chain.sends(), [`refund:${ACCOUNT}:175000`]);
+  assert.equal(r.door.stateOf(id), 'ended');
+  assert.equal(r.door.a(id).endReason, 'cancelled');
 });
 
 test('a pull that certainly sent nothing is dropped at once', async () => {
@@ -662,6 +728,26 @@ test('re-opens a closed home on its own offer only', async () => {
   assert.equal(r.door.a(id).hoursPaid, 1);
   assert.equal(r.state.entries[id]?.lapsedSince, undefined);
   assert.deepEqual(JSON.parse(r.door.savedAtPay[0]!).entries[id].openInFlight.offerId, OFFER);
+});
+
+test('a re-open whose offers read throws is backed off, not retried every cycle', async () => {
+  const r = rig();
+  const { id } = r.door.home({}, { state: 'closed' });
+  r.state.entries[id] = { allowanceId: id, creditMicro: '14000' };
+  const reads = () => r.door.gets.filter((g) => g.includes('/v1/leases/')).length;
+  r.door.onGet = (path) => {
+    if (path === '/v1/offers') throw new Error('door down');
+    return undefined;
+  };
+  await r.run();
+  assert.equal(reads(), 1);
+  assert.equal(r.state.entries[id]?.nextReadAt, r.clock.t + 5 * 60_000, 'a failed offers read backs off for five minutes');
+  for (let m = 1; m <= 10; m++) {
+    r.clock.t += 60_000;
+    await r.run();
+  }
+  assert.ok(reads() <= 3, `read the closed lease ${reads()} times in ten cycles`);
+  assert.equal(r.door.tickPays().length, 0, 'no tick paid without a re-open');
 });
 
 test('a re-open pulls first when credit is short of a tick', async () => {
@@ -1178,4 +1264,39 @@ test('a closed home re-opens at the offer current price when the offer price dro
   assert.equal(JSON.parse(r.door.savedAtPay[0]!).entries[id].openInFlight.micro, '4000');
   assert.equal(r.credit(id), '1000');
   assert.equal(r.door.stateOf(id), 'active');
+});
+
+test('a closed home re-opens when its old lease price exceeded tickMicro but the live offer is within cap', async () => {
+  const r = rig();
+  const { id, homeId } = r.door.home({}, { state: 'closed' });
+  r.state.entries[id] = { allowanceId: id, creditMicro: '14000' };
+  // Closed lease still shows historical tickPrice 12000 (> approved 7000), while live /v1/offers is 7000.
+  r.door.offer = { ...r.door.offer, tickPrice: '12000' };
+  r.door.onGet = (path) => (path === '/v1/offers' ? { status: 200, body: [{ ...r.door.offer, tickPrice: '7000' }] } : undefined);
+  r.door.onPay = (path) => {
+    if (path !== '/v1/rent') return undefined;
+    const leaseId = '88'.repeat(16);
+    const paidThrough = r.clock.t + HOUR;
+    r.door.leases.set(leaseId, { state: 'running', paidIntervals: 1, paidThrough });
+    r.door.homes.get(homeId)!.leaseId = leaseId;
+    return { status: 200, body: { leaseId, state: 'running', paidIntervals: 1, paidThrough }, paid: 7000n };
+  };
+  await r.run();
+  assert.equal(r.door.pays.filter((p) => p.path === '/v1/rent').length, 1);
+  assert.equal(r.credit(id), '7000');
+  assert.equal(r.door.stateOf(id), 'active');
+});
+
+test('a closed home with a higher historical lease price still tracks lapsedSince and ends after LAPSE_END_MS', async () => {
+  const r = rig();
+  const { id } = r.door.home({}, { state: 'closed' });
+  r.state.entries[id] = { allowanceId: id, creditMicro: '14000' };
+  r.door.offer = { ...r.door.offer, tickPrice: '12000' };
+  await r.run();
+  assert.equal(r.door.pays.length, 0);
+  assert.equal(r.state.entries[id]?.lapsedSince, T0);
+  r.clock.t = T0 + LAPSE_END_MS + 60_000;
+  await r.run();
+  assert.equal(r.door.stateOf(id), 'ended');
+  assert.equal(r.door.a(id).endReason, 'home_gone');
 });

@@ -75,7 +75,7 @@ door's fee included; 30 days is 720 hours. Opens and status reads are free.
 ## Rent
 
 From a browser: open the storefront at https://rent.charterhome.dev, connect a wallet holding USDC on Base, pick a machine, enter
-URLs and click Rent. Your wallet signs once to put a deposit (at least 0.10 USDC) into an x402
+URLs and click Rent. Your wallet signs once to put a deposit (20 hours at the machine's price) into an x402
 channel. Each interval after that is signed by the page, silently. What you do not use comes back
 when the lease ends.
 
@@ -120,7 +120,9 @@ ssh -p <port> tenant@<host>
 
 The host and port come from `access.ssh`. The port is fixed per home: the same keys reopen the same
 home, disk and port. A host may also publish `access.onion` (same shape, `<56 chars>.anyone`, port
-22) as a second way in; that one needs an Anyone client. The box is Debian with
+22) as a second way in; that one needs an Anyone client. On a host whose offer says `home.http`, the
+status also carries `access.http.url`: what listens on port 8080 in the home answers there over HTTPS
+while a lease is running (plain HTTP requests, no WebSocket; see `llms.txt`). The box is Debian with
 Python 3, `uv`, Node 22 and git, as `tenant` (and `root` with apt, on a host whose offer says
 `home.root`), 1 CPU and 1 GiB. On a host set up as `deploy/host/` does, everything it sends leaves
 through the host's Anyone client (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` are set; a raw socket to
@@ -248,7 +250,7 @@ Anyone can run a host. In v1 a host needs a public HTTPS address (no hosts behin
 the door, and is paid only by the door. You set your own tick price; the door adds its fee (`CHARTER_DOOR_FEE`) on
 top for renters.
 
-1. **Install.** On Ubuntu 24.04 (amd64), as root, from a checkout of this repo (the `charter` user makes
+1. **Install.** On Ubuntu 24.04 (amd64 or arm64), as root, from a checkout of this repo (the `charter` user makes
    its own in step 2):
    `HOST_NAME=<your DNS name> bash deploy/host/install-host.sh`. It installs docker, gVisor's `runsc`,
    Node 22 and Anyone's `anon` from their signed repositories, makes the `charter` user, runs Caddy
@@ -280,7 +282,8 @@ top for renters.
    - `CHARTER_TICK_PRICE` sets your price for an hour. Leave `CHARTER_INTERVAL_SECONDS` at 3600: the door
      lists only a host whose tick is one hour. A probe pays at most 0.02 USDC a tick, so a host priced above
      that is never listed.
-4. **Start**: copy `deploy/host/charter-host.service` to `~/.config/systemd/user/`, then
+4. **Start**: `mkdir -p ~/.config/systemd/user && cp deploy/host/charter-host.service ~/.config/systemd/user/`
+   (a new user has no such folder), then
    `systemctl --user daemon-reload && systemctl --user enable --now charter-host`.
    The host registers itself with the door (`POST /v1/hosts`) at boot, again every minute until accepted,
    and whenever its free home slots change. `charter-host offer --print` shows what it serves.

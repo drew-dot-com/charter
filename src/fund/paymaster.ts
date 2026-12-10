@@ -635,15 +635,16 @@ class Pass {
     switch (rentOutcome(a, pinned !== undefined)) {
       case 'opened': {
         const ok = a as Answer;
+        const paid = ok.paid ?? offer.tick;
         delete g.opening;
         offer.free -= 1;
         const leaseId = isObj(ok.body) ? ok.body.leaseId : undefined;
-        if (typeof leaseId !== 'string' || !ID.test(leaseId)) return this.paidUnusable(g, offer.tick);
+        if (typeof leaseId !== 'string' || !ID.test(leaseId)) return this.paidUnusable(g, paid);
         g.leaseId = leaseId;
         g.offerId = offer.offerId;
         g.leaseTicks = 0;
         this.readAgainAt(g, ok.body.paidThrough, offer.intervalSeconds);
-        return this.counted(g, offer.tick, { state: 'active', leaseId });
+        return this.counted(g, paid, { state: 'active', leaseId });
       }
       case 'lost':
         this.backOff(g);
@@ -674,7 +675,13 @@ class Pass {
     const leaseId = g.leaseId!;
     if (!ID.test(leaseId)) return this.problem('lease', `grant ${g.grantId} holds a lease id that is not 32 hex characters; not paying it`);
 
-    const r = await this.d.door.get(`/v1/leases/${leaseId}`);
+    let r: Answer;
+    try {
+      r = await this.d.door.get(`/v1/leases/${leaseId}`);
+    } catch (e) {
+      g.nextReadAt = this.t + BACKOFF_MS;
+      return this.problem('lease', `grant ${short(g.grantId)}: reading lease ${short(leaseId)} threw ${errText(e)}; trying again in 5 minutes`);
+    }
     const lease = isObj(r.body) ? r.body.lease : undefined;
     if (r.status !== 200 || !isObj(lease) || !isCount(lease.paidIntervals) || typeof lease.state !== 'string') {
       g.nextReadAt = this.t + BACKOFF_MS;
@@ -771,26 +778,53 @@ class Pass {
       return this.end(g, 'ended_early');
     }
     const offers = await this.offers();
-    if (!offers) return;
+    if (!offers) {
+      // The offers could not be read at all (throw or non-200): back off like every other failing
+      // branch here, or the closed lease is re-read every cycle while the offers are down.
+      g.nextReadAt = this.t + BACKOFF_MS;
+      return this.problem('open', `grant ${short(g.grantId)}: its lease closed and the offers could not be read; trying again in 5 minutes`);
+    }
     const pinned = g.opening;
     let offer: Offer | undefined;
     let full = false;
+    let holderWaits = false;
+    const same = isObj(leaseOffer) ? leaseOffer.offerId : undefined;
+    const holder = g.offerId ? hostOfOffer(g.offerId) : typeof same === 'string' ? hostOfOffer(same) : undefined;
+    // The door pins a home to the host holding its disk, whatever offer is named. While that host is
+    // still listed but none of its offers fits a grant (no free home slot, no record, the image gone),
+    // naming another host still opens there: refused by that host, which would end the grant, or
+    // opened past the fund's own eligibility. Wait instead, as for "no offer now": when the holder
+    // fits again the re-open goes there, and when it leaves the offers the door answers
+    // home_host_gone (hidden) or lets a named offer open fresh (dropped). A pinned retry naming
+    // another host waits the same way, its pin kept, so home_in_use detection is only delayed; a
+    // retry pinned to the holder itself still runs, as before.
+    const holderWait = (fits: Offer[]): boolean =>
+      holder !== undefined &&
+      offers.some((o) => hostOfOffer(o.offerId) === holder) &&
+      !fits.some((o) => hostOfOffer(o.offerId) === holder);
     if (pinned) {
       offer = offers.find((o) => o.offerId === pinned.offerId && o.images.includes(home.image));
+      if (holder !== undefined && hostOfOffer(pinned.offerId) !== holder) {
+        holderWaits = holderWait(this.withRoom(offers, home.image, g.grantId).fits);
+      }
     } else {
       const room = this.withRoom(offers, home.image, g.grantId);
       full = room.full;
       const fits = room.fits;
-      const same = isObj(leaseOffer) ? leaseOffer.offerId : undefined;
-      offer = fits.find((o) => o.offerId === same) ?? fits[0];
+      // The holder's own fitting offer before any other host's: the door opens there either way, so the
+      // price the fund checks and counts is the holder's, not another host's.
+      offer = fits.find((o) => o.offerId === same) ?? fits.find((o) => holder !== undefined && hostOfOffer(o.offerId) === holder) ?? fits[0];
+      holderWaits = holderWait(fits);
     }
-    if (!offer) {
+    if (!offer || holderWaits) {
       g.nextReadAt = this.t + BACKOFF_MS;
       return this.problem(
         'open',
-        pinned
-          ? `grant ${short(g.grantId)}: an earlier re-open on offer ${pinned.offerId} got no answer and that offer is not listed now; waiting for it, not opening anywhere else`
-          : `grant ${short(g.grantId)}: its lease closed and ${full ? NO_ROOM_HOST : NO_PROVEN_HOST}`,
+        holderWaits
+          ? `grant ${short(g.grantId)}: its lease closed and the host that holds the home is listed but does not fit a grant now; waiting for it, not opening anywhere else`
+          : pinned
+            ? `grant ${short(g.grantId)}: an earlier re-open on offer ${pinned.offerId} got no answer and that offer is not listed now; waiting for it, not opening anywhere else`
+            : `grant ${short(g.grantId)}: its lease closed and ${full ? NO_ROOM_HOST : NO_PROVEN_HOST}`,
       );
     }
     if (!dayCapOk(this.spent(g), 1, offer.tick, offer.tick)) {
@@ -806,15 +840,16 @@ class Pass {
     switch (rentOutcome(a, pinned !== undefined)) {
       case 'opened': {
         const ok = a as Answer;
+        const paid = ok.paid ?? offer.tick;
         delete g.opening;
         offer.free -= 1;
         const leaseId = isObj(ok.body) ? ok.body.leaseId : undefined;
-        if (typeof leaseId !== 'string' || !ID.test(leaseId)) return this.paidUnusable(g, offer.tick);
+        if (typeof leaseId !== 'string' || !ID.test(leaseId)) return this.paidUnusable(g, paid);
         g.leaseId = leaseId;
         g.offerId = offer.offerId;
         g.leaseTicks = 0;
         this.readAgainAt(g, ok.body.paidThrough, offer.intervalSeconds);
-        return this.counted(g, offer.tick, { leaseId });
+        return this.counted(g, paid, { leaseId });
       }
       case 'lost':
         this.backOff(g);
@@ -836,6 +871,18 @@ class Pass {
           g.nextReadAt = this.t + BACKOFF_MS;
           this.d.save();
           return this.problem('open', `grant ${short(g.grantId)}: the host that holds the home is gone for now (home_host_gone); waiting to re-open`);
+        }
+        if (r.status === 402 && errOf(r) !== 'settlement_failed') {
+          // The door's challenge asked more than the fund will sign — the host holding the home raised
+          // its price past the fund's tick cap, so its offer is filtered out of the fund's offers and
+          // another host was named, but the door pins the home to its holder and prices the rent
+          // there. Nothing opened and nothing was paid (a settlement that failed after the open
+          // answers settlement_failed and still ends the grant): wait, as for home_host_gone, for the
+          // price to come back under the cap or the holder to leave the offers.
+          g.reopened = wasReopened;
+          g.nextReadAt = this.t + BACKOFF_MS;
+          this.d.save();
+          return this.problem('open', `grant ${short(g.grantId)}: the re-open answered 402 ${errOf(r)}; waiting to re-open`);
         }
         this.problem('open', `grant ${short(g.grantId)}: the re-open answered ${r.status} ${errOf(r)}; ending the grant`);
         return this.end(g, 'ended_early');

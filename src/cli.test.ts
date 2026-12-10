@@ -35,13 +35,13 @@ interface FakeDoor {
  * A door that lists `offers`, opens LEASE on POST /v1/leases, and keeps one lease whose host count starts at
  * `paidIntervals`. Each paid tick at the expected index counts one more and costs 7000.
  */
-function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; referrals?: Record<string, unknown>; clock: { t: number } }): FakeDoor {
+function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; referrals?: Record<string, unknown>; open?: unknown; access?: unknown; clock: { t: number } }): FakeDoor {
   const calls: string[] = [];
   const paid: unknown[] = [];
   let count = o.paidIntervals ?? 0;
   let paidThrough: number | undefined = count > 0 ? o.clock.t : undefined;
   let state = count > 0 ? 'running' : 'awaiting_first_tick';
-  const lease = () => ({ id: LEASE, offerId: `${HOST}:o1`, job: { image: 'charter-job-fetch', args: {} }, state, createdAt: 0, paidIntervals: count, ...(paidThrough ? { paidThrough } : {}) });
+  const lease = () => ({ id: LEASE, offerId: `${HOST}:o1`, job: { image: 'charter-job-fetch', args: {} }, state, createdAt: 0, paidIntervals: count, ...(paidThrough ? { paidThrough } : {}), ...(o.access !== undefined ? { access: o.access } : {}) });
   const ok = (body: unknown): Answer => ({ status: 200, body });
   const client: DoorClient = {
     payTo: `0x${'2'.repeat(40)}`,
@@ -57,7 +57,7 @@ function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; referrals?: R
       }
       return { status: 404, body: { error: 'not_found' } };
     },
-    post: async (path, json) => (calls.push(`POST ${path} ${JSON.stringify(json)}`), ok({ leaseId: LEASE, state: 'awaiting_first_tick' })),
+    post: async (path, json) => (calls.push(`POST ${path} ${JSON.stringify(json)}`), ok(o.open ?? { leaseId: LEASE, state: 'awaiting_first_tick' })),
     pay: async (path, json) => {
       calls.push(`PAY ${path}`);
       paid.push(json);
@@ -201,6 +201,22 @@ test('rent refuses an offer dearer than CHARTER_MAX_TICK before opening anything
   assert.equal(door.built[0]!.doorUrl, 'https://d.example');
 });
 
+test('rent --json names the lease a moved home open created when the holder is over CHARTER_MAX_TICK', async () => {
+  const keys = join(mkdtempSync(join(tmpdir(), 'charter-cli-')), 'keys.pub');
+  writeFileSync(keys, 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl a@b\n');
+  const clock = { t: 1_000_000 };
+  // The named offer is under the cap; the door opens the home on its holder (HOST:o1, 7000), over it.
+  const door = fakeDoor({ clock, offers: [offer(`${OTHER}:cheap`, { tickPrice: '5000', home: { diskGiB: 2, retentionDays: 7, slots: 1, free: 1 } })] });
+  const r = await cli(['rent', '--offer', `${OTHER}:cheap`, '--home', keys, '--max-intervals', '1', '--json'],
+    { CHARTER_KEY_FILE: keyFile(), CHARTER_MAX_TICK: '6000' }, door, clock);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /above CHARTER_MAX_TICK/);
+  // The open already happened and nothing was paid: the lease id must reach the caller, so it can
+  // renew that lease (after raising the cap) instead of opening another.
+  assert.match(r.err, new RegExp(LEASE));
+  assert.deepEqual(door.paid, []);
+});
+
 test('a key file that is not a hex key is refused without printing it', async () => {
   const r = await cli(['renew', '--lease', LEASE, '--max-intervals', '1'], { CHARTER_KEY_FILE: keyFile('not a key secret-ish\n') });
   assert.equal(r.code, 1);
@@ -226,6 +242,56 @@ test('status reads the lease from the door, with no key', async () => {
   const missing = await cli(['status', 'f'.repeat(32)], {}, fakeDoor({ clock }));
   assert.equal(missing.code, 1);
   assert.match(missing.err, /404 not_found/);
+});
+
+test('rent --json on a lease whose host refuses to boot reports the close reason and the boot error', async () => {
+  const clock = { t: 1_000_000 };
+  const door = fakeDoor({ clock, open: { leaseId: LEASE, state: 'closed', closedReason: 'boot_failed', error: 'arg_not_allowed' } });
+  const r = await cli(['rent', '--urls', 'https://e.com', '--max-intervals', '1', '--json'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+  assert.equal(r.code, 1, r.err);
+  const j = JSON.parse(r.out);
+  assert.equal(j.state, 'closed');
+  assert.equal(j.closedReason, 'boot_failed');
+  assert.equal(j.error, 'arg_not_allowed');
+  assert.equal(j.spent, '0');
+  assert.deepEqual(door.paid, [], 'a lease that never booted pays no tick');
+});
+
+test('status --json on a home lease reports how to reach it', async () => {
+  const clock = { t: 1_000_000 };
+  const access = { ssh: { host: 'host.example.com', port: 2222, user: 'tenant' } };
+  const door = fakeDoor({ paidIntervals: 2, clock, access });
+  const r = await cli(['status', LEASE, '--json'], {}, door, clock);
+  assert.equal(r.code, 0, r.err);
+  const j = JSON.parse(r.out);
+  assert.equal(j.state, 'running');
+  assert.deepEqual(j.access, access);
+});
+
+test('status --json omits access the text path would refuse to print', async () => {
+  const clock = { t: 1_000_000 };
+  const bad: unknown[] = [
+    {},
+    { ssh: { host: '-oProxyCommand=x', port: 22, user: 'tenant' } },
+    { ssh: { host: 'host.example.com', port: 2222, user: 'root' } },
+    { ssh: { host: 'host.example.com', port: 0, user: 'tenant' } },
+    { ssh: { host: 'host.example.com', port: 70000, user: 'tenant' } },
+  ];
+  for (const access of bad) {
+    const door = fakeDoor({ paidIntervals: 2, clock, access });
+    const r = await cli(['status', LEASE, '--json'], {}, door, clock);
+    assert.equal(r.code, 0, r.err);
+    assert.equal('access' in JSON.parse(r.out), false, JSON.stringify(access));
+  }
+});
+
+test('status --json reports only the validated ssh fields', async () => {
+  const clock = { t: 1_000_000 };
+  const access = { ssh: { host: 'host.example.com', port: 2222, user: 'tenant', extra: 'junk' }, onion: { host: 'x.onion', port: 22, user: 'tenant' } };
+  const door = fakeDoor({ paidIntervals: 2, clock, access });
+  const r = await cli(['status', LEASE, '--json'], {}, door, clock);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(JSON.parse(r.out).access, { ssh: { host: 'host.example.com', port: 2222, user: 'tenant' } });
 });
 
 const REF = `0x${'1a'.repeat(20)}`;
@@ -317,6 +383,35 @@ test('referral with no address exits 2 with usage', async () => {
   assert.match(two.err, /referral takes <address>/);
 });
 
+test('status on a home prints the onion way in and the https address the host published', async () => {
+  const onion = `${'x'.repeat(56)}.anyone`;
+  const ssh = { host: 'host.example.com', port: 22003, user: 'tenant' };
+  const statusWith = async (access: unknown) => {
+    const door = fakeDoor({ paidIntervals: 2, clock: { t: 1_000_000 } });
+    const get = door.client.get;
+    door.client.get = async (path) => {
+      const a = await get(path);
+      return path === `/v1/leases/${LEASE}` ? { ...a, body: { ...a.body, lease: { ...a.body.lease, access } } } : a;
+    };
+    const r = await cli(['status', LEASE], {}, door);
+    assert.equal(r.code, 0, r.err);
+    return r.out.split('\n');
+  };
+  const full = await statusWith({ ssh, onion: { host: onion, port: 22, user: 'tenant' }, http: { url: 'https://habc123.homes.example.com', port: 8080 } });
+  assert.ok(full.includes('ssh -p 22003 tenant@host.example.com'), full.join('\n'));
+  assert.ok(full.some((l) => l.includes(`tenant@${onion}`) && l.includes('ProxyCommand')), full.join('\n'));
+  assert.ok(full.includes('https://habc123.homes.example.com (port 8080 in the home)'), full.join('\n'));
+
+  const plain = await statusWith({ ssh });
+  assert.equal(plain.at(-1), 'ssh -p 22003 tenant@host.example.com', 'an ssh-only home prints what it printed before');
+  for (const url of ['http://habc.example.com', 'https://u:p@habc.example.com', 'https://habc.example.com/x', 'https://-x.example.com', 'https://h.anyone', 'javascript:alert(1)', 42]) {
+    const out = await statusWith({ ssh, http: { url, port: 8080 } });
+    assert.equal(out.at(-1), 'ssh -p 22003 tenant@host.example.com', `no https address printed: ${String(url)}`);
+  }
+  const publicOnion = await statusWith({ ssh, onion: { host: '198.51.100.9', port: 22, user: 'tenant' } });
+  assert.equal(publicOnion.at(-1), 'ssh -p 22003 tenant@host.example.com', 'a public host in the onion slot is not printed');
+});
+
 test('address prints the key file\'s address', async () => {
   const r = await cli(['address'], { CHARTER_KEY_FILE: keyFile(`0x${KEY_HEX}`) });
   assert.equal(r.code, 0, r.err);
@@ -330,6 +425,14 @@ test('formatUsdc prints micro-USDC as a decimal', () => {
 
 test('public access prints ssh -p', () => {
   assert.equal(sshLine({ ssh: { host: '37.27.86.235', port: 22003, user: 'tenant' } }), 'ssh -p 22003 tenant@37.27.86.235');
+});
+
+test('a non-public ssh target prints no line', () => {
+  for (const host of ['127.0.0.1', '10.0.0.5', '192.168.1.1', '169.254.169.254', '0.0.0.0', 'localhost', 'router.local', '127.1', '0x7f.0.0.1', '0x7f.1', '0xa9.0xfe.0xa9.0xfe']) {
+    assert.equal(sshLine({ ssh: { host, port: 22003, user: 'tenant' } }), undefined, host);
+  }
+  // A hex-looking label beside a real name is still a DNS name, not an inet_aton address.
+  assert.equal(sshLine({ ssh: { host: '0x7f.example.com', port: 22003, user: 'tenant' } }), 'ssh -p 22003 tenant@0x7f.example.com');
 });
 
 test('onion access still prints the ProxyCommand line', () => {
@@ -391,4 +494,21 @@ test('rent without --referral sends no referral field', async () => {
   assert.equal(r.code, 0, r.err);
   const open = door.calls.find((c) => c.startsWith('POST /v1/leases'));
   assert.ok(open && !open.includes('referral'), door.calls.join('\n'));
+});
+
+test('status says when the door stopped the lease, though the host still runs it', async () => {
+  const clock = { t: 1_000_000 };
+  const door = fakeDoor({ paidIntervals: 2, clock });
+  const get = door.client.get;
+  door.client.get = async (path) => {
+    const a = await get(path);
+    return path === `/v1/leases/${LEASE}` ? { ...a, body: { ...(a.body as object), stopped: true } } : a;
+  };
+  const text = await cli(['status', LEASE], {}, door, clock);
+  assert.equal(text.code, 0, text.err);
+  assert.match(text.out, /^state running$/m);
+  assert.match(text.out, /^the door stopped this lease: it takes no further payment$/m);
+  const json = await cli(['status', LEASE, '--json'], {}, door, clock);
+  assert.equal(json.code, 0, json.err);
+  assert.equal(JSON.parse(json.out).stopped, true);
 });
