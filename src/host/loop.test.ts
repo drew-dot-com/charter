@@ -209,18 +209,18 @@ test('reconcile marks a stored running lease whose container exited 0 as done wi
   assert.deepEqual(stops, []);
 });
 
-test('reconcile closes a stored running lease whose container exited non-zero as done with 0 parts', async () => {
+test('reconcile closes a stored running lease whose container exited non-zero as host_restart', async () => {
   const store = new LeaseStore();
   store.put(lease({ id: 'bad', paidThrough: T0 + 30_000 }));
-  const { r, stops } = fakeRunner({
+  const { r } = fakeRunner({
     alive: async () => false,
     exited: async () => 3,
   });
   await reconcile({ store, runner: r, now: () => T0 });
-  // Like the exit watch: a non-zero exit is still a finished job, not a host failure.
-  assert.equal(store.get('bad')!.state, 'done');
-  assert.equal(store.get('bad')!.outputParts, 0);
-  assert.deepEqual(stops, []);
+  // A non-zero exit may be a container killed by a docker or machine shutdown, not a
+  // job that failed on its own, so it is not marked done.
+  assert.equal(store.get('bad')!.state, 'closed');
+  assert.equal(store.get('bad')!.closedReason, 'host_restart');
 });
 
 test('windowTick decides each lease from a fresh read: a tick paid during an earlier stop is kept', async () => {
