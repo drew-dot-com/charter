@@ -95,14 +95,16 @@ export interface WebLease {
  * last told, so a pass with nothing new sends nothing; a call that fails is sent again on the next pass,
  * unless the host answers that the lease is over (409), which ends the matter for that lease.
  */
-export async function enforceWeb(d: {
+export interface EnforceWebDeps {
   blocks: WebBlocks;
   leases: () => WebLease[];
   web: (leaseId: string, on: boolean) => Promise<void>;
   applied: Map<string, boolean>;
   onGrant: (homeId: string) => boolean;
   log?: (m: string) => void;
-}): Promise<void> {
+}
+
+export async function enforceWeb(d: EnforceWebDeps): Promise<void> {
   const blocks = new Map(d.blocks.all().map((b) => [b.homeId, b.blocked]));
   if (blocks.size === 0) return;
   for (const l of d.leases()) {
@@ -128,4 +130,30 @@ export async function enforceWeb(d: {
       d.log?.(`web ${on ? 'on' : 'off'} for lease ${l.leaseId} failed, will try again: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
+}
+
+/**
+ * Runs enforceWeb every `everyMs`, never two passes at once. A pass calls each lease's host in turn and
+ * one call may take the host timeout, so a pass over a few stalled hosts outlives the interval; a second
+ * pass started meanwhile snapshots the blocks later but shares `applied`, so the first pass can then act
+ * on its stale snapshot after the second — turning a just-blocked home's web address back on. A round
+ * that finds a pass in flight is skipped; the next round after it settles enforces whatever changed.
+ * Returns the stop function.
+ */
+export function startWebEnforcement(d: EnforceWebDeps, everyMs = 60_000, onError?: (e: unknown) => void): () => void {
+  let busy = false;
+  const round = async (): Promise<void> => {
+    if (busy) return;
+    busy = true;
+    try {
+      await enforceWeb(d);
+    } catch (e) {
+      onError?.(e);
+    } finally {
+      busy = false;
+    }
+  };
+  const timer = setInterval(() => void round(), everyMs);
+  timer.unref();
+  return () => clearInterval(timer);
 }
