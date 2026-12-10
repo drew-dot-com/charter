@@ -170,15 +170,15 @@ export function sshLine(a: HomeAccess): string | undefined {
 }
 
 /**
- * The access the JSON path may repeat: only the ssh login the text path would print (same rules as
- * sshLine), normalized to exactly its three fields. A host-sent shape the text path refuses — a bad
- * host, a non-tenant user, an out-of-range port, or no ssh login at all — is omitted rather than
- * handed through verbatim, and the onion/http sub-objects the text path never shows are dropped.
+ * The access the JSON path may repeat: the ssh login the text path would print (same rules as sshLine),
+ * normalized to exactly its three fields, plus the onion login and https address it prints beside it
+ * (extraAccess). A host-sent shape the text path refuses — a bad host, a non-tenant user, an out-of-range
+ * port, or no ssh login at all — is omitted rather than handed through verbatim.
  */
 export function validAccess(a: HomeAccess | null | undefined): HomeAccess | undefined {
   if (!a || sshLine(a) === undefined) return undefined;
   const { host, port, user } = a.ssh;
-  return { ssh: { host, port, user } };
+  return { ssh: { host, port, user }, ...extraAccess(a) };
 }
 
 /** Progress to stderr (none with --json), and the ssh line once, the first time a read shows it. */
@@ -404,24 +404,32 @@ async function renewCommand(rest: string[], env: Env, d: CliDeps): Promise<numbe
 
 /**
  * The other ways into a home the host published beside `access.ssh`: the onion login (only for a real onion
- * name, through sshLine) and the public https address (only https://<name>, as the MCP server keeps it). A
- * shape outside those rules is host-sent text and is not printed.
+ * name, through sshLine) and the public https address (only https://<name>, as the MCP server keeps it),
+ * each normalized to its fields. A shape outside those rules is host-sent text and is left out.
  */
-function moreAccessLines(a: HomeAccess): string[] {
-  const lines: string[] = [];
+function extraAccess(a: HomeAccess): Pick<HomeAccess, 'onion' | 'http'> {
+  const out: Pick<HomeAccess, 'onion' | 'http'> = {};
   const onion = a.onion;
-  if (typeof onion?.host === 'string' && ONION.test(onion.host)) {
-    const line = sshLine({ ssh: onion });
-    if (line) lines.push(line);
+  if (typeof onion?.host === 'string' && ONION.test(onion.host) && sshLine({ ssh: onion }) !== undefined) {
+    out.onion = { host: onion.host, port: onion.port, user: onion.user };
   }
   const url = a.http?.url;
   if (typeof url === 'string' && url.startsWith('https://')) {
     const name = url.slice('https://'.length);
     if (HOSTNAME.test(name) && name.includes('.') && !name.toLowerCase().endsWith('.anyone')) {
       const port = a.http?.port;
-      lines.push(`${url} (port ${typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 8080} in the home)`);
+      out.http = { url, port: typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 8080 };
     }
   }
+  return out;
+}
+
+/** The text lines for extraAccess: the onion ssh line and the https address. */
+function moreAccessLines(a: HomeAccess): string[] {
+  const { onion, http } = extraAccess(a);
+  const lines: string[] = [];
+  if (onion) lines.push(sshLine({ ssh: onion })!);
+  if (http) lines.push(`${http.url} (port ${http.port} in the home)`);
   return lines;
 }
 
