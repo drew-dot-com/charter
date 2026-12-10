@@ -10,9 +10,61 @@ const SSH_KEY = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) ([A-Za-z
  * Whether `b64` is a real SSH public key blob of `type` — the same rules as src/jobs.ts isSshKeyBlob,
  * written without Node APIs: canonical base64 that decodes to length-prefixed wire-format fields which
  * exactly consume the blob, the first naming the declared type, and the fields that key type requires:
- * ed25519 is exactly one 32-byte field, RSA is exactly the two mpints (e, n), and ECDSA is exactly its
- * curve name and one uncompressed point of that curve's length (65/97/133 bytes).
+ * ed25519 is exactly one 32-byte field, RSA is exactly the two mpints (e, n) with a positive odd exponent of at least 3 and a positive
+ * modulus of at least 1024 bits, and ECDSA is exactly its curve name and one uncompressed point on
+ * that curve (65/97/133 bytes).
  */
+/** The magnitude of a positive SSH mpint, or null: an mpint whose first byte has its high bit set is
+ * negative, and leading zero bytes carry no value. Zero itself has no magnitude here. */
+function mpintMagnitude(f: Uint8Array): Uint8Array | null {
+  if (f.length === 0 || (f[0]! & 0x80) !== 0) return null;
+  let i = 0;
+  while (i < f.length && f[i] === 0) i++;
+  return i === f.length ? null : f.subarray(i);
+}
+
+/** Whether RSA mpints (e, n) are key material OpenSSH parses: a positive odd exponent of at least 3 and a
+ * positive modulus of at least 1024 bits, its minimum. Anything else is a line sshd rejects. */
+function rsaKeyMaterial(e: Uint8Array, n: Uint8Array): boolean {
+  const em = mpintMagnitude(e);
+  const nm = mpintMagnitude(n);
+  if (!em || !nm) return false;
+  if ((em[em.length - 1]! & 1) === 0 || (em.length === 1 && em[0]! < 3)) return false;
+  return (nm.length - 1) * 8 + (32 - Math.clz32(nm[0]!)) >= 1024;
+}
+
+/** The NIST prime curves an ECDSA key names: the field prime p and b in y^2 = x^3 - 3x + b (mod p). */
+const ECDSA_CURVES: Record<string, { curve: string; point: number; p: bigint; b: bigint }> = {
+  'ecdsa-sha2-nistp256': {
+    curve: 'nistp256', point: 65,
+    p: (1n << 256n) - (1n << 224n) + (1n << 192n) + (1n << 96n) - 1n,
+    b: 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn,
+  },
+  'ecdsa-sha2-nistp384': {
+    curve: 'nistp384', point: 97,
+    p: (1n << 384n) - (1n << 128n) - (1n << 96n) + (1n << 32n) - 1n,
+    b: 0xb3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aefn,
+  },
+  'ecdsa-sha2-nistp521': {
+    curve: 'nistp521', point: 133,
+    p: (1n << 521n) - 1n,
+    b: 0x0051953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e156193951ec7e937b1652c0bd3bb1bf073573df883d2c34f1ef451fd46b503f00n,
+  },
+};
+
+/** Whether an uncompressed ECDSA point lies on its curve: both coordinates in the field and satisfying
+ * the curve equation. A point off the curve is a line OpenSSH will not parse. */
+function ecdsaPointOnCurve(pt: Uint8Array, p: bigint, b: bigint): boolean {
+  const half = (pt.length - 1) / 2;
+  const coord = (bytes: Uint8Array): bigint => bytes.reduce((v, byte) => (v << 8n) | BigInt(byte), 0n);
+  const x = coord(pt.subarray(1, 1 + half));
+  const y = coord(pt.subarray(1 + half));
+  if (x >= p || y >= p) return false;
+  const lhs = (y * y) % p;
+  const rhs = (((x * x * x - 3n * x + b) % p) + p) % p;
+  return lhs === rhs;
+}
+
 function isSshKeyBlob(type: string, b64: string): boolean {
   let raw: Uint8Array;
   try {
@@ -36,16 +88,11 @@ function isSshKeyBlob(type: string, b64: string): boolean {
   }
   if (fields.length < 2 || text.decode(fields[0]) !== type) return false;
   if (type === 'ssh-ed25519') return fields.length === 2 && fields[1].length === 32;
-  if (type === 'ssh-rsa') return fields.length === 3 && fields[1].length > 0 && fields[2].length > 0;
-  const ECDSA: Record<string, { curve: string; point: number }> = {
-    'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65 },
-    'ecdsa-sha2-nistp384': { curve: 'nistp384', point: 97 },
-    'ecdsa-sha2-nistp521': { curve: 'nistp521', point: 133 },
-  };
-  const ecdsa = ECDSA[type];
+  if (type === 'ssh-rsa') return fields.length === 3 && rsaKeyMaterial(fields[1], fields[2]);
+  const ecdsa = ECDSA_CURVES[type];
   if (!ecdsa) return false;
   return fields.length === 3 && text.decode(fields[1]) === ecdsa.curve
-    && fields[2].length === ecdsa.point && fields[2][0] === 0x04;
+    && fields[2].length === ecdsa.point && fields[2][0] === 0x04 && ecdsaPointOnCurve(fields[2], ecdsa.p, ecdsa.b);
 }
 
 /** One key per line, blank lines skipped: the trimmed lines, or a message naming what is wrong. */

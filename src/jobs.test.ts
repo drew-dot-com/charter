@@ -64,7 +64,7 @@ test('jobFromBody: neither or both job shapes is null, and other keys are ignore
 
 test('normalizeSshKeys: comment, order, CRLF and duplicates do not change the key set', () => {
   const a = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGx1bWFueXJhbmRvbWJ5dGVzMTIzNDU2Nzg5MDEyMzQ1 edison@air\r\n';
-  const b = 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQC8yoPDCF7LDYWpIV2PQypz2RbO1JJfrmw6rbphmEcZ0CB0XT4dzM1RBfOIZ/LkcNdg+H6ZRBoJCmyMYPHuc8fKy0dPSFlcvYkco85F0NZJcaHSDAbG/X2Sf8ccb+qGRAb/8OsZqSi2qgw0OV5VK0pM3u7XIZCDoBuzJPxJGSNZHQ== x';
+  const b = 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCr83iBTs4zK5k9NijZZCP1YyXUWr9pRwPYh9+Ysb0LPHUrgcKG5JTbp4vlKf/STTQYZd2/Qp7vRtqGKI9EQjukPyMA9OY5BZBsb/MDLh3UIsCvdvTLhirEwnC2Xgb51lcb8eML61rchsSU15DVGFrM+bJL6szllEPuRTy3l+01XXNlwGY8Apta3gVgNO0cF3UxBfdj0QzDxew2w5+JTn5+TLN4PFDsNH/tkePIB2pvX7snhBu9ErnWYpfiDyTsASmHYZwfY8gfv8qk1d26rZKq1gKYrKPdbPNbIRNPq/kc5fQ8y5IEPkP3gByUur5rowMvp9segCMADdmd2Sc5ZAfr x';
   const n1 = normalizeSshKeys([a, b, b]);
   const n2 = normalizeSshKeys([b.replace(' x', ''), a.trim()]);
   assert.deepEqual(n1, n2);
@@ -136,6 +136,13 @@ test('normalizeSshKeys refuses a base64 payload that is not an SSH key', () => {
     ['an RSA key with an empty exponent', [rsa(Buffer.alloc(0), Buffer.alloc(128, 1))]],
     ['an RSA key with an empty modulus', [rsa(Buffer.from([1, 0, 1]), Buffer.alloc(0))]],
     ['an RSA key with a trailing field', [rsa(Buffer.from([1, 0, 1]), Buffer.alloc(128, 1), [field(Buffer.from([1]))])]],
+    ['an RSA key with exponent 0', [rsa(Buffer.from([0]), Buffer.concat([Buffer.from([0, 0x80]), Buffer.alloc(127, 1)]))]],
+    ['an RSA key with exponent 1', [rsa(Buffer.from([1]), Buffer.concat([Buffer.from([0, 0x80]), Buffer.alloc(127, 1)]))]],
+    ['an RSA key with an even exponent', [rsa(Buffer.from([2]), Buffer.concat([Buffer.from([0, 0x80]), Buffer.alloc(127, 1)]))]],
+    ['an RSA key with a negative exponent', [rsa(Buffer.from([0x80, 1]), Buffer.concat([Buffer.from([0, 0x80]), Buffer.alloc(127, 1)]))]],
+    ['an RSA key with a negative modulus', [rsa(Buffer.from([1, 0, 1]), Buffer.concat([Buffer.from([0xc1]), Buffer.alloc(127, 1)]))]],
+    ['an RSA key with a modulus under 1024 bits', [rsa(Buffer.from([1, 0, 1]), Buffer.concat([Buffer.from([0x7f]), Buffer.alloc(127, 1)]))]],
+    ['an ECDSA point that is not on the curve', [ec('ecdsa-sha2-nistp256', 'nistp256', point(65))]],
     ['an ECDSA key with no point', ['ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTY=']],
     ['an ECDSA key naming the wrong curve', [ec('ecdsa-sha2-nistp256', 'nistp384', point(65))]],
     ['an ECDSA point one byte short', [ec('ecdsa-sha2-nistp256', 'nistp256', point(64))]],
