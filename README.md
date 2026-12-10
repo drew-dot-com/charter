@@ -163,8 +163,6 @@ picks `<n>` for the time wanted. A home costs 720 ticks at its lease's price for
 wallet needs USDC on Base and nothing else. The whole of it, for agents, is
 https://charterhome.dev/agents#home.
 
-For a Hermes Agent, the skill that does this is in [`integrations/hermes/`](integrations/hermes/README.md).
-
 From an agent (Claude Code): the `charter` plugin in this repo is a skill that walks through renting
 over x402.
 
