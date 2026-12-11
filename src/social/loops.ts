@@ -7,7 +7,7 @@ import { handleMention, type LoopDeps } from './replies.js';
 import type { Sources } from './sources.js';
 import type { LogRow, SocialState } from './state.js';
 import { HEARTBEAT_MAX_AGE_MS } from './telegram.js';
-import { costOf, type Mention } from './x.js';
+import { costOf, MENTION_PAGE, type Mention } from './x.js';
 
 export const EVENT_TICK_MS = 5 * 60_000;
 export const MENTION_TICK_MS = 10 * 60_000;
@@ -85,6 +85,8 @@ type Block = 'paused' | 'kill_switch_offline' | 'spend_cap' | 'gemini_cap';
 
 /** The dearest X write: a post with a link. The pre-check assumes it, so a refused publish never repeats. */
 const WORST_POST_COST = costOf('post', { hasUrl: true });
+/** A full page of mention reads, charged per returned mention after the fact: dearer than the dearest post. */
+const WORST_MENTION_READ_COST = costOf('read', { count: MENTION_PAGE });
 const GEMINI_CAP_ALERT = 'gemini_cap';
 const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 
@@ -273,7 +275,9 @@ function refusedForNow(deps: LoopDeps, mentionId: string): boolean {
 
 /**
  * Every 10 minutes. Paused, a dead kill switch or the spend cap: no read at all, and the since id stays, so the
- * mentions are read next time (the 24 hour age limit still applies). Every read is charged to the day's spend.
+ * mentions are read next time (the 24 hour age limit still applies). Every read is charged to the day's spend,
+ * per returned mention and after the fact, so a full page is reserved before the call: `blocked` only reserves
+ * the dearest post, which a full page costs more than, and without this the charge could cross the cap.
  * The first run (`mentionsInitialized` false) stores the newest id, if any, and replies to nothing. Then each
  * mention, oldest first, goes through `handleMention`, and the since id moves past it. A block that starts
  * mid-tick, or a publish refused as paused, kill switch offline or spend cap, stops the tick with the cursor
@@ -282,6 +286,16 @@ function refusedForNow(deps: LoopDeps, mentionId: string): boolean {
 export async function mentionTick(deps: LoopDeps): Promise<void> {
   const now = deps.now();
   if (await blocked(deps, now)) return;
+  const spent = deps.state.get().spendUsdToday;
+  if (!(spent + WORST_MENTION_READ_COST <= deps.cfg.spendCapUsdDay)) {
+    await alertHourly(
+      deps,
+      'mention_read_cap',
+      `spend cap: ${spent.toFixed(3)} of ${deps.cfg.spendCapUsdDay} USD spent today, and a full mention read can cost ${WORST_MENTION_READ_COST}. Mention reads wait until the UTC day ends; posts and replies already read can still go out.`,
+      now,
+    );
+    return;
+  }
 
   const st = deps.state.get();
   const r = await deps.x.mentions(st.mentionSinceId);
