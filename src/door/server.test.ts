@@ -990,6 +990,13 @@ test('CORS: GETs and the tick route are open with the x402 headers exposed; POST
     const open = await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
     assert.equal(open.status, 200);
     assert.equal(open.headers.get('access-control-allow-origin'), null);
+    // Express routing is case-insensitive, so /v1/LEASES reaches the same open route: it must be
+    // same-origin only too, or any site a visitor opens could spend the door's unpaid opens.
+    const preCase = await fetch(`${d.base}/v1/LEASES`, { method: 'OPTIONS', headers: { origin: 'https://x.example', 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type' } });
+    assert.equal(preCase.headers.get('access-control-allow-origin'), null);
+    assert.equal(preCase.headers.get('access-control-allow-methods'), null);
+    const openCase = await d.post('/v1/LEASES', { offerId: OFFER_ID, urls: URLS });
+    assert.equal(openCase.headers.get('access-control-allow-origin'), null);
     const tick = await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 });
     assert.equal(tick.headers.get('access-control-allow-origin'), '*');
     assert.equal((await d.get(`/v1/leases/${LEASE}`)).headers.get('access-control-allow-origin'), '*');
