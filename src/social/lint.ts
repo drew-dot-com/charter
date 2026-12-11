@@ -51,8 +51,8 @@ function extractLinks(text: string): { links: string[]; stripped: string; proble
   return { links, stripped, problems };
 }
 
-/** A 32-hex path segment or query value: a lease id (it reads the lease) or an allowance id (its approve link). */
-const BEARER_ID = /^[0-9a-f]{32}$/i;
+/** A 32+-hex path segment or query value: a lease or allowance id (32 hex), or an owner/grant credential (64). */
+const BEARER_ID = /^[0-9a-f]{32,}$/i;
 
 function linkProblem(link: string, ctx: LintCtx): string | undefined {
   const host = hostOf(link);

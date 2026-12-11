@@ -70,6 +70,10 @@ test('rejects a site link carrying a bearer id, in the path or the query', () =>
   // An encoded separator hides the id inside one piece until it is decoded.
   rej(`see https://charter.example/v1/leases%2F${id}`, 'bearer id');
   rej(`see charter.example/allow%3Fid%3D${id}`, 'bearer id');
+  // Owner and grant credentials are 64 hex (randomBytes(32)), not 32: they are bearer ids too.
+  const token = '0123456789abcdef'.repeat(4);
+  rej(`see https://charter.example/grants/${token}`, 'bearer id');
+  rej(`see charter.example/allow?id=${token}`, 'bearer id');
   // The reason must not repeat the id into the log it is written to.
   assert.ok(!run(`see https://charter.example/v1/leases/${id}`).join(' ').includes(id));
   // An ordinary page link still passes.
