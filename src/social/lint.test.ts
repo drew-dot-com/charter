@@ -67,6 +67,9 @@ test('rejects a site link carrying a bearer id, in the path or the query', () =>
   rej(`see charter.example/allow?id=${id}`, 'bearer id');
   rej(`see https://charter.example/v1/leases/${id.toUpperCase()}`, 'bearer id');
   rej(`see https://charter.example/v1/leases/%30${id.slice(1)}`, 'bearer id');
+  // An encoded separator hides the id inside one piece until it is decoded.
+  rej(`see https://charter.example/v1/leases%2F${id}`, 'bearer id');
+  rej(`see charter.example/allow%3Fid%3D${id}`, 'bearer id');
   // The reason must not repeat the id into the log it is written to.
   assert.ok(!run(`see https://charter.example/v1/leases/${id}`).join(' ').includes(id));
   // An ordinary page link still passes.

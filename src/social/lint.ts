@@ -68,7 +68,9 @@ function linkProblem(link: string, ctx: LintCtx): string | undefined {
       } catch {
         // Not valid percent-encoding: no route reads an id out of it either.
       }
-      if (BEARER_ID.test(decoded)) return 'site link carries a bearer id (a lease or allowance id)';
+      // Decoding can reveal a separator (%2F, %3F, %3D) that hid the id inside one piece.
+      if (decoded.split(/[^A-Za-z0-9]+/).some((part) => BEARER_ID.test(part)))
+        return 'site link carries a bearer id (a lease or allowance id)';
     }
     return undefined;
   }
