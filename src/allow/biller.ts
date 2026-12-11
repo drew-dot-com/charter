@@ -653,7 +653,7 @@ class One {
     this.save();
     let a: Answer;
     try {
-      a = await this.d.door.pay(`/v1/leases/${leaseId}/ticks`, { index });
+      a = await this.d.door.pay(`/v1/leases/${leaseId}/ticks`, { index }, tick);
     } catch (e) {
       this.e.nextReadAt = this.t + BACKOFF_MS;
       this.save();
@@ -708,7 +708,7 @@ class One {
     this.save();
     let a: Answer;
     try {
-      a = await this.d.door.pay('/v1/rent', { offerId, home: { sshKeys: this.a.sshKeys, image: this.a.image } });
+      a = await this.d.door.pay('/v1/rent', { offerId, home: { sshKeys: this.a.sshKeys, image: this.a.image } }, tick);
     } catch (e) {
       this.e.nextReadAt = this.t + BACKOFF_MS;
       this.save();
