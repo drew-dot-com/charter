@@ -82,6 +82,22 @@ def limit_script():
             pass
 
 
+def signal_name(code):
+    """Name of the signal that killed the script, or None on a normal exit.
+
+    signal.Signals knows no realtime signal except SIGRTMIN (34) and
+    SIGRTMAX (64): a script killed by 32, 33 or 35-63 would raise
+    ValueError here and break the wrapper's contract (exit 0, whatever
+    the script did), so unnamed signals report as SIG<n>.
+    """
+    if code >= 0:
+        return None
+    try:
+        return signal.Signals(-code).name
+    except ValueError:
+        return f'SIG{-code}'
+
+
 def main():
     src = os.environ.get('SCRIPT', '')
     raw = src.encode('utf-8', errors='surrogatepass')
@@ -153,7 +169,7 @@ def main():
     result = {
         'kind': 'python',
         'exitCode': code if code >= 0 else None,
-        'signal': signal.Signals(-code).name if code < 0 else None,
+        'signal': signal_name(code),
         'timedOut': timed_out,
         'seconds': round(seconds, 3),
         'stdout': out.get('bytes', b'').decode('utf-8', errors='replace'),
