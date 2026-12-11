@@ -86,5 +86,9 @@ NTFY_URL="$url" a m ok T fine; check_state "failed recovery send keeps state fai
 NTFY_URL="$url" a m ok T fine; check_state "retry after the channel recovers flips state to ok" m ok
 [ "$(grep -c ' RECOVERED ' "$T/alerts.log")" = 2 ] && echo "  pass: recovery logged once it is delivered" || { echo "  FAIL: RECOVERED count $(grep -c ' RECOVERED ' "$T/alerts.log")"; fails=$((fails + 1)); }
 
+# A key is a state file name: a key with a slash or a leading dash is refused, writing nothing.
+if a "../evil-$$" fail T x 2>/dev/null; then echo "  FAIL: slash key accepted"; fails=$((fails + 1)); else echo "  pass: slash key refused"; fi
+[ -e "$T/../evil-$$.state" ] && { echo "  FAIL: slash key wrote outside the state dir"; fails=$((fails + 1)); } || echo "  pass: slash key wrote nothing outside"
+
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED: $fails"; exit 1; fi
