@@ -70,7 +70,8 @@ test('a script past the wall cap is killed with its children and reported as tim
   assert.equal(r.result.timedOut, true);
   assert.equal(r.result.exitCode, null);
   assert.equal(r.result.signal, 'SIGKILL');
-  assert.equal(r.result.stdout, 'started\n'); });
+  assert.equal(r.result.stdout, 'started\n');
+});
 
 test('a script killed by an unnamed signal still reports a result: SIG<n>, not a wrapper failure', opts, () => {
   // Python's signal.Signals knows no realtime signal but 34 and 64: killed by 33, the wrapper
