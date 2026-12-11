@@ -306,3 +306,32 @@ test('headers named in Connection are stripped as hop-by-hop in both directions'
     await new Promise<void>((resolve) => up.close(() => resolve()));
   }
 });
+
+test('Connection cannot strip protected Host or framing headers', async () => {
+  let seenHeaders: Record<string, string | string[] | undefined> = {};
+  const up = createServer((req, res) => {
+    seenHeaders = req.headers;
+    void read(req).then(() => {
+      res.writeHead(200, { connection: 'content-type', 'content-type': 'text/plain' });
+      res.end('ok');
+    });
+  });
+  await new Promise<void>((resolve) => up.listen(0, '127.0.0.1', resolve));
+  const upPort = (up.address() as AddressInfo).port;
+  const r = await router(() => ({ port: upPort }));
+  try {
+    const res = await call(r.port, NAME, {
+      method: 'POST',
+      body: 'hello',
+      headers: { connection: 'host, content-type, content-length', 'content-type': 'text/plain', 'content-length': '5' },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(seenHeaders.host, NAME);
+    assert.equal(seenHeaders['content-type'], 'text/plain');
+    assert.equal(seenHeaders['content-length'], '5');
+    assert.equal(res.headers['content-type'], 'text/plain');
+  } finally {
+    await r.close();
+    await new Promise<void>((resolve) => up.close(() => resolve()));
+  }
+});

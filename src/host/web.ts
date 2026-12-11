@@ -25,6 +25,9 @@ export interface HomeWebDeps {
 /** Headers that belong to one connection, not to the request or the answer. */
 const HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'upgrade']);
 
+/** End-to-end framing/routing headers that a peer must not strip by naming them in `Connection`. */
+const PROTECTED = new Set(['host', 'content-length', 'transfer-encoding', 'content-type']);
+
 function note(res: ServerResponse, status: number, text: string): void {
   if (res.headersSent) return void res.destroy();
   res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
@@ -37,7 +40,7 @@ function passed(headers: IncomingMessage['headers']): Record<string, string | st
   const connRaw = Array.isArray(conn) ? conn.join(',') : (conn ?? '');
   for (const token of connRaw.split(',')) {
     const name = token.trim().toLowerCase();
-    if (name) skip.add(name);
+    if (name && !PROTECTED.has(name)) skip.add(name);
   }
   const out: Record<string, string | string[]> = {};
   for (const [k, v] of Object.entries(headers)) if (v !== undefined && !skip.has(k.toLowerCase())) out[k] = v;
