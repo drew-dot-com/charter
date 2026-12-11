@@ -114,3 +114,17 @@ test('enforceWeb: a lease its host says is over (409) is done with: not sent aga
   assert.deepEqual(calls, ['dead', 'l1'], 'each asked once');
   assert.deepEqual(logs, ['web off for lease l1 (home 0123456789abcdef)'], 'only the live lease is reported');
 });
+
+test('enforceWeb: prunes stopped and removed leases from applied so the map stays bounded', async () => {
+  const blocks = new WebBlocks();
+  blocks.set(A, true, T0);
+  const h = hosts();
+  const applied = new Map<string, boolean>();
+  let current: WebLease[] = [lease('l1', A), lease('l2', A)];
+  const pass = () => enforceWeb({ blocks, leases: () => current, web: h.web, applied, onGrant: () => false });
+  await pass();
+  assert.deepEqual([...applied.keys()], ['l1', 'l2']);
+  current = [lease('l1', A, { stopped: true })];
+  await pass();
+  assert.equal(applied.size, 0, 'stopped and removed leases are pruned from applied');
+});

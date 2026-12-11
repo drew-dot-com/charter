@@ -104,11 +104,16 @@ export async function enforceWeb(d: {
   log?: (m: string) => void;
 }): Promise<void> {
   const blocks = new Map(d.blocks.all().map((b) => [b.homeId, b.blocked]));
-  if (blocks.size === 0) return;
+  if (blocks.size === 0) {
+    d.applied.clear();
+    return;
+  }
+  const active = new Set<string>();
   for (const l of d.leases()) {
     if (l.stopped || !l.http || !l.homeId) continue;
     const blocked = blocks.get(l.homeId);
     if (blocked === undefined) continue;
+    active.add(l.leaseId);
     const on = !blocked && !d.onGrant(l.homeId);
     // Never told anything: the host's state is unknown — a lease opened on a blocked home starts
     // WEB=0, and a restart wipes `applied` before the first pass — so send the desired state once
@@ -127,5 +132,8 @@ export async function enforceWeb(d: {
       }
       d.log?.(`web ${on ? 'on' : 'off'} for lease ${l.leaseId} failed, will try again: ${e instanceof Error ? e.message : String(e)}`);
     }
+  }
+  for (const id of d.applied.keys()) {
+    if (!active.has(id)) d.applied.delete(id);
   }
 }
