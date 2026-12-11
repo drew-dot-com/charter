@@ -233,10 +233,25 @@ test('an XError retries up to 3 attempts then alerts and stops', async () => {
   assert.equal(state.get().postsToday, 0, 'a failed event post is not counted');
 });
 
-test('a network error counts as an attempt too', async () => {
-  const { deps, state } = setup({ fail: new TypeError('fetch failed') });
+test('a post whose X answer is lost is not refunded or retried: it may already be posted', async () => {
+  const { deps, state, tg } = setup({ fail: new TypeError('fetch failed') });
   assert.equal(await publish(deps, event('e1')), 'failed');
-  assert.equal(state.get().attempts.e1, 1);
+  const s = state.get();
+  assert.equal(s.attempts.e1, MAX_ATTEMPTS, 'no retry of a post that may have landed');
+  assert.equal(s.spendUsdToday, X_PRICE_USD.post, 'the reservation stands: X may have charged it');
+  assert.equal(s.postsToday, 1, 'the event post count stands');
+  assert.ok(tg.sent.some((m) => m.includes('may already be posted')));
+  // A later tick with the same key never reaches X again, even once X recovers.
+  const x2 = fakeX();
+  assert.equal(await publish({ ...deps, x: x2 }, event('e1')), 'failed');
+  assert.equal(x2.posts.length, 0);
+});
+
+test('a 2xx answer with no post id is a lost answer too, not a certain failure', async () => {
+  const { deps, state } = setup({ fail: new XError('X POST /2/tweets returned no id', 502) });
+  assert.equal(await publish(deps, event('e1')), 'failed');
+  assert.equal(state.get().attempts.e1, MAX_ATTEMPTS);
+  assert.equal(state.get().spendUsdToday, X_PRICE_USD.post);
 });
 
 test('a throwing Telegram never changes the result', async () => {

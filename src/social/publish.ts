@@ -81,8 +81,9 @@ export function countAttempt(state: StateStore, key: string): number {
  * in this order: paused, heartbeat (at most 15 minutes old), a key that already used its attempts, the caps for its
  * kind (a summary is exempt from the event cap), the day's spend cap. A reply then reserves its conversation and bumps
  * the reply counters before the X call; those stay reserved whatever X answers. Only `dryRun === false` posts live.
- * A failed X call (XError or any other throw) counts one attempt under `item.key`; at MAX_ATTEMPTS Drew is told and the
- * key is done: later calls with it return 'failed' without calling X. Telegram sends are best effort.
+ * A failed X call X answered (an XError status) counts one attempt under `item.key`; at MAX_ATTEMPTS Drew is told and
+ * the key is done: later calls with it return 'failed' without calling X. A call X never answered may already have
+ * posted, so it ends the key at once and its reservation stands. Telegram sends are best effort.
  */
 export async function publish(deps: PublishDeps, item: PublishItem): Promise<PublishResult> {
   const { state, tg, cfg } = deps;
@@ -162,22 +163,29 @@ export async function publish(deps: PublishDeps, item: PublishItem): Promise<Pub
     id = await deps.x.post(item.text, item.replyTo);
   } catch (e) {
     const status = e instanceof XError ? `X status ${e.status}` : 'no X status';
+    // No answer from X at all (a timeout, a dropped connection, an unreadable 2xx body, or a 2xx
+    // that names no post id): the post may already be posted and charged. It is never retried and
+    // its reservation is never given back, or the retry could post it twice while the day's spend
+    // book counted neither charge. An answer X actually sent (an XError status) posted nothing.
+    const lost = !(e instanceof XError) || /returned no id/.test(e.message);
     let tries = 0;
     try {
       state.update((s) => {
-        tries = (s.attempts[item.key] ?? 0) + 1;
+        tries = lost ? MAX_ATTEMPTS : (s.attempts[item.key] ?? 0) + 1;
         s.attempts[item.key] = tries;
         // Undo the reservation on the same UTC day; a reply's conversation and counters stay taken.
-        if (s.day === day) {
+        if (!lost && s.day === day) {
           s.spendUsdToday = Math.max(0, s.spendUsdToday - cost);
           if (item.kind === 'event') s.postsToday = Math.max(0, s.postsToday - 1);
         }
-        s.log.push({ at: now, kind: 'error', text: `${item.key}: ${status}: ${msg(e)}` });
+        s.log.push({ at: now, kind: 'error', text: `${item.key}: ${status}: ${msg(e)}${lost ? ' (answer lost: may already be posted, not retried)' : ''}` });
       });
     } catch {
       // The attempt could not be recorded; the reservation stands, which errs toward not posting.
     }
-    if (tries >= MAX_ATTEMPTS) {
+    if (lost) {
+      await tell(tg, `gave up on ${item.key}: X gave no answer (${msg(e)}), so it may already be posted; not retried, and its cost stays counted. Check the account before posting it by hand.`);
+    } else if (tries >= MAX_ATTEMPTS) {
       await tell(tg, `gave up on ${item.key} after ${MAX_ATTEMPTS} attempts: ${status}: ${msg(e)}`);
     } else {
       await tell(tg, `post failed ${item.key} (attempt ${tries || '?'} of ${MAX_ATTEMPTS}): ${status}: ${msg(e)}`);
