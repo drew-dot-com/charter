@@ -59,6 +59,20 @@ test('allows one link to siteHost, a listed basescan tx, or own x.com status', (
   assert.deepEqual(run('https://twitter.com/CharterHQ/status/1234567890'), []);
 });
 
+test('rejects a site link carrying a bearer id, in the path or the query', () => {
+  // A lease id reads the lease and an allowance id is its approve link: whoever holds one holds it,
+  // so a reply must never post one, however the mention that prompted it spelled the link.
+  const id = '0123456789abcdef'.repeat(2);
+  rej(`see https://charter.example/v1/leases/${id}`, 'bearer id');
+  rej(`see charter.example/allow?id=${id}`, 'bearer id');
+  rej(`see https://charter.example/v1/leases/${id.toUpperCase()}`, 'bearer id');
+  rej(`see https://charter.example/v1/leases/%30${id.slice(1)}`, 'bearer id');
+  // The reason must not repeat the id into the log it is written to.
+  assert.ok(!run(`see https://charter.example/v1/leases/${id}`).join(' ').includes(id));
+  // An ordinary page link still passes.
+  assert.deepEqual(run('see https://charter.example/grants'), []);
+});
+
 test('rejects basescan link whose hash is not in txLinks', () => {
   rej(`https://basescan.org/tx/0x${'cd'.repeat(32)}`, 'basescan link not in the fact sheet');
   rej('https://basescan.org/address/0x1', 'basescan link not in the fact sheet');
