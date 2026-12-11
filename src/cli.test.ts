@@ -404,7 +404,7 @@ test('status on a home prints the onion way in and the https address the host pu
 
   const plain = await statusWith({ ssh });
   assert.equal(plain.at(-1), 'ssh -p 22003 tenant@host.example.com', 'an ssh-only home prints what it printed before');
-  for (const url of ['http://habc.example.com', 'https://u:p@habc.example.com', 'https://habc.example.com/x', 'https://-x.example.com', 'https://h.anyone', 'javascript:alert(1)', 42]) {
+  for (const url of ['http://habc.example.com', 'https://u:p@habc.example.com', 'https://habc.example.com/x', 'https://-x.example.com', 'https://h.anyone', 'https://127.0.0.1', 'https://10.0.0.5', 'https://192.168.1.1', 'https://169.254.169.254', 'https://127.1', 'https://0x7f.0.0.1', 'https://router.local', 'https://nas.home.arpa', 'https://nas.internal', 'javascript:alert(1)', 42]) {
     const out = await statusWith({ ssh, http: { url, port: 8080 } });
     assert.equal(out.at(-1), 'ssh -p 22003 tenant@host.example.com', `no https address printed: ${String(url)}`);
   }
