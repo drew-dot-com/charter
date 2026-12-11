@@ -294,7 +294,16 @@ test('a hung door cannot stall renew for good: every fetch carries a timeout', a
   // timedFetch aborts a base fetch that never answers, so renewLoop's retry can engage
   // instead of the process hanging past paidThrough while the lease closes missed_tick.
   const hanging = (url, init) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)));
-  await assert.rejects(timedFetch(20, hanging)('https://door.example/v1/leases/x'), /abort|timed out/i);
+  // AbortSignal.timeout's timer is unref'd, and the fake fetch holds no socket, so
+  // without a ref'd timer the event loop can drain (CI: "Promise resolution is still
+  // pending but the event loop has already resolved") before the 20 ms abort fires.
+  // A real fetch's socket keeps the loop alive the same way this interval does.
+  const keepAlive = setInterval(() => {}, 1_000);
+  try {
+    await assert.rejects(timedFetch(20, hanging)('https://door.example/v1/leases/x'), /abort|timed out/i);
+  } finally {
+    clearInterval(keepAlive);
+  }
   // And main's own door read goes out with that signal, not a bare fetch.
   const seen = [];
   const realFetch = globalThis.fetch;
