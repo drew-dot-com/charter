@@ -129,7 +129,7 @@ import { mkdtempSync, mkdirSync as mkdir, readFileSync as readFile, statSync, wr
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { declareReceipt, fileToPin, main, onlyPinataExact, pinFile, pinPrice, PINATA_402 } from './x402-rent.mjs';
+import { declareReceipt, fileToPin, main, onlyPinataExact, pinFile, pinPrice, PINATA_402, timedFetch } from './x402-rent.mjs';
 
 const PINATA_PAYEE = '0xc900f41481B4F7C612AF9Ce3B1d16A7A1B6bd96E';
 const CID = 'bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy';
@@ -288,4 +288,22 @@ test('main refuses an unknown or valueless flag instead of silently using a defa
   await assert.rejects(main(['renew', '--lease', LEASE, '--lease', 'b'.repeat(32)], closed), /--lease given more than once/);
   await assert.rejects(main(['renew', '--lease', LEASE, '--max-intervals', '5', '--max-intervals', '720'], closed), /--max-intervals given more than once/);
   await assert.rejects(main(['renew', '--once', '--once'], closed), /--once given more than once/);
+});
+
+test('a hung door cannot stall renew for good: every fetch carries a timeout', async () => {
+  // timedFetch aborts a base fetch that never answers, so renewLoop's retry can engage
+  // instead of the process hanging past paidThrough while the lease closes missed_tick.
+  const hanging = (url, init) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)));
+  await assert.rejects(timedFetch(20, hanging)('https://door.example/v1/leases/x'), /abort|timed out/i);
+  // And main's own door read goes out with that signal, not a bare fetch.
+  const seen = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => (seen.push(init), json(404, { error: 'not_found' }));
+  try {
+    assert.equal(await main(['status', '--lease', LEASE], { CHARTER_DOOR_URL: 'https://door.example' }), 1);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.equal(seen.length, 1);
+  assert.ok(seen[0]?.signal instanceof AbortSignal, 'the status read carries a timeout signal');
 });

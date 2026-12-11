@@ -38,6 +38,20 @@ const RETRY_MS = 60_000;
 const RETRY_MAX_MS = 10 * 60_000;
 /** The longest one sleep: the paid time is read again after it, so a tick paid by someone else is seen. */
 const NAP_MS = 10 * 60_000;
+/** A free door read gives up after this: a hung connection must reach renewLoop's retry, not stall it past paidThrough. */
+export const DOOR_GET_TIMEOUT_MS = 30_000;
+/** A paid call waits longer: opening a home over an onion hop has taken 15 s and more (as in charter-mcp). */
+export const DOOR_PAY_TIMEOUT_MS = 90_000;
+/** A pin upload carries the whole file over the home's egress, so it gets far longer than a door call. */
+export const PIN_UPLOAD_TIMEOUT_MS = 600_000;
+
+/** `base` with a time limit on every call, keeping any signal the caller passed. */
+export function timedFetch(ms, base = fetch) {
+  return (input, init) => {
+    const limit = AbortSignal.timeout(ms);
+    return base(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, limit]) : limit });
+  };
+}
 
 /**
  * The payment policy: of what a 402 offers, only `exact` in USDC on Base, to the door's own payee, at no
@@ -106,14 +120,14 @@ export function fileToPin(path) {
  */
 export async function pinFile({ bytes, name, base = PINATA_402, max }, deps) {
   const door = `${base.replace(/\/$/, '')}/v1/pin/public?fileSize=${bytes.length}`;
-  const probe = await deps.fetch(door, { method: 'POST' });
+  const probe = await timedFetch(DOOR_GET_TIMEOUT_MS, deps.fetch)(door, { method: 'POST' });
   if (probe.status !== 402) throw new Error(`Pinata's price probe answered ${probe.status}, not 402: nothing signed`);
   const price = pinPrice(probe.headers.get('payment-required'));
   if (price.amount > max) {
     throw new Error(`pinning ${bytes.length} bytes costs ${usdc(price.amount)} USDC, over the cap of ${usdc(max)} (CHARTER_X402_MAX_PIN, micro-USDC): nothing signed`);
   }
   // The paid leg may sign the quoted price and no more, even when the cap would allow it.
-  const paid = await deps.paidFetchFor(price.payTo, price.amount)(door, { method: 'POST' });
+  const paid = await timedFetch(DOOR_PAY_TIMEOUT_MS, deps.paidFetchFor(price.payTo, price.amount))(door, { method: 'POST' });
   if (paid.status === 402) throw new Error(`payment refused by Pinata, nothing settled: does the wallet ${deps.address} hold ${usdc(price.amount)} USDC on Base?`);
   if (!paid.ok) throw new Error(`Pinata's door answered ${paid.status}: ${JSON.stringify(await body(paid)).slice(0, 200)}`);
   const signed = await body(paid);
@@ -122,7 +136,7 @@ export async function pinFile({ bytes, name, base = PINATA_402, max }, deps) {
   form.append('file', new Blob([bytes], { type: 'application/octet-stream' }), name);
   form.append('network', 'public');
   form.append('name', name);
-  const up = await deps.fetch(signed.url, { method: 'POST', body: form });
+  const up = await timedFetch(PIN_UPLOAD_TIMEOUT_MS, deps.fetch)(signed.url, { method: 'POST', body: form });
   if (!up.ok) throw new Error(`Pinata was paid but the upload answered ${up.status}: ${JSON.stringify(await body(up)).slice(0, 200)}`);
   const cid = (await body(up)).data?.cid;
   if (typeof cid !== 'string' || !CID.test(cid)) throw new Error('Pinata was paid and took the upload but answered no CID');
@@ -134,7 +148,7 @@ export async function pinFile({ bytes, name, base = PINATA_402, max }, deps) {
  * `<saveDir>/<sha256>.json`. deps: `fetch`, `saveDir`. Returns `{ signed, file }`.
  */
 export async function declareReceipt({ door, leaseId, sha256, bytes, cid }, deps) {
-  const res = await deps.fetch(`${door}/v1/leases/${leaseId}/receipt`, {
+  const res = await timedFetch(DOOR_GET_TIMEOUT_MS, deps.fetch)(`${door}/v1/leases/${leaseId}/receipt`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ sha256, ...(bytes !== undefined ? { bytes } : {}), ...(cid ? { cid } : {}) }),
@@ -312,7 +326,7 @@ export async function main(argv, env) {
   const door = (f.door ?? env.CHARTER_DOOR_URL ?? DEFAULT_DOOR).replace(/\/$/, '');
   const log = (line) => console.log(`${utc(Date.now())} ${line}`);
   const get = async (path) => {
-    const res = await fetch(`${door}${path}`);
+    const res = await timedFetch(DOOR_GET_TIMEOUT_MS)(`${door}${path}`);
     return { status: res.status, body: await body(res) };
   };
   const leaseOf = () => {
@@ -358,7 +372,7 @@ export async function main(argv, env) {
       const { ExactEvmScheme } = await import('@x402/evm/exact/client');
       const { wrapFetchWithPaymentFromConfig } = await import('@x402/fetch');
       const paidFetchFor = (payTo, cap) =>
-        wrapFetchWithPaymentFromConfig(fetch, { schemes: [{ network: BASE, client: new ExactEvmScheme(acct) }], policies: [onlyPinataExact(payTo, cap)] });
+        wrapFetchWithPaymentFromConfig(timedFetch(DOOR_PAY_TIMEOUT_MS), { schemes: [{ network: BASE, client: new ExactEvmScheme(acct) }], policies: [onlyPinataExact(payTo, cap)] });
       log(`pinning ${path} (${bytes.length} bytes, sha256 ${sha256}) through Pinata, paid from ${acct.address}, at most ${usdc(max)} USDC`);
       const pinned = await pinFile({ bytes, name: basename(path), base: env.PINATA_402_URL?.trim() || PINATA_402, max }, { fetch, paidFetchFor, address: acct.address });
       cid = pinned.cid;
@@ -394,7 +408,7 @@ export async function main(argv, env) {
   }
   const { ExactEvmScheme } = await import('@x402/evm/exact/client');
   const { decodePaymentResponseHeader, wrapFetchWithPaymentFromConfig } = await import('@x402/fetch');
-  const paidFetch = wrapFetchWithPaymentFromConfig(fetch, {
+  const paidFetch = wrapFetchWithPaymentFromConfig(timedFetch(DOOR_PAY_TIMEOUT_MS), {
     schemes: [{ network: BASE, client: new ExactEvmScheme(acct) }],
     policies: [onlyDoorExact(info.body.payTo, maxTick)],
   });
