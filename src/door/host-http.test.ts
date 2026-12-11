@@ -512,6 +512,38 @@ test('R5: with a chain reader, a pending deposit the chain shows is cleared and 
   }
 });
 
+test('R5: a pending deposit the host has already claimed from is landed, never lapsed', async () => {
+  const g = challengeGate([ASK], { answer: 500 });
+  const t = await setup(g.gate);
+  try {
+    const chain = new Map<string, [bigint, bigint]>();
+    const c = fakeChain(chain);
+    const clock = { t: Date.now() };
+    const deposits: bigint[] = [];
+    const lapsed: bigint[] = [];
+    const payer = t.payerFor({
+      readContract: c.readContract, now: () => clock.t, onDeposit: (_h, _c, a) => void deposits.push(a), onDepositLapsed: (_h, _c, a) => void lapsed.push(a),
+    });
+    const api = t.apiFor({ payer });
+    const { leaseId } = await api.open(JOB);
+    await assert.rejects(api.tick(leaseId, 0), (e: unknown) => e instanceof HostError && e.status === 500);
+    assert.deepEqual(deposits, [500_000n]);
+
+    // The deposit landed although its answer was lost, and the host claimed the tick's voucher
+    // before the door looked again: the channel balance alone is under the deposit, but
+    // balance + claimed is the whole of it. Past the authorization's validBefore that is still
+    // a landed deposit, so its capital is never released as lapsed.
+    chain.set(askChannelId(), [500_000n - PRICE, PRICE]);
+    clock.t += 3_600_000;
+    await assert.rejects(api.tick(leaseId, 0), (e: unknown) => e instanceof HostError && e.status === 500);
+    assert.equal(g.paid.at(-1)!.payload.type, 'voucher');
+    assert.deepEqual(deposits, [500_000n], 'no second deposit');
+    assert.deepEqual(lapsed, [], 'a claimed-from deposit stays locked');
+  } finally {
+    t.done();
+  }
+});
+
 test('R5/R8: a pending deposit the chain never shows is cleared once its authorization has lapsed, and its capital released', async () => {
   const g = challengeGate([ASK], { answer: 500 });
   const t = await setup(g.gate);

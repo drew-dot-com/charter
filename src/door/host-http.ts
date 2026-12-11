@@ -117,8 +117,12 @@ export type ReadContract = NonNullable<ClientEvmSigner['readContract']>;
 
 interface PendingDeposit {
   channelId: string;
-  /** The record's balance when the deposit was signed, plus the deposit: what a record that reflects it shows. */
-  balanceAfter: bigint;
+  /**
+   * The record's balance plus claimed when the deposit was signed, plus the deposit: what a record
+   * that reflects it shows. The sum, not the balance alone: a host that claims before the door
+   * looks again has moved part of the deposit from balance to claimed, and it has still landed.
+   */
+  totalAfter: bigint;
   /** The deposit's amount. */
   amount: bigint;
   /** The deposit authorization's validBefore (epoch seconds): past it, a deposit not on chain never lands. */
@@ -350,7 +354,10 @@ export function doorPayer(o: {
   const depositPending = async (hostId: string): Promise<boolean> => {
     const p = pending.get(hostId);
     if (!p) return false;
-    const shows = async () => amountOf((await storageOf(hostId).get(p.channelId))?.balance) >= p.balanceAfter;
+    const shows = async () => {
+      const rec = await storageOf(hostId).get(p.channelId);
+      return amountOf(rec?.balance) + amountOf(rec?.totalClaimed) >= p.totalAfter;
+    };
     if (await shows()) {
       pending.delete(hostId);
       return false;
@@ -393,7 +400,8 @@ export function doorPayer(o: {
           }
         }
         const p = pending.get(hostId);
-        if (p && amountOf((await storageOf(hostId).get(p.channelId))?.balance) >= p.balanceAfter) pending.delete(hostId);
+        const rec = p && (await storageOf(hostId).get(p.channelId));
+        if (p && amountOf(rec?.balance) + amountOf(rec?.totalClaimed) >= p.totalAfter) pending.delete(hostId);
       }
       if (firstError !== undefined) throw firstError;
     },
@@ -539,10 +547,11 @@ export function doorPayer(o: {
             const c = p.channelConfig as Partial<Record<'receiver' | 'receiverAuthorizer', string> & { withdrawDelay: number }> | undefined;
             await writePin(dir, { channelId, receiver: String(c?.receiver), receiverAuthorizer: String(c?.receiverAuthorizer), withdrawDelay: Number(c?.withdrawDelay) });
             const amount = amountOf(p.deposit.amount);
-            const before = amountOf((await storage.get(channelId))?.balance);
+            const rec = await storage.get(channelId);
+            const before = amountOf(rec?.balance) + amountOf(rec?.totalClaimed);
             const vb = p.deposit.authorization?.erc3009Authorization?.validBefore;
             const validBefore = typeof vb === 'string' && /^\d{1,15}$/.test(vb) ? Number(vb) : undefined;
-            pending.set(offer.hostId, { channelId, balanceAfter: before + amount, amount, ...(validBefore === undefined ? {} : { validBefore }) });
+            pending.set(offer.hostId, { channelId, totalAfter: before + amount, amount, ...(validBefore === undefined ? {} : { validBefore }) });
             o.onDeposit?.(offer.hostId, channelId, amount);
             onDepositSigned?.();
           });
