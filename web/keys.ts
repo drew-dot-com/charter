@@ -89,7 +89,7 @@ function isPublicIPv4(host: string): boolean {
 }
 
 /**
- * Whether a shape-checked hostname can be a public DNS name: dotted, not localhost/.localhost/.local, and
+ * Whether a shape-checked hostname can be a public DNS name: dotted, not localhost/.localhost/.local/home.arpa/.internal, and
  * not all-numeric-or-hex (an abbreviated IP such as 127.1, or a hex form such as 0x7f.0.0.1, which
  * inet_aton reads as 127.0.0.1). A hex label beside a real name (0x7f.example.com) is still a DNS name. A
  * public name can still resolve to a private address; only the literal cases are visible here.
@@ -97,6 +97,9 @@ function isPublicIPv4(host: string): boolean {
 function isPublicHostname(host: string): boolean {
   const lower = host.toLowerCase();
   if (lower === 'localhost' || lower.endsWith('.localhost') || lower.endsWith('.local')) return false;
+  // home.arpa is the home network itself (RFC 8375) and .internal is reserved for private use: like
+  // .local, both resolve inward on the reader's own network, never to a rented home.
+  if (lower === 'home.arpa' || lower.endsWith('.home.arpa') || lower.endsWith('.internal')) return false;
   const labels = lower.split('.');
   if (labels.length < 2) return false;
   if (labels.every((l) => /^\d+$/.test(l) || /^0x[0-9a-f]+$/.test(l))) return false;
