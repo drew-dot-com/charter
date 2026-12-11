@@ -30,9 +30,9 @@ import sys
 from typing import Any
 from urllib.parse import urlparse
 
-# The MCP server this example attaches. Pinned to the 0.9 line so the tool
+# The MCP server this example attaches. Pinned to the 0.10 line so the tool
 # names and arguments below match the server that runs.
-CHARTER_MCP_PACKAGE = "charter-mcp@0.9"
+CHARTER_MCP_PACKAGE = "charter-mcp@0.10.0"
 FETCH_TOOL = "charter_fetch_pages"
 
 _HTTP_URL = re.compile(r"^https?://", re.IGNORECASE)
