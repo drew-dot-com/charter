@@ -19,7 +19,8 @@ export interface DoorClient {
   get(path: string): Promise<Answer>;
   /** A free POST: nothing is signed, whatever the door answers. */
   post(path: string, json: unknown): Promise<Answer>;
-  pay(path: string, json: unknown): Promise<Answer>;
+  /** `maxMicro`: sign at most this much for this call (the price the caller checked), never above the client's tick cap. */
+  pay(path: string, json: unknown, maxMicro?: bigint): Promise<Answer>;
   fund(method: 'GET' | 'POST' | 'PUT', path: string, json?: unknown): Promise<Answer>;
   payTo: string;
 }
@@ -107,7 +108,7 @@ export async function doorClient(o: {
     async post(path, json) {
       return answer(await send(base_, 'POST', path, json, {}, PAID_MS));
     },
-    async pay(path, json) {
+    async pay(path, json, maxMicro) {
       if (!scheme) throw new Error('this door client holds no key, so it pays nothing');
       // What this call signed, read off the retried request the payment wrapper sends: one wrapper per call,
       // so calls side by side never see each other's payment.
@@ -119,7 +120,7 @@ export async function doorClient(o: {
       }) as typeof fetch;
       const paidFetch = wrapFetchWithPaymentFromConfig(watched, {
         schemes: [{ network: BASE, client: scheme }],
-        policies: [onlyDoorExact(payTo, o.maxTickMicro) as never],
+        policies: [onlyDoorExact(payTo, maxMicro !== undefined && maxMicro < o.maxTickMicro ? maxMicro : o.maxTickMicro) as never],
       });
       const res = await send(paidFetch, 'POST', path, json, {}, PAID_MS);
       const out = await answer(res);

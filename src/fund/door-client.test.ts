@@ -103,6 +103,23 @@ test('pay() signs nothing when the 402 offers only batch', async () => {
   assert.equal(rents.length, 1, 'no retry with a payment');
 });
 
+test('pay() with a per-call cap signs nothing when the 402 asks more than that cap', async () => {
+  // The price checked before the call was 6000; the host raised it to 7000 (still under the
+  // client's 10000 tick cap) before the door priced this rent.
+  const offer = { x402Version: 2, error: 'payment required', resource: { url: 'https://door.test/v1/rent' }, accepts: [{ ...req(), maxTimeoutSeconds: 300, extra: { name: 'USD Coin', version: '2' } }] };
+  const { f, calls } = fake({}, (u, init) => {
+    if (!u.endsWith('/v1/rent')) return undefined;
+    const signed = init?.headers ? new Headers(init.headers).get('payment-signature') : null;
+    return signed ? json(200, { leaseId: 'x' }) : json(402, {}, { 'payment-required': Buffer.from(JSON.stringify(offer)).toString('base64') });
+  });
+  const f2 = (async (input: RequestInfo | URL, init?: RequestInit) =>
+    input instanceof Request ? f(input.url, { method: input.method, headers: input.headers }) : f(input, init)) as typeof fetch;
+  const c = await mk(f2);
+  await assert.rejects(c.pay('/v1/rent', { a: 1 }, 6000n));
+  const rents = calls.filter((x) => x.url.endsWith('/v1/rent'));
+  assert.equal(rents.length, 1, 'no retry with a payment above the checked price');
+});
+
 test('usdcBalance reads balanceOf on Base USDC through the injected reader', async () => {
   let seen: { address?: string; functionName?: string; args?: unknown[] } = {};
   const bal = await usdcBalance(PAYTO, 'https://rpc.test', (async (a: typeof seen & { address: string }) => { seen = a; return 12345n; }) as never);

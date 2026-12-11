@@ -571,7 +571,7 @@ class Pass {
   /** `POST /v1/rent` for `g`'s home on `offer`. Answers the door's answer, or the error a request threw. */
   private async rent(g: FundGrant, offer: Offer, home: { sshKeys: string[]; image: string }): Promise<Answer | Error> {
     try {
-      return await this.d.door.pay('/v1/rent', { offerId: offer.offerId, home: { sshKeys: home.sshKeys, image: home.image } });
+      return await this.d.door.pay('/v1/rent', { offerId: offer.offerId, home: { sshKeys: home.sshKeys, image: home.image } }, offer.tick);
     } catch (e) {
       return e instanceof Error ? e : new Error(String(e));
     }
@@ -745,7 +745,7 @@ class Pass {
     this.d.save();
     let a: Answer;
     try {
-      a = await this.d.door.pay(`/v1/leases/${leaseId}/ticks`, { index });
+      a = await this.d.door.pay(`/v1/leases/${leaseId}/ticks`, { index }, offer.tick);
     } catch (e) {
       this.backOff(g);
       return this.problem('tick', `grant ${short(g.grantId)} tick ${index}: no answer (${errText(e)}); the host's count decides at the next read, in 5 minutes`);
