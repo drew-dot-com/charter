@@ -42,7 +42,7 @@ client = MultiServerMCPClient({
     "charter": {
         "transport": "stdio",
         "command": "npx",
-        "args": ["-y", "charter-mcp@0.9"],
+        "args": ["-y", "charter-mcp@0.10.0"],
         "env": _server_env(),   # CHARTER_* caps + PATH/HOME and proxy/CA vars only
     }
 })
