@@ -19,10 +19,12 @@ export interface DoorOffer {
   tickPrice: string;
   images: string[];
   hiddenHost: boolean;
+  hiddenEgress?: boolean;
   expiresAt: number;
-  home?: { diskGiB: number; retentionDays: number; slots: number; free?: number };
+  /** `tested`: a paid home has run on this host; `root`: root login and apt; `http`: each home gets an https address. */
+  home?: { diskGiB: number; retentionDays: number; slots: number; free?: number; tested?: boolean; root?: boolean; http?: boolean };
   /** The host's record; `funding: 'waiting'` while the door cannot fund it. */
-  record?: { funding?: 'waiting' };
+  record?: { probesPassed?: number; leasesFinished?: number; successRate?: number; new?: boolean; funding?: 'waiting' };
 }
 
 /** What runLease and continueLease need of an offer the door lists. */

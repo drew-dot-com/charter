@@ -272,6 +272,31 @@ function checkPrice(o: DoorOffer, cap: Micro): void {
   }
 }
 
+const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+const plural = (n: number, one: string): string => `${n} ${one}${n === 1 ? '' : 's'}`;
+
+/** A home offer: its disk, free slots, and what the door says of it (untested, root, an https address per home). */
+function homeLabel(h: NonNullable<DoorOffer['home']>): string {
+  return [
+    `home ${h.diskGiB} GiB, ${h.free ?? '?'} of ${h.slots} free`,
+    ...(h.tested === false ? ['untested'] : []),
+    ...(h.root === true ? ['root'] : []),
+    ...(h.http === true ? ['https address'] : []),
+  ].join(', ');
+}
+
+/** The host's record in the web page's words (web/format.ts recordLabel), or nothing when the door sent none. */
+function recordLabel(r: DoorOffer['record']): string[] {
+  if (!r || !count(r.probesPassed) || !count(r.leasesFinished)) return [];
+  const rate = r.successRate;
+  const label = r.new === true
+    ? `new host: passed ${plural(r.probesPassed, 'probe')}, no finished leases yet`
+    : typeof rate === 'number' && rate >= 0 && rate <= 1
+      ? `${plural(r.leasesFinished, 'lease')} finished, ${Math.round(rate * 100)}% success, ${plural(r.probesPassed, 'probe')} passed`
+      : undefined;
+  return label === undefined ? [] : [label];
+}
+
 async function offersCommand(rest: string[], env: Env, d: CliDeps): Promise<number> {
   const { values } = parseArgs({ args: rest, options: { door: { type: 'string' } }, strict: true });
   const c = await d.client({ doorUrl: doorUrl(values.door, env), maxTickMicro: maxTick(env) });
@@ -287,8 +312,12 @@ async function offersCommand(rest: string[], env: Env, d: CliDeps): Promise<numb
         `${formatUsdc(BigInt(o.tickPrice))} USDC per ${o.intervalSeconds}s tick`,
         `${o.cpu} cpu ${o.memoryMiB} MiB`,
         `images ${o.images.join(',')}`,
-        ...(o.home ? [`home ${o.home.diskGiB} GiB, ${o.home.free ?? '?'} of ${o.home.slots} free`] : []),
+        ...(o.home ? [homeLabel(o.home)] : []),
         o.hiddenHost ? 'hidden host' : 'host not hidden',
+        ...(o.hiddenEgress === true ? ['hidden egress'] : []),
+        ...recordLabel(o.record),
+        // rent without --offer skips such a host (pickOffer), so say why.
+        ...(o.record?.funding === 'waiting' ? ['waiting for funding, not picked'] : []),
         `expires ${new Date(o.expiresAt).toISOString()}`,
       ].join('  '),
     );
