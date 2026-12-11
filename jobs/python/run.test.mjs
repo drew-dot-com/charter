@@ -70,7 +70,17 @@ test('a script past the wall cap is killed with its children and reported as tim
   assert.equal(r.result.timedOut, true);
   assert.equal(r.result.exitCode, null);
   assert.equal(r.result.signal, 'SIGKILL');
-  assert.equal(r.result.stdout, 'started\n');
+  assert.equal(r.result.stdout, 'started\n'); });
+
+test('a script killed by an unnamed signal still reports a result: SIG<n>, not a wrapper failure', opts, () => {
+  // Python's signal.Signals knows no realtime signal but 34 and 64: killed by 33, the wrapper
+  // used to raise ValueError out of run.py, writing error.txt and exiting 2 with no result.json.
+  const r = run('import os\nos.kill(os.getpid(), 33)');
+  assert.equal(r.code, 0);
+  assert.equal(r.result.exitCode, null);
+  assert.equal(r.result.signal, 'SIG33');
+  assert.equal(r.result.timedOut, false);
+  assert.equal(r.error, undefined);
 });
 
 test('a script whose setsid helper outlives it still reports what the script printed', opts, () => {
