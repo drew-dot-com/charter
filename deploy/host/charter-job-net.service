@@ -1,0 +1,34 @@
+# The job bridge's firewall (charter-job-net.sh): forwarded traffic from
+# docker0 to private, link-local and metadata ranges is dropped, and the
+# host answers a job container only on the gateway services it is handed
+# (charter-socks, anon's ports, job DNS). This closes the fetch job's DNS
+# rebinding hole at connect time: its guard checks a name, Chromium
+# resolves again, and the bridge refuses the private address either way.
+# Check first: `docker network inspect bridge` should list only charter
+# job containers; the rules bind the whole bridge. install-host.sh refuses
+# to install while a non-charter container sits on the bridge. A host where only job
+# containers use docker0 may prefer charter-job-egress.service (nothing
+# forwarded at all); the two coexist.
+# Install (root): install-host.sh does it. By hand:
+#   cp deploy/host/charter-job-net.sh /usr/local/bin/ && chmod 755 /usr/local/bin/charter-job-net.sh
+#   cp deploy/host/charter-job-net.service /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now charter-job-net.service
+# Ordered before docker, so the rules are in place before any container
+# runs; RequiredBy keeps docker down if it fails (fail closed). The rules
+# match on the bridge's name, so no bridge need exist yet.
+[Unit]
+Description=Charter job bridge: no private or metadata egress from docker0
+DefaultDependencies=no
+# Ordering only: a firewall service that loads or flushes a ruleset runs first, so it never wipes these rules (the same list as charter-home-fw.service).
+After=local-fs.target nftables.service netfilter-persistent.service ufw.service firewalld.service
+# After charter-home-fw too: both run before docker, and serializing them keeps their iptables edits from racing at boot.
+After=charter-home-fw.service
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/charter-job-net.sh
+
+[Install]
+RequiredBy=docker.service
