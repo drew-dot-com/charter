@@ -55,7 +55,9 @@ export function redactPath(p: string): string {
       } catch {
         // Not valid percent-encoding: the route cannot read an id out of it either.
       }
-      return ID_SEGMENT.test(decoded) ? ':id' : seg;
+      // A percent-encoded separator (`leases%2F<id>`, `allow%3Fid%3D<id>`) keeps the id inside
+      // one raw segment, but decoded it is just as readable, so judge each piece of it too.
+      return decoded.split(/[^0-9a-zA-Z]+/).some((piece) => ID_SEGMENT.test(piece)) ? ':id' : seg;
     })
     .join('/');
 }
