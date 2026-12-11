@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createServer as createTcpServer, type AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { normalizeHostUrl } from './hosts.js';
 import { blockAddresses, blockedAddress, safeFetch, SafeFetchError } from './safe-fetch.js';
@@ -216,6 +216,27 @@ test("safeFetch rejects with the caller's abort reason", async () => {
     await assert.rejects(safeFetch(s.url(), { signal: c.signal }, local), (e) => e === why);
   } finally {
     await s.close();
+  }
+});
+
+test('safeFetch clears its timeout timer when a null-body response closes without ending', async () => {
+  const s = createTcpServer((sock) => {
+    sock.once('data', () => {
+      sock.write('HTTP/1.1 205 Reset Content\r\nContent-Length: 10\r\n\r\n');
+      setTimeout(() => sock.destroy(), 10);
+    });
+  });
+  await new Promise<void>((r) => s.listen(0, '127.0.0.1', r));
+  const port = (s.address() as AddressInfo).port;
+  try {
+    const timersBefore = process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
+    const r = await safeFetch(`http://host.test:${port}/`, { timeoutMs: 2_000 }, local);
+    assert.equal(r.status, 205);
+    await new Promise((res) => setTimeout(res, 50));
+    const timersAfter = process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
+    assert.equal(timersAfter, timersBefore);
+  } finally {
+    await new Promise<void>((r) => s.close(() => r()));
   }
 });
 
