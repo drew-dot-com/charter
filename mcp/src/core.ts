@@ -304,10 +304,11 @@ export interface LeaseView {
   paidIntervals: number;
   paidThrough: string;
   minutesLeft: number | null;
-  /** A home's way in, once the host has published it. */
-  ssh?: { host: string; port: number; user: string; how: string };
+  /** A home's way in, once the host has published it. The fields are there only for a valid login:
+   *  an address sshHow refuses comes back as `how` alone, with none of the host's values repeated. */
+  ssh?: { host?: string; port?: number; user?: string; how: string };
   /** A second way in over the Anyone network, when the host publishes one beside a public `ssh`. */
-  onion?: { host: string; port: number; user: string; how: string };
+  onion?: { host?: string; port?: number; user?: string; how: string };
   /** A home's public https address, on a host whose offer says home.http: what listens on `port` in the home answers at `url`. */
   http?: { url: string; port: number };
   outputParts: number;
@@ -379,7 +380,11 @@ export function sshHow(ssh: { host?: unknown; port?: unknown; user?: unknown }):
   return `Plain SSH: ssh -p ${port} tenant@${host}`;
 }
 
-const way = (a: { host?: unknown; port?: unknown; user?: unknown }) => ({ host: String(a.host), port: Number(a.port ?? 22), user: String(a.user ?? 'tenant'), how: sshHow(a) });
+/** One way in as the view shows it: the fields only when sshHow gives a login for them, else the warning alone. */
+const way = (a: { host?: unknown; port?: unknown; user?: unknown }) => {
+  const how = sshHow(a);
+  return how === BAD_SSH ? { how } : { host: String(a.host), port: Number(a.port ?? 22), user: String(a.user ?? 'tenant'), how };
+};
 
 /**
  * A home's https address as a host publishes it (https://<name>, no userinfo, port or path), or undefined: a URL of
