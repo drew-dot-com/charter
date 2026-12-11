@@ -382,13 +382,19 @@ export function sshHow(ssh: { host?: unknown; port?: unknown; user?: unknown }):
 const way = (a: { host?: unknown; port?: unknown; user?: unknown }) => ({ host: String(a.host), port: Number(a.port ?? 22), user: String(a.user ?? 'tenant'), how: sshHow(a) });
 
 /**
- * A home's https address as a host publishes it (https://<name>, no userinfo, port or path), or undefined: a URL of
+ * A home's https address as a host publishes it (https://<public name>, no userinfo, port or path), or undefined: a URL of
  * any other shape is not repeated.
  */
 function httpAccess(h: { url?: unknown; port?: unknown } | null | undefined): { url: string; port: number } | undefined {
   if (typeof h?.url !== 'string' || !h.url.startsWith('https://')) return undefined;
   const name = h.url.slice('https://'.length);
-  if (!HOSTNAME.test(name) || !name.includes('.') || name.toLowerCase().endsWith('.anyone')) return undefined;
+  // The same public-only rule as the ssh login above: a private, loopback, link-local or
+  // local-network name (127.0.0.1, router.local, nas.home.arpa, nas.internal) resolves on the
+  // reader's own network, never to the rented home, so it is not repeated as the home's address.
+  const lower = name.toLowerCase();
+  if (lower.endsWith('.anyone') || lower === 'home.arpa' || lower.endsWith('.home.arpa') || lower.endsWith('.internal')) return undefined;
+  const plain = IPV4.test(name) ? isPublicIPv4(name) : HOSTNAME.test(name) && isPublicHostname(name);
+  if (!plain) return undefined;
   return { url: h.url, port: typeof h.port === 'number' && Number.isInteger(h.port) && h.port >= 1 && h.port <= 65535 ? h.port : 8080 };
 }
 

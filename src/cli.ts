@@ -417,7 +417,13 @@ function moreAccessLines(a: HomeAccess): string[] {
   const url = a.http?.url;
   if (typeof url === 'string' && url.startsWith('https://')) {
     const name = url.slice('https://'.length);
-    if (HOSTNAME.test(name) && name.includes('.') && !name.toLowerCase().endsWith('.anyone')) {
+    // The same public-only rule as the ssh login above: a private, loopback, link-local or
+    // local-network name (127.0.0.1, router.local, nas.home.arpa, nas.internal) resolves on the
+    // reader's own network, never to the rented home, so it is not printed as the home's address.
+    const lower = name.toLowerCase();
+    const local = lower.endsWith('.anyone') || lower === 'home.arpa' || lower.endsWith('.home.arpa') || lower.endsWith('.internal');
+    const plain = IPV4.test(name) ? isPublicIPv4(name) : HOSTNAME.test(name) && isPublicHostname(name);
+    if (!local && plain) {
       const port = a.http?.port;
       lines.push(`${url} (port ${typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 8080} in the home)`);
     }
