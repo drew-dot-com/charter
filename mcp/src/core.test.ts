@@ -332,7 +332,20 @@ test('a lease view gives no ssh command for an address that is not a valid login
     assert.match(view.ssh!.how, /not a valid ssh login/, JSON.stringify(ssh));
     assert.ok(!view.ssh!.how.includes(String(ssh.host)), `no value repeated: ${JSON.stringify(ssh)}`);
     assert.ok(!view.ssh!.how.includes(String(ssh.port)), `no port repeated: ${JSON.stringify(ssh)}`);
+    // The structured fields beside `how` must not hand back what the warning refuses to repeat:
+    // an agent reading host/port/user could build the very login sshHow would not give.
+    assert.ok(!('host' in view.ssh!) && !('port' in view.ssh!) && !('user' in view.ssh!), `no field repeated: ${JSON.stringify(ssh)}`);
   }
+  // The same for an onion way in beside a valid ssh login.
+  const badOnion = fake({
+    [`/v1/leases/${ID}`]: {
+      status: 200,
+      body: { lease: { state: 'running', paidIntervals: 1, access: { ssh: { host: '37.27.86.235', port: 22003, user: 'tenant' }, onion: { host: '-oProxyCommand=sh', port: 22, user: 'tenant' } } } },
+    },
+  });
+  const { view: onionView } = await lease(badOnion, ID);
+  assert.match(onionView.onion!.how, /not a valid ssh login/);
+  assert.ok(!('host' in onionView.onion!) && !('port' in onionView.onion!) && !('user' in onionView.onion!), 'no onion field repeated');
   assert.equal(sshHow({ host: 'box.example.com', port: 22003, user: 'tenant' }), 'Plain SSH: ssh -p 22003 tenant@box.example.com');
   // A hex-looking label beside a real name is still a DNS name, not an inet_aton address.
   assert.equal(sshHow({ host: '0x7f.example.com', port: 22003, user: 'tenant' }), 'Plain SSH: ssh -p 22003 tenant@0x7f.example.com');
