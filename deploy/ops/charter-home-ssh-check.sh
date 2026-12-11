@@ -53,6 +53,10 @@ learn() {
   body=$(curl -fsS -m 20 "$DOOR/v1/leases/$id" 2>/dev/null) || return 1
   # "retry" (nothing cached, asked again next run): a null lease, or no homeId and no job. A home with no
   # host yet (a lease can open before its host has booted) is "noaddr": not cached either, but a miss. Onion is cached only for a *.anyone host.
+  # The lease is the host's own answer, served by the door as-is: homeId, host and port are
+  # host-chosen strings that land in file names, an alert title and nc's argv. Only the shapes
+  # a real home publishes are taken (a plain id, a hostname or IP literal that cannot read as
+  # an nc option, a numeric port); anything else is "retry", neither cached nor probed.
   line=$(printf '%s' "$body" | jq -r '
     .lease as $l
     | if $l == null or (($l.homeId // "") == "" and $l.job == null) then "retry"
@@ -61,9 +65,14 @@ learn() {
         | if ($home | not) then "nothome"
           else ($l.homeId // $l.id // "") as $h
             | ($l.access.ssh.host // "") as $host
-            | if $host == "" then "noaddr \($h)"
-              elif ($host | endswith(".anyone")) then "onion \($h)"
-              else "home \($h) \($host) \($l.access.ssh.port // 22)" end
+            | ($l.access.ssh.port // 22) as $port
+            | if ($h | test("^[A-Za-z0-9][A-Za-z0-9_-]*$") | not) then "retry"
+              elif $host == "" then "noaddr \($h)"
+              elif ($host | endswith(".anyone")) then
+                if ($host | test("^[A-Za-z0-9][A-Za-z0-9._-]*$")) then "onion \($h)" else "retry" end
+              elif ($host | test("^[A-Za-z0-9][A-Za-z0-9._:-]*$") | not) then "retry"
+              elif ($port | type) != "number" or $port != ($port | floor) or $port < 1 or $port > 65535 then "retry"
+              else "home \($h) \($host) \($port)" end
           end
       end' 2>/dev/null) || return 1
   [ "$line" = retry ] && return 1
@@ -107,6 +116,11 @@ for id in $live; do
     home) ;;
     *) continue ;;
   esac
+  # The same shapes learn() takes, checked again on the cached line: a cache from before
+  # that check must not reach nc's argv or an alert key either.
+  if ! [[ "$hid" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ && "$host" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]*$ && "$port" =~ ^[0-9]+$ ]] || [ "${#port}" -gt 5 ] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+    echo "skip $id: cached address is not a plain host and port"; continue
+  fi
   key="home-ssh-$hid"; title="Charter home $hid SSH"
   if probe "$host" "$port"; then
     echo "ok $hid $host:$port"
@@ -124,7 +138,7 @@ for c in "$STATE"/home-ssh-*.cache "$STATE"/home-ssh-*.hid; do
   id="${c##*/home-ssh-}"; id="${id%.*}"
   [ -n "${seen[$id]:-}" ] && continue
   case "$c" in *.hid) read -r hid < "$c" ;; *) read -r _ hid _ < "$c" ;; esac
-  [ -n "${hid:-}" ] && rm -f "$STATE/home-ssh-$hid.state" "$STATE/home-ssh-$hid.state.since" "$STATE/home-ssh-$hid.state.alerted"
+  [[ "${hid:-}" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] && rm -f "$STATE/home-ssh-$hid.state" "$STATE/home-ssh-$hid.state.since" "$STATE/home-ssh-$hid.state.alerted"
   rm -f "$STATE/home-ssh-$id.cache" "$STATE/home-ssh-$id.hid" "$STATE/home-ssh-$id.miss"
 done
 exit 0

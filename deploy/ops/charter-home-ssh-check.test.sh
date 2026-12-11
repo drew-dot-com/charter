@@ -18,7 +18,9 @@ cat > "$T/data/door-ledger.json" <<J
  {"leaseId":"L-null","createdAt":$now,"offer":$off,"offerId":"o","stopped":false,"ticksPaidToHost":5},
  {"leaseId":"L-nojob","createdAt":$now,"offer":$off,"offerId":"o","stopped":false,"ticksPaidToHost":5},
  {"leaseId":"L-any","createdAt":$now,"offer":$off,"offerId":"o","stopped":false,"ticksPaidToHost":5},
- {"leaseId":"L-old","createdAt":1000,"offer":$off,"offerId":"o","stopped":false,"ticksPaidToHost":5}
+ {"leaseId":"L-old","createdAt":1000,"offer":$off,"offerId":"o","stopped":false,"ticksPaidToHost":5},
+ {"leaseId":"L-evil","createdAt":$now,"offer":$off,"offerId":"o","stopped":false,"ticksPaidToHost":5},
+ {"leaseId":"L-badport","createdAt":$now,"offer":$off,"offerId":"o","stopped":false,"ticksPaidToHost":5}
 ]
 J
 echo "{\"lease\":{\"id\":\"L-ok\",\"homeId\":\"h-ok\",\"job\":{\"image\":\"charter-home\"},\"access\":{\"ssh\":{\"host\":\"127.0.0.1\",\"port\":$OKP,\"user\":\"u\"}}}}" > "$T/www/v1/leases/L-ok"
@@ -27,6 +29,8 @@ echo '{"lease":{"id":"L-job","job":{"image":"alpine"}}}' > "$T/www/v1/leases/L-j
 echo '{"lease":{"id":"L-late","homeId":"h-late","job":{"image":"charter-home"}}}' > "$T/www/v1/leases/L-late"
 echo '{"lease":null}' > "$T/www/v1/leases/L-null"
 echo '{"lease":{"id":"L-nojob"}}' > "$T/www/v1/leases/L-nojob"
+echo "{\"lease\":{\"id\":\"L-evil\",\"homeId\":\"h-evil\",\"job\":{\"image\":\"charter-home\"},\"access\":{\"ssh\":{\"host\":\"-l\",\"port\":$OKP}}}}" > "$T/www/v1/leases/L-evil"
+echo '{"lease":{"id":"L-badport","homeId":"h-badport","job":{"image":"charter-home"},"access":{"ssh":{"host":"127.0.0.1","port":"22 -l"}}}}' > "$T/www/v1/leases/L-badport"
 echo '{"lease":{"id":"L-any","homeId":"h-any","job":{"image":"charter-home"},"access":{"ssh":{"host":"abcdef.anyone","port":22}}}}' > "$T/www/v1/leases/L-any"
 (cd "$T/www" && exec python3 -m http.server $WEBP --bind 127.0.0.1 >/dev/null 2>&1) &
 python3 - $OKP <<'PY' &
@@ -47,6 +51,11 @@ if grep -q 'L-stopped\|L-old\|h-job' <<<"$out"; then echo "FAIL stopped/expired/
 expect '^skip L-nojob' "$out"
 [ "$(cat "$T/state/home-ssh-L-any.cache")" = "onion h-any" ] && echo "PASS .anyone host cached as onion" || { echo "FAIL onion cache"; fail=1; }
 expect '^skip h-any: onion-only' "$out"
+# a host publishing an nc option as its ssh host, or a non-numeric port, is not cached or probed
+expect '^skip L-evil' "$out"
+expect '^skip L-badport' "$out"
+[ -e "$T/state/home-ssh-L-evil.cache" ] && { echo "FAIL nc-option host cached"; fail=1; } || echo "PASS nc-option host not cached"
+[ -e "$T/state/home-ssh-L-badport.cache" ] && { echo "FAIL non-numeric port cached"; fail=1; } || echo "PASS non-numeric port not cached"
 # an address-less home answer and a null lease are not cached; the home is probed once it has an address
 [ -e "$T/state/home-ssh-L-late.cache" ] && { echo "FAIL address-less home cached"; fail=1; } || echo "PASS address-less home not cached, not probed"
 [ -e "$T/state/home-ssh-L-null.cache" ] && { echo "FAIL null lease cached"; fail=1; } || echo "PASS null lease not cached"

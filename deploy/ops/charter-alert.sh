@@ -44,6 +44,8 @@ new="${2:?usage: charter-alert.sh <key> ok|fail <title> [detail]}"
 title="${3:?usage: charter-alert.sh <key> ok|fail <title> [detail]}"
 detail="${4:-}"
 case "$new" in ok|fail|event) ;; *) echo "charter-alert: state must be ok, fail or event" >&2; exit 2 ;; esac
+# The key names the state files under $STATE: a plain name only, never a path.
+case "$key" in *[!A-Za-z0-9._-]*|.*|*..*) echo "charter-alert: key must be a plain name" >&2; exit 2 ;; esac
 
 ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 log() { echo "$(ts) $key $*" >> "$STATE/alerts.log"; }
