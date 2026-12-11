@@ -51,10 +51,29 @@ function extractLinks(text: string): { links: string[]; stripped: string; proble
   return { links, stripped, problems };
 }
 
+/** A 32+-hex path segment or query value: a lease or allowance id (32 hex), or an owner/grant credential (64). */
+const BEARER_ID = /^[0-9a-f]{32,}$/i;
+
 function linkProblem(link: string, ctx: LintCtx): string | undefined {
   const host = hostOf(link);
   const path = canonical(link).slice(host.length);
-  if (host === hostOf(ctx.siteHost)) return undefined;
+  if (host === hostOf(ctx.siteHost)) {
+    // A page link is fine; one carrying a bearer id posts the lease or the approve link to everyone.
+    // The id is not echoed: the reason is written to the log. Percent-encoding is decoded first, as
+    // the door decodes it before the route reads the id.
+    for (const piece of path.split(/[^A-Za-z0-9%]+/)) {
+      let decoded = piece;
+      try {
+        decoded = decodeURIComponent(piece);
+      } catch {
+        // Not valid percent-encoding: no route reads an id out of it either.
+      }
+      // Decoding can reveal a separator (%2F, %3F, %3D) that hid the id inside one piece.
+      if (decoded.split(/[^A-Za-z0-9]+/).some((part) => BEARER_ID.test(part)))
+        return 'site link carries a bearer id (a lease or allowance id)';
+    }
+    return undefined;
+  }
   if (host === 'basescan.org') {
     const ok = ctx.facts.txLinks.some((t) => canonical(t) === canonical(link));
     return ok ? undefined : `basescan link not in the fact sheet: ${link}`;
