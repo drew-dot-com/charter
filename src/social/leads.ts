@@ -110,12 +110,27 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
     deps.state.update((s) => void s.log.push({ at: now, kind: 'skip', text: `lead ${p.id}: ${reason}`, id: p.id }));
   };
 
+  let searched = false;
   for (const query of cfg.queries) {
     const st = deps.state.get();
     if (st.leads.sentToday >= cfg.maxPerDay || st.leads.readsToday + PAGE > cfg.maxReadsPerDay) return;
     if (await blocked(deps, deps.now())) return;
 
-    const r = await searchFrom(deps.x, query, st.leads.cursors[query]);
+    let r: Awaited<ReturnType<typeof searchFrom>>;
+    try {
+      r = await searchFrom(deps.x, query, st.leads.cursors[query]);
+    } catch (e) {
+      // No query read yet: the run never happened, so its slot is not spent either (as with a facts
+      // failure above) and the next tick retries. Once a search has answered, the run stands.
+      if (!searched) {
+        deps.state.update((s) => {
+          if (last === undefined) delete s.leads.lastRunAt;
+          else s.leads.lastRunAt = last;
+        });
+      }
+      throw e;
+    }
+    searched = true;
     const posts = [...r.posts].sort((a, b) => (idNum(a.id) < idNum(b.id) ? -1 : 1));
     const newest = r.newestId ?? posts[posts.length - 1]?.id;
     deps.state.update((s) => {

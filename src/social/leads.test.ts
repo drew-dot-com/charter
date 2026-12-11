@@ -173,6 +173,24 @@ test('any other X error still stops the run', async () => {
   await assert.rejects(leadsTick(t.deps), /503/);
 });
 
+test('a search that throws before any query is read does not spend the schedule slot', async () => {
+  const t = setup();
+  const before = NOW - 7 * HOUR;
+  t.state.update((s) => void (s.leads.lastRunAt = before));
+  const real = t.deps.x.search;
+  let down = true;
+  (t.deps.x as { search: unknown }).search = async (query: string, sinceId?: string) => {
+    if (down) throw new XError('X GET /2/tweets/search/recent failed with 503: busy', 503);
+    return real(query, sinceId);
+  };
+  await assert.rejects(leadsTick(t.deps), /503/);
+  assert.equal(t.state.get().leads.lastRunAt, before, 'the failed run leaves the slot unspent');
+  down = false;
+  await leadsTick(t.deps);
+  assert.equal(t.sent.length, 1, 'the next tick retries instead of waiting out everyHours');
+  assert.equal(t.state.get().leads.lastRunAt, NOW);
+});
+
 test('paused or a dead kill switch: no read, and the run is not used up', async () => {
   const t = setup();
   t.state.update((s) => void (s.paused = true));
