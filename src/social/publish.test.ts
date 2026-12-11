@@ -254,6 +254,26 @@ test('a 2xx answer with no post id is a lost answer too, not a certain failure',
   assert.equal(state.get().spendUsdToday, X_PRICE_USD.post);
 });
 
+test('a lost answer whose recording throws is still never retried in this process', async () => {
+  let calls = 0;
+  const { deps, state, tg } = setup({ fail: () => (++calls === 1 ? new TypeError('fetch failed') : undefined) });
+  // The reservation write lands; the write recording the lost answer throws.
+  const real = state.update.bind(state);
+  let writes = 0;
+  state.update = (fn) => {
+    writes += 1;
+    if (writes === 2) throw new Error('disk full');
+    real(fn);
+  };
+  assert.equal(await publish(deps, event('e1')), 'failed');
+  assert.equal(state.get().attempts.e1, undefined, 'the recording really did fail');
+  assert.ok(tg.sent.some((m) => m.includes('could not be recorded')), 'Drew is told the record failed');
+  // A later tick with the same key never reaches X again, even though the
+  // attempts gate on disk never learned the key is done.
+  assert.equal(await publish(deps, event('e1')), 'failed');
+  assert.equal(calls, 1, 'X was called once, for the post that may have landed');
+});
+
 test('a throwing Telegram never changes the result', async () => {
   const live = setup({ tgFail: true });
   assert.equal(await publish(live.deps, event('e1')), 'posted');

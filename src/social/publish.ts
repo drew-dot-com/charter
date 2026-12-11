@@ -61,6 +61,15 @@ export function hourlyAlertDue(s: SocialState, key: string, now: number): boolea
   return true;
 }
 
+/**
+ * Keys whose X answer was lost, per state store, for this process. The attempts gate on disk is the
+ * record; this set is what keeps the no-retry promise when recording that gate itself throws (a disk
+ * error persisting state) — without it the next tick would call X again for a post that may already
+ * be posted and charged. A restart still relies on the disk record, which is why Drew is told when
+ * the recording failed.
+ */
+const lostKeys = new WeakMap<StateStore, Set<string>>();
+
 const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, 200);
 
 /**
@@ -92,6 +101,7 @@ export async function publish(deps: PublishDeps, item: PublishItem): Promise<Pub
     await tell(tg, `publish refused ${item.key}: a reply needs replyTo, author and conversationId`);
     return 'failed';
   }
+  if (lostKeys.get(state)?.has(item.key)) return 'failed';
   const live = cfg.dryRun === false;
   const cost = costOf('post', { hasUrl: hasLink(item.text) });
   const now = deps.now();
@@ -168,7 +178,14 @@ export async function publish(deps: PublishDeps, item: PublishItem): Promise<Pub
     // its reservation is never given back, or the retry could post it twice while the day's spend
     // book counted neither charge. An answer X actually sent (an XError status) posted nothing.
     const lost = !(e instanceof XError) || /returned no id/.test(e.message);
+    if (lost) {
+      // Before recording: if the recording throws, this process still never retries the key.
+      let done = lostKeys.get(state);
+      if (!done) lostKeys.set(state, (done = new Set()));
+      done.add(item.key);
+    }
     let tries = 0;
+    let recorded = true;
     try {
       state.update((s) => {
         tries = lost ? MAX_ATTEMPTS : (s.attempts[item.key] ?? 0) + 1;
@@ -181,10 +198,11 @@ export async function publish(deps: PublishDeps, item: PublishItem): Promise<Pub
         s.log.push({ at: now, kind: 'error', text: `${item.key}: ${status}: ${msg(e)}${lost ? ' (answer lost: may already be posted, not retried)' : ''}` });
       });
     } catch {
+      recorded = false;
       // The attempt could not be recorded; the reservation stands, which errs toward not posting.
     }
     if (lost) {
-      await tell(tg, `gave up on ${item.key}: X gave no answer (${msg(e)}), so it may already be posted; not retried, and its cost stays counted. Check the account before posting it by hand.`);
+      await tell(tg, `gave up on ${item.key}: X gave no answer (${msg(e)}), so it may already be posted; not retried, and its cost stays counted.${recorded ? '' : ' That could not be recorded in the state file, so this process will not retry it, but a restart might: check the account before restarting or posting it by hand.'}`);
     } else if (tries >= MAX_ATTEMPTS) {
       await tell(tg, `gave up on ${item.key} after ${MAX_ATTEMPTS} attempts: ${status}: ${msg(e)}`);
     } else {
