@@ -20,6 +20,10 @@ export interface Mention {
  */
 export const X_PRICE_USD = { post: 0.015, postWithUrl: 0.2, readPost: 0.005 };
 
+/** Mentions one read asks for at most: every returned mention is charged as a read, so a caller reserving
+ * against the spend cap reserves this many (loops.ts `mentionTick`). */
+export const MENTION_PAGE = 100;
+
 export function costOf(kind: 'post' | 'read', opts: { hasUrl?: boolean; count?: number } = {}): number {
   if (kind === 'post') return opts.hasUrl ? X_PRICE_USD.postWithUrl : X_PRICE_USD.post;
   return X_PRICE_USD.readPost * (opts.count ?? 1);
@@ -120,7 +124,7 @@ export class XClient {
       'tweet.fields': 'conversation_id,created_at,author_id',
       expansions: 'author_id',
       'user.fields': 'username',
-      max_results: '100',
+      max_results: String(MENTION_PAGE),
     };
     if (sinceId) q.since_id = sinceId;
     const r = (await this.call('GET', `/2/users/${encodeURIComponent(this.keys.userId)}/mentions`, q)) as MentionsBody;

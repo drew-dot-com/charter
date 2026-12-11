@@ -387,6 +387,32 @@ test('a mentionTick at the spend cap reads nothing and alerts once', async () =>
   assert.equal(t.tg.sent.filter((m) => m.startsWith('spend cap reached')).length, 1);
 });
 
+test('a mentionTick that cannot cover a full page of reads reads nothing, so the cap is never crossed', async () => {
+  // $1.79 of $2 leaves room for the dearest post ($0.20) but not for a full
+  // 100-mention page ($0.50): the read is charged per returned mention, after
+  // the fact, so it must be reserved before the call.
+  const t = setup({});
+  t.state.update((s) => {
+    s.mentionsInitialized = true;
+    s.mentionSinceId = '100';
+    s.spendUsdToday = 1.79;
+  });
+  t.x.setMentions({ mentions: [mention('200')], newestId: '200' });
+  await mentionTick(t.deps);
+  await mentionTick(t.deps);
+  assert.deepEqual(t.x.reads, []);
+  assert.equal(t.state.get().mentionSinceId, '100', 'the cursor waits for the next UTC day');
+  assert.equal(t.tg.sent.filter((m) => m.includes('mention read')).length, 1, 'one alert, not one a tick');
+
+  // Exactly enough for a full page: the read runs and lands on the cap, not past it.
+  const u = setup({});
+  u.state.update((s) => void (s.spendUsdToday = 1.5));
+  u.x.setMentions({ mentions: Array.from({ length: 100 }, (_, i) => mention(String(200 + i))), newestId: '299' });
+  await mentionTick(u.deps);
+  assert.deepEqual(u.x.reads, [undefined]);
+  assert.ok(Math.abs(u.state.get().spendUsdToday - 2) < 1e-9, 'a full page at $1.50 of $2 lands exactly on the cap');
+});
+
 // weeklyTick
 
 test('isoWeekKey follows ISO 8601', () => {
