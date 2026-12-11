@@ -136,6 +136,21 @@ test('a tick for an unknown lease is 404 before the gate charges', async () => {
   }
 });
 
+test('a duplicate tick is answered before the gate, so the door is not charged twice for one interval', async () => {
+  const t = await setup();
+  try {
+    const leaseId = (await t.signed('POST', '/v1/leases', { job: JOB })).body.leaseId as string;
+    assert.equal((await t.signed('POST', `/v1/leases/${leaseId}/ticks`, { index: 0 })).body.duplicate, false);
+    assert.deepEqual(await t.signed('POST', `/v1/leases/${leaseId}/ticks`, { index: 0 }), {
+      status: 200,
+      body: { paidIntervals: 1, paidThrough: T0 + 30_000, duplicate: true },
+    });
+    assert.deepEqual(t.gated, [leaseId], 'the gate charged the first tick only');
+  } finally {
+    t.done();
+  }
+});
+
 test('a signature covers the query string, and a tampered body is 401', async () => {
   const t = await setup();
   try {

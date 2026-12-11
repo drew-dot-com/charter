@@ -36,6 +36,19 @@ export function hostHttpApp(deps: HostHttpDeps): express.Express {
     if (!leaseOf(deps, req)) return void res.status(404).json({ error: 'not_found' });
     next();
   };
+  // A tick the lease already counted is answered before the gate too: the gate settles a 200, so a
+  // duplicate sent through it charges the door a second time for the same interval. The door can
+  // send one when it restarts after this host counted a tick but before its own ledger recorded it,
+  // and the renter then retries that index. Only a running lease answers duplicate (tickHandler
+  // answers a done or closed one 409, which the gate never settles).
+  const duplicateTick: express.RequestHandler = (req, res, next) => {
+    const lease = leaseOf(deps, req)!;
+    const { index } = (req.body ?? {}) as { index?: unknown };
+    if (lease.state === 'running' && typeof index === 'number' && Number.isSafeInteger(index) && index >= 0 && index < lease.paidIntervals) {
+      return void res.json({ paidIntervals: lease.paidIntervals, paidThrough: lease.paidThrough, duplicate: true });
+    }
+    next();
+  };
   // The gate settles the payment after the handler has answered, and replaces a 200 whose settlement
   // failed with a refusal. A tick the handler accepted is then taken back (undoTick). The gate resolves
   // once that is decided, also when the door has stopped waiting (its send timed out and the socket is
@@ -55,7 +68,7 @@ export function hostHttpApp(deps: HostHttpDeps): express.Express {
     }
     if (res.statusCode >= 400) undo();
   };
-  app.post('/v1/leases/:id/ticks', ...door, known, paidTick, tickHandler(deps));
+  app.post('/v1/leases/:id/ticks', ...door, known, duplicateTick, paidTick, tickHandler(deps));
   app.post('/v1/leases/:id/web', ...door, known, webHandler(deps));
 
   return finish(app);
