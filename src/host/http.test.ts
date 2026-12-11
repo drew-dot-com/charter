@@ -151,6 +151,89 @@ test('a duplicate tick is answered before the gate, so the door is not charged t
   }
 });
 
+test('a duplicate arriving while the first tick still settles waits: if settlement fails, the retry pays as a fresh tick', async () => {
+  // The handler counts a tick before the gate settles it, and undoTick takes it back when settlement
+  // fails. A retry of that index meanwhile must not be told the interval is bought: it waits for the
+  // settlement, and when the tick is undone it goes through the gate itself, charged once.
+  let settling!: () => void;
+  const asked = new Promise<void>((r) => (settling = r));
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  let attempts = 0;
+  let settled = 0;
+  const gate = stubGate(() => OFFER.tickPrice, {
+    settle: async () => {
+      attempts++;
+      if (attempts === 1) {
+        settling();
+        await held;
+        throw new Error('transaction_failed');
+      }
+      settled++;
+    },
+  });
+  const t = await setup(undefined, gate);
+  try {
+    const before = { id: LID, offerId: 'o1', job: HOME_JOB, state: 'running' as const, createdAt: T0 - 1000, paidIntervals: 1, paidThrough: T0 + 20_000, homeId: 'a'.repeat(16), access: ACCESS, startedAt: T0 - 900 };
+    t.store.put(before);
+    const first = t.signed('POST', `/v1/leases/${LID}/ticks`, { index: 1 });
+    await asked;
+    assert.equal(t.store.get(LID)!.paidIntervals, 2, 'the handler counted the tick before its settlement');
+    let retryAnswered = false;
+    const retry = t.signed('POST', `/v1/leases/${LID}/ticks`, { index: 1 }).then((r) => {
+      retryAnswered = true;
+      return r;
+    });
+    for (let i = 0; i < 50 && !retryAnswered; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(retryAnswered, false, 'the retry is not told the unsettled interval is bought');
+    release();
+    assert.equal((await first).status, 402, 'the first tick did not settle');
+    assert.deepEqual(await retry, { status: 200, body: { paidIntervals: 2, paidThrough: T0 + 50_000, duplicate: false } }, 'the retry pays for the interval itself');
+    assert.equal(attempts, 2);
+    assert.equal(settled, 1, 'charged once, for the retry');
+    assert.equal(t.store.get(LID)!.paidIntervals, 2);
+  } finally {
+    release();
+    t.done();
+  }
+});
+
+test('a duplicate arriving while the first tick still settles waits, then answers duplicate once it has settled', async () => {
+  let settling!: () => void;
+  const asked = new Promise<void>((r) => (settling = r));
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  let attempts = 0;
+  const gate = stubGate(() => OFFER.tickPrice, {
+    settle: async () => {
+      attempts++;
+      settling();
+      await held;
+    },
+  });
+  const t = await setup(undefined, gate);
+  try {
+    const before = { id: LID, offerId: 'o1', job: HOME_JOB, state: 'running' as const, createdAt: T0 - 1000, paidIntervals: 1, paidThrough: T0 + 20_000, homeId: 'a'.repeat(16), access: ACCESS, startedAt: T0 - 900 };
+    t.store.put(before);
+    const first = t.signed('POST', `/v1/leases/${LID}/ticks`, { index: 1 });
+    await asked;
+    let retryAnswered = false;
+    const retry = t.signed('POST', `/v1/leases/${LID}/ticks`, { index: 1 }).then((r) => {
+      retryAnswered = true;
+      return r;
+    });
+    for (let i = 0; i < 50 && !retryAnswered; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(retryAnswered, false, 'the retry waits for the settlement it duplicates');
+    release();
+    assert.equal((await first).status, 200);
+    assert.deepEqual(await retry, { status: 200, body: { paidIntervals: 2, paidThrough: T0 + 50_000, duplicate: true } });
+    assert.equal(attempts, 1, 'the gate charged the first tick only');
+  } finally {
+    release();
+    t.done();
+  }
+});
+
 test('a signature covers the query string, and a tampered body is 401', async () => {
   const t = await setup();
   try {
