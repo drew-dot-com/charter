@@ -88,6 +88,23 @@ test('createDisk refuses an existing file and labels a truncate failure', async 
   );
 });
 
+test('createDisk removes the unformatted image when mkfs fails so a retry does not hit disk_exists', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'charter-disk-'));
+  const img = join(dir, 'disk.img');
+  const truncate: Exec = async (args) => {
+    await writeFile(args.at(-1)!, '');
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  let failMkfs = true;
+  const mkfs: Exec = async () => (failMkfs ? { code: 1, stdout: '', stderr: 'no space' } : { code: 0, stdout: '', stderr: '' });
+  await assert.rejects(
+    createDisk({ truncate, mkfs }, img, 2),
+    (e: unknown) => e instanceof HomeError && e.code === 'mkfs_failed',
+  );
+  failMkfs = false;
+  await createDisk({ truncate, mkfs }, img, 2);
+});
+
 test('ensureVolume throws volume_failed when create fails', async () => {
   const f = fake(() => ({ code: 1, stderr: ' boom\n' }));
   await assert.rejects(
