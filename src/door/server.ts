@@ -361,7 +361,10 @@ export function doorApp(deps: DoorDeps): express.Express {
   /**
    * The offer a rent body opens on, and its job (null for an empty body: a probe, priced at the default).
    * A home goes to the host that holds it (pinnedOffer). Else a named offerId must be listed; with none, the
-   * first offer that runs the job as rankOffers orders them.
+   * first offer that runs the job as rankOffers orders them. A new home (no host holds it yet) also needs a
+   * free home slot: an offer reporting `home.free` 0 would only answer the open `busy`, as both clients
+   * already assume when they pick. A pinned or named home is not skipped for that: its disk is there, and
+   * the cached count may lag the lease that just closed.
    */
   const pickRentOffer = (list: Offer[], body: unknown): { offer: Offer; job: JobSpec | null } | 'bad_request' | 'not_found' | 'image_not_offered' | 'home_host_gone' => {
     if (body !== undefined && (typeof body !== 'object' || body === null || Array.isArray(body))) return 'bad_request';
@@ -381,7 +384,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     if (pinned) return { offer: pinned, job };
     if (named) return { offer: named, job };
     const fits = rankOffers(
-      open.filter((o) => !job || o.images.includes(job.image)),
+      open.filter((o) => (!job || o.images.includes(job.image)) && !(job && isHomeImage(job.image) && o.home?.free === 0)),
       registry,
       { home: homeOf(job) !== undefined, waiting },
     );

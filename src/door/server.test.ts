@@ -2598,6 +2598,37 @@ test('a home re-open goes to the host that holds the home; home_host_gone while 
   }
 });
 
+test('an unnamed new home skips a host with no free home slot, and is refused when every host is full', async () => {
+  const m = multiHost();
+  const registry = listedRegistry(mkdtempSync(join(tmpdir(), 'reg-')), [OFFER.hostId, H2]);
+  let free = { h1: 1, h2: 0 };
+  const offers = async () => [
+    { ...OFFER, images: ['charter-home'], home: { ...HOME_TERMS, free: free.h1 }, tickPrice: 9000n },
+    { ...OFFER, hostId: H2, url: 'https://h2.example', images: ['charter-home'], home: { ...HOME_TERMS, free: free.h2 }, tickPrice: 5000n },
+  ];
+  const d = await start(m.host, { offers, api: m.api, registry });
+  try {
+    const first = await d.post('/v1/rent', { home: { sshKeys: [KEY_A] } });
+    assert.equal(first.status, 200);
+    assert.equal(m.built.at(-1)!.hostId, OFFER.hostId, 'the cheaper host is full, so the new home opens on the host with a free slot');
+
+    // The returning home still goes to its pinned host even when that host now reports no free slot.
+    free = { h1: 0, h2: 0 };
+    d.clock.t += 61_000;
+    const back = await d.post('/v1/rent', { home: { sshKeys: [KEY_A] } });
+    assert.equal(back.status, 200);
+    assert.equal(m.built.at(-1)!.hostId, OFFER.hostId);
+
+    // A new home with every host full is refused before anything opens.
+    const builtBefore = m.built.length;
+    const full = await d.post('/v1/rent', { home: { sshKeys: [KEY_A.replace('IOMqq', 'IOMqr')] } });
+    assert.equal(full.status, 404);
+    assert.equal(m.built.length, builtBefore, 'no host was asked to open');
+  } finally {
+    d.close();
+  }
+});
+
 test('Review Focus 3: a host raising tickPrice after open: the running lease still pays and charges the snapshot price; a new lease sees the new price', async () => {
   const m = multiHost();
   let price = 5000n;
