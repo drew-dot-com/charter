@@ -67,6 +67,14 @@ test('a handle setting drops a leading @, and refuses anything that is not a han
   assert.equal(parseXHandle(undefined, 'X'), undefined);
   assert.equal(parseXHandle('  ', 'X'), undefined);
   assert.equal(parseXHandle('@charterhomedev', 'X'), 'charterhomedev');
+  assert.throws(() => parseXHandle('@@@', 'X'), /X must be an X handle/);
   assert.throws(() => parseXHandle('not a handle', 'X'), /X must be an X handle/);
   assert.throws(() => parseXHandle('a'.repeat(16), 'X'), /X must be an X handle/);
+});
+
+test('optinKey accepts uppercase 0X prefix and rejects empty or malformed payer keys', () => {
+  assert.deepEqual(optinKey('0X' + '11'.repeat(32)), KEY);
+  assert.throws(() => optinKey(''), /32-byte hex/);
+  assert.throws(() => optinKey('not-hex'), /32-byte hex/);
+  assert.throws(() => optinKey('0x1234'), /32-byte hex/);
 });
