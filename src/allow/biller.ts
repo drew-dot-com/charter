@@ -672,6 +672,9 @@ class One {
     // and the tick. Either way nothing was paid and the next read has the host's new count.
     if (a.status === 409 && (errOf(a) === 'duplicate' || errOf(a) === 'out_of_order')) {
       this.save();
+      if (this.a.state === 'short' || this.a.state === 'spent_for_period') {
+        await this.post({ state: 'active', creditMicro: this.e.creditMicro });
+      }
       return;
     }
     this.backOff('tick', `tick ${index} on lease ${short(leaseId)} answered ${a.status} ${errOf(a)}; credit unchanged, trying again in 5 minutes`);
