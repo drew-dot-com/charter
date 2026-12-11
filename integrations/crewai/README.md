@@ -39,14 +39,14 @@ Lease 00000000000000000000000000000000:
 
 The paid run needs the `charter-mcp` wallet funded:
 
-1. Start the server once (`npx -y charter-mcp@0.9`) or just run the example:
+1. Start the server once (`npx -y charter-mcp@0.10.0`) or just run the example:
    on first run the server makes a wallet key at `~/.charter/mcp.key`
    (mode 600). It never leaves the machine.
-2. Ask for the address: `npx -y charter-mcp@0.9 wallet` (the free
+2. Ask for the address: `npx -y charter-mcp@0.10.0 wallet` (the free
    `charter_wallet` tool).
 3. Send USDC on Base to that address. No ETH is needed. One fetch costs
    one interval at the host's price (`usdcPerInterval` in
-   `npx -y charter-mcp@0.9 offers`, the free `charter_offers` tool).
+   `npx -y charter-mcp@0.10.0 offers`, the free `charter_offers` tool).
 
 Keep only what the rent needs in this wallet: the key is a plain file.
 
@@ -70,12 +70,12 @@ exits 1 with the server's reason.
 python example.py https://example.com
 ```
 
-This starts `npx -y charter-mcp@0.9` over stdio, hands the agent only
+This starts `npx -y charter-mcp@0.10.0` over stdio, hands the agent only
 `charter_fetch_pages`, and makes one paid call: one interval (one tick) at
 the first fitting host's price, within the caps above. The agent waits up
 to 240 seconds for the fetch. The summary names the lease id and, on a paid
 run, the amount paid and the Base transaction hash; if the job is still
-running then, `npx -y charter-mcp@0.9 lease <leaseId>` collects the result
+running then, `npx -y charter-mcp@0.10.0 lease <leaseId>` collects the result
 for free.
 
 Exit codes: `0` fetched and summarized, `2` usage error (not one to five
