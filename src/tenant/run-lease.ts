@@ -185,7 +185,10 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
       await sleep(Math.max(0, at - now()));
       const s = await settle();
       if (s.finished || now() >= until) return s;
-      gap *= 2;
+      // Capped at one timer's longest delay: past 2^31-1 ms setTimeout fires after
+      // 1 ms instead, so an unbounded doubling on a lease paid months ahead (or a
+      // host reporting a far-future paidThrough) would busy-loop status reads.
+      gap = Math.min(gap * 2, 2_147_483_647);
     }
   };
 

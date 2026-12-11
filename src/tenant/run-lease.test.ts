@@ -603,3 +603,35 @@ test('a mid-run duplicate: true tick response resyncs ticksSent and paidUntil, a
     h.close();
   }
 });
+
+test('continueLease on a lease paid months ahead never sleeps past the setTimeout limit', async () => {
+  // watchUntil doubles its gap without bound. Past 2^31-1 ms (~24.8 days) Node's
+  // setTimeout warns and fires after 1 ms instead, so a lease paid far ahead (or a
+  // host reporting a far-future paidThrough) would turn the wait into a busy loop
+  // of status reads. Every sleep the loop asks for must fit one timer.
+  let t = 1_000_000;
+  let paidThrough = t + 90 * 86_400_000;
+  let paidIntervals = 1;
+  const sleeps: number[] = [];
+  const api: HostApi = {
+    open: async () => { throw new Error('open must not be called'); },
+    tick: async (_id, _index) => {
+      paidIntervals++;
+      paidThrough += 3_600_000;
+      return { paidIntervals, paidThrough, duplicate: false };
+    },
+    status: async (id) => ({ id, offerId: HOURLY.id, job: JOB, state: 'running', createdAt: 0, paidIntervals, paidThrough }),
+    output: async () => Buffer.alloc(0),
+    outputPart: async () => { throw new Error('no output'); },
+    spent: () => 0n,
+  };
+  const r = await continueLease(api, HOURLY, 'b'.repeat(32), {
+    maxIntervals: 1,
+    now: () => t,
+    sleep: async (ms) => { sleeps.push(ms); t += ms; },
+  });
+  assert.equal(r.lease.state, 'running');
+  assert.equal(paidIntervals, 2);
+  assert.ok(sleeps.length > 0);
+  assert.ok(Math.max(...sleeps) <= 2_147_483_647, `a sleep of ${Math.max(...sleeps)} ms overflows setTimeout and fires at once`);
+});
