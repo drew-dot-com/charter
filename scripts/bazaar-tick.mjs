@@ -17,6 +17,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { privateKeyToAccount } from 'viem/accounts';
 import { ExactEvmScheme } from '@x402/evm/exact/client';
 import { decodePaymentResponseHeader, wrapFetchWithPaymentFromConfig } from '@x402/fetch';
+import { BASE_NETWORK, onlyDoorTick } from './bazaar-tick-policy.mjs';
 
 const DOOR = (process.env.CHARTER_DOOR_URL ?? 'https://charterhome.dev').replace(/\/$/, '');
 const CATALOG = 'https://facilitator.payai.network/discovery/resources';
@@ -110,8 +111,17 @@ if (!existsSync(keyFile)) {
 const account = privateKeyToAccount(readFileSync(keyFile, 'utf8').trim());
 log(`paying from ${account.address}; this spends one tick, ${offer.tickPrice} micro-USDC, and nothing more`);
 
+if (door.network !== BASE_NETWORK || !/^0x[0-9a-fA-F]{40}$/.test(door.payTo ?? '') || !/^\d+$/.test(String(offer.tickPrice))) {
+  console.error(`door payee, network or tick price is not usable (${door.payTo} on ${door.network}, tick ${offer.tickPrice}); nothing signed`);
+  process.exit(1);
+}
 // Exact only: one EIP-3009 authorization for the tick, no channel deposit to refund later.
-const paidFetch = wrapFetchWithPaymentFromConfig(fetch, { schemes: [{ network: 'eip155:8453', client: new ExactEvmScheme(account) }] });
+// The policy pins it to the door's own payee at no more than this offer's one tick, so a
+// 402 quoting more (the x402 client's own cap is $1) or naming another payee signs nothing.
+const paidFetch = wrapFetchWithPaymentFromConfig(fetch, {
+  schemes: [{ network: BASE_NETWORK, client: new ExactEvmScheme(account) }],
+  policies: [onlyDoorTick(door.payTo, BigInt(offer.tickPrice))],
+});
 
 let id;
 if (viaRent) {
