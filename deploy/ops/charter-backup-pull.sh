@@ -1,13 +1,14 @@
 #!/bin/bash
 # charter-backup-pull: nightly on the Air. Pulls /root/charter-door/data from the box, with the
-# grant fund's charter-fund/data/state.json and stops.json, as one dated tarball, verifies it,
-# keeps KEEP_DAYS days.
+# grant fund's charter-fund/data/state.json and stops.json and the allowance biller's
+# charter-allow/data/state.json, as one dated tarball, verifies it, keeps KEEP_DAYS days.
 #
 #   charter-backup-pull.sh            pull now
 #   charter-backup-pull.sh --list     list what is kept
 #   charter-backup-pull.sh --restore <tarball> <path inside data/> [dest dir]
 #                                     extract one file (default dest: $BACKUP_DIR/restore/);
-#                                     a fund file is named whole: charter-fund/data/state.json
+#                                     a fund or biller file is named whole:
+#                                     charter-fund/data/state.json, charter-allow/data/state.json
 #
 # Needs: the backup key (BACKUP_KEY) whose public half sits in the box's
 # authorized_keys with command="/usr/local/bin/charter-backup-stream.sh".
@@ -30,7 +31,7 @@ case "${1:-}" in
   --restore)
     tgz="${2:?tarball}"; inner="${3:?path inside data/, e.g. door-ledger.json}"; dest="${4:-$BACKUP_DIR/restore}"
     mkdir -p "$dest"
-    case "$inner" in charter-fund/*) member="$inner" ;; *) member="data/$inner" ;; esac
+    case "$inner" in charter-fund/*|charter-allow/*) member="$inner" ;; *) member="data/$inner" ;; esac
     tar -xzf "$tgz" -C "$dest" "$member" && echo "restored $dest/$member" && ls -la "$dest/$member"; exit $? ;;
 esac
 

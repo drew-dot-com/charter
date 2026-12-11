@@ -1,5 +1,5 @@
 #!/bin/bash
-# Test for charter-backup-pull.sh's tarball check against synthetic tarballs,
+# Test for charter-backup-pull.sh's tarball check and --restore against synthetic tarballs,
 # with the ssh stream stubbed (CHARTER_BACKUP_SSH): the check must accept a
 # tarball of the files the door still writes and reject one that only carries
 # the retired TOON-era channels.json.
@@ -48,6 +48,26 @@ grep -q 'FAIL: tarball unreadable or missing data/door-ledger.json' "$T/backups/
 out=$(run "$T/stale.tgz"); rc=$?
 [ "$rc" = 1 ] && echo "PASS exit 1 on channels.json-only tarball" || { echo "FAIL exit $rc on channels.json-only tarball"; echo "$out"; fails=1; }
 [ "$(kept)" = "$before" ] && echo "PASS channels.json-only tarball not kept" || { echo "FAIL channels.json-only tarball kept"; fails=1; }
+
+# 4. --restore names a fund or biller file whole, and a door file by its path
+# inside data/: each lands as itself with its own content.
+mkdir -p "$T/restore-src/data" "$T/restore-src/charter-fund/data" "$T/restore-src/charter-allow/data"
+echo door > "$T/restore-src/data/door-ledger.json"
+echo fund > "$T/restore-src/charter-fund/data/state.json"
+echo allow > "$T/restore-src/charter-allow/data/state.json"
+(cd "$T/restore-src" && tar -czf "$T/restore.tgz" data charter-fund charter-allow)
+restore() { # restore <path as the operator names it> <file it must land as> <content>
+  local dest="$T/out-$2"
+  if CHARTER_BACKUP_DIR="$T/backups" bash "$here/charter-backup-pull.sh" --restore "$T/restore.tgz" "$1" "$dest" > "$T/log" 2>&1 \
+      && [ "$(cat "$dest/$2" 2>/dev/null)" = "$3" ]; then
+    echo "PASS --restore $1"
+  else
+    echo "FAIL --restore $1"; cat "$T/log"; fails=1
+  fi
+}
+restore door-ledger.json data/door-ledger.json door
+restore charter-fund/data/state.json charter-fund/data/state.json fund
+restore charter-allow/data/state.json charter-allow/data/state.json allow
 
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED"; exit 1; fi

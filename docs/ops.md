@@ -297,13 +297,15 @@ sidecars, `hosts.json`, `capital.json`, `host-channels/`, `x402-channels/`, `out
 `channels.json` and `channels.peers.json`; never `secrets/`), checks that
 the tarball lists `data/door-ledger.json`, and deletes tarballs older than 30 days. Zero cost, no account.
 The same tarball carries the grant fund's `data/state.json` and `data/stops.json` (under
-`charter-fund/data/`, only when they exist; never the fund's `secrets/`), and `pull.log` says `fund state.json
+`charter-fund/data/`, only when they exist; never the fund's `secrets/`) and the allowance biller's
+`data/state.json` (under `charter-allow/data/`, only when it exists), and `pull.log` says `fund state.json
 included` or `no fund state` on each run. `charter-backup-stream.sh` on the box is what adds them, so after
 this change re-run `deploy/ops/install-box.sh` (it copies the script to `/usr/local/bin/`), and copy the new
 `charter-backup-pull.sh` to `~/bin/` on the Air. Before restoring `referrals.json` or `referral-payouts.jsonl`,
 read "Restoring referral files from a backup" under Referrals: an older copy makes paid money look owed. Restore one with
 `charter-backup-pull.sh --restore <tgz> charter-fund/data/state.json`; stop the fund first, copy it to
-`/root/charter-fund/data/state.json` owned by uid 1000, mode 600, then start it.
+`/root/charter-fund/data/state.json` owned by uid 1000, mode 600, then start it. The biller's state
+restores the same way, named whole: `charter-backup-pull.sh --restore <tgz> charter-allow/data/state.json`.
 
 Access is a dedicated key, not the `toon_node` key: the Air did not have that key, and a forced command is
 safer than a root shell on the box. The box's `authorized_keys` carries
