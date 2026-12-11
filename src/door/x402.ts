@@ -8,9 +8,14 @@ import { MAX_TIMEOUT_SECONDS, buildSchemes, microToUsdc, type Gate, type Schemes
 export const BAZAAR_TAGS = ['compute', 'agent-hosting', 'hermes', 'sandbox', 'python', 'fetch'] as const;
 export const CATALOG_KEPT_TAGS = 5;
 
-/** The lease id out of `/v1/leases/<id>/ticks`. */
+/** The lease id out of `/v1/leases/<id>/ticks`, percent-decoded as Express decodes the route's `:id` for the guard. */
 function leaseIdOfPath(path: string): string {
-  return /^\/v1\/leases\/([^/]+)\/ticks\/?$/.exec(path)?.[1] ?? '';
+  const raw = /^\/v1\/leases\/([^/]+)\/ticks\/?$/.exec(path)?.[1] ?? '';
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
 }
 
 /** The body `POST /v1/rent` takes: the body of `POST /v1/leases`, with `offerId` optional. One of urls, python, home. */

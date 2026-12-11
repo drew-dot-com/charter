@@ -367,6 +367,21 @@ test('with offerBatch false the challenge lists exact only, and a lease without 
   }
 });
 
+test('a percent-encoded lease id in the tick path still prices the lease the guard resolved', async () => {
+  // Express decodes the :id segment for the route guard, so %61... is the same lease there;
+  // the gate reads the raw path and must decode the segment the same way, not 500 on no price.
+  const fac = await facilitator();
+  const g = await bareGate(fac, false);
+  try {
+    const r = await g.post(`/v1/leases/%61${LEASE.slice(1)}/ticks`);
+    assert.equal(r.status, 402);
+    assert.equal(unb64<Required>(r.headers.get('payment-required')!).accepts[0]!.amount, '5000');
+  } finally {
+    g.close();
+    fac.close();
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Exact payments through the door
 
