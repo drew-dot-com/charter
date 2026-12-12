@@ -117,12 +117,14 @@ test('extend only accepts 1 to 24 intervals', async () => {
   }
   assert.deepEqual(t.calls, []);
   assert.equal(t.made(), 0);
-  for (const hours of ['1', '24']) {
+  for (const hours of ['1', '01', '09', '24']) {
     const r = await cli(['extend', ID, hours], t.i);
     assert.equal(r.code, 0, `extend ${hours}: ${r.out}`);
   }
   assert.deepEqual(t.calls, [
     ['extend', ID, 1],
+    ['extend', ID, 1],
+    ['extend', ID, 9],
     ['extend', ID, 24],
   ]);
 });
