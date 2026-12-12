@@ -24,10 +24,11 @@ const HOUR = 3_600_000;
 const card = (payTo = WALLET) =>
   JSON.stringify({ name: 'Ada', about: 'a resident', payTo, services: [{ name: 'echo', method: 'POST', path: '/echo', priceMicro: 1000 }] });
 
-async function start(o: { fetchCard?: (url: string) => Promise<string>; webOff?: (h: string) => boolean; noResidents?: boolean; firstParty?: string[]; alert?: (m: string) => void; store?: ResidentStore } = {}) {
+async function start(o: { fetchCard?: (url: string) => Promise<string>; webOff?: (h: string) => boolean; noResidents?: boolean; firstParty?: string[]; alert?: (m: string) => void; store?: ResidentStore; offer?: Offer } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'res-'));
   const ledger = new DoorLedger(join(dir, 'ledger.json'));
   const store = o.store ?? new ResidentStore();
+  const offer = o.offer ?? OFFER;
   const clock = { t: 1_000_000 };
   const state = { status: 'running', url: WEB as string | undefined, paidThrough: 9_999_999 };
   let n = 0;
@@ -44,7 +45,7 @@ async function start(o: { fetchCard?: (url: string) => Promise<string>; webOff?:
     spent: () => spent,
   };
   const deps: DoorDeps = {
-    offers: async () => [OFFER],
+    offers: async () => [offer],
     api: () => api,
     registry: listedRegistry(dir),
     ledger,
@@ -121,6 +122,24 @@ test('a tick paid from the listed wallet after listing raises selfPaidHours by o
     assert.equal(d.store.get(HOME)!.selfPaidHours, 1);
     assert.equal((await d.tick(id, 25, OTHER)).status, 200);
     assert.equal(d.store.get(HOME)!.selfPaidHours, 1);
+  });
+});
+
+test('ticks on a 30-minute lease count toward selfPaidHours only as whole hours', async () => {
+  // 48 ticks at 1800s are 24 real hours, so the home lists either way (the
+  // homeFacts gate counts ticks as hours on this base); 24 ticks after
+  // listing are 12 real hours, not 24. Ticks come in batches of 24 with the
+  // clock moved a minute between them: the door allows 30 ticks a minute.
+  const offer = { ...OFFER, id: 'o-halfhour', intervalSeconds: 1800 };
+  await withDoor({ offer }, async (d) => {
+    const id = await d.home(24);
+    d.clock.t += 61_000;
+    for (let i = 24; i < 48; i++) assert.equal((await d.tick(id, i, WALLET)).status, 200);
+    assert.equal((await d.list(id)).status, 201);
+    assert.equal(d.store.get(HOME)!.selfPaidHours, 0);
+    d.clock.t += 61_000;
+    for (let i = 48; i < 72; i++) assert.equal((await d.tick(id, i, WALLET)).status, 200);
+    assert.equal(d.store.get(HOME)!.selfPaidHours, 12);
   });
 });
 

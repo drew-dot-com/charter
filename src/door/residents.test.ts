@@ -159,6 +159,23 @@ test('countTick adds an hour only when the payer is the listed wallet, in any ca
   assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 2);
 });
 
+test('countTick counts whole hours from ticks times the lease interval, not ticks', () => {
+  const s = new ResidentStore();
+  s.put(listing());
+  // A 30-minute lease: 24 ticks are 12 hours, one more tick is still 12, two more are 13.
+  for (let i = 0; i < 24; i++) s.countTick('lease-1', PAY, 1800);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 12);
+  s.countTick('lease-1', PAY, 1800);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 12);
+  s.countTick('lease-1', PAY, 1800);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 13);
+  // A listing written before selfPaidSeconds keeps its hours: one more hourly tick adds one hour.
+  const t = new ResidentStore();
+  t.put(listing({ selfPaidHours: 5 }));
+  t.countTick('lease-1', PAY);
+  assert.equal(t.get('a'.repeat(16))?.selfPaidHours, 6);
+});
+
 test('cardFailed keeps the first failure time, and cardOk clears it', () => {
   const s = new ResidentStore();
   const id = 'a'.repeat(16);

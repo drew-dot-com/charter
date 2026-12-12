@@ -31,6 +31,12 @@ export interface ResidentListing {
   listedAt: number;
   /** Hours the door has seen paid from `wallet` since listing. */
   selfPaidHours: number;
+  /**
+   * Paid seconds behind `selfPaidHours`, kept so a tick shorter than an
+   * hour does not count as a whole hour. Absent on listings written
+   * before this field existed: those hours are treated as whole hours.
+   */
+  selfPaidSeconds?: number;
   /** Epoch ms of the last time the card answered. */
   cardSeenAt?: number;
   /** Epoch ms of the first failed check in the current run of failures. */
@@ -91,13 +97,20 @@ export class ResidentStore {
     return true;
   }
 
-  /** One paid hour on a lease counts toward the listing only when the payer is the listed wallet. */
-  countTick(leaseId: string, payer: string | undefined): void {
+  /**
+   * Paid time on a lease counts toward the listing only when the payer is the listed wallet. A tick is
+   * one interval, not one hour: the seconds are accumulated and only whole hours are counted, so a
+   * 30-minute lease needs two ticks for one hour. `intervalSeconds` defaults to an hour for callers
+   * that do not know the lease (hourly leases, the only kind opened since #71).
+   */
+  countTick(leaseId: string, payer: string | undefined, intervalSeconds = 3600): void {
     if (payer === undefined) return;
     const map = this.load();
     const l = [...map.values()].find((x) => x.leaseId === leaseId);
     if (!l || l.wallet !== payer.toLowerCase()) return;
-    l.selfPaidHours += 1;
+    const seconds = (l.selfPaidSeconds ?? l.selfPaidHours * 3600) + intervalSeconds;
+    l.selfPaidSeconds = seconds;
+    l.selfPaidHours = Math.floor(seconds / 3600);
     this.save(map);
   }
 
