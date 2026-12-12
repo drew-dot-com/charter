@@ -416,7 +416,7 @@ test('charter_lease does not advise retrying an output over the readable limit',
   const out = JSON.parse(r.text);
   assert.equal(out.lease.state, 'done');
   assert.equal(out.output, undefined);
-  assert.match(out.outputError, /at most 64 are read/);
+  assert.match(out.outputError, new RegExp(`at most ${MAX_PARTS} are read`));
   assert.doesNotMatch(out.next, /Call charter_lease again/);
   assert.match(out.next, /[Dd]o not retry/);
 });
