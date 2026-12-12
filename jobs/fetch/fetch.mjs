@@ -6,7 +6,7 @@ import { chromium } from 'playwright';
 import { writeFile } from 'node:fs/promises';
 import { checkUrl } from './guard.mjs';
 import { chromiumArgs } from './launch.mjs';
-import { collectPages } from './pages.mjs';
+import { collectPages, loadPage } from './pages.mjs';
 
 const MAX_URLS = 5;
 const MAX_TEXT_BYTES = 32 * 1024;
@@ -128,7 +128,7 @@ async function main() {
 
     const pages = await collectPages(urls, async (url) => {
       const page = await context.newPage();
-      try {
+      return loadPage(page, async () => {
         await navigate(page, url);
         const jpeg = await page.screenshot({ type: 'jpeg', quality: 60 });
         const text = await page.evaluate(() => document.body?.innerText ?? '');
@@ -137,10 +137,7 @@ async function main() {
           text: truncateUtf8(text, MAX_TEXT_BYTES),
           jpegBase64: jpeg.toString('base64'),
         };
-      } finally {
-        await page.close();
-      }
-    });
+      });
     await writeFile('/out/result.json', JSON.stringify({ pages }));
   } finally {
     await browser.close();
