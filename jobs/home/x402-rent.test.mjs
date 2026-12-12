@@ -290,6 +290,36 @@ test('main refuses an unknown or valueless flag instead of silently using a defa
   await assert.rejects(main(['renew', '--once', '--once'], closed), /--once given more than once/);
 });
 
+test('open skips comment lines in the keys file, as the other clients do', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'x402-keys-'));
+  const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl';
+  writeFile(join(dir, 'keys.txt'), `# my laptop
+${key}
+
+# spare
+`);
+  writeFile(join(dir, 'x402.key'), `0x${'1'.repeat(64)}
+`);
+  const sent = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    if ((typeof url === 'string' ? url : url.url).endsWith('/v1/door')) return json(200, { payTo: PAYEE, network: BASE });
+    if ((typeof url === 'string' ? url : url.url).endsWith('/v1/rent')) sent.push(JSON.parse(init.body ?? (await url.clone().text())));
+    return json(200, { leaseId: LEASE, paidThrough: 1_000_000_000_000 });
+  };
+  try {
+    const code = await main(['open', '--keys', join(dir, 'keys.txt')], {
+      HOME: dir,
+      CHARTER_DOOR_URL: 'https://door.example',
+      CHARTER_X402_KEY_FILE: join(dir, 'x402.key'),
+    });
+    assert.equal(code, 0);
+    assert.deepEqual(sent[0].home.sshKeys, [key]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 const WALLET = '0x' + 'ab'.repeat(20);
 const stubFetch = (status, json, calls = []) => async (url, init) => {
   calls.push({ url, init });

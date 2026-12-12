@@ -481,7 +481,7 @@ export async function main(argv, env) {
 
   if (cmd === 'open') {
     if (!f.keys) throw new Error('open needs --keys <file of SSH public keys, one a line>');
-    const sshKeys = readFileSync(f.keys, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean);
+    const sshKeys = readFileSync(f.keys, 'utf8').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
     const home = { sshKeys, ...(f.image ? { image: f.image } : {}) };
     const r = await pay('/v1/rent', { home, ...(f.offer ? { offerId: f.offer } : {}) });
     if (r.status !== 200) {
