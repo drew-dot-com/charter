@@ -454,6 +454,46 @@ test('keeps credit on out_of_order', async () => {
   assert.equal(r.state.entries[id]?.tickInFlight, undefined);
 });
 
+for (const state of ['short', 'spent_for_period'] as const) {
+  for (const error of ['duplicate', 'out_of_order'] as const) {
+    test(`restores a ${state} allowance after a ${error} tick response`, async () => {
+      const r = rig();
+      const { id } = r.door.home({ state, hoursPaid: 3 });
+      r.state.entries[id] = { allowanceId: id, creditMicro: '14000' };
+      r.door.onPay = (path) => (path.endsWith('/ticks') ? { status: 409, body: { error } } : undefined);
+      let savedAtActivation: string | undefined;
+      r.door.onFund = (method, path, json) => {
+        if (method === 'POST' && path === `/v1/biller/allowances/${id}` && json.state === 'active') {
+          savedAtActivation = r.saved.s;
+        }
+        return undefined;
+      };
+      await r.run();
+      assert.deepEqual(r.door.tickPays().map(({ status }) => status), [409]);
+      assert.equal(r.door.stateOf(id), 'active');
+      assert.equal(r.credit(id), '14000');
+      assert.equal(r.door.a(id).hoursPaid, 3);
+      const persisted = JSON.parse(savedAtActivation!).entries[id];
+      assert.equal(persisted.creditMicro, '14000');
+      assert.equal(persisted.tickInFlight, undefined);
+      assert.deepEqual(r.chain.sends(), []);
+    });
+  }
+}
+
+test('backs off a not_running tick conflict without reactivating a short allowance', async () => {
+  const r = rig();
+  const { id } = r.door.home({ state: 'short' });
+  r.state.entries[id] = { allowanceId: id, creditMicro: '14000' };
+  r.door.onPay = (path) => (path.endsWith('/ticks') ? { status: 409, body: { error: 'not_running' } } : undefined);
+  await r.run();
+  assert.deepEqual(r.door.tickPays().map(({ status }) => status), [409]);
+  assert.equal(r.door.stateOf(id), 'short');
+  assert.equal(r.credit(id), '14000');
+  assert.equal(r.state.entries[id]?.nextReadAt, r.clock.t + 5 * 60_000);
+  assert.deepEqual(r.chain.sends(), []);
+});
+
 test('keeps credit on duplicate and on a refused tick', async () => {
   const r = rig();
   const { id } = r.door.home();
