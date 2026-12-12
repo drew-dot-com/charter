@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { LOCK_FILE, LOCK_STALE_MS, LockHeld, processAlive, takeLock, type LockWho } from './lock.js';
+import { LOCK_FILE, LOCK_STALE_MS, LockHeld, processAlive, takeLock, type HeldLock, type LockWho } from './lock.js';
 
 const dir = () => mkdtempSync(join(tmpdir(), 'allow-lock-'));
 const T0 = Date.UTC(2026, 10, 24, 12, 0);
@@ -92,4 +92,27 @@ test('a lock file with a non-positive pid is treated as corrupt rather than live
   const held = takeLock(d, who({ pid: 100, host: 'box', now: () => Date.now(), alive: processAlive }));
   assert.equal(held.mine(), true);
   held.release();
+});
+
+test('beat does not overwrite a takeover lock acquired before rename', () => {
+  const d = dir();
+  const clock = { t: T0 };
+  let b: HeldLock | undefined;
+  let injectTakeover = false;
+  const a = takeLock(d, who({
+    host: 'container-a',
+    now: () => {
+      if (injectTakeover) {
+        injectTakeover = false;
+        b = takeLock(d, who({ host: 'container-b', pid: 1, now: () => clock.t }));
+      }
+      return clock.t;
+    },
+  }));
+  clock.t += LOCK_STALE_MS + 1000;
+  injectTakeover = true;
+  assert.equal(a.beat(), false);
+  assert.equal(a.mine(), false);
+  assert.equal(b?.mine(), true);
+  assert.deepEqual(readdirSync(d), [LOCK_FILE]);
 });
