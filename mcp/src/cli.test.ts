@@ -108,6 +108,26 @@ test('a bad or misplaced --referral exits 2 before reading files or making actio
   assert.deepEqual(t.calls, []);
 });
 
+test('offers and wallet refuse extra arguments before any action runs', async () => {
+  const t = io();
+  for (const argv of [
+    ['offers', 'charter-home'],
+    ['offers', '-h'],
+    ['offers', 'a', 'b'],
+    ['wallet', 'balance'],
+    ['wallet', 'x'],
+  ]) {
+    const r = await cli(argv, t.i);
+    assert.equal(r.code, 2, argv.join(' '));
+    assert.match(JSON.parse(r.out).error, /charter-mcp --help/);
+  }
+  assert.equal(t.made(), 0);
+  assert.deepEqual(t.calls, []);
+  assert.equal((await cli(['offers'], t.i)).code, 0);
+  assert.equal((await cli(['wallet'], t.i)).code, 0);
+  assert.deepEqual(t.calls, [['offers'], ['wallet']]);
+});
+
 test('a command typed wrong is refused with exit 2 before any action runs', async () => {
   const t = io({ 'job.py': 'x' });
   for (const argv of [
