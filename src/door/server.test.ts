@@ -987,7 +987,15 @@ test('CORS: GETs and the tick route are open with the x402 headers exposed; POST
     const preOpen = await fetch(`${d.base}/v1/leases`, { method: 'OPTIONS', headers: { origin: 'https://x.example', 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type' } });
     assert.equal(preOpen.headers.get('access-control-allow-origin'), null);
     assert.equal(preOpen.headers.get('access-control-allow-methods'), null);
-    const open = await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    // Express routing is case-insensitive, so a capitalised spelling reaches the same route:
+    // it must not get the CORS grant the lowercase spelling is refused.
+    for (const p of ['/v1/LEASES', '/v1/Leases/']) {
+      const preCase = await fetch(`${d.base}${p}`, { method: 'OPTIONS', headers: { origin: 'https://x.example', 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type' } });
+      assert.equal(preCase.headers.get('access-control-allow-origin'), null, p);
+      assert.equal(preCase.headers.get('access-control-allow-methods'), null, p);
+    }
+    // The capitalised spelling opens a lease, so it is the same route the preflight above must refuse.
+    const open = await d.post('/v1/LEASES', { offerId: OFFER_ID, urls: URLS });
     assert.equal(open.status, 200);
     assert.equal(open.headers.get('access-control-allow-origin'), null);
     const tick = await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 });

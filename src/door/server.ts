@@ -508,7 +508,7 @@ export function doorApp(deps: DoorDeps): express.Express {
   // A browser on another origin may read offers and leases and pay ticks. The payment headers go both ways.
   // Opening a lease is same-origin only (the page is served from here): no CORS on POST /v1/leases.
   app.use('/v1', (req, res, next) => {
-    if (/^\/leases\/?$/.test(req.path)) return next();
+    if (/^\/leases\/?$/i.test(req.path)) return next();
     res.set('Access-Control-Allow-Origin', '*');
     res.set('Access-Control-Expose-Headers', EXPOSED);
     if (req.method === 'OPTIONS') {
