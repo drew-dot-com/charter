@@ -995,7 +995,7 @@ export function doorApp(deps: DoorDeps): express.Express {
         }
         ledger.renterTick(paid.leaseId, payer);
         try {
-          deps.residents?.store.countTick(paid.leaseId, payer);
+          deps.residents?.store.countTick(paid.leaseId, payer, ledger.get(paid.leaseId)?.offer.intervalSeconds);
         } catch (e) {
           console.error('resident tick count failed', e);
         }
