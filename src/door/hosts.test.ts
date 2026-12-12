@@ -773,6 +773,30 @@ test('I4: leasesTicking: an unstopped lease on the host with a host tick within 
   assert.equal(leasesTicking([lease({ lastTickAt: NOW - 1000 })], 'cd'.repeat(32), NOW), false, 'another host');
 });
 
+test('leasesTicking: a lease that paid several days ahead still ticks until its paid time runs out', () => {
+  const lease = (over: Partial<DoorLease>): DoorLease => ({
+    leaseId: 'a'.repeat(32), offerId: `${OFFER.hostId}:o1`, ticksPaidByRenter: 192, ticksPaidToHost: 192, losses: 0n, stopped: false,
+    createdAt: T0, nextIndex: 192, hostReads: 0, offer: snapshotOffer(OFFER), lastTickAt: T0 + 5 * 60_000, ...over,
+  });
+  // 192 hourly ticks paid in the first minutes: the last tick is a week old, the paid time is not.
+  assert.equal(leasesTicking([lease({})], OFFER.hostId, T0 + 7 * DAY + 12 * 3600_000), true, 'paid time still running');
+  assert.equal(leasesTicking([lease({})], OFFER.hostId, T0 + 8 * DAY + 10_000), false, 'paid time and its grace are over');
+  assert.equal(leasesTicking([lease({ stopped: true })], OFFER.hostId, T0 + 7 * DAY), false, 'a stopped lease does not tick');
+});
+
+test('the reaper does not withdraw an idle host whose lease still ticks on paid-ahead time', async () => {
+  const { reg } = registry();
+  const f = fakeChannels();
+  const id = withRecord(reg, 'ahead', 1, 0);
+  const c = f.open(id, 500_000n, 120_000n);
+  f.clock.t = T0 + 8 * DAY;
+  const last = new Map([[id, T0]]);
+  const r = reaperFor(reg, f, last, new Map(), new Set([id]));
+  await r.run();
+  assert.deepEqual(f.writes, [], 'a ticking lease keeps its channel, however long since its last tick');
+  assert.ok(![...f.marked].some((m) => m.includes(c)), 'the channel is not marked withdrawing');
+});
+
 test('I4: leasesTicking caps a poisoned pre-bound interval at one day', () => {
   const NOW = T0 + DAY;
   const lease = (over: Partial<DoorLease>): DoorLease => ({
