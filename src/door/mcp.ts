@@ -196,7 +196,18 @@ function serverFor(door: Door, receipts: boolean): McpServer {
         if (r.status !== 200 || !l) throw new Error(`the lease read answered ${errorOf(r)}`);
         const parts = Number.isSafeInteger(l.outputParts) && l.outputParts > 0 ? (l.outputParts as number) : 0;
         const finished = l.state === 'done' || l.state === 'closed';
-        return { ...r.body, ...(finished && parts > 0 ? { output: await outputOf(door, leaseId, parts) } : {}) };
+        if (!finished || parts === 0) return r.body;
+        try {
+          return { ...r.body, output: await outputOf(door, leaseId, parts) };
+        } catch (e) {
+          // The lease read succeeded; a failed output part must not hide it (the
+          // local MCP returns the lease with outputError/next the same way).
+          return {
+            ...r.body,
+            outputError: (e as Error)?.message ?? String(e),
+            next: 'The lease above is current; only its command output could not be read. Retry charter_lease in a minute.',
+          };
+        }
       }),
   );
 

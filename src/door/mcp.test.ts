@@ -159,6 +159,26 @@ test('charter_lease reads a lease the door knows, with a finished job\'s output 
   }
 });
 
+test('charter_lease: a failed output part returns the lease with outputError, not a bare error', async () => {
+  const done: Lease = { leaseId: LEASE, state: 'done', createdAt: 1_000, paidIntervals: 1, paidThrough: 31_000, outputParts: 1 } as Lease;
+  const d = await start({}, host({
+    status: async () => done,
+    outputPart: async () => { throw new Error('output exploded'); },
+  }));
+  try {
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
+    const c = await d.client();
+    const r = await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } });
+    assert.equal(isError(r), false, textOf(r));
+    const body = JSON.parse(textOf(r)) as { lease: { state: string }; outputError?: string; next?: string };
+    assert.equal(body.lease.state, 'done');
+    assert.match(body.outputError ?? '', /output/);
+    assert.match(body.next ?? '', /Retry charter_lease/);
+  } finally {
+    await d.close();
+  }
+});
+
 test('charter_grant_pitch and charter_grant_status go through the grant routes', async () => {
   const d = await start();
   try {
