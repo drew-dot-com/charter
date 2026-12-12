@@ -306,6 +306,8 @@ function pickOffer(offers: DoorOffer[], job: JobSpec, ref: string | undefined, c
     const named = offers.find((o) => o.offerId === ref);
     if (!named) throw new Error(`the door lists no offer ${ref}`);
     if (!named.images.includes(job.image)) throw new Error(`offer ${ref} does not list the ${job.image} image`);
+    if (named.record?.funding === 'waiting') throw new Error(`offer ${ref} is waiting for the door's funding, so a lease on it cannot be paid; nothing was opened`);
+    if (isHomeImage(job.image) && named.home?.free === 0) throw new Error(`offer ${ref} has no free home slot; nothing was opened`);
     return named;
   }
   const usable = offers.filter(
