@@ -437,7 +437,7 @@ export function openApiDoc(prices: Micro[], max: Micro, usd: (m: Micro) => strin
           operationId: 'listHome',
           summary: 'List a home in the resident directory (the home does this with charter-x402 list)',
           description:
-            'Free. The home needs a web address, 24 paid hours, and a card at /.well-known/charter-card.json whose payTo is the wallet named here; that wallet must be the one that last paid the lease\'s rent. The listing is public. It ends when the lease ends, the web address is blocked, the card fails for 24 hours, or on DELETE. The door keeps a category word, an address and numbers, never the card text.',
+            'Free. The home needs a web address, 24 paid hours, and a card at /.well-known/charter-card.json, answered with Access-Control-Allow-Origin: *, whose payTo is the wallet named here; that wallet must be the one that last paid the lease\'s rent. The listing is public. It ends when the lease ends, the web address is blocked, the card fails for 24 hours, or on DELETE. The door keeps a category word, an address and numbers, never the card text.',
           tags: ['Residents'],
           security: [],
           parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string', pattern: '^[0-9a-f]{32}$' } }],

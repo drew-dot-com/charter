@@ -335,6 +335,16 @@ test('doorFetchCard refuses a url that URL parsing would rewrite: /.., /./, a ba
   ]) await assert.rejects(f(u), /card url refused/, u);
 });
 
+test('doorFetchCard refuses a card the residents page cannot read: no Access-Control-Allow-Origin: *', async () => {
+  const url = 'https://h.example.test' + CARD_PATH;
+  const answer = (headers: Record<string, string>) => async () => new Response(card(), { status: 200, headers });
+  // A static file server answering the card as plain JSON: the door reads it, a browser on
+  // charterhome.dev cannot, so the listing would show the door's facts and never the card.
+  await assert.rejects(doorFetchCard(answer({ 'content-type': 'application/json' }))(url), /Access-Control-Allow-Origin/);
+  await assert.rejects(doorFetchCard(answer({ 'access-control-allow-origin': 'https://elsewhere.example' }))(url), /Access-Control-Allow-Origin/);
+  assert.equal(await doorFetchCard(answer({ 'access-control-allow-origin': '*' }))(url), card());
+});
+
 test('residents remove <homeId> removes it and says so; a bad id prints the usage and returns 2', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rescmd-'));
   const store = new ResidentStore(join(dir, RESIDENTS_FILE));
