@@ -108,6 +108,27 @@ test('a bad or misplaced --referral exits 2 before reading files or making actio
   assert.deepEqual(t.calls, []);
 });
 
+test('extend only accepts 1 to 24 intervals', async () => {
+  const t = io();
+  for (const hours of ['0', '00', '25', '99', '100']) {
+    const r = await cli(['extend', ID, hours], t.i);
+    assert.equal(r.code, 2, `extend ${hours}`);
+    assert.match(JSON.parse(r.out).error, /charter-mcp --help/);
+  }
+  assert.deepEqual(t.calls, []);
+  assert.equal(t.made(), 0);
+  for (const hours of ['1', '01', '09', '24']) {
+    const r = await cli(['extend', ID, hours], t.i);
+    assert.equal(r.code, 0, `extend ${hours}: ${r.out}`);
+  }
+  assert.deepEqual(t.calls, [
+    ['extend', ID, 1],
+    ['extend', ID, 1],
+    ['extend', ID, 9],
+    ['extend', ID, 24],
+  ]);
+});
+
 test('a command typed wrong is refused with exit 2 before any action runs', async () => {
   const t = io({ 'job.py': 'x' });
   for (const argv of [

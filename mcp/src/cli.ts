@@ -73,6 +73,14 @@ function waitOf(flags: Record<string, string>): number | undefined {
   return Number(flags.wait);
 }
 
+/** Parses an extend hour count: leading zeros are accepted ('01' is 1), 0 and 25+ are refused. */
+function extendHoursOf(value: string): number {
+  if (!/^\d{1,2}$/.test(value)) throw new UsageError('extend takes a leaseId and a number of intervals, 1 to 24');
+  const hours = Number(value);
+  if (hours < 1 || hours > 24) throw new UsageError('extend takes a leaseId and a number of intervals, 1 to 24');
+  return hours;
+}
+
 function referralOf(flags: Record<string, string>): string | undefined {
   if (flags.referral === undefined) return undefined;
   try {
@@ -132,8 +140,9 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       }
       case 'extend': {
         const { rest } = parse(args, []);
-        if (rest.length !== 2 || !/^\d{1,2}$/.test(rest[1]!)) throw new UsageError('extend takes a leaseId and a number of intervals, 1 to 24');
-        return ok(await io.actions().extend(rest[0]!, Number(rest[1])));
+        if (rest.length !== 2) throw new UsageError('extend takes a leaseId and a number of intervals, 1 to 24');
+        const hours = extendHoursOf(rest[1]!);
+        return ok(await io.actions().extend(rest[0]!, hours));
       }
       case 'pitch': {
         const { rest, flags } = parse(args, ['name', 'keys', 'pitch-file', 'image', 'link']);
