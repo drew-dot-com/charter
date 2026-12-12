@@ -381,7 +381,11 @@ class One {
         this.hours += 1;
         delete this.e.tickInFlight;
         this.save();
-        await this.post({ hoursPaid: this.hours, creditMicro: this.e.creditMicro });
+        await this.post({
+          ...(!endPending && (this.a.state === 'short' || this.a.state === 'spent_for_period') ? { state: 'active' } : {}),
+          hoursPaid: this.hours,
+          creditMicro: this.e.creditMicro,
+        });
         return;
       }
     }
@@ -408,7 +412,12 @@ class One {
       delete this.e.lapsedSince;
       delete this.e.openInFlight;
       this.save();
-      await this.post({ leaseId: h.leaseId, hoursPaid: this.hours, creditMicro: this.e.creditMicro });
+      await this.post({
+        ...(!endPending && (this.a.state === 'short' || this.a.state === 'spent_for_period') ? { state: 'active' } : {}),
+        leaseId: h.leaseId,
+        hoursPaid: this.hours,
+        creditMicro: this.e.creditMicro,
+      });
       return;
     }
     delete this.e.openInFlight;
@@ -665,7 +674,12 @@ class One {
       this.hours += 1;
       this.readAgainAt(isObj(a.body) ? a.body.paidThrough : undefined, interval);
       this.save();
-      await this.post({ hoursPaid: this.hours, creditMicro: this.e.creditMicro, ...(this.a.reason === PRICE_ROSE ? { reason: '' } : {}) });
+      await this.post({
+        state: 'active',
+        hoursPaid: this.hours,
+        creditMicro: this.e.creditMicro,
+        ...(this.a.reason === PRICE_ROSE ? { reason: '' } : {}),
+      });
       return;
     }
     // duplicate: the host already counted this index. out_of_order: someone else paid it between the read
@@ -723,7 +737,13 @@ class One {
       this.save();
       const leaseId = isObj(a.body) && typeof a.body.leaseId === 'string' && ID.test(a.body.leaseId) ? a.body.leaseId : undefined;
       if (!leaseId) this.problem('open', `allowance ${short(this.id)}: the re-open was paid but answered no usable lease id`);
-      await this.post({ leaseId, hoursPaid: this.hours, creditMicro: this.e.creditMicro, ...(this.a.reason === PRICE_ROSE ? { reason: '' } : {}) });
+      await this.post({
+        state: 'active',
+        leaseId,
+        hoursPaid: this.hours,
+        creditMicro: this.e.creditMicro,
+        ...(this.a.reason === PRICE_ROSE ? { reason: '' } : {}),
+      });
       return;
     }
     if (a.status === 409 && errOf(a) === 'home_host_gone') {
