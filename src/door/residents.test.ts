@@ -35,6 +35,15 @@ test('parseCard refuses a name of 41 characters, an about of 281, no services, n
   for (const path of ['//evil.example/x', 'https://evil.example/x', 'forecast', '', '/' + 'a'.repeat(200)]) {
     assert.equal(parseCard(svc({ path })), undefined, path);
   }
+  // Spellings URL parsing rewrites into "//host/x" when the path is resolved against the web origin:
+  // a backslash is a slash under https, and tab/CR/LF are stripped anywhere in the input.
+  for (const path of ['/\\evil.example/x', '/\\/evil.example/x', '/\t/evil.example/x', '/\r/evil.example/x', '/\n/evil.example/x', '/x\\y']) {
+    assert.equal(parseCard(svc({ path })), undefined, JSON.stringify(path));
+  }
+  // Encoded forms stay on the home and stay accepted.
+  for (const path of ['/%09/evil.example', '/a%2Fb', '/a?x=1']) {
+    assert.notEqual(parseCard(svc({ path })), undefined, path);
+  }
   assert.notEqual(parseCard(svc({ path: '/' + 'a'.repeat(199) })), undefined);
   assert.equal(parseCard(svc({ priceMicro: 1.5 })), undefined);
   assert.equal(parseCard(svc({ priceMicro: -1 })), undefined);
