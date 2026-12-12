@@ -73,6 +73,19 @@ test('a script past the wall cap is killed with its children and reported as tim
   assert.equal(r.result.stdout, 'started\n');
 });
 
+test('a script killed by an unnamed realtime signal still gets a result, named SIG<n>', opts, () => {
+  // signal.Signals knows no realtime signal except 34 and 64, so naming
+  // signal 35 raised ValueError out of the wrapper: error.txt, exit 2, no
+  // result.json — breaking the contract that the wrapper exits 0 whatever
+  // the script did.
+  const r = run('import os; os.kill(os.getpid(), 35)');
+  assert.equal(r.code, 0);
+  assert.equal(r.error, undefined);
+  assert.equal(r.result.exitCode, null);
+  assert.equal(r.result.signal, 'SIG35');
+  assert.equal(r.result.timedOut, false);
+});
+
 test('a script whose setsid helper outlives it still reports what the script printed', opts, () => {
   const script = 'import subprocess, sys\nsubprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)\nprint("hello-from-script", flush=True)';
   const t = Date.now();
