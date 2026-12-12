@@ -142,6 +142,9 @@ test('normalizeSshKeys refuses a base64 payload that is not an SSH key', () => {
     ['an ECDSA point that is not uncompressed', [ec('ecdsa-sha2-nistp256', 'nistp256', point(65, 0x03))]],
     ['an ECDSA key with a trailing field', [ec('ecdsa-sha2-nistp256', 'nistp256', point(65), [field(Buffer.from([1]))])]],
     ['a p384 key with a p256-length point', [ec('ecdsa-sha2-nistp384', 'nistp384', point(65))]],
+    ['an ECDSA point not on its curve', [ec('ecdsa-sha2-nistp256', 'nistp256', point(65))]],
+    ['an ECDSA origin point', [ec('ecdsa-sha2-nistp256', 'nistp256', Buffer.concat([Buffer.from([0x04]), Buffer.alloc(64)]))]],
+    ['an ECDSA p384 point past the field', [ec('ecdsa-sha2-nistp384', 'nistp384', Buffer.concat([Buffer.from([0x04]), Buffer.alloc(96, 0xff)]))]],
   ] as const) assert.equal(normalizeSshKeys(v as unknown), null, why);
 });
 
