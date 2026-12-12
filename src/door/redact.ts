@@ -1,5 +1,6 @@
 /** The error as one short line with every URL removed: an RPC URL may carry an API key. */
 export function errorReason(e: unknown): string {
-  const raw = e instanceof Error ? ((e as { shortMessage?: string }).shortMessage ?? e.message) : String(e);
-  return raw.replace(/https?:\/\/\S+/gi, '<url>').replace(/\s+/g, ' ').slice(0, 200);
+  const shortMessage = e instanceof Error ? (e as { shortMessage?: unknown }).shortMessage : undefined;
+  const raw = e instanceof Error ? (typeof shortMessage === 'string' && shortMessage.length > 0 ? shortMessage : e.message) : String(e);
+  return raw.replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, '<url>').replace(/\s+/g, ' ').slice(0, 200);
 }
