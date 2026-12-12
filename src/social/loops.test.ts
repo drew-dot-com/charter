@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { StateStore, type SocialState } from './state.js';
 import type { Mention } from './x.js';
+import { XError } from './x.js';
 import { handleCommand, type Telegram } from './telegram.js';
 import { GeminiCapError, type Model } from './model.js';
 import type { SocialConfig } from './config.js';
@@ -315,6 +316,34 @@ test('a later mentionTick replies oldest first and advances the since id', async
   assert.deepEqual(t.x.reads, ['100']);
   assert.deepEqual(t.x.posts.map((p) => p.replyTo), ['200', '300']);
   assert.equal(t.state.get().mentionSinceId, '300');
+});
+
+test('a mention X refuses with a 429 keeps the cursor and posts on the next tick, counted once', async () => {
+  const t = setup({});
+  t.state.update((s) => {
+    s.mentionsInitialized = true;
+    s.mentionSinceId = '100';
+  });
+  let calls = 0;
+  const post = t.x.post.bind(t.x);
+  t.x.post = async (text: string, replyTo?: string) => {
+    calls += 1;
+    if (calls === 1) throw new XError('X POST /2/tweets failed with 429', 429);
+    return post(text, replyTo);
+  };
+  t.x.setMentions({ mentions: [mention('200'), mention('201')], newestId: '201' });
+  await mentionTick(t.deps);
+  // Tick 1: the refusal drops nothing — the cursor stays before 200 and its conversation is free again.
+  assert.equal(t.x.posts.length, 0);
+  assert.equal(t.state.get().mentionSinceId, '100');
+  assert.deepEqual(t.state.get().repliedConversations, []);
+  assert.equal(t.state.get().attempts['reply:200'], 1);
+  // Tick 2: the same mention posts, counted once, and the next mention follows.
+  await mentionTick(t.deps);
+  assert.deepEqual(t.x.reads, ['100', '100']);
+  assert.deepEqual(t.x.posts.map((p) => p.replyTo), ['200', '201']);
+  assert.equal(t.state.get().mentionSinceId, '201');
+  assert.deepEqual(t.state.get().repliedConversations, ['c200', 'c201']);
 });
 
 test('an empty first mentions read still initializes, so the next mention is answered', async () => {

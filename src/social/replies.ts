@@ -141,8 +141,8 @@ async function alertHourly(deps: LoopDeps, key: string, text: string, now: numbe
  * The reply pipeline for one untrusted mention: hard limits, pre-filter, fact sheet, classifier (a `tenant` label
  * stands only for an opted-in handle), writer and checker, then `publish`. Every way out that is not a reply is
  * silence on X. 'skipped' = a hard rule, the pre-filter or publish refused it; 'silent' = it was read and left alone;
- * 'retry' = nothing was decided (config files or door data unreadable, or a model call that threw, at most
- * MAX_ATTEMPTS times per mention): the caller keeps its cursor before this mention.
+ * 'retry' = nothing was decided (config files or door data unreadable, a model call that threw, or a reply X refused
+ * outright with a 4xx, at most MAX_ATTEMPTS times per mention): the caller keeps its cursor before this mention.
  */
 export async function handleMention(deps: LoopDeps, m: Mention): Promise<'replied' | 'silent' | 'skipped' | 'retry'> {
   const now = deps.now();
@@ -241,5 +241,15 @@ export async function handleMention(deps: LoopDeps, m: Mention): Promise<'replie
     conversationId: m.conversationId,
   });
   if (result === 'posted' || result === 'dry_run') return 'replied';
+  if (result === 'failed') {
+    // X refused the reply outright (a 4xx: no post was created), so publish gave the conversation back
+    // and counted one attempt: read this mention again next tick, until MAX_ATTEMPTS. A 5xx or network
+    // failure keeps the reservation, and then the mention is dropped as before.
+    const st = deps.state.get();
+    if ((st.attempts[key] ?? 0) < MAX_ATTEMPTS && !st.repliedConversations.includes(m.conversationId)) {
+      log(deps, { at: now, kind: 'error', text: `mention ${m.id}: try ${st.attempts[key] ?? 0} of ${MAX_ATTEMPTS}: publish failed, will retry` });
+      return 'retry';
+    }
+  }
   return skip('skipped', `publish: ${result}`);
 }

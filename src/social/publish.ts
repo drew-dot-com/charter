@@ -80,7 +80,9 @@ export function countAttempt(state: StateStore, key: string): number {
  * The one function that may call X's write endpoint. Every check reads the state file fresh, inside one atomic update,
  * in this order: paused, heartbeat (at most 15 minutes old), a key that already used its attempts, the caps for its
  * kind (a summary is exempt from the event cap), the day's spend cap. A reply then reserves its conversation and bumps
- * the reply counters before the X call; those stay reserved whatever X answers. Only `dryRun === false` posts live.
+ * the reply counters before the X call. A 4xx refusal of a reply gives the conversation and counters back, so the
+ * mention can be tried again — X refused the request outright, so no post was created. A 5xx or network failure keeps
+ * them reserved, as before: the post may exist. Only `dryRun === false` posts live.
  * A failed X call (XError or any other throw) counts one attempt under `item.key`; at MAX_ATTEMPTS Drew is told and the
  * key is done: later calls with it return 'failed' without calling X. Telegram sends are best effort.
  */
@@ -167,10 +169,17 @@ export async function publish(deps: PublishDeps, item: PublishItem): Promise<Pub
       state.update((s) => {
         tries = (s.attempts[item.key] ?? 0) + 1;
         s.attempts[item.key] = tries;
-        // Undo the reservation on the same UTC day; a reply's conversation and counters stay taken.
+        // Undo the reservation on the same UTC day; a reply's conversation and counters stay taken,
+        // unless X refused the reply outright (a 4xx: no post was created), in which case the
+        // conversation is free again and the day's reply counters go back.
         if (s.day === day) {
           s.spendUsdToday = Math.max(0, s.spendUsdToday - cost);
           if (item.kind === 'event') s.postsToday = Math.max(0, s.postsToday - 1);
+          if (isReply && e instanceof XError && e.status >= 400 && e.status < 500) {
+            s.repliedConversations = s.repliedConversations.filter((c) => c !== item.conversationId);
+            s.repliesToday = Math.max(0, s.repliesToday - 1);
+            s.authorRepliesToday[item.author!] = Math.max(0, (s.authorRepliesToday[item.author!] ?? 0) - 1);
+          }
         }
         s.log.push({ at: now, kind: 'error', text: `${item.key}: ${status}: ${msg(e)}` });
       });

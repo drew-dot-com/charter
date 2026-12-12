@@ -198,6 +198,27 @@ test('a reply reserves its conversation and counters before the X call, and keep
   assert.equal(s.spendUsdToday, 0, 'a failed call is not spend');
 });
 
+test('a reply X refuses with a 429 gives its conversation and counters back, and the same reply then posts', async () => {
+  let calls = 0;
+  const { deps, x, state } = setup({
+    fail: () => {
+      calls += 1;
+      return calls === 1 ? new XError('X POST /2/tweets failed with 429', 429) : undefined;
+    },
+  });
+  assert.equal(await publish(deps, reply(1)), 'failed');
+  const s = state.get();
+  assert.deepEqual(s.repliedConversations, []);
+  assert.equal(s.repliesToday, 0);
+  assert.equal(s.authorRepliesToday.a1, 0);
+  assert.equal(s.attempts['reply:m1'], 1, 'the refused call counts as one attempt');
+  assert.equal(s.spendUsdToday, 0, 'a failed call is not spend');
+  assert.equal(await publish(deps, reply(1)), 'posted');
+  assert.equal(x.posts.length, 1);
+  assert.deepEqual(state.get().repliedConversations, ['c1']);
+  assert.equal(state.get().repliesToday, 1);
+});
+
 test('a reply into a reserved conversation, a 21st reply and a third reply to one author are refused', async () => {
   const { deps, x, state } = setup({ cap: 100 });
   assert.equal(await publish(deps, reply(1, 'a1', 'c1')), 'posted');
