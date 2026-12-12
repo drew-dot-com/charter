@@ -270,6 +270,19 @@ test('DELETE unlists, and answers 200 whether or not it was listed', async () =>
   });
 });
 
+test('DELETE from an older lease of the same home does not remove a newer lease listing', async () => {
+  await withDoor({}, async (d) => {
+    const oldLease = await d.home(24);
+    const newLease = await d.home(1);
+    assert.equal((await d.list(newLease)).status, 201);
+    const r = await fetch(d.base + `/v1/leases/${oldLease}/listing`, { method: 'DELETE' });
+    assert.equal(r.status, 200);
+    assert.equal(d.store.get(HOME)?.leaseId, newLease);
+    assert.equal((await fetch(d.base + `/v1/leases/${newLease}/listing`, { method: 'DELETE' })).status, 200);
+    assert.equal(d.store.get(HOME), undefined);
+  });
+});
+
 test('a store whose countTick throws still lets a paid tick answer 200', async () => {
   class Broken extends ResidentStore {
     override countTick(_leaseId: string, _payer: string | undefined): void {
