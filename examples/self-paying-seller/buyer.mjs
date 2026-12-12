@@ -50,6 +50,14 @@ export function maxMicroFromArgs(args) {
   return BigInt(raw);
 }
 
+export function urlFromArgs(args) {
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--key-file" || args[i] === "--max-micro") i++;
+    else if (!args[i].startsWith("--")) return args[i];
+  }
+  return undefined;
+}
+
 /** One paid request: 402 -> sign -> retry. Resolves to { status, body, payment } (payment = settlement receipt). */
 export async function buy(url, { account, fetchImpl = globalThis.fetch, maxMicro = DEFAULT_MAX_MICRO } = {}) {
   const payFetch = wrapFetchWithPaymentFromConfig(fetchImpl, {
@@ -88,7 +96,7 @@ export async function accountFromArgs(args, env = process.env) {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2);
-  const url = args.find((a) => !a.startsWith("--"));
+  const url = urlFromArgs(args);
   if (!url) {
     console.error("usage: node buyer.mjs <url> (--key=0x... | --key-file <file>) [--max-micro <micro-USDC>]");
     process.exit(2);
