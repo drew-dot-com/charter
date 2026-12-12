@@ -138,6 +138,7 @@ async function main() {
           jpegBase64: jpeg.toString('base64'),
         };
       });
+    });
     await writeFile('/out/result.json', JSON.stringify({ pages }));
   } finally {
     await browser.close();
