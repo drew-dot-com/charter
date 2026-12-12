@@ -995,7 +995,7 @@ export function doorApp(deps: DoorDeps): express.Express {
         }
         ledger.renterTick(paid.leaseId, payer);
         try {
-          deps.residents?.store.countTick(paid.leaseId, payer);
+          deps.residents?.store.countTick(paid.leaseId, payer, ledger.get(paid.leaseId)?.offer.intervalSeconds);
         } catch (e) {
           console.error('resident tick count failed', e);
         }
@@ -1528,7 +1528,7 @@ export function doorApp(deps: DoorDeps): express.Express {
       // Listing again from the same wallet keeps its count and start; a new wallet starts over.
       const prev = residents.store.get(homeId);
       const same = prev !== undefined && prev.wallet === wallet;
-      residents.store.put({ homeId, leaseId: id, web, category, wallet, listedAt: same ? prev.listedAt : now(), selfPaidHours: same ? prev.selfPaidHours : 0, cardSeenAt: now() });
+      residents.store.put({ homeId, leaseId: id, web, category, wallet, listedAt: same ? prev.listedAt : now(), selfPaidHours: same ? prev.selfPaidHours : 0, selfPaidSeconds: same ? (prev.selfPaidSeconds ?? prev.selfPaidHours * 3600) : 0, cardSeenAt: now() });
       // An alert that fails, throws or rejects never fails the listing.
       const msg = `resident listed: ${web} (${category})`;
       void Promise.resolve()

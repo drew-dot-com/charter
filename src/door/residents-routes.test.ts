@@ -224,6 +224,27 @@ test('refusals: bad body, not a home, no web address, not running, too new', asy
   });
 });
 
+test('a pre-#71 sub-hourly lease cannot clear the listing gate on ticks alone', async () => {
+  await withDoor({}, async (d) => {
+    const id = await d.home(24);
+    // A persisted pre-#71 snapshot with a 30-second interval: the same 24 ticks are 12 minutes, not 24 hours.
+    d.ledger.get(id)!.offer.intervalSeconds = 30;
+    const r = await d.list(id);
+    assert.equal(r.status, 409);
+    assert.deepEqual(await r.json(), { error: 'too_new', paidHours: 0, needed: 24 });
+  });
+});
+
+test('a tick on a sub-hourly lease adds seconds, not a whole hour, to selfPaidHours', async () => {
+  await withDoor({}, async (d) => {
+    const id = await d.home();
+    assert.equal((await d.list(id)).status, 201);
+    d.ledger.get(id)!.offer.intervalSeconds = 30;
+    assert.equal((await d.tick(id, 24, WALLET)).status, 200);
+    assert.equal(d.store.get(HOME)!.selfPaidHours, 0);
+  });
+});
+
 test('card refusals: unreachable, invalid (bad JSON, 20 KiB of HTML, wrong shape), wallet mismatch', async () => {
   const cases: [() => Promise<string>, number, string][] = [
     [async () => { throw new Error('boom'); }, 422, 'card_unreachable'],

@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { MAX_INTERVAL_SECONDS } from '../offer.js';
 import type { DoorLease } from './ledger.js';
 import { safeFetch } from './safe-fetch.js';
 
@@ -31,6 +32,9 @@ export interface ResidentListing {
   listedAt: number;
   /** Hours the door has seen paid from `wallet` since listing. */
   selfPaidHours: number;
+  /** Seconds paid from `wallet` since listing; `selfPaidHours` is its whole-hour floor. Listings written
+   * before this field existed start from `selfPaidHours * 3600`. */
+  selfPaidSeconds?: number;
   /** Epoch ms of the last time the card answered. */
   cardSeenAt?: number;
   /** Epoch ms of the first failed check in the current run of failures. */
@@ -91,13 +95,17 @@ export class ResidentStore {
     return true;
   }
 
-  /** One paid hour on a lease counts toward the listing only when the payer is the listed wallet. */
-  countTick(leaseId: string, payer: string | undefined): void {
+  /** One paid tick on a lease counts toward the listing only when the payer is the listed wallet. A tick
+   * pays for one interval (`intervalSeconds`, capped as in `homeFacts`), not one hour: the seconds are
+   * accumulated and `selfPaidHours` is their whole-hour floor, so a sub-hourly lease cannot outrun the
+   * paid hours `homeFacts` reports for the same lease. */
+  countTick(leaseId: string, payer: string | undefined, intervalSeconds = 3600): void {
     if (payer === undefined) return;
     const map = this.load();
     const l = [...map.values()].find((x) => x.leaseId === leaseId);
     if (!l || l.wallet !== payer.toLowerCase()) return;
-    l.selfPaidHours += 1;
+    l.selfPaidSeconds = (l.selfPaidSeconds ?? l.selfPaidHours * 3600) + cappedIntervalSeconds(intervalSeconds);
+    l.selfPaidHours = Math.floor(l.selfPaidSeconds / 3600);
     this.save(map);
   }
 
@@ -154,6 +162,13 @@ export function parseCard(raw: string): { payTo: string } | undefined {
   return { payTo: card.payTo.toLowerCase() };
 }
 
+/** A persisted interval, capped at MAX_INTERVAL_SECONDS, as in `idleMsFor` and `leasesTicking`: a lease
+ * snapshot written before the bound existed can carry a poisoned interval (#49, #199). A non-finite or
+ * negative interval counts as no paid time, never as an unbounded one. */
+function cappedIntervalSeconds(intervalSeconds: number): number {
+  return Number.isFinite(intervalSeconds) ? Math.min(Math.max(intervalSeconds, 0), MAX_INTERVAL_SECONDS) : 0;
+}
+
 /** Earliest start and paid hours over every lease of one home. A tick pays for one interval, not one hour, so the paid time is ticks times the lease's own interval; only hourly intervals make a tick an hour. */
 export function homeFacts(leases: DoorLease[], homeId: string): { residentSince: number; paidHours: number } {
   let residentSince = 0;
@@ -161,7 +176,7 @@ export function homeFacts(leases: DoorLease[], homeId: string): { residentSince:
   for (const l of leases) {
     if (l.homeId !== homeId) continue;
     if (residentSince === 0 || l.createdAt < residentSince) residentSince = l.createdAt;
-    paidSeconds += l.ticksPaidByRenter * l.offer.intervalSeconds;
+    paidSeconds += l.ticksPaidByRenter * cappedIntervalSeconds(l.offer.intervalSeconds);
   }
   return { residentSince, paidHours: Math.floor(paidSeconds / 3600) };
 }

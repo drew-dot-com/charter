@@ -67,14 +67,22 @@ test('homeFacts adds paid hours over every lease of the home and takes the earli
 test('homeFacts counts paid hours from ticks times the lease interval, not ticks', () => {
   const ls = [
     // 24 ticks on a half-hour interval are 12 hours, not 24.
-    lease({ leaseId: '1', homeId: 'A', createdAt: 100, ticksPaidByRenter: 24, offer: { intervalSeconds: 1800 } }),
+    lease({ leaseId: '1', homeId: 'A', createdAt: 100, ticksPaidByRenter: 24, offer: { intervalSeconds: 1800 } as DoorLease['offer'] }),
     // 48 ticks on a half-hour interval are exactly 24 hours.
-    lease({ leaseId: '2', homeId: 'A', createdAt: 50, ticksPaidByRenter: 48, offer: { intervalSeconds: 1800 } }),
+    lease({ leaseId: '2', homeId: 'A', createdAt: 50, ticksPaidByRenter: 48, offer: { intervalSeconds: 1800 } as DoorLease['offer'] }),
     // 24 ticks on a 30-second interval are 12 minutes: no whole hour.
-    lease({ leaseId: '3', homeId: 'B', createdAt: 10, ticksPaidByRenter: 24, offer: { intervalSeconds: 30 } }),
+    lease({ leaseId: '3', homeId: 'B', createdAt: 10, ticksPaidByRenter: 24, offer: { intervalSeconds: 30 } as DoorLease['offer'] }),
   ];
   assert.deepEqual(homeFacts(ls, 'A'), { residentSince: 50, paidHours: 36 });
   assert.deepEqual(homeFacts(ls, 'B'), { residentSince: 10, paidHours: 0 });
+});
+
+test('homeFacts caps a poisoned interval at one day, so one tick cannot clear the listing gate', () => {
+  const ls = [
+    // One tick on a pre-#49 poisoned snapshot (interval 1_000_000_000) is capped at 86_400s: 24 hours, not 277_777.
+    lease({ leaseId: '1', homeId: 'A', createdAt: 100, ticksPaidByRenter: 1, offer: { intervalSeconds: 1_000_000_000 } as DoorLease['offer'] }),
+  ];
+  assert.deepEqual(homeFacts(ls, 'A'), { residentSince: 100, paidHours: 24 });
 });
 
 test('leaseLive keeps a lease that paid ahead until its paid time runs out, plus one interval and ten minutes', () => {
@@ -170,6 +178,31 @@ test('countTick adds an hour only when the payer is the listed wallet, in any ca
   s.countTick('lease-1', PAY);
   s.countTick('lease-1', PAY.toUpperCase().replace('0X', '0x'));
   assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 2);
+});
+
+test('countTick counts paid seconds, so a sub-hourly tick does not add a whole hour at once', () => {
+  const s = new ResidentStore();
+  s.put(listing());
+  for (let i = 0; i < 119; i++) s.countTick('lease-1', PAY, 30);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 0);
+  s.countTick('lease-1', PAY, 30);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 1);
+  // A half-hour tick adds half an hour: two ticks make one hour.
+  s.countTick('lease-1', PAY, 1800);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 1);
+  s.countTick('lease-1', PAY, 1800);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 2);
+  // A poisoned interval is capped at one day per tick.
+  s.countTick('lease-1', PAY, 1_000_000_000);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 26);
+});
+
+test('countTick carries a listing written before selfPaidSeconds existed from its whole hours', () => {
+  const s = new ResidentStore();
+  s.put(listing({ selfPaidHours: 5 }));
+  s.countTick('lease-1', PAY, 3600);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 6);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidSeconds, 6 * 3600);
 });
 
 test('cardFailed keeps the first failure time, and cardOk clears it', () => {
