@@ -20,3 +20,21 @@ export async function collectPages(urls, fetchOne) {
   }
   return pages;
 }
+
+/**
+ * Run `load(page)` for one page and always close the page afterwards. Closing is
+ * best-effort: if the browser or context is already gone, `page.close()` throws,
+ * and that throw must not replace what `load` returned (a loaded page's text and
+ * screenshot) or mask the error it failed with.
+ */
+export async function loadPage(page, load) {
+  try {
+    return await load(page);
+  } finally {
+    try {
+      await page.close();
+    } catch {
+      // The page is gone either way; nothing the renter paid for rides on it.
+    }
+  }
+}
