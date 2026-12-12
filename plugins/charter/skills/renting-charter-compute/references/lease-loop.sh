@@ -50,7 +50,20 @@ elif jq -e 'has("urls")' "$body" >/dev/null; then
   if jq -e '.urls | any(contains(","))' "$body" >/dev/null; then echo "a URL contains a comma" >&2; exit 2; fi
   args+=(--urls "$(jq -er '.urls | join(",")' "$body")")
 elif jq -e 'has("home")' "$body" >/dev/null; then
-  jq -e '.home.sshKeys | type == "array" and length > 0 and length <= 8 and all(type == "string")' "$body" >/dev/null || { echo "body.json: home.sshKeys must hold 1 to 8 SSH public keys" >&2; exit 2; }
+  # One entry is one key: after trimming, an entry must be non-empty, hold no embedded
+  # newline, and not start with '#'. A single trailing newline stays allowed, since that
+  # is how a pasted key usually arrives. Without this, one entry holding two keys is
+  # written as two lines in keys.pub and provisions both, while the door refuses the
+  # entry outright.
+  jq -e '
+    def clean: sub("\n$"; "");
+    def trimmed: clean | sub("^\\s+"; "") | sub("\\s+$"; "");
+    .home.sshKeys | type == "array" and length > 0 and length <= 8 and all(
+      type == "string"
+      and (trimmed | length > 0)
+      and (clean | contains("\n") | not)
+      and (trimmed | startswith("#") | not)
+    )' "$body" >/dev/null || { echo "body.json: home.sshKeys must hold 1 to 8 SSH public keys" >&2; exit 2; }
   jq -er '.home.sshKeys[]' "$body" > "$tmp/keys.pub"
   args+=(--home "$tmp/keys.pub")
   image=$(jq -r '.home.image // empty' "$body")

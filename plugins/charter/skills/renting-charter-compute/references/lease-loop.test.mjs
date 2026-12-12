@@ -51,6 +51,10 @@ const MALFORMED = [
   ['home with no sshKeys field', '{"home":{}}', /home\.sshKeys must hold 1 to 8/],
   ['home whose sshKeys is a string', `{"home":{"sshKeys":"${KEY}"}}`, /home\.sshKeys must hold 1 to 8/],
   ['home with 9 keys', `{"home":{"sshKeys":[${Array(9).fill(`"${KEY}"`).join(',')}]}}`, /home\.sshKeys must hold 1 to 8/],
+  ['home with one entry holding two keys', `{"home":{"sshKeys":["${KEY}\\n${KEY}"]}}`, /home\.sshKeys must hold 1 to 8/],
+  ['home with a blank key entry', '{"home":{"sshKeys":["   "]}}', /home\.sshKeys must hold 1 to 8/],
+  ['home with a comment key entry', '{"home":{"sshKeys":["# a comment"]}}', /home\.sshKeys must hold 1 to 8/],
+  ['home with a key holding two trailing newlines', `{"home":{"sshKeys":["${KEY}\\n\\n"]}}`, /home\.sshKeys must hold 1 to 8/],
   ['python with no script', '{"python":{}}', /python\.script must be a string/],
   ['python whose script is a number', '{"python":{"script":123}}', /python\.script must be a string/],
   ['python whose script is a boolean', '{"python":{"script":true}}', /python\.script must be a string/],
@@ -111,6 +115,11 @@ test('lease-loop: well-formed bodies reach the CLI with the right argv', async (
   assert.equal(home.code, 0, `home: expected exit 0, got ${home.code} (stderr: ${home.err})`);
   assert.match(home.calls, /rent --max-intervals 1 --json --home \S+\/keys\.pub --image charter-hermes/);
   assert.doesNotMatch(home.calls, /--referral/, 'no referral in the body, none forwarded');
+
+  // A single trailing newline is how a pasted key usually arrives: still one key.
+  const homeTrailingNl = await run(`{"home":{"sshKeys":["${KEY}\\n"]}}`);
+  assert.equal(homeTrailingNl.code, 0, `home with trailing newline: expected exit 0, got ${homeTrailingNl.code} (stderr: ${homeTrailingNl.err})`);
+  assert.match(homeTrailingNl.calls, /rent --max-intervals 1 --json --home \S+\/keys\.pub/);
 });
 
 test('lease-loop: a referral in the body is forwarded as rent --referral', async (t) => {
