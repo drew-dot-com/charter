@@ -6,7 +6,7 @@ import { isAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { parseReferral } from './door/referrals.js';
 import { doorClient, type DoorClient } from './fund/door-client.js';
-import { MAX_SCRIPT_BYTES, fetchJob, homeJob, HOME_IMAGES, isHomeImage, isScript, normalizeSshKeys, pythonJob } from './jobs.js';
+import { MAX_SCRIPT_BYTES, MAX_URLS, fetchJob, homeJob, HOME_IMAGES, isHomeImage, isScript, isUrl, normalizeSshKeys, pythonJob } from './jobs.js';
 import type { HomeAccess, JobSpec, Lease, Micro } from './types.js';
 import { DoorOfferMovedError, doorHostApi, leaseOfferOf, type DoorOffer } from './tenant/door-host-api.js';
 import { FromMismatchError, continueLease, runLease, type LeaseEvent, type RunLeaseOpts, type RunLeaseResult } from './tenant/run-lease.js';
@@ -293,7 +293,9 @@ function jobOf(values: { urls?: string; python?: string; home?: string; image?: 
     if (!isScript(script)) throw new UsageError(`--python must name a non-empty script of at most ${MAX_SCRIPT_BYTES} bytes`);
     return pythonJob(script);
   }
-  return fetchJob(required(values.urls, '--urls').split(','));
+  const urls = required(values.urls, '--urls').split(',');
+  if (urls.length > MAX_URLS || !urls.every(isUrl)) throw new UsageError(`--urls must be 1 to ${MAX_URLS} http(s) URLs, comma-separated`);
+  return fetchJob(urls);
 }
 
 /**
