@@ -997,7 +997,7 @@ function pythonResult(r: PythonOutput): HTMLElement {
   return box;
 }
 
-function outputPage(pg: { url: string; text: string; jpegBase64: string | undefined }): HTMLElement {
+function outputPage(pg: { url: string; text: string; jpegBase64: string | undefined; error?: string }): HTMLElement {
   const box = el('div', 'panel', el('div', 'page-url', pg.url));
   if (pg.jpegBase64) {
     const img = el('img');
@@ -1005,7 +1005,8 @@ function outputPage(pg: { url: string; text: string; jpegBase64: string | undefi
     img.src = `data:image/jpeg;base64,${pg.jpegBase64}`;
     box.append(img);
   }
-  box.append(el('div', 'stream', 'text'), el('pre', undefined, pg.text));
+  if (pg.error) box.append(el('div', 'stream', 'error'), el('pre', undefined, pg.error));
+  else box.append(el('div', 'stream', 'text'), el('pre', undefined, pg.text));
   return box;
 }
 
