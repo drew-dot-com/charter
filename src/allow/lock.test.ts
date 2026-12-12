@@ -93,3 +93,29 @@ test('a lock file with a non-positive pid is treated as corrupt rather than live
   assert.equal(held.mine(), true);
   held.release();
 });
+
+test('losing the race to take over a stale lock throws LockHeld naming the winner', () => {
+  const d = dir();
+  // Stale lock from a dead pid.
+  takeLock(d, who({ pid: 100 }));
+  let calls = 0;
+  let winner: ReturnType<typeof takeLock> | undefined;
+  assert.throws(
+    () =>
+      takeLock(
+        d,
+        who({
+          pid: 200,
+          alive: (p) => p !== 100,
+          now: () => {
+            calls++;
+            // Simulate a racing loop winning the wx create right after the stale lock is unlinked.
+            if (calls === 2) winner = takeLock(d, who({ pid: 300, host: 'other-box' }));
+            return T0;
+          },
+        }),
+      ),
+    (e: unknown) => e instanceof LockHeld && /pid 300/.test((e as Error).message) && /other-box/.test((e as Error).message),
+  );
+  assert.equal(winner?.mine(), true, 'the winning loop still holds the lock');
+});

@@ -86,6 +86,13 @@ function staleWhy(file: string, b: Body | undefined, w: LockWho): string | undef
   return w.now() - b.at > LOCK_STALE_MS ? `its holder on ${b.host} has not beaten for over ${LOCK_STALE_MS / 60_000} minutes` : undefined;
 }
 
+function heldError(file: string, b: Body | undefined): LockHeld {
+  return new LockHeld(
+    `another biller loop holds ${file} (pid ${b?.pid ?? '?'} on ${b?.host ?? '?'}); two loops would book the same pulls twice, so this one does not run. `
+    + `Use the commands (stop, status, resolve-refund), which take no lock. If no loop is running, remove ${file}.`,
+  );
+}
+
 /**
  * Takes the data dir's loop lock, taking over a stale one. Throws LockHeld when a live loop holds it.
  * `log` hears about a takeover.
@@ -99,16 +106,12 @@ export function takeLock(dir: string, w: LockWho = defaultWho(), log: (msg: stri
       writeFileSync(file, body(), { flag: 'wx', mode: 0o600 });
       break;
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST' || i === 1) throw e;
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      if (i === 1) throw heldError(file, read(file));
     }
     const b = read(file);
     const why = staleWhy(file, b, w);
-    if (why === undefined) {
-      throw new LockHeld(
-        `another biller loop holds ${file} (pid ${b?.pid ?? '?'} on ${b?.host ?? '?'}); two loops would book the same pulls twice, so this one does not run. `
-        + `Use the commands (stop, status, resolve-refund), which take no lock. If no loop is running, remove ${file}.`,
-      );
-    }
+    if (why === undefined) throw heldError(file, b);
     log(`taking over a stale loop lock (${why})`);
     try {
       unlinkSync(file);
