@@ -10,6 +10,7 @@
 import { permissionKey, type AllowanceState, type EndReason, type SignedPermission } from '../door/allowances.js';
 import { BASE_USDC, type Answer, type DoorClient } from '../fund/door-client.js';
 import { MAX_TICK_MICRO, tickDue } from '../fund/paymaster.js';
+import { MAX_INTERVAL_SECONDS } from '../offer.js';
 import { NotSent, Unencodable, type Chain } from './chain.js';
 import type { AllowEntry, AllowState, Ending } from './state.js';
 
@@ -538,7 +539,16 @@ class One {
       return this.backOff('lease', `reading lease ${short(leaseId)} failed (${errText(e)}); trying again in 5 minutes`);
     }
     delete this.e.nextReadAttemptAt;
-    const interval = isObj(body.offer) && Number.isSafeInteger(body.offer.intervalSeconds) && body.offer.intervalSeconds > 0 ? (body.offer.intervalSeconds as number) : 3600;
+    // The offer here is the lease's stored snapshot, served unvalidated: one written before offers
+    // refused an interval past a day would make tickDue always true and pay a tick every cycle, so an
+    // interval past MAX_INTERVAL_SECONDS falls back to hourly like a missing one.
+    const interval =
+      isObj(body.offer) &&
+      Number.isSafeInteger(body.offer.intervalSeconds) &&
+      body.offer.intervalSeconds > 0 &&
+      body.offer.intervalSeconds <= MAX_INTERVAL_SECONDS
+        ? (body.offer.intervalSeconds as number)
+        : 3600;
     if (lease.state === 'closed' || lease.state === 'done') {
       if (this.e.lapsedSince === undefined) {
         this.e.lapsedSince = this.t;

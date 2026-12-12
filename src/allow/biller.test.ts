@@ -398,6 +398,21 @@ test('does not pay a tick that is not due', async () => {
   assert.equal(r.credit(id), '0');
 });
 
+test('does not pay early on a pre-bound snapshot interval past a day', async () => {
+  const r = rig();
+  // A lease snapshot written before offers refused an interval past MAX_INTERVAL_SECONDS: the door
+  // serves it unvalidated, and an unbounded interval makes every tick look due half an interval early.
+  r.door.offer = { ...r.door.offer, intervalSeconds: 1_000_000_000 };
+  const { id } = r.door.home({}, { paidThrough: T0 + 50 * 60_000 });
+  r.state.entries[id] = { allowanceId: id, creditMicro: '168000' };
+  await r.run();
+  assert.equal(r.door.tickPays().length, 0, 'no tick paid 50 minutes before paidThrough');
+  r.clock.t += 60_000;
+  await r.run();
+  assert.equal(r.door.tickPays().length, 0, 'still no tick paid on the next cycle');
+  assert.deepEqual(r.chain.sends(), []);
+});
+
 test('a lease read that fails is backed off, not retried every cycle', async () => {
   const r = rig();
   const { id, leaseId } = r.door.home();
