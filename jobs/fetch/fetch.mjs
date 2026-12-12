@@ -1,10 +1,12 @@
 // Charter fetch job. Input: env URLS (comma list, at most 5), optional CHARTER_PROXY.
-// Output: /out/result.json { pages: [{ url, text, jpegBase64 }] }, exit 0.
-// On failure: /out/error.txt and exit 2.
+// Output: /out/result.json { pages: [{ url, text, jpegBase64 } | { url, error, text: '' }] }, exit 0:
+// a page that fails is an error entry, never the whole job. On a bad input or a browser that
+// cannot start: /out/error.txt and exit 2.
 import { chromium } from 'playwright';
 import { writeFile } from 'node:fs/promises';
 import { checkUrl } from './guard.mjs';
 import { chromiumArgs } from './launch.mjs';
+import { collectPages, loadPage } from './pages.mjs';
 
 const MAX_URLS = 5;
 const MAX_TEXT_BYTES = 32 * 1024;
@@ -124,22 +126,19 @@ async function main() {
       throw new Error('too many redirects');
     }
 
-    const pages = [];
-    for (const url of urls) {
+    const pages = await collectPages(urls, async (url) => {
       const page = await context.newPage();
-      try {
+      return loadPage(page, async () => {
         await navigate(page, url);
         const jpeg = await page.screenshot({ type: 'jpeg', quality: 60 });
         const text = await page.evaluate(() => document.body?.innerText ?? '');
-        pages.push({
+        return {
           url,
           text: truncateUtf8(text, MAX_TEXT_BYTES),
           jpegBase64: jpeg.toString('base64'),
-        });
-      } finally {
-        await page.close();
-      }
-    }
+        };
+      });
+    });
     await writeFile('/out/result.json', JSON.stringify({ pages }));
   } finally {
     await browser.close();

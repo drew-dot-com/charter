@@ -101,6 +101,12 @@ test('decodeOutput tolerates a page without a screenshot, and drops a malformed 
   assert.equal(out.pages[1]!.jpegBase64, undefined);
 });
 
+test('decodeOutput keeps a failed page\'s error beside the pages that loaded', () => {
+  const out = decodeOutput([b64(JSON.stringify({ pages: [{ url: 'u', text: 't' }, { url: 'v', error: 'blocked host: v', text: '' }] }))]);
+  assert.ok(out.kind === 'fetch');
+  assert.deepEqual(out.pages[1], { url: 'v', text: '', jpegBase64: undefined, error: 'blocked host: v' });
+});
+
 test('decodeOutput reads a python run: exit code, signal, time, stdout and stderr', () => {
   const run = { kind: 'python', exitCode: null, signal: 'SIGKILL', timedOut: true, seconds: 600.1, stdout: 'pi 3.14\n', stderr: '', stdoutTruncated: true, stderrTruncated: false };
   assert.deepEqual(decodeOutput([b64(JSON.stringify(run))]), run);
