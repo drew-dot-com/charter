@@ -76,7 +76,7 @@ const BASE = 'https://api.x.com';
 interface MentionsBody {
   data?: { id: string; text: string; author_id: string; conversation_id: string; created_at: string }[];
   includes?: { users?: { id: string; username: string }[] };
-  meta?: { newest_id?: string };
+  meta?: { newest_id?: string; next_token?: string };
 }
 
 export class XClient {
@@ -123,9 +123,27 @@ export class XClient {
       max_results: '100',
     };
     if (sinceId) q.since_id = sinceId;
-    const r = (await this.call('GET', `/2/users/${encodeURIComponent(this.keys.userId)}/mentions`, q)) as MentionsBody;
-    const handles = new Map((r.includes?.users ?? []).map((u) => [u.id, u.username]));
-    const mentions = (r.data ?? []).map((t) => ({
+    const data: NonNullable<MentionsBody['data']> = [];
+    const users: { id: string; username: string }[] = [];
+    const usedTokens = new Set<string>();
+    let newestId: string | undefined;
+    let firstPage = true;
+    let paginationToken: string | undefined;
+    do {
+      if (paginationToken) q.pagination_token = paginationToken;
+      const r = (await this.call('GET', `/2/users/${encodeURIComponent(this.keys.userId)}/mentions`, q)) as MentionsBody;
+      if (firstPage) {
+        newestId = r.meta?.newest_id;
+        firstPage = false;
+      }
+      data.push(...(r.data ?? []));
+      users.push(...(r.includes?.users ?? []));
+      paginationToken = r.meta?.next_token;
+      if (paginationToken && usedTokens.has(paginationToken)) break;
+      if (paginationToken) usedTokens.add(paginationToken);
+    } while (paginationToken);
+    const handles = new Map(users.map((u) => [u.id, u.username]));
+    const mentions = data.map((t) => ({
       id: t.id,
       text: t.text,
       authorId: t.author_id,
@@ -133,7 +151,7 @@ export class XClient {
       conversationId: t.conversation_id,
       createdAt: Date.parse(t.created_at),
     }));
-    return { mentions, newestId: r.meta?.newest_id };
+    return { mentions, newestId };
   }
 
   /**
