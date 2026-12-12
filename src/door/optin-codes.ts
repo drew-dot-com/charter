@@ -52,6 +52,13 @@ export class OptinCodes {
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') console.error(`charter-door opt-in codes: ${file} does not read: ${(e as Error).message}`);
     }
+    if (text && !text.endsWith('\n')) {
+      try {
+        appendFileSync(file, '\n');
+      } catch (e) {
+        console.error(`charter-door opt-in codes: ${file} does not end its last line: ${(e as Error).message}`);
+      }
+    }
     for (const line of text.split('\n')) {
       try {
         const r = JSON.parse(line) as { kind?: unknown; id?: unknown };

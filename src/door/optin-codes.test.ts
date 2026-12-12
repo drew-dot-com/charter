@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OPTIN_CODES_FILE, OptinCodes, optinCodeOf, optinHash, optinKey, parseXHandle, socialView } from './optin-codes.js';
@@ -53,6 +53,15 @@ test('a hash file that cannot be written never fails the read', () => {
   mkdirSync(join(dir, OPTIN_CODES_FILE));
   const c = new OptinCodes(join(dir, OPTIN_CODES_FILE), KEY);
   assert.equal(c.codeFor('lease', 'L1'), optinCodeOf(KEY, 'lease', 'L1'));
+});
+
+test('a torn last line is ended on load so the next hash is not glued onto it', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'optin-')), OPTIN_CODES_FILE);
+  writeFileSync(file, '{"kind":"lease","id":"L0","hash":"abc');
+  const codes = new OptinCodes(file, KEY);
+  const code = codes.codeFor('lease', 'L1');
+  const last = readFileSync(file, 'utf8').trim().split('\n').at(-1)!;
+  assert.equal((JSON.parse(last) as { hash: string }).hash, optinHash(code));
 });
 
 test('the owner view carries the code and the exact text to post', () => {
