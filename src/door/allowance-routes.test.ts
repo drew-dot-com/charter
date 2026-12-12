@@ -542,3 +542,16 @@ test('POST /v1/allowances/:id/permission rejects an expired waiting allowance as
   assert.equal(s.allowances.get(j.allowanceId)!.state, 'expired');
   s.close();
 });
+
+test('GET /v1/allowances/:id expires a stale waiting allowance instead of offering its approval', async () => {
+  const s = await start();
+  const j = await made(s);
+  s.clock.t += 7 * 86_400_000 + 1;
+  const pub = await s.call('GET', `/v1/allowances/${j.allowanceId}`);
+  assert.equal(pub.status, 200);
+  assert.equal(((await pub.json()) as { state: string }).state, 'expired');
+  const own = await s.call('GET', `/v1/allowances/${j.allowanceId}`, undefined, { 'x-allowance-token': j.ownerToken });
+  assert.equal(((await own.json()) as { state: string }).state, 'expired');
+  assert.equal(s.allowances.get(j.allowanceId)!.state, 'expired');
+  s.close();
+});
