@@ -494,6 +494,20 @@ test('fetch output drops the screenshots and long text is cut', async () => {
   assert.equal(d.gets.length, 5);
 });
 
+test('fetch output stays readable when a host sends a malformed page entry', async () => {
+  const pages = [
+    null,
+    'x',
+    { url: 'u'.repeat(MAX_TEXT + 10), error: 'e'.repeat(MAX_TEXT + 10), text: 'hi' },
+  ];
+  const d = fake({ [`/v1/leases/${ID}/output/0`]: part({ pages }) });
+  const out = (await output(d, ID, 1)) as { pages: any[] };
+  assert.deepEqual(out.pages[0], { url: '', text: '', screenshot: 'none' });
+  assert.deepEqual(out.pages[1], { url: '', text: '', screenshot: 'none' });
+  assert.equal(out.pages[2].url.length, MAX_TEXT + '\n[cut: 10 more characters]'.length);
+  assert.equal(out.pages[2].error.length, MAX_TEXT + '\n[cut: 10 more characters]'.length);
+  assert.equal(out.pages[2].text, 'hi');
+});
 test('extend pays the next intervals in order from the host\'s own count', async () => {
   let paidIntervals = 2;
   const d = fake(
