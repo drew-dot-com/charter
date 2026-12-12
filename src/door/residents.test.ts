@@ -30,6 +30,7 @@ test('parseCard refuses a name of 41 characters, an about of 281, no services, n
   assert.equal(parseCard(card({ services: Array.from({ length: 9 }, () => good().services[0]) })), undefined);
   assert.notEqual(parseCard(card({ services: Array.from({ length: 8 }, () => good().services[0]) })), undefined);
   assert.equal(parseCard(svc({ name: 'a'.repeat(61) })), undefined);
+  assert.equal(parseCard(svc({ name: '' })), undefined);
   assert.equal(parseCard(svc({ method: 'get' })), undefined);
   assert.equal(parseCard(svc({ method: 'TRACE' })), undefined);
   for (const path of ['//evil.example/x', 'https://evil.example/x', 'forecast', '', '/' + 'a'.repeat(200)]) {

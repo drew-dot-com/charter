@@ -145,7 +145,7 @@ export function parseCard(raw: string): { payTo: string } | undefined {
   for (const s of services as unknown[]) {
     if (typeof s !== 'object' || s === null) return undefined;
     const { name, method, path, priceMicro } = s as Record<string, unknown>;
-    if (!text(name, 60)) return undefined;
+    if (!text(name, 60, 1)) return undefined;
     if (typeof method !== 'string' || !METHODS.has(method)) return undefined;
     // On the home: one leading slash, so "//host/x" and "https://..." are out.
     if (!text(path, 200) || !path.startsWith('/') || path.startsWith('//')) return undefined;
