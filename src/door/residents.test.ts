@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, statSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DoorLease } from './ledger.js';
@@ -355,4 +355,29 @@ test('residents remove <homeId> removes it and says so; a bad id prints the usag
   assert.equal(residentsCommand([], env, (m) => out.push(m)), 2);
   assert.equal(residentsCommand(['list'], {}, (m) => out.push(m)), 2);
   assert.equal(out.at(-1), 'CHARTER_DATA_DIR is required');
+});
+
+test('a corrupt residents file is quarantined aside and the store starts empty instead of throwing', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'residents-'));
+  const file = join(dir, RESIDENTS_FILE);
+  writeFileSync(file, '{not json');
+  const s = new ResidentStore(file);
+  assert.deepEqual(s.all(), []);
+  const names = readdirSync(dir);
+  assert.equal(names.includes(RESIDENTS_FILE), false);
+  const aside = names.find((n) => /^residents\.json\.corrupt-\d+$/.test(n))!;
+  assert.equal(readFileSync(join(dir, aside), 'utf8'), '{not json');
+  // The store works again: a new listing is kept and read back.
+  s.put(listing());
+  assert.equal(new ResidentStore(file).all().length, 1);
+});
+
+test('a residents file that is not a list of listings is quarantined the same way', () => {
+  for (const raw of ['{"homeId":"a"}', '[{"homeId":"a"}]', '[{"homeId":1,"leaseId":"l","web":"https://h.example","category":"data","wallet":"0xabc","listedAt":1,"selfPaidHours":0}]']) {
+    const dir = mkdtempSync(join(tmpdir(), 'residents-'));
+    const file = join(dir, RESIDENTS_FILE);
+    writeFileSync(file, raw);
+    assert.deepEqual(new ResidentStore(file).all(), [], raw);
+    assert.ok(readdirSync(dir).some((n) => /^residents\.json\.corrupt-\d+$/.test(n)), raw);
+  }
 });

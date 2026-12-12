@@ -37,6 +37,25 @@ export interface ResidentListing {
   cardFailingSince?: number;
 }
 
+/** The shape `save` writes; anything else on disk is a corrupt file, not a listing. */
+function isListing(v: unknown): v is ResidentListing {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
+  const l = v as Record<string, unknown>;
+  const num = (x: unknown): boolean => typeof x === 'number' && Number.isFinite(x);
+  return (
+    typeof l.homeId === 'string' &&
+    typeof l.leaseId === 'string' &&
+    typeof l.web === 'string' &&
+    typeof l.category === 'string' &&
+    (RESIDENT_CATEGORIES as readonly string[]).includes(l.category) &&
+    typeof l.wallet === 'string' &&
+    num(l.listedAt) &&
+    num(l.selfPaidHours) &&
+    (l.cardSeenAt === undefined || num(l.cardSeenAt)) &&
+    (l.cardFailingSince === undefined || num(l.cardFailingSince))
+  );
+}
+
 /**
  * The listed homes, by home id. A file in the door's data dir, read on every use and written whole (temp
  * file, then rename), so another process sees the current state. With no path it is memory only (tests).
@@ -55,7 +74,31 @@ export class ResidentStore {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') return new Map();
       throw e;
     }
-    return new Map((JSON.parse(raw) as ResidentListing[]).map((l) => [l.homeId, l]));
+    let list: unknown;
+    try {
+      list = JSON.parse(raw);
+    } catch {
+      list = undefined;
+    }
+    if (!Array.isArray(list) || !list.every(isListing)) return this.quarantine();
+    return new Map((list as ResidentListing[]).map((l) => [l.homeId, l]));
+  }
+
+  /**
+   * A corrupt file (torn write, disk error, hand edit) must not take the directory down: every reader
+   * would throw, the hourly check would never run, and the operator command could not even list or
+   * remove a listing to recover. The file is renamed aside for inspection and the store starts empty;
+   * a home lists again to come back. Unlike web blocks, starting empty here lifts nothing unsafe.
+   */
+  private quarantine(): Map<string, ResidentListing> {
+    const aside = `${this.file}.corrupt-${Date.now()}`;
+    try {
+      renameSync(this.file!, aside);
+      console.error(`charter-door: residents file ${this.file} is corrupt; moved to ${aside} and starting with no listings`);
+    } catch (e) {
+      throw new Error(`residents file ${this.file} is corrupt and could not be moved aside: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    return new Map();
   }
 
   private save(map: Map<string, ResidentListing>): void {
