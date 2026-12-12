@@ -124,6 +124,12 @@ test('normalizeSshKeys refuses a base64 payload that is not an SSH key', () => {
   const ec = (type: string, curve: string, pt: Buffer, extra: Buffer[] = []) =>
     `${type} ` + blob(str(type), str(curve), field(pt), ...extra);
   const point = (len: number, first = 0x04) => Buffer.concat([Buffer.from([first]), Buffer.alloc(len - 1, 1)]);
+    assert.notEqual(
+        normalizeSshKeys([
+          rsa(Buffer.from([1, 0, 1]), Buffer.concat([Buffer.from([0]), Buffer.alloc(256, 1)])),
+        ]),
+          null,
+      );
   for (const [why, v] of [
     ['a type string and nothing else', ['ssh-ed25519 ' + blob(str('ssh-ed25519'))]],
     ['an embedded type that differs from the declared type',
@@ -136,6 +142,16 @@ test('normalizeSshKeys refuses a base64 payload that is not an SSH key', () => {
     ['an RSA key with an empty exponent', [rsa(Buffer.alloc(0), Buffer.alloc(128, 1))]],
     ['an RSA key with an empty modulus', [rsa(Buffer.from([1, 0, 1]), Buffer.alloc(0))]],
     ['an RSA key with a trailing field', [rsa(Buffer.from([1, 0, 1]), Buffer.alloc(128, 1), [field(Buffer.from([1]))])]],
+    ['an RSA key with a zero exponent', [rsa(Buffer.from([0]), Buffer.alloc(256, 1))]],
+    ['an RSA key with an even exponent', [rsa(Buffer.from([2]), Buffer.alloc(256, 1))]],
+    ['an RSA key with exponent one', [rsa(Buffer.from([1]), Buffer.alloc(256, 1))]],
+    ['an RSA key with a zero modulus', [rsa(Buffer.from([1, 0, 1]), Buffer.from([0]))]],
+    ['an RSA key with an even modulus', [rsa(Buffer.from([1, 0, 1]), Buffer.alloc(256, 2))]],
+    ['an RSA key with a 512-bit modulus', [rsa(Buffer.from([1, 0, 1]), Buffer.alloc(64, 1))]],
+    [
+      'an RSA key with a negative modulus',
+      [rsa(Buffer.from([1, 0, 1]), Buffer.concat([Buffer.from([0x80]), Buffer.alloc(255, 1)]))],
+    ],
     ['an ECDSA key with no point', ['ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTY=']],
     ['an ECDSA key naming the wrong curve', [ec('ecdsa-sha2-nistp256', 'nistp384', point(65))]],
     ['an ECDSA point one byte short', [ec('ecdsa-sha2-nistp256', 'nistp256', point(64))]],
