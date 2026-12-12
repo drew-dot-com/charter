@@ -189,6 +189,25 @@ test('I2: rent takes the first offer in the door\'s order it can use: never one 
   assert.ok(!door.calls.some((c) => c.startsWith('POST') || c.startsWith('PAY')));
 });
 
+test('rent --offer refuses a funding-waiting offer, and a home offer with no free slot, before opening anything', async () => {
+  const keys = join(mkdtempSync(join(tmpdir(), 'charter-cli-')), 'keys.pub');
+  writeFileSync(keys, 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl a@b\n');
+  const offers = [
+    offer(`${OTHER}:waiting`, { record: { funding: 'waiting' } }),
+    offer(`${OTHER}:full`, { home: { diskGiB: 2, retentionDays: 7, slots: 1, free: 0 } }),
+  ];
+  const refused = async (args: string[], pattern: RegExp): Promise<void> => {
+    const clock = { t: 1_000_000 };
+    const door = fakeDoor({ clock, offers });
+    const r = await cli(['rent', ...args, '--max-intervals', '1'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+    assert.equal(r.code, 1, r.err);
+    assert.match(r.err, pattern);
+    assert.ok(!door.calls.some((c) => c.startsWith('POST') || c.startsWith('PAY')), door.calls.join('\n'));
+  };
+  await refused(['--offer', `${OTHER}:waiting`, '--urls', 'https://e.com'], /waiting for the door's funding/);
+  await refused(['--offer', `${OTHER}:full`, '--home', keys], /no free home slot/);
+});
+
 test('rent refuses an offer dearer than CHARTER_MAX_TICK before opening anything', async () => {
   const clock = { t: 1_000_000 };
   const door = fakeDoor({ clock });
