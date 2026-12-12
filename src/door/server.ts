@@ -353,10 +353,15 @@ export function doorApp(deps: DoorDeps): express.Express {
    * Also 'home_host_gone' when a listed holder lists nothing open. Undefined for a home no host holds yet, or a
    * job that is not a home.
    */
-  const pinnedOffer = (open: Offer[], job: JobSpec | null, named?: Offer): Offer | 'home_host_gone' | 'image_not_offered' | undefined => {
+  const pinnedOffer = (open: Offer[], job: JobSpec | null, named?: Offer): Offer | 'home_host_gone' | 'image_not_offered' | 'image_mismatch' | undefined => {
     const homeId = homeOf(job);
     const hostId = homeId === undefined ? undefined : registry.homeHost(homeId);
     if (!job || hostId === undefined) return undefined;
+    // A home's disk boots under the image its newest paid lease recorded: opening it under another image
+    // would boot the same disk plain (see #456, which guards the allowances link the same way). A home
+    // with no paid lease yet, or a legacy lease with no recorded image, keeps taking the body's image.
+    const own = ledger.all().filter((l) => l.homeId === homeId && l.ticksPaidByRenter > 0 && l.offerId.startsWith(`${hostId}:`)).sort((a, b) => b.createdAt - a.createdAt)[0];
+    if (own !== undefined && own.image !== undefined && own.image !== job.image) return 'image_mismatch';
     if (named?.hostId === hostId) return named;
     const holder = registry.get(hostId)?.state;
     if (holder === undefined || holder === 'dropped') return named ?? 'home_host_gone';
@@ -371,7 +376,7 @@ export function doorApp(deps: DoorDeps): express.Express {
    * A home goes to the host that holds it (pinnedOffer). Else a named offerId must be listed; with none, the
    * first offer that runs the job as rankOffers orders them.
    */
-  const pickRentOffer = (list: Offer[], body: unknown): { offer: Offer; job: JobSpec | null } | 'bad_request' | 'not_found' | 'image_not_offered' | 'home_host_gone' => {
+  const pickRentOffer = (list: Offer[], body: unknown): { offer: Offer; job: JobSpec | null } | 'bad_request' | 'not_found' | 'image_not_offered' | 'image_mismatch' | 'home_host_gone' => {
     if (body !== undefined && (typeof body !== 'object' || body === null || Array.isArray(body))) return 'bad_request';
     const b = (body ?? {}) as { offerId?: unknown; urls?: unknown; python?: unknown; home?: unknown };
     const empty = Object.keys(b).length === 0;
@@ -866,6 +871,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     const pinned = pinnedOffer(rentable(list), job, offer);
     if (pinned === 'home_host_gone') return void res.status(409).json({ error: pinned });
     if (pinned === 'image_not_offered') return void res.status(400).json({ error: pinned });
+    if (pinned === 'image_mismatch') return void res.status(400).json({ error: pinned });
     if (pinned) offer = pinned;
     // Door-wide: an open costs the door and no renter pays for it.
     if (overCap() || !allowDoorOpen('door')) return void res.status(503).json({ error: 'capacity' });
