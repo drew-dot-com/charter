@@ -206,7 +206,7 @@ test('a reply X refuses with a 429 gives its conversation and counters back, and
       return calls === 1 ? new XError('X POST /2/tweets failed with 429', 429) : undefined;
     },
   });
-  assert.equal(await publish(deps, reply(1)), 'failed');
+  assert.equal(await publish(deps, reply(1)), 'refused');
   const s = state.get();
   assert.deepEqual(s.repliedConversations, []);
   assert.equal(s.repliesToday, 0);
@@ -241,7 +241,8 @@ test('a reply missing its conversation, author or target is refused', async () =
 test('an XError retries up to 3 attempts then alerts and stops', async () => {
   const { deps, x, tg, state } = setup({ fail: new XError('X POST /2/tweets failed with 429', 429) });
   for (let i = 1; i <= MAX_ATTEMPTS; i++) {
-    assert.equal(await publish(deps, event('e1')), 'failed');
+    // A 4xx with attempts left is a refusal the caller may retry; the last one is done, so it is 'failed'.
+    assert.equal(await publish(deps, event('e1')), i < MAX_ATTEMPTS ? 'refused' : 'failed');
     assert.equal(state.get().attempts.e1, i);
   }
   assert.equal(tg.sent.filter((m) => m.startsWith('gave up')).length, 1);

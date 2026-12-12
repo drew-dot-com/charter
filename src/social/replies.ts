@@ -241,13 +241,14 @@ export async function handleMention(deps: LoopDeps, m: Mention): Promise<'replie
     conversationId: m.conversationId,
   });
   if (result === 'posted' || result === 'dry_run') return 'replied';
-  if (result === 'failed') {
+  if (result === 'refused') {
     // X refused the reply outright (a 4xx: no post was created), so publish gave the conversation back
-    // and counted one attempt: read this mention again next tick, until MAX_ATTEMPTS. A 5xx or network
-    // failure keeps the reservation, and then the mention is dropped as before.
+    // and counted one attempt: read this mention again next tick, until MAX_ATTEMPTS. Only a refusal
+    // retries: a 5xx or network failure keeps the reservation, and a state write failure counted no
+    // attempt at all, so neither may loop forever holding the cursor before this mention.
     const st = deps.state.get();
     if ((st.attempts[key] ?? 0) < MAX_ATTEMPTS && !st.repliedConversations.includes(m.conversationId)) {
-      log(deps, { at: now, kind: 'error', text: `mention ${m.id}: try ${st.attempts[key] ?? 0} of ${MAX_ATTEMPTS}: publish failed, will retry` });
+      log(deps, { at: now, kind: 'error', text: `mention ${m.id}: try ${st.attempts[key] ?? 0} of ${MAX_ATTEMPTS}: publish refused, will retry` });
       return 'retry';
     }
   }

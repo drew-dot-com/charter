@@ -3,7 +3,7 @@ import type { SocialState, StateStore } from './state.js';
 import { HEARTBEAT_MAX_AGE_MS, type Telegram } from './telegram.js';
 import { costOf, XError, type XClient } from './x.js';
 
-export type PublishResult = 'posted' | 'dry_run' | 'paused' | 'kill_switch_offline' | 'cap' | 'spend_cap' | 'failed';
+export type PublishResult = 'posted' | 'dry_run' | 'paused' | 'kill_switch_offline' | 'cap' | 'spend_cap' | 'failed' | 'refused';
 
 export interface PublishDeps {
   state: StateStore;
@@ -84,7 +84,11 @@ export function countAttempt(state: StateStore, key: string): number {
  * mention can be tried again — X refused the request outright, so no post was created. A 5xx or network failure keeps
  * them reserved, as before: the post may exist. Only `dryRun === false` posts live.
  * A failed X call (XError or any other throw) counts one attempt under `item.key`; at MAX_ATTEMPTS Drew is told and the
- * key is done: later calls with it return 'failed' without calling X. Telegram sends are best effort.
+ * key is done: later calls with it return 'failed' without calling X. A 4xx refusal with attempts left returns
+ * 'refused' instead of 'failed', so the caller can tell it apart from every other failure: only a refusal means X
+ * never created a post and the reply was given back. Any other 'failed' — a 5xx or network failure, a state write
+ * that threw before or during the call — counted no attempt or kept the reservation, and must not be retried as if
+ * it were a refusal. Telegram sends are best effort.
  */
 export async function publish(deps: PublishDeps, item: PublishItem): Promise<PublishResult> {
   const { state, tg, cfg } = deps;
@@ -191,6 +195,10 @@ export async function publish(deps: PublishDeps, item: PublishItem): Promise<Pub
     } else {
       await tell(tg, `post failed ${item.key} (attempt ${tries || '?'} of ${MAX_ATTEMPTS}): ${status}: ${msg(e)}`);
     }
+    // X refused the request outright with a 4xx: no post was created, and for a reply the conversation and
+    // counters were given back above, so the caller may try again while attempts remain. At MAX_ATTEMPTS the
+    // key is done and this stays 'failed', so the caller gives up instead of retrying forever.
+    if (tries < MAX_ATTEMPTS && e instanceof XError && e.status >= 400 && e.status < 500) return 'refused';
     return 'failed';
   }
 

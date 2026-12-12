@@ -230,6 +230,27 @@ test('a reply reserves its conversation before posting', async () => {
   assert.match(state.get().log.at(-1)?.text ?? '', /conversation/);
 });
 
+test('a reply X refuses with a 429 asks for a retry until MAX_ATTEMPTS, then is skipped', async () => {
+  const model = fakeModel({ label: { label: 'question' }, write: { candidates: [ANSWER] }, check: sourced });
+  const { deps, x, state } = loop({ model, fail: new XError('X POST /2/tweets failed with 429', 429) });
+  assert.equal(await handleMention(deps, mention()), 'retry');
+  assert.equal(await handleMention(deps, mention()), 'retry');
+  assert.equal(await handleMention(deps, mention()), 'skipped');
+  assert.equal(state.get().attempts['reply:m1'], 3, 'each refused try counts one attempt');
+  assert.deepEqual(state.get().repliedConversations, [], 'the refused reply gave its conversation back');
+  assert.equal(x.posts.length, 0);
+});
+
+test('a reply whose publish state write fails is skipped, not retried forever', async () => {
+  const model = fakeModel({ label: { label: 'question' }, write: { candidates: [ANSWER] }, check: sourced });
+  const { deps, x, state } = loop({ model });
+  const broken = { ...deps, state: { get: state.get.bind(state), update: () => { throw new Error('disk full'); } } as unknown as StateStore };
+  assert.equal(await handleMention(broken, mention()), 'skipped');
+  assert.equal(await handleMention(broken, mention()), 'skipped');
+  assert.equal(state.get().attempts['reply:m1'], undefined, 'a failure that counted no attempt must not retry');
+  assert.equal(x.posts.length, 0);
+});
+
 test('a pre-filtered mention is skipped before any model call', async () => {
   const model = fakeModel({});
   const { deps, x } = loop({ model });

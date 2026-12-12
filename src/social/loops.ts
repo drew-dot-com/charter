@@ -252,7 +252,7 @@ export async function eventTick(deps: LoopDeps): Promise<void> {
     const result = await publish(deps, { kind: 'event', key: e.id, text: composed.text });
     if (result === 'posted' || result === 'dry_run') markSeen(deps, e, now);
     else if (result === 'cap') markSeen(deps, e, now, 'cap: daily event posts used, rolls into the weekly summary');
-    else if (result === 'failed') {
+    else if (result === 'failed' || result === 'refused') {
       if ((deps.state.get().attempts[e.id] ?? 0) >= MAX_ATTEMPTS) markSeen(deps, e, now, `gave up after ${MAX_ATTEMPTS} attempts`);
     } else return; // paused, kill switch offline, spend cap: the event waits for a later tick
   }
