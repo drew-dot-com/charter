@@ -128,6 +128,88 @@ async function outputOf(door: Door, leaseId: string, parts: number): Promise<unk
   return out;
 }
 
+// A home's ways in are host-sent, and this tool hands them to an agent that will build a login
+// from them, so only a way in that checks out is repeated: the same rules the local MCP server
+// (mcp/src/core.ts sshHow/httpAccess), the CLI (src/cli.ts sshLine) and the web page
+// (web/keys.ts) apply before printing one. Anything else is dropped, never repeated.
+const ONION = /^[a-z2-7]{56}\.anyone$/;
+const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+const HOSTNAME = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+
+function isPublicIPv4(host: string): boolean {
+  const o = host.split('.').map(Number);
+  const a = o[0]!;
+  const b = o[1]!;
+  const c = o[2]!;
+  if (a === 0 || a === 10 || a === 127) return false;
+  if (a === 100 && b >= 64 && b <= 127) return false;
+  if (a === 169 && b === 254) return false;
+  if (a === 172 && b >= 16 && b <= 31) return false;
+  if (a === 192 && b === 168) return false;
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return false;
+  if (a === 198 && b >= 18 && b <= 19) return false;
+  if (a === 198 && b === 51 && c === 100) return false;
+  if (a === 203 && b === 0 && c === 113) return false;
+  if (a >= 224) return false;
+  return true;
+}
+
+function isPublicHostname(host: string): boolean {
+  const lower = host.toLowerCase();
+  if (lower === 'localhost' || lower.endsWith('.localhost') || lower.endsWith('.local')) return false;
+  const labels = lower.split('.');
+  if (labels.length < 2) return false;
+  if (labels.every((l) => /^\d+$/.test(l) || /^0x[0-9a-f]+$/.test(l))) return false;
+  return true;
+}
+
+type WayIn = { host: string; port: number; user: string };
+
+/** An ssh way in that checks out, normalized to its three fields, or undefined. */
+function cleanSsh(a: { host?: unknown; port?: unknown; user?: unknown } | null | undefined): WayIn | undefined {
+  const { host, port, user } = a ?? {};
+  if (typeof host !== 'string' || user !== 'tenant') return undefined;
+  if (ONION.test(host)) return port === 22 ? { host, port, user } : undefined;
+  if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) return undefined;
+  const plain = IPV4.test(host)
+    ? isPublicIPv4(host)
+    : HOSTNAME.test(host) && !host.startsWith('-') && isPublicHostname(host);
+  if (host.toLowerCase().endsWith('.anyone') || host.startsWith('-') || !plain) return undefined;
+  return { host, port, user };
+}
+
+/** An onion way in that checks out (a real onion name, tenant, port 22), or undefined. */
+function cleanOnion(a: { host?: unknown; port?: unknown; user?: unknown } | null | undefined): WayIn | undefined {
+  const { host, port, user } = a ?? {};
+  if (typeof host !== 'string' || user !== 'tenant' || port !== 22 || !ONION.test(host)) return undefined;
+  return { host, port, user };
+}
+
+/** A home's https address that checks out (https://<public name>, no userinfo, port or path), or undefined. */
+function cleanHttp(h: { url?: unknown; port?: unknown } | null | undefined): { url: string; port: number } | undefined {
+  if (typeof h?.url !== 'string' || !h.url.startsWith('https://')) return undefined;
+  const name = h.url.slice('https://'.length);
+  if (!HOSTNAME.test(name) || !name.includes('.') || name.toLowerCase().endsWith('.anyone')) return undefined;
+  const plain = IPV4.test(name) ? isPublicIPv4(name) : isPublicHostname(name);
+  if (!plain) return undefined;
+  return { url: h.url, port: typeof h.port === 'number' && Number.isInteger(h.port) && h.port >= 1 && h.port <= 65535 ? h.port : 8080 };
+}
+
+/**
+ * The lease's access with only the ways in that check out. Null stays null (no way in published
+ * yet); an access whose every way in is refused also reads as null, so no refused host is repeated.
+ */
+function cleanAccess(access: unknown): { ssh?: WayIn; onion?: WayIn; http?: { url: string; port: number } } | null | undefined {
+  if (access === undefined) return undefined;
+  if (typeof access !== 'object' || access === null) return null;
+  const a = access as { ssh?: never; onion?: never; http?: never };
+  const ssh = cleanSsh(a.ssh);
+  const onion = cleanOnion(a.onion);
+  const http = cleanHttp(a.http);
+  if (!ssh && !onion && !http) return null;
+  return { ...(ssh ? { ssh } : {}), ...(onion ? { onion } : {}), ...(http ? { http } : {}) };
+}
+
 const text = (o: unknown) => ({ content: [{ type: 'text' as const, text: typeof o === 'string' ? o : JSON.stringify(o, null, 2) }] });
 const fail = (e: unknown) => ({ content: [{ type: 'text' as const, text: `Error: ${(e as Error)?.message ?? String(e)}` }], isError: true });
 const answer = async (run: () => Promise<unknown>) => {
@@ -196,7 +278,9 @@ function serverFor(door: Door, receipts: boolean): McpServer {
         if (r.status !== 200 || !l) throw new Error(`the lease read answered ${errorOf(r)}`);
         const parts = Number.isSafeInteger(l.outputParts) && l.outputParts > 0 ? (l.outputParts as number) : 0;
         const finished = l.state === 'done' || l.state === 'closed';
-        return { ...r.body, ...(finished && parts > 0 ? { output: await outputOf(door, leaseId, parts) } : {}) };
+        const access = cleanAccess(l.access);
+        const lease = { ...l, ...(access === undefined ? {} : { access }) };
+        return { ...r.body, lease, ...(finished && parts > 0 ? { output: await outputOf(door, leaseId, parts) } : {}) };
       }),
   );
 
