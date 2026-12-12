@@ -84,6 +84,32 @@ test('mentions returns newestId from meta.newest_id, and empty is fine', async (
   assert.deepEqual(b, { mentions: [], newestId: undefined });
 });
 
+test('mentions pages through next_token until every mention since the cursor is returned', async () => {
+  const seen: string[] = [];
+  const pages = [
+    {
+      data: [{ id: '200', text: '@c newest', author_id: 'a1', conversation_id: '9', created_at: '2026-11-24T10:00:00.000Z' }],
+      includes: { users: [{ id: 'a1', username: 'alice' }] },
+      meta: { newest_id: '200', next_token: 'tok', result_count: 1 },
+    },
+    {
+      data: [{ id: '150', text: '@c older', author_id: 'a2', conversation_id: '8', created_at: '2026-11-24T09:00:00.000Z' }],
+      includes: { users: [{ id: 'a2', username: 'bob' }] },
+      meta: { newest_id: '150', result_count: 1 },
+    },
+  ];
+  const fetchFn = (async (url: string | URL) => {
+    seen.push(String(url));
+    return new Response(JSON.stringify(pages[seen.length - 1]), { status: 200 });
+  }) as typeof fetch;
+  const r = await new XClient(keys, fetchFn).mentions('5');
+  assert.equal(seen.length, 2);
+  assert.ok(seen[1].includes('pagination_token=tok'));
+  assert.deepEqual(r.mentions.map((m) => m.id), ['200', '150']);
+  assert.deepEqual(r.mentions.map((m) => m.authorHandle), ['alice', 'bob']);
+  assert.equal(r.newestId, '200');
+});
+
 test('a non-2xx answer throws XError with the status and no secrets', async () => {
   const { fn } = fake(429, { title: 'Too Many Requests' });
   await assert.rejects(new XClient(keys, fn).post('x'), (e: unknown) => {
