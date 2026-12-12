@@ -2157,6 +2157,56 @@ test('rent: with no offerId the door picks the cheapest listed offer that carrie
   }
 });
 
+test('rent: a home rent with no offerId skips a host with no free home slot and opens on a roomier host', async () => {
+  const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl you@host';
+  const terms = { diskGiB: 10, retentionDays: 30, slots: 2 };
+  const full: Offer = { ...OFFER, id: 'full', hostId: 'aa'.repeat(32), tickPrice: 5000n, images: ['charter-home'], home: { ...terms, free: 0 } };
+  const roomy: Offer = { ...OFFER, id: 'roomy', hostId: 'bb'.repeat(32), tickPrice: 6000n, images: ['charter-home'], home: { ...terms, free: 1 } };
+  const fullHost = fakeHost();
+  const roomyHost = fakeHost();
+  const dir = mkdtempSync(join(tmpdir(), 'door-free-slot-'));
+  const d = await start(fakeHost(), {
+    offers: async () => [full, roomy],
+    registry: listedRegistry(dir, [full.hostId, roomy.hostId]),
+    api: (o) => (o.hostId === full.hostId ? fullHost.api : roomyHost.api),
+  });
+  try {
+    const r = await d.post('/v1/rent', { home: { sshKeys: [key] } });
+    assert.equal(r.status, 200);
+    assert.equal(d.ledger.get(LEASE)!.offerId, `${roomy.hostId}:roomy`);
+    assert.deepEqual(fullHost.calls, [], 'the full host is never asked to open');
+    assert.deepEqual(roomyHost.calls, ['open', 'tick:0']);
+    assert.deepEqual(roomyHost.opened, [{ image: 'charter-home', args: { SSH_KEYS: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' } }]);
+    assert.deepEqual(d.settled, [{ leaseId: LEASE, price: 6000n }], 'settles at the roomier host price');
+  } finally {
+    d.close();
+  }
+});
+
+test('rent: a home rent with no offerId and no free home slot anywhere answers 404 and opens nothing', async () => {
+  const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl you@host';
+  const terms = { diskGiB: 10, retentionDays: 30, slots: 2 };
+  const full: Offer = { ...OFFER, id: 'full', hostId: 'aa'.repeat(32), tickPrice: 5000n, images: ['charter-home'], home: { ...terms, free: 0 } };
+  const fullHost = fakeHost();
+  const dir = mkdtempSync(join(tmpdir(), 'door-free-slot-'));
+  const d = await start(fakeHost(), {
+    offers: async () => [full],
+    registry: listedRegistry(dir, [full.hostId]),
+    api: () => fullHost.api,
+  });
+  try {
+    const r = await d.post('/v1/rent', { home: { sshKeys: [key] } });
+    assert.equal(r.status, 404);
+    assert.deepEqual(await r.json(), { error: 'not_found' });
+    assert.deepEqual(fullHost.calls, [], 'nothing is opened');
+    assert.deepEqual(d.settled, [], 'nothing settles');
+    assert.deepEqual(d.gate, [], 'no payment is taken');
+    assert.equal(d.ledger.get(LEASE), undefined);
+  } finally {
+    d.close();
+  }
+});
+
 test('rent: a bad body, an unknown offer or an image the offer lacks is refused before the gate with no host call', async () => {
   const host = fakeHost();
   const d = await start(host);
