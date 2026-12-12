@@ -181,17 +181,31 @@ export function validAccess(a: HomeAccess | null | undefined): HomeAccess | unde
   return { ssh: { host, port, user } };
 }
 
-/** Progress to stderr (none with --json), and the ssh line once, the first time a read shows it. */
+/**
+ * Progress to stderr (none with --json), and each way into a home once: the ssh line the first time a read
+ * shows access, and the onion login and https address (moreAccessLines) the first time a read shows each.
+ * The host publishes the onion only once anon has written its hostname, so it can arrive reads after ssh.
+ */
 function leaseProgress(d: CliDeps, json: boolean | undefined): (e: LeaseEvent) => void {
   let shown = false;
+  const printed = new Set<string>();
   return (e) => {
     if (e.kind === 'opened' && !json) d.err(`opened lease ${e.leaseId}`);
     else if (e.kind === 'ticked' && !json) d.err(`paid tick ${e.index}`);
-    else if (e.kind === 'status' && e.access && !shown) {
-      shown = true;
-      const line = sshLine(e.access);
-      if (line) d.err(line);
-      else d.err('the host sent an address that is not a valid ssh login; not printing it');
+    else if (e.kind === 'status' && e.access) {
+      if (!shown) {
+        shown = true;
+        const line = sshLine(e.access);
+        if (line) {
+          d.err(line);
+          printed.add(line);
+        } else d.err('the host sent an address that is not a valid ssh login; not printing it');
+      }
+      for (const extra of moreAccessLines(e.access)) {
+        if (printed.has(extra)) continue;
+        printed.add(extra);
+        d.err(extra);
+      }
     }
   };
 }
