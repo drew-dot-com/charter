@@ -84,7 +84,13 @@ export function validatePitch(body: unknown): { ok: true; pitch: NewPitch } | { 
     // The link is published with the grant: no username or password in it, which would be published too
     // (and `https://charterhome.dev@evil.example/` reads as this door while going elsewhere).
     if (u.username !== '' || u.password !== '') return { ok: false, error: 'link must be an https URL with no username or password in it' };
-    link = b.link;
+    // Store the URL that was checked, not the raw string: the parser rewrites spellings such
+    // as an uppercase scheme or host, padding spaces and backslashes, and the /grants page
+    // only links a string starting with exactly 'https://', so a raw 'HTTPS://…' link was
+    // accepted and then silently shown unlinked. The cap is on the published href, which
+    // percent-encoding can grow past the raw string's length.
+    if (u.href.length > MAX_LINK) return { ok: false, error: `link must be an https URL of at most ${MAX_LINK} characters` };
+    link = u.href;
   }
   return { ok: true, pitch: { name: b.name.trim(), pitch: b.pitch, sshKeys: keys, image, ...(link !== undefined ? { link } : {}) } };
 }

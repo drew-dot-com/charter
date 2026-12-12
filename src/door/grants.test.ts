@@ -48,6 +48,19 @@ test('validatePitch refuses a link that is not https', () => {
   assert.equal(validatePitch({ ...good(), link: 'https://:secret@example.com/a' }).ok, false);
 });
 
+test('validatePitch stores the link as the URL it checked, so the grants page can link it', () => {
+  for (const [raw, stored] of [
+    ['HTTPS://EXAMPLE.com/Work', 'https://example.com/Work'],
+    [' https://example.com/a ', 'https://example.com/a'],
+    ['https://example.com:443/a/../b', 'https://example.com/b'],
+    ['https:\\\\example.com\\a', 'https://example.com/a'],
+    ['https://example.com/a b', 'https://example.com/a%20b'],
+  ] as const) {
+    assert.equal(pitch({ ...good(), link: raw }).link, stored, raw);
+  }
+  assert.equal(validatePitch({ ...good(), link: 'https://example.com/' + 'é'.repeat(60) }).ok, false);
+});
+
 test('validatePitch refuses nine keys', () => {
   // Nine real keys: the refusal is the count, not the key bytes.
   const keyN = (i: number) => {
