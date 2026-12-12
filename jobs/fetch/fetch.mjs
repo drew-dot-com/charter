@@ -5,6 +5,7 @@ import { chromium } from 'playwright';
 import { writeFile } from 'node:fs/promises';
 import { checkUrl } from './guard.mjs';
 import { chromiumArgs } from './launch.mjs';
+import { shouldFollowRedirect, downgradeForRedirect, stripContentHeaders } from './redirect.mjs';
 
 const MAX_URLS = 5;
 const MAX_TEXT_BYTES = 32 * 1024;
@@ -73,6 +74,8 @@ async function main() {
       const request = route.request();
       const isMain = request.isNavigationRequest() && request.frame().parentFrame() === null;
       let url = request.url();
+      let method = request.method();
+      let headers; // set once a hop downgrades to GET, with content headers stripped
       for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
         const verdict = await verdictFor(url);
         if (!verdict.ok) {
@@ -81,16 +84,25 @@ async function main() {
         }
         let response;
         try {
-          response = await route.fetch({ url, maxRedirects: 0 });
+          // route.fetch replays the original request's method and body even when
+          // a method override is passed, so a hop downgraded to GET is fetched
+          // through the context's request instead, which sends no body.
+          response = headers === undefined
+            ? await route.fetch({ url, maxRedirects: 0 })
+            : await context.request.fetch(url, { method, headers, maxRedirects: 0 });
         } catch {
           return route.abort('failed');
         }
         const location = response.headers()['location'];
-        if (location && response.status() >= 300 && response.status() < 400) {
+        if (location && shouldFollowRedirect(response.status())) {
           const next = new URL(location, url).href;
           if (isMain) {
             pendingRedirect = next;
             return route.abort('aborted');
+          }
+          if (downgradeForRedirect(response.status(), method)) {
+            method = 'GET';
+            headers = stripContentHeaders(request.headers());
           }
           url = next;
           continue;
