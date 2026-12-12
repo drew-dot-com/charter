@@ -388,7 +388,8 @@ const way = (a: { host?: unknown; port?: unknown; user?: unknown }) => ({ host: 
 function httpAccess(h: { url?: unknown; port?: unknown } | null | undefined): { url: string; port: number } | undefined {
   if (typeof h?.url !== 'string' || !h.url.startsWith('https://')) return undefined;
   const name = h.url.slice('https://'.length);
-  if (!HOSTNAME.test(name) || !name.includes('.') || name.toLowerCase().endsWith('.anyone')) return undefined;
+  const plain = IPV4.test(name) ? isPublicIPv4(name) : HOSTNAME.test(name) && isPublicHostname(name);
+  if (!plain || name.toLowerCase().endsWith('.anyone')) return undefined;
   return { url: h.url, port: typeof h.port === 'number' && Number.isInteger(h.port) && h.port >= 1 && h.port <= 65535 ? h.port : 8080 };
 }
 
