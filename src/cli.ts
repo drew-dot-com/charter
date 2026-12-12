@@ -417,7 +417,8 @@ function moreAccessLines(a: HomeAccess): string[] {
   const url = a.http?.url;
   if (typeof url === 'string' && url.startsWith('https://')) {
     const name = url.slice('https://'.length);
-    if (HOSTNAME.test(name) && name.includes('.') && !name.toLowerCase().endsWith('.anyone')) {
+    const plain = IPV4.test(name) ? isPublicIPv4(name) : HOSTNAME.test(name) && isPublicHostname(name);
+    if (plain && !name.toLowerCase().endsWith('.anyone')) {
       const port = a.http?.port;
       lines.push(`${url} (port ${typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 8080} in the home)`);
     }
