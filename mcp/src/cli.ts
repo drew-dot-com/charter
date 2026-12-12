@@ -70,7 +70,9 @@ function parse(args: string[], known: string[]): { rest: string[]; flags: Record
 function waitOf(flags: Record<string, string>): number | undefined {
   if (flags.wait === undefined) return undefined;
   if (!/^\d{1,3}$/.test(flags.wait)) throw new UsageError('--wait takes a whole number of seconds, 10 to 240');
-  return Number(flags.wait);
+  const seconds = Number(flags.wait);
+  if (seconds < 10 || seconds > 240) throw new UsageError('--wait takes a whole number of seconds, 10 to 240');
+  return seconds;
 }
 
 function referralOf(flags: Record<string, string>): string | undefined {
