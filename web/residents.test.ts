@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cutCard, renderResident, type ResidentRow } from './residents.js';
+import { cutCard, fetchCard, renderResident, type ResidentRow } from './residents.js';
 
 const ROW: ResidentRow = {
   web: 'https://abc.sslip.io',
@@ -83,4 +83,28 @@ test('a row with cardSeenAt says when the card last answered, and a row without 
   const html = renderResident({ ...ROW, cardSeenAt: Date.UTC(2026, 11, 10, 7, 5, 59) }, undefined);
   assert.ok(html.includes('<li>card last answered 2026-12-10 07:05 UTC</li>'));
   assert.equal(renderResident(ROW, undefined).includes('card last answered'), false);
+});
+
+test('fetchCard refuses redirects and stops reading a card past the limit', async () => {
+  let pulls = 0;
+  let redirect: string | undefined;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulls += 1;
+      controller.enqueue(new TextEncoder().encode('x'.repeat(8192)));
+    },
+  }, { highWaterMark: 0 });
+  const fake = (async (_url: string, init?: RequestInit) => {
+    redirect = init?.redirect;
+    return new Response(body, { status: 200 });
+  }) as typeof fetch;
+  assert.equal(await fetchCard('https://home.example/.well-known/charter-card.json', fake), undefined);
+  assert.equal(redirect, 'error');
+  assert.ok(pulls <= 3, `read ${pulls} chunks before giving up`);
+});
+
+test('fetchCard reads a card inside the limit', async () => {
+  const card = { name: 'N', about: 'A', services: [{ name: 'chat', priceMicro: 2500 }] };
+  const fake = (async () => new Response(JSON.stringify(card), { status: 200 })) as typeof fetch;
+  assert.deepEqual(await fetchCard('https://home.example/.well-known/charter-card.json', fake), card);
 });
