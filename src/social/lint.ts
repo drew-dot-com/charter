@@ -69,8 +69,8 @@ function linkProblem(link: string, ctx: LintCtx): string | undefined {
 
 /** Numbers, with a leading minus when it directly precedes the digits and is not itself preceded by a digit (so a range like 5-10 still reads 5 and 10, and a date like 2026-12-06 stays unsigned). Commas are removed only inside proper thousands groups, any other comma separates numbers. */
 function numbersIn(text: string): string[] {
-  const re = /(?<!\d)-?\d{1,3}(?:,\d{3})+(?!\d)(?:\.\d+)?|(?<!\d)-?\d+(?:\.\d+)?/g;
-  return (text.match(re) ?? []).map((n) => n.replace(/,/g, ''));
+  const re = /(?<!\d)-?\d{1,3}(?:,\d{3})+(?!\d)(?:\.\d+)?|(?<!\d)-?\d+(?:\.\d+)?|(?<![\d.])-?\.\d+/g;
+  return (text.match(re) ?? []).map((n) => n.replace(/,/g, '').replace(/^(-?)\./, '$10.'));
 }
 
 /**
