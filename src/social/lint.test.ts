@@ -191,6 +191,10 @@ test('numbers: thousands commas only in proper groups', () => {
   assert.deepEqual(run('0.007 per hour'), []);
   assert.deepEqual(run('1200 hours'), []);
   assert.deepEqual(run('1,200 hours'), []);
+  rej('Only .5 homes are running', 'number not in the facts: 0.5', {
+    facts: { ...facts, facts: [{ id: 'f1', text: '5 homes are running' }] },
+  });
+  assert.deepEqual(run('Rate .007 USDC'), []);
   rej('0.008 per hour', 'number not in the facts');
   rej('only 12,00 hours', 'number not in the facts');
   rej('only 1,2 hours', 'number not in the facts');
