@@ -1,10 +1,11 @@
-// Charter fetch job. Input: env URLS (comma list, at most 5), optional CHARTER_PROXY.
+// Charter fetch job. Input: env URLS (newline list behind a leading-newline marker, legacy comma list still read, at most 5), optional CHARTER_PROXY.
 // Output: /out/result.json { pages: [{ url, text, jpegBase64 }] }, exit 0.
 // On failure: /out/error.txt and exit 2.
 import { chromium } from 'playwright';
 import { writeFile } from 'node:fs/promises';
 import { checkUrl } from './guard.mjs';
 import { chromiumArgs } from './launch.mjs';
+import { parseUrls } from './urls.mjs';
 
 const MAX_URLS = 5;
 const MAX_TEXT_BYTES = 32 * 1024;
@@ -23,10 +24,10 @@ function truncateUtf8(s, max) {
 }
 
 async function main() {
-  const urls = (process.env.URLS ?? '')
-    .split(',')
-    .map((u) => u.trim())
-    .filter(Boolean);
+  const urls = parseUrls(process.env.URLS ?? '');
+    
+    
+    
   if (urls.length === 0) throw new Error('URLS is empty');
   if (urls.length > MAX_URLS) throw new Error(`URLS has ${urls.length} entries, max ${MAX_URLS}`);
   for (const u of urls) {

@@ -82,7 +82,7 @@ export function homeIdOf(normalized: string[]): string {
 }
 
 function isUrl(v: unknown): v is string {
-  if (typeof v !== 'string' || v.length > 2000 || v.includes(',')) return false;
+  if (typeof v !== 'string' || v.length > 2000 || /\s/.test(v)) return false;
   try {
     const u = new URL(v);
     return u.protocol === 'http:' || u.protocol === 'https:';
@@ -97,7 +97,7 @@ export function isScript(v: unknown): v is string {
 }
 
 export function fetchJob(urls: string[]): JobSpec {
-  return { image: FETCH_IMAGE, args: { URLS: urls.join(',') } };
+  return { image: FETCH_IMAGE, args: { URLS: String.fromCharCode(10) + urls.join(String.fromCharCode(10)) } };
 }
 
 export function pythonJob(script: string): JobSpec {

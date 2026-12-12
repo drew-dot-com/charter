@@ -48,7 +48,7 @@ export class DoorOfferMovedError extends Error {
 function bodyOf(job: JobSpec): Record<string, unknown> {
   if (isHomeImage(job.image)) return { home: { sshKeys: (job.args.SSH_KEYS ?? '').split('\n'), image: job.image } };
   if (job.image === PYTHON_IMAGE) return { python: { script: job.args.SCRIPT ?? '' } };
-  if (job.image === FETCH_IMAGE) return { urls: (job.args.URLS ?? '').split(',') };
+  if (job.image === FETCH_IMAGE) { const raw = job.args.URLS ?? ''; return { urls: raw.startsWith(String.fromCharCode(10)) ? raw.split(String.fromCharCode(10)).filter(Boolean) : raw.split(',') }; }
   throw new Error(`the door runs no ${job.image} job`);
 }
 
