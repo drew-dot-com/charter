@@ -217,6 +217,23 @@ test('rent --json names the lease a moved home open created when the holder is o
   assert.deepEqual(door.paid, []);
 });
 
+test('rent --json names the paid lease on stderr when a later read fails', async () => {
+  const clock = { t: 1_000_000 };
+  const door = fakeDoor({ clock });
+  const get = door.client.get;
+  // Tick 0 is paid, then the door cannot reach the host for the next read.
+  door.client.get = async (path) =>
+    path === `/v1/leases/${LEASE}` ? { status: 502, body: { error: 'host_unreachable' } } : get(path);
+  const r = await cli(['rent', '--urls', 'https://e.com', '--max-intervals', '1', '--json'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+  assert.equal(r.code, 1);
+  assert.equal(r.out, '');
+  assert.match(r.err, /502 host_unreachable/);
+  // The lease is paid and running: its id must reach the caller (on stderr, where progress goes),
+  // or it can neither read the output it paid for nor renew the lease.
+  assert.match(r.err, new RegExp(`opened lease ${LEASE}`));
+  assert.deepEqual(door.paid, [{ index: 0 }]);
+});
+
 test('a key file that is not a hex key is refused without printing it', async () => {
   const r = await cli(['renew', '--lease', LEASE, '--max-intervals', '1'], { CHARTER_KEY_FILE: keyFile('not a key secret-ish\n') });
   assert.equal(r.code, 1);

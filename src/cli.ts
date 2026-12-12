@@ -181,11 +181,15 @@ export function validAccess(a: HomeAccess | null | undefined): HomeAccess | unde
   return { ssh: { host, port, user } };
 }
 
-/** Progress to stderr (none with --json), and the ssh line once, the first time a read shows it. */
+/**
+ * Progress to stderr, and the ssh line once, the first time a read shows it. The opened lease's id
+ * is said even with --json (stderr, so stdout stays one JSON line): if a later read or tick throws,
+ * the final JSON never prints, and this is the only place the paid lease's id reaches the caller.
+ */
 function leaseProgress(d: CliDeps, json: boolean | undefined): (e: LeaseEvent) => void {
   let shown = false;
   return (e) => {
-    if (e.kind === 'opened' && !json) d.err(`opened lease ${e.leaseId}`);
+    if (e.kind === 'opened') d.err(`opened lease ${e.leaseId}`);
     else if (e.kind === 'ticked' && !json) d.err(`paid tick ${e.index}`);
     else if (e.kind === 'status' && e.access && !shown) {
       shown = true;
