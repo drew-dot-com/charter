@@ -132,7 +132,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       }
       case 'extend': {
         const { rest } = parse(args, []);
-        if (rest.length !== 2 || !/^\d{1,2}$/.test(rest[1]!)) throw new UsageError('extend takes a leaseId and a number of intervals, 1 to 24');
+        if (rest.length !== 2 || !/^(?:[1-9]|1\d|2[0-4])$/.test(rest[1]!)) throw new UsageError('extend takes a leaseId and a number of intervals, 1 to 24');
         return ok(await io.actions().extend(rest[0]!, Number(rest[1])));
       }
       case 'pitch': {
