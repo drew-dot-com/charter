@@ -129,3 +129,28 @@ test('publishHiddenService rolls back conf on reloadAnon failure so a retry stil
   assert.equal(kills.length, 2);
   assert.match(await readFile(join(d.hsDir, 'h1.conf'), 'utf8'), /127\.0\.0\.1:2202/);
 });
+
+test('publishHiddenService HUPs anon for an unchanged conf left by a crash before the reload', async () => {
+  const { d, kills } = await setup();
+  // The state a host crash between the rename and the HUP leaves: the exact conf already on disk,
+  // plus the pending marker, while the running anon has never read that conf.
+  await writeFile(join(d.hsDir, 'h1.conf'), hiddenServiceConf(d.homesDir, 'h1', 2201) + '\n');
+  await writeFile(join(d.hsDir, '.h1.conf.pending'), '');
+  await publishHiddenService(d, 'h1', 2201);
+  assert.deepEqual(kills, [[4242, 'SIGHUP']]);
+  assert.deepEqual(await readdir(d.hsDir), ['h1.conf']);
+  // The reload is no longer owed, so an unchanged conf is left alone again.
+  await publishHiddenService(d, 'h1', 2201);
+  assert.equal(kills.length, 1);
+
+  // A failed reload keeps the marker, so the next publish still owes anon the HUP.
+  await writeFile(join(d.hsDir, '.h1.conf.pending'), '');
+  await writeFile(d.pidFile, 'not-a-pid\n');
+  await assert.rejects(publishHiddenService(d, 'h1', 2201), (e) => e instanceof AnonError && e.code === 'no_pid');
+  assert.equal(kills.length, 1);
+  await access(join(d.hsDir, '.h1.conf.pending'));
+  await writeFile(d.pidFile, '4242\n');
+  await publishHiddenService(d, 'h1', 2201);
+  assert.equal(kills.length, 2);
+  assert.deepEqual(await readdir(d.hsDir), ['h1.conf']);
+});
