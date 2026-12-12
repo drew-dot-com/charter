@@ -380,10 +380,18 @@ export async function weeklyTick(deps: LoopDeps): Promise<void> {
     const h = await hoursNow();
     if (h === undefined) return;
     const first = s.week.key === '';
+    // A whole ISO week with no tick at all (the service was down for it) is a Monday missed entirely too,
+    // even when the first tick back lands on a Monday: the missed week's hours must not fold into this
+    // week's summary. The week that just ended is the one a week ago.
+    const prevWeek = isoWeekKey(now - WEEK_MS);
+    const missedWeek = !first && s.week.key !== prevWeek;
     deps.state.update((st) => {
       if (first || !monday) {
         st.week = { key: week, hoursPaidAtStart: h, summaryPosted: true, reportSent: true };
         if (!first) st.log.push({ at: now, kind: 'skip', text: `weekly ${week}: Monday missed, no summary` });
+      } else if (missedWeek) {
+        st.week = { key: week, hoursPaidAtStart: h, summaryPosted: false, reportSent: false };
+        st.log.push({ at: now, kind: 'skip', text: `weekly ${prevWeek}: Monday missed, no summary` });
       } else {
         st.week = { key: week, hoursPaidAtStart: st.week.hoursPaidAtStart, summaryPosted: false, reportSent: false };
       }
