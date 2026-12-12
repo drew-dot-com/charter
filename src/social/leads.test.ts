@@ -42,7 +42,7 @@ const LEADS: LeadsConfig = { queries: ['host my agent'], maxPerDay: 5, maxReadsP
 const filesWith = (leads?: LeadsConfig, o: Partial<ConfigFiles> = {}) => (): ConfigFiles =>
   ({ factsMd: '', rules: { banned: [...DEFAULT_BANNED] }, optins: { renters: {}, grants: {}, hosts: {} }, blocklist: new Set(), ...(leads ? { leads } : {}), ...o });
 
-function fakeModel(o: { lead?: (prompt: string) => unknown; write?: unknown; capOnLead?: boolean } = {}): Model & { prompts: string[] } {
+function fakeModel(o: { lead?: (prompt: string) => unknown; write?: unknown; capOnLead?: boolean; leadError?: unknown; writeError?: unknown } = {}): Model & { prompts: string[] } {
   const prompts: string[] = [];
   return {
     prompts,
@@ -50,9 +50,13 @@ function fakeModel(o: { lead?: (prompt: string) => unknown; write?: unknown; cap
       prompts.push(prompt);
       if (prompt.startsWith('Judge the post')) {
         if (o.capOnLead) throw new GeminiCapError();
+        if (o.leadError !== undefined) throw o.leadError;
         return (o.lead ? o.lead(prompt) : { lead: true }) as T;
       }
-      if (prompt.startsWith('Draft three')) return (o.write ?? { candidates: [DRAFT] }) as T;
+      if (prompt.startsWith('Draft three')) {
+        if (o.writeError !== undefined) throw o.writeError;
+        return (o.write ?? { candidates: [DRAFT] }) as T;
+      }
       if (prompt.startsWith('Check every claim')) return { claims: [{ claim: 'it', factId: 'totals:hosts' }] } as T;
       throw new Error(`unexpected prompt: ${prompt.slice(0, 30)}`);
     },
@@ -253,6 +257,25 @@ test('at most maxPerDay leads a day', async () => {
   assert.equal(t.state.get().leads.sentToday, 2);
 });
 
+test('a maxPerDay stop leaves the cursor before the first unjudged post, so the next day sends the rest', async () => {
+  const many = Array.from({ length: 4 }, (_, i) => post({ id: String(10 + i), authorId: `a${i}`, authorHandle: `u${i}` }));
+  const t = setup({ results: { 'host my agent': { posts: many } }, files: filesWith({ ...LEADS, maxPerDay: 2 }) });
+  await leadsTick(t.deps);
+  assert.equal(t.sent.length, 2);
+  assert.equal(t.state.get().leads.cursors['host my agent'], '11');
+  // Next day the counters reset; the two posts the cap abandoned are judged and sent.
+  t.clock.now += 25 * HOUR;
+  t.beat();
+  (t.deps.x as { search: unknown }).search = async (query: string, sinceId?: string) => {
+    t.searches.push({ query, sinceId });
+    return { posts: [post({ id: '12', authorId: 'a2', authorHandle: 'u2', createdAt: t.clock.now - HOUR }), post({ id: '13', authorId: 'a3', authorHandle: 'u3', createdAt: t.clock.now - HOUR })], newestId: '13' };
+  };
+  await leadsTick(t.deps);
+  assert.deepEqual(t.searches.at(-1), { query: 'host my agent', sinceId: '11' });
+  assert.equal(t.sent.length, 4);
+  assert.equal(t.state.get().leads.cursors['host my agent'], '13');
+});
+
 test('no search once the read budget cannot cover a full page', async () => {
   const t = setup({ files: filesWith({ ...LEADS, queries: ['q1', 'q2'], maxReadsPerDay: 15 }), results: { q1: { posts: Array.from({ length: 10 }, (_, i) => post({ id: String(i + 1), authorId: `a${i}`, authorHandle: `u${i}` })) }, q2: { posts: [post()] } }, model: fakeModel({ lead: () => ({ lead: false }) }) });
   await leadsTick(t.deps);
@@ -266,6 +289,38 @@ test('a spent Gemini budget stops the run', async () => {
   await leadsTick(t.deps);
   assert.equal(t.model.prompts.length, 1);
   assert.equal(t.sent.length, 0);
+  // The cap hit before any post was judged, so the cursor stays put and the page is read again.
+  assert.equal(t.state.get().leads.cursors['host my agent'], undefined);
+});
+
+test('a transient classify failure leaves the cursor before the post, so the next tick judges it again', async () => {
+  const results = { 'host my agent': { posts: [post({ id: '1' }), post({ id: '2', authorId: 'a2' })] } };
+  const t = setup({ results, model: fakeModel({ leadError: new Error('gemini 503') }) });
+  await leadsTick(t.deps);
+  assert.equal(t.sent.length, 0);
+  assert.equal(t.model.prompts.filter((p) => p.startsWith('Judge the post')).length, 1);
+  assert.ok(t.state.get().log.some((r) => r.text.startsWith('lead 1: classify lead:')));
+  // The 503 hit before any post reached a terminal outcome, so the cursor stays put.
+  assert.equal(t.state.get().leads.cursors['host my agent'], undefined);
+  // The next tick re-reads from the old cursor and judges the post it abandoned.
+  t.clock.now += 7 * HOUR;
+  t.beat();
+  t.deps.model = fakeModel();
+  (t.deps.x as { search: unknown }).search = async () => ({ posts: [post({ id: '1', createdAt: t.clock.now - HOUR })], newestId: '1' });
+  await leadsTick(t.deps);
+  assert.equal(t.sent.length, 1);
+  assert.equal(t.state.get().leads.cursors['host my agent'], '1');
+});
+
+test('a transient compose drop leaves the cursor before the post', async () => {
+  const results = { 'host my agent': { posts: [post({ id: '1' }), post({ id: '2', authorId: 'a2' })] } };
+  const t = setup({ results, model: fakeModel({ writeError: new Error('gemini 503') }) });
+  await leadsTick(t.deps);
+  assert.equal(t.sent.length, 0);
+  assert.equal(t.model.prompts.filter((p) => p.startsWith('Draft three')).length, 1);
+  assert.ok(t.state.get().log.some((r) => r.text.startsWith('lead 1: draft dropped: writer:')));
+  // The writer threw before any post reached a terminal outcome, so the cursor stays put.
+  assert.equal(t.state.get().leads.cursors['host my agent'], undefined);
 });
 
 test('the day rollover resets the lead counters and keeps authors and cursors', async () => {
@@ -288,4 +343,18 @@ test('leads.json: defaults, bounds, and a bad file throws', () => {
     writeFileSync(join(d, 'leads.json'), JSON.stringify(bad));
     assert.throws(() => loadConfigFiles(d), /leads\.json/);
   }
+});
+
+test('a post whose classify keeps failing transiently is given up after MAX_ATTEMPTS, so it cannot stall the query', async () => {
+  const results = { 'host my agent': { posts: [post({ id: '1' }), post({ id: '2', authorId: 'a2' })] } };
+  const t = setup({ results, model: fakeModel({ leadError: new Error('gemini blocked') }) });
+  for (let i = 0; i < 3; i++) {
+    await leadsTick(t.deps);
+    t.clock.now += 7 * HOUR;
+    t.beat();
+  }
+  // Three transient failures on post 1: the cursor moves past it and post 2 gets judged.
+  assert.equal(t.state.get().attempts['lead:1'], 3);
+  assert.equal(t.state.get().leads.cursors['host my agent'], '1');
+  assert.ok(t.state.get().log.some((r) => r.text.includes('gave up after 3 attempts')));
 });

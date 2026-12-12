@@ -1,7 +1,7 @@
 import { classifyLead, compose } from './compose.js';
 import { buildFactSheet, type FactSheet } from './facts.js';
 import { alertHourly, blocked, loadFiles } from './loops.js';
-import { tell } from './publish.js';
+import { countAttempt, MAX_ATTEMPTS, tell } from './publish.js';
 import { preFilter, type LoopDeps } from './replies.js';
 import type { SocialState } from './state.js';
 import { costOf, XError, type Mention, type XClient } from './x.js';
@@ -121,11 +121,39 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
     deps.state.update((s) => {
       s.spendUsdToday += costOf('read', { count: r.posts.length });
       s.leads.readsToday += r.posts.length;
-      if (newest) s.leads.cursors[query] = newest;
-      else if (r.cursorRefused) delete s.leads.cursors[query];
+      if (r.cursorRefused) delete s.leads.cursors[query];
       // A query taken out of leads.json loses its cursor.
       for (const q of Object.keys(s.leads.cursors)) if (!cfg.queries.includes(q)) delete s.leads.cursors[q];
     });
+
+    /**
+     * Move the query cursor past a post only once its outcome is terminal (sent, or skipped for a reason
+     * that will not change). A transient exit — the daily cap, a block, the Gemini budget, or a transient
+     * model failure (a classify 429/5xx/timeout, or a dropped draft whose model call threw) — returns with
+     * the cursor still before the first unjudged post, so the next tick judges it instead of skipping it
+     * forever. Like mentionTick, advance only past handled items.
+     */
+    const advance = (id: string): void => {
+      if (!id) return;
+      deps.state.update((s) => {
+        const cur = s.leads.cursors[query];
+        if (cur === undefined || idNum(id) > idNum(cur)) s.leads.cursors[query] = id;
+      });
+    };
+
+    /**
+     * A transient model failure (a blocked or unparsable Gemini answer counts as one) keeps the cursor
+     * before the post, but only for MAX_ATTEMPTS tries in all, counted per post the way daily.ts and
+     * loops.ts count theirs: one poison post must not stall its query on every run until it ages out.
+     * Returns true while the post should be retried on a later tick; at the cap the cursor moves past it.
+     */
+    const retryTransient = (p: Mention, reason: string): boolean => {
+      const tries = countAttempt(deps.state, `lead:${p.id}`);
+      if (tries < MAX_ATTEMPTS) return true;
+      skip(p, `gave up after ${MAX_ATTEMPTS} attempts: ${reason}`);
+      advance(p.id);
+      return false;
+    };
 
     for (const p of posts) {
       const s = deps.state.get();
@@ -133,22 +161,31 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
       const refused = leadGate(p, s, { selfId: deps.cfg.x.userId, blocklist: files.blocklist, banned: files.rules.banned, now }) ?? preFilter(p.text, files.rules);
       if (refused) {
         skip(p, refused);
+        advance(p.id);
         continue;
       }
       if (await blocked(deps, deps.now())) return;
 
       const input = { text: p.text, authorHandle: p.authorHandle };
       let failed: string | undefined;
-      const isLead = await classifyLead(deps.model, deps.cfg.gemini.modelCheck, input, (reason) => void (failed = reason));
+      let failedTransient = false;
+      const isLead = await classifyLead(deps.model, deps.cfg.gemini.modelCheck, input, (reason, transient) => void ((failed = reason), (failedTransient = transient ?? false)));
       if (failed) {
         skip(p, failed);
-        // The day's Gemini budget is gone: nothing more can be judged today.
+        // A spent Gemini budget or a transient model failure: nothing more can be judged now, and the
+        // cursor stays before this post so the next tick judges it instead of skipping it forever.
         if (failed.endsWith('gemini cap')) return;
+        if (failedTransient) {
+          if (retryTransient(p, failed)) return;
+          continue;
+        }
+        advance(p.id);
         continue;
       }
       if (!isLead) {
         // The text is kept so Drew can see what the judge turns down and tune leads.json.
         skip(p, `not a lead: @${bare(p.authorHandle)}: ${p.text.replace(/\s+/g, ' ').slice(0, 160)}`);
+        advance(p.id);
         continue;
       }
 
@@ -160,6 +197,13 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
         const reasons = composed.dropped.join('; ');
         skip(p, `draft dropped: ${reasons}`);
         if (composed.dropped.some((d) => d.endsWith('gemini cap'))) return;
+        // A model call threw while drafting or checking: the post is unjudged in effect, so the cursor
+        // stays before it instead of advancing past it.
+        if (composed.transient) {
+          if (retryTransient(p, reasons)) return;
+          continue;
+        }
+        advance(p.id);
         continue;
       }
 
@@ -169,8 +213,11 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
         x.leads.sentToday += 1;
         x.log.push({ at: now, kind: 'lead', text: `@${bare(p.authorHandle)}: ${composed.text}`, id: p.id });
       });
+      advance(p.id);
       await tell(deps.tg, leadMessage(query, p, composed.text));
     }
+    // Every post on the page reached a terminal outcome, so the cursor may move to the page's newest id.
+    if (newest) advance(newest);
   }
 }
 
