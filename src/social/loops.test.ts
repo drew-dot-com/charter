@@ -621,6 +621,29 @@ test('Ruling R17: a week with no outside hours paid sends the report but posts n
   assert.equal(t.x.posts.length, 0);
 });
 
+test('a Monday missed entirely takes a new snapshot instead of folding two weeks into one summary', async () => {
+  const t = setup({ leases: [lease({ ticksPaidByRenter: 5 })] });
+  const at = async (ms: number) => {
+    t.clock.now = ms;
+    t.beat();
+    await weeklyTick(t.deps);
+  };
+  await at(Date.UTC(2026, 10, 16, 12)); // Monday W47: first run takes the snapshot
+  assert.equal(t.state.get().week.hoursPaidAtStart, 5);
+  // No tick runs at all during W48: the service is down for a whole week.
+  // Seven more outside hours are paid during the missed week.
+  t.write({ leases: [lease({ ticksPaidByRenter: 12 })] });
+  await at(Date.UTC(2026, 10, 30, 13, 5)); // Monday W49: the first tick back
+  const s = t.state.get();
+  assert.equal(s.week.key, '2026-W49');
+  assert.equal(s.week.hoursPaidAtStart, 12, 'a new snapshot, not the W47 one');
+  assert.ok(s.log.some((r) => r.kind === 'skip' && r.text === 'weekly 2026-W48: Monday missed, no summary'));
+  assert.equal(t.tg.sent.filter((m) => m.startsWith('Weekly report')).length, 1, 'this week still gets its report');
+  await at(Date.UTC(2026, 10, 30, 15, 5));
+  assert.equal(t.x.posts.length, 0, 'no summary: nothing was paid this week yet');
+  assert.ok(!t.model.prompts.some((p) => p.includes('Hours paid by outside renters this week: 7.')));
+});
+
 // Transient failures: a model call that throws is retried, never a permanent drop on the first try.
 
 /** fakeModel, but every call whose prompt starts with `prefix` throws while `down.on` is true. */
