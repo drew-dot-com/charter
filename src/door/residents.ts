@@ -154,16 +154,16 @@ export function parseCard(raw: string): { payTo: string } | undefined {
   return { payTo: card.payTo.toLowerCase() };
 }
 
-/** Earliest start and paid hours over every lease of one home. */
+/** Earliest start and paid hours over every lease of one home. A tick pays for one interval, not one hour, so the paid time is ticks times the lease's own interval; only hourly intervals make a tick an hour. */
 export function homeFacts(leases: DoorLease[], homeId: string): { residentSince: number; paidHours: number } {
   let residentSince = 0;
-  let paidHours = 0;
+  let paidSeconds = 0;
   for (const l of leases) {
     if (l.homeId !== homeId) continue;
     if (residentSince === 0 || l.createdAt < residentSince) residentSince = l.createdAt;
-    paidHours += l.ticksPaidByRenter;
+    paidSeconds += l.ticksPaidByRenter * l.offer.intervalSeconds;
   }
-  return { residentSince, paidHours };
+  return { residentSince, paidHours: Math.floor(paidSeconds / 3600) };
 }
 
 /**
