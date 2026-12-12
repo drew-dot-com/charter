@@ -108,6 +108,26 @@ test('a bad or misplaced --referral exits 2 before reading files or making actio
   assert.deepEqual(t.calls, []);
 });
 
+test('--wait only accepts 10 to 240 seconds, and 010 counts as 10', async () => {
+  const t = io({}, 'print(2)');
+  for (const wait of ['0', '9', '241', '999']) {
+    const r = await cli(['run-python', '-', '--wait', wait], t.i);
+    assert.equal(r.code, 2, `--wait ${wait}`);
+    assert.match(JSON.parse(r.out).error, /charter-mcp --help/);
+  }
+  assert.deepEqual(t.calls, []);
+  assert.equal(t.made(), 0);
+  for (const [wait, want] of [['010', 10], ['10', 10], ['240', 240]] as const) {
+    const r = await cli(['run-python', '-', '--wait', wait], t.i);
+    assert.equal(r.code, 0, `--wait ${wait}: ${r.out}`);
+  }
+  assert.deepEqual(t.calls, [
+    ['runPython', 'print(2)', 10, undefined],
+    ['runPython', 'print(2)', 10, undefined],
+    ['runPython', 'print(2)', 240, undefined],
+  ]);
+});
+
 test('a command typed wrong is refused with exit 2 before any action runs', async () => {
   const t = io({ 'job.py': 'x' });
   for (const argv of [
