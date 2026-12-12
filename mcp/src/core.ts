@@ -591,18 +591,21 @@ function isSshKeyBlob(type: string, b64: string): boolean {
   if (fields.length < 2 || fields[0]?.toString('utf8') !== type) return false;
   if (type === 'ssh-ed25519') return fields.length === 2 && fields[1]?.length === 32;
   if (type === 'ssh-rsa') return fields.length === 3 && (fields[1]?.length ?? 0) > 0 && (fields[2]?.length ?? 0) > 0;
-  const ECDSA: Record<string, { curve: string; point: number }> = {
-    'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65 },
-    'ecdsa-sha2-nistp384': { curve: 'nistp384', point: 97 },
-    'ecdsa-sha2-nistp521': { curve: 'nistp521', point: 133 },
+  const ECDSA: Record<string, { curve: string; point: number; p: bigint; b: bigint }> = {
+    'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65, p: 2n ** 256n - 2n ** 224n + 2n ** 192n + 2n ** 96n - 1n, b: 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn },
+    'ecdsa-sha2-nistp384': { curve: 'nistp384', point: 97, p: 2n ** 384n - 2n ** 128n - 2n ** 96n + 2n ** 32n - 1n, b: 0xb3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aefn },
+    'ecdsa-sha2-nistp521': { curve: 'nistp521', point: 133, p: 2n ** 521n - 1n, b: 0x0051953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e156193951ec7e937b1652c0bd3bb1bf073573df883d2c34f1ef451fd46b503f00n },
   };
   const ecdsa = ECDSA[type];
   if (!ecdsa) return false;
   const curveField = fields[1];
   const pointField = fields[2];
   if (curveField === undefined || pointField === undefined) return false;
-  return fields.length === 3 && curveField.toString('utf8') === ecdsa.curve
-    && pointField.length === ecdsa.point && pointField[0] === 0x04;
+  if (fields.length !== 3 || curveField.toString('utf8') !== ecdsa.curve || pointField.length !== ecdsa.point || pointField[0] !== 0x04) return false;
+  const half = (ecdsa.point - 1) / 2;
+  const x = BigInt(`0x${pointField.subarray(1, 1 + half).toString('hex')}`);
+  const y = BigInt(`0x${pointField.subarray(1 + half).toString('hex')}`);
+  return x < ecdsa.p && y < ecdsa.p && (y * y - (x * x * x - 3n * x + ecdsa.b)) % ecdsa.p === 0n;
 }
 
 /** Whether a line is one real SSH public key: the right shape and a real key blob behind it. */
