@@ -48,6 +48,13 @@ test('renew waits for half an interval before the paid time ends, then pays the 
   assert.ok(w.slept.every((ms) => ms <= 10 * 60_000));
 });
 
+test('a plaintext door URL is refused before any key is read or request sent', async () => {
+  for (const bad of ['http://charterhome.dev', 'https://user:pass@charterhome.dev', 'https://charterhome.dev/?x=1', 'https://charterhome.dev/#top']) {
+    await assert.rejects(main(['status', '--lease', LEASE], { CHARTER_DOOR_URL: bad }), /door URL must be an https URL/, bad);
+  }
+  await assert.rejects(main(['status', '--lease', LEASE, '--door', 'http://charterhome.dev'], {}), /door URL must be an https URL/);
+});
+
 test('renew pays at once when the tick is already due, and --once stops after one', async () => {
   const w = world({ paidIntervals: 4, minutesLeft: 12 });
   assert.equal(await renewLoop({ leaseId: LEASE, once: true }, w.deps), 'once');

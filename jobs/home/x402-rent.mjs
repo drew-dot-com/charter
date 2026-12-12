@@ -331,6 +331,28 @@ function flags(argv, spec) {
   return out;
 }
 
+/** The door URL names who gets paid: its 402 answer carries the payTo this tool signs to, so a plaintext
+ * door URL lets anyone on the path rewrite the payee. Same rule as the charter CLI: https, http only
+ * for loopback, no userinfo, query, or fragment. */
+function checkDoor(raw) {
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(`door URL is not a URL: ${raw}`);
+  }
+  const loopback = url.hostname === '127.0.0.1' || url.hostname === 'localhost';
+  if (
+    (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  ) {
+    throw new Error('door URL must be an https URL (http only for 127.0.0.1/localhost), with no userinfo, query, or fragment');
+  }
+}
+
 export async function main(argv, env) {
   const [cmd, ...rest] = argv;
   // `receipt` and `pin` take one file before their flags.
@@ -338,6 +360,7 @@ export async function main(argv, env) {
   const spec = COMMAND_FLAGS[cmd];
   const f = spec ? flags(takesFile ? rest.slice(1) : rest, spec) : {};
   const door = (f.door ?? env.CHARTER_DOOR_URL ?? DEFAULT_DOOR).replace(/\/$/, '');
+  if (spec && cmd !== 'address' && !(cmd === 'pin' && f['no-receipt'])) checkDoor(door);
   const log = (line) => console.log(`${utc(Date.now())} ${line}`);
   const get = async (path) => {
     const res = await fetch(`${door}${path}`);

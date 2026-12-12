@@ -492,6 +492,14 @@ test('options come from the environment with safe defaults and refuse a cap that
   assert.throws(() => optionsFromEnv({ CHARTER_MAX_USDC_PER_HOUR: 'lots' }), /not a USDC amount/);
 });
 
+test('a plaintext door URL is refused: the payee is read from it and signed to', () => {
+  for (const bad of ['http://charterhome.dev', 'https://user:pass@charterhome.dev', 'https://charterhome.dev/?x=1', 'https://charterhome.dev/#top', 'not a url']) {
+    assert.throws(() => optionsFromEnv({ CHARTER_DOOR_URL: bad }), /CHARTER_DOOR_URL/, bad);
+  }
+  assert.equal(optionsFromEnv({ CHARTER_DOOR_URL: 'http://localhost:8787/' }).door, 'http://localhost:8787');
+  assert.equal(optionsFromEnv({ CHARTER_DOOR_URL: 'https://charterhome.dev/' }).door, 'https://charterhome.dev');
+});
+
 const PITCH = { name: 'Ada', pitch: 'I run a small bot', sshKeys: ['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL6GHRl6kuACvtyvt4Dact1/vOFOty0ZmRPBMUeSCR2k test@charter'] };
 
 test('the pitch tool lists as free and passes the door error through', async () => {
