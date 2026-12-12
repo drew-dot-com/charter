@@ -21,6 +21,7 @@ import {
   allowanceStop,
   rent,
   referralStatus,
+  isSshKeyLine,
   sshHow,
   runJob,
   usdcToMicro,
@@ -546,6 +547,14 @@ test('extend refuses a lease that is over and pays nothing', async () => {
 
 const KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL6GHRl6kuACvtyvt4Dact1/vOFOty0ZmRPBMUeSCR2k test@charter';
 const JUNK_KEY = 'ssh-ed25519 AAAA one';
+test('an ECDSA SSH key whose point is not on its curve is not a key line', () => {
+  assert.equal(
+    isSshKeyLine(
+      'ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=',
+    ),
+    false,
+  );
+});
 test('the door\'s 409 busy is a payment already in flight, not a full machine; the host\'s busy still says full', async () => {
   const notFull = (e: unknown) => !/slot is taken/.test((e as Error).message);
   // The door's tick guard: another payment on this lease has not answered yet (src/door/server.ts tickGuard).
