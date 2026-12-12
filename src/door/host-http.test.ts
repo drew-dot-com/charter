@@ -23,9 +23,9 @@ import type { JobSpec, Offer } from '../types.js';
 import { BASE_USDC, type Gate } from '../x402/seller.js';
 import { stubGate } from './x402.js';
 import { CapitalCapError, channelSalt, DepositPendingError, DepositTimeoutError, doorPayer, httpHostApi, DOOR_MAX_TIMEOUT_SECONDS, MAX_OUTPUT_PARTS, PENDING_CHECK_MS, paysOnly, UnexpectedPaymentError, type DepositFor, type DoorPayer, type ReadContract } from './host-http.js';
-import { CapitalBook } from './capital.js';
+import { CapitalBook, capitalAtRisk } from './capital.js';
 import { HostQueue } from './host-queue.js';
-import { reapChannels } from './hosts.js';
+import { capitalAllocator, HostRegistry, reapChannels } from './hosts.js';
 import { listedRegistry } from '../tenant/test-host.js';
 
 const T0 = 1_700_000_000_000;
@@ -845,4 +845,62 @@ test('after a host cuts its tick price, an open lease\'s next tick pays the lowe
     server.closeAllConnections();
     server.close();
   }
+});
+
+test('deposits chosen at once for many hosts count against the tier cap before any is signed', async () => {
+  // Ten unproven hosts, a probe cap of exactly one deposit: ticks paid at once (as renters' ticks on
+  // distinct proven hosts are) must sign one deposit between them, not one each. The allocator counts
+  // the book plus reservedNow, as main.ts wires it; onDeposit books a deposit only once it is signed.
+  const dir = mkdtempSync(join(tmpdir(), 'door-deposit-race-'));
+  const registry = new HostRegistry(join(dir, 'hosts.json'));
+  const book = new CapitalBook(join(dir, 'capital.json'));
+  const hostIds = Array.from({ length: 10 }, (_, i) => {
+    const r = registry.register(`https://h${i}.example`, T0);
+    assert.notEqual(r, 'bad_url');
+    return (r as { hostId: string }).hostId;
+  });
+  let payer: DoorPayer;
+  const locked = (hostId: string): bigint => capitalAtRisk(book, (h) => payer.chargedNow(h))(hostId) + payer.reservedNow(hostId);
+  const depositFor = capitalAllocator({
+    registry, locked, probeDeposit: 100_000n, hostDeposit: 500_000n, probeCap: 100_000n, hostCap: 10_000_000n,
+  });
+  const deposits: bigint[] = [];
+  const hostFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const headers = new Headers(init?.headers);
+    if (!headers.has('payment-signature') && !headers.has('x-payment')) {
+      return new Response('{}', {
+        status: 402,
+        headers: {
+          'content-type': 'application/json',
+          'PAYMENT-REQUIRED': encodePaymentRequiredHeader({ x402Version: 2, resource: { url: String(input) }, accepts: [ASK] }),
+        },
+      });
+    }
+    return new Response(JSON.stringify({ paidIntervals: 1, duplicate: false }), {
+      status: 200,
+      headers: {
+        'content-type': 'application/json',
+        'PAYMENT-RESPONSE': encodePaymentResponseHeader({
+          success: true, transaction: '', network: 'eip155:8453',
+          extra: { chargedAmount: String(PRICE), channelState: { chargedCumulativeAmount: String(PRICE) } },
+        }),
+      },
+    });
+  }) as typeof fetch;
+  payer = doorPayer({
+    key: KEY, channelDir: join(dir, 'channels'), depositFor, atRisk: locked, fetch: hostFetch,
+    onDeposit: (hostId, _channelId, amount) => {
+      deposits.push(amount);
+      book.deposited(hostId, amount);
+    },
+  });
+  const offers = hostIds.map((hostId, i) => ({ ...offerAt(`https://h${i}.example`), hostId }));
+  const results = await Promise.allSettled(
+    offers.map((o) => payer.paidFetch(o, PRICE)(`${o.url}/v1/leases/x/ticks`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"index":0}' })),
+  );
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1, 'one tick is paid');
+  for (const r of results) if (r.status === 'rejected') assert.ok(r.reason instanceof CapitalCapError, String(r.reason));
+  assert.deepEqual(deposits, [100_000n], 'one deposit signed, at the cap');
+  assert.equal(hostIds.reduce((sum, h) => sum + locked(h), 0n), 100_000n, 'the tier holds exactly its cap');
+  assert.equal(hostIds.reduce((sum, h) => sum + payer.reservedNow(h), 0n), 0n, 'no reservation is left behind');
 });
