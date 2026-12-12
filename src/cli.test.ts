@@ -99,6 +99,15 @@ test('rent without CHARTER_KEY_FILE exits 2 with usage', async () => {
   assert.equal(r.out, '');
 });
 
+test('rent --urls refuses a list the door would reject, before any door call', async () => {
+  for (const urls of ['ftp://x', 'not-a-url', 'https://a,,https://b', 'https://a,https://b,https://c,https://d,https://e,https://f']) {
+    const r = await cli(['rent', '--urls', urls, '--max-intervals', '1']);
+    assert.equal(r.code, 2, urls);
+    assert.match(r.err, /--urls must be 1 to 5 http\(s\) URLs/);
+    assert.match(r.err, /^usage:/m);
+  }
+});
+
 test('CHARTER_PAYER set prints that it is gone', async () => {
   const r = await cli(['renew', '--lease', LEASE, '--max-intervals', '1'], { CHARTER_PAYER: 'url', CHARTER_KEY_FILE: keyFile() });
   assert.equal(r.code, 2);
