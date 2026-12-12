@@ -31,7 +31,7 @@ export function cutCard(raw: unknown): Card | undefined {
     if (services.length >= 8) break;
     if (typeof s !== 'object' || s === null) continue;
     const { name, priceMicro } = s as Record<string, unknown>;
-    if (typeof name !== 'string' || typeof priceMicro !== 'number' || !Number.isInteger(priceMicro) || priceMicro < 0) continue;
+    if (typeof name !== 'string' || typeof priceMicro !== 'number' || !Number.isSafeInteger(priceMicro) || priceMicro < 0) continue;
     services.push({ name: name.slice(0, 60), priceMicro });
   }
   return { name: r.name.slice(0, 40), about: typeof r.about === 'string' ? r.about.slice(0, 280) : '', services };

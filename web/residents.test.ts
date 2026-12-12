@@ -37,8 +37,19 @@ test('cutCard keeps 8 services, valid ones only, with names cut to 60', () => {
   assert.equal(c.services.length, 8);
   assert.equal(c.services[0].name.length, 60);
   assert.deepEqual(Object.keys(c.services[0]).sort(), ['name', 'priceMicro']);
-  const d = cutCard({ name: 'n', services: [{ name: 'a', priceMicro: -1 }, { name: 'b', priceMicro: 1.5 }, { name: 3, priceMicro: 1 }, { name: 'ok', priceMicro: 0 }] });
-  assert.deepEqual(d?.services, [{ name: 'ok', priceMicro: 0 }]);
+  const d = cutCard({
+    name: 'n',
+    services: [
+      { name: 'a', priceMicro: -1 },
+      { name: 'b', priceMicro: 1.5 },
+      { name: 'over', priceMicro: Number.MAX_SAFE_INTEGER + 1 },
+      { name: 'huge', priceMicro: 1e27 },
+      { name: 3, priceMicro: 1 },
+      { name: 'ok', priceMicro: 0 },
+      { name: 'max', priceMicro: Number.MAX_SAFE_INTEGER },
+    ],
+  });
+  assert.deepEqual(d?.services, [{ name: 'ok', priceMicro: 0 }, { name: 'max', priceMicro: Number.MAX_SAFE_INTEGER }]);
   assert.equal(d?.about, '');
 });
 
