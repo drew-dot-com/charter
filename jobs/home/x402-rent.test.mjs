@@ -125,7 +125,7 @@ test('the payment policy signs only exact USDC on Base to the door payee, at or 
 
 // ---- receipt and pin ----
 
-import { mkdtempSync, mkdirSync as mkdir, readFileSync as readFile, statSync, writeFileSync as writeFile } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync as mkdir, readFileSync as readFile, statSync, writeFileSync as writeFile } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -342,6 +342,24 @@ test('main list refuses an unknown or missing category with 2, before any accoun
   }
   assert.equal(errs.length, 2);
   assert.equal(errs[0], 'category must be one of: inference, data, search, compute, agent, other');
+});
+
+test('main list: with no key file it refuses without making one, and sends nothing', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'x402-list-nokey-'));
+  const keyFile = join(dir, 'x.key');
+  const calls = [];
+  const saved = globalThis.fetch;
+  globalThis.fetch = stubFetch(201, { listed: true }, calls);
+  try {
+    await assert.rejects(
+      main(['list', '--category', 'data', '--lease', LEASE], { CHARTER_X402_KEY_FILE: keyFile, CHARTER_DOOR_URL: 'https://door.example' }),
+      /no key at .*x\.key: run `charter-x402 address`/,
+    );
+  } finally {
+    globalThis.fetch = saved;
+  }
+  assert.equal(existsSync(keyFile), false, 'list must not mint a key file');
+  assert.equal(calls.length, 0, 'list must not reach the door without a key');
 });
 
 /** Runs main with a stubbed global fetch, a throwaway key file, and captured console output. */

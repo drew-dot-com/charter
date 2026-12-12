@@ -360,7 +360,7 @@ export async function main(argv, env) {
       return 2;
     }
     const leaseId = leaseOf();
-    const wallet = (await account(env, true)).address;
+    const wallet = (await account(env)).address;
     const r = await listHome({ door, leaseId, category: f.category, wallet }, { fetch });
     if (r.status === 201) {
       console.log(r.body?.web && r.body?.card ? `listed: ${r.body.web} (card at ${r.body.card})` : 'listed');
