@@ -294,6 +294,21 @@ test('status --json reports only the validated ssh fields', async () => {
   assert.deepEqual(JSON.parse(r.out).access, { ssh: { host: 'host.example.com', port: 2222, user: 'tenant' } });
 });
 
+test('status --json reports the onion login and https address the text path prints', async () => {
+  const clock = { t: 1_000_000 };
+  const ssh = { host: 'host.example.com', port: 22003, user: 'tenant' };
+  const onion = { host: `${'x'.repeat(56)}.anyone`, port: 22, user: 'tenant' };
+  const http = { url: 'https://habc123.homes.example.com', port: 8080 };
+  const json = async (access: unknown) => {
+    const r = await cli(['status', LEASE, '--json'], {}, fakeDoor({ paidIntervals: 2, clock, access }), clock);
+    assert.equal(r.code, 0, r.err);
+    return JSON.parse(r.out).access;
+  };
+  assert.deepEqual(await json({ ssh, onion: { ...onion, extra: 'junk' }, http: { ...http, extra: 'junk' } }), { ssh, onion, http });
+  assert.deepEqual(await json({ ssh, onion: { ...onion, host: '198.51.100.9' }, http: { ...http, url: 'http://habc.example.com' } }), { ssh },
+    'an onion slot without an onion name and an http address that is not https://<name> are still dropped');
+});
+
 const REF = `0x${'1a'.repeat(20)}`;
 /** The door's answer for REF: 3 hours, 2100 earned, 1000 paid, payouts held, two payouts. */
 const REF_ANSWER = {
