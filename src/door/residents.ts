@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { DoorLease } from './ledger.js';
+import { MAX_INTERVAL_SECONDS } from '../offer.js';
 import { safeFetch } from './safe-fetch.js';
 
 export const RESIDENTS_FILE = 'residents.json';
@@ -170,10 +171,13 @@ export function homeFacts(leases: DoorLease[], homeId: string): { residentSince:
  * Not stopped, and either ticked within two of its own intervals plus ten minutes, or still inside the time
  * its accepted ticks paid for (from its start, one interval per tick) plus one interval and ten minutes. The
  * second rule keeps a lease that paid several intervals ahead listed until that paid time runs out.
+ * The interval is capped at MAX_INTERVAL_SECONDS: snapshots from before #49 (offers past a day were
+ * refused only after 5 Dec 2026) load verbatim, and an uncapped interval would keep a stale lease live
+ * for decades.
  */
 export function leaseLive(l: DoorLease, now: number): boolean {
   if (l.stopped) return false;
-  const interval = l.offer.intervalSeconds * 1000;
+  const interval = Math.min(l.offer.intervalSeconds, MAX_INTERVAL_SECONDS) * 1000;
   if (l.lastTickAt !== undefined && now - l.lastTickAt <= 2 * interval + LIVE_SLACK_MS) return true;
   return l.ticksPaidToHost > 0 && now <= l.createdAt + l.ticksPaidToHost * interval + interval + LIVE_SLACK_MS;
 }
