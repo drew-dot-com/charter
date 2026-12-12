@@ -11,6 +11,7 @@ import {
   firstFitOffer,
   extend,
   grantStatus,
+  isSshKeyLine,
   lease,
   microToUsdc,
   onlyDoorExact,
@@ -729,4 +730,24 @@ test('referralStatus refuses a bad address before any request and maps the door\
   await assert.rejects(referralStatus(bad, REF), /referral address was refused/);
   const other = fake({ [`/v1/referrals/${REF}`]: { status: 500, body: {} } });
   await assert.rejects(referralStatus(other, REF), /answered 500/);
+});
+
+test('isSshKeyLine refuses an ECDSA point that is not on its curve (#592)', () => {
+  // Same blob rules as the door's src/jobs.ts: a flipped character keeps the point length but moves
+  // it off the curve, so the key sshd would reject must not reach a paid rent or grant.
+  const corrupt = (line: string) => {
+    const [type, b64] = line.split(' ');
+    const raw = Buffer.from(b64!, 'base64');
+    let off = 0;
+    for (let i = 0; i < 2; i++) off += 4 + raw.readUInt32BE(off);
+    raw[off + 4 + 1 + 5]! ^= 0x01;
+    return `${type} ${raw.toString('base64')}`;
+  };
+  const p256 = 'ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBHt7GpVzPt4+kVo4+9CGPk+wIaaZDudWGnoHtwR/EcQQPaQqUn4/HnOLlNohJjDLYMSwjzL7hkxYWsLX81tAiNE=';
+  const p384 = 'ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBIdXcrG70OPBH05TgwIFmC7Hh9kLC1pj+orv+iFBvwqxWTvJTMhUhOvclTkF1rW9V7OF+m3ALzHnqQ3twOj7uxnLuhGNv84fDKJp9gTTOLfQtrnZT+6LHKZF+LOxeXTEQQ==';
+  const p521 = 'ecdsa-sha2-nistp521 AAAAE2VjZHNhLXNoYTItbmlzdHA1MjEAAAAIbmlzdHA1MjEAAACFBAEWmD1VJvYj3EzGNF3rfXPr+6q1I2OGmhnFh+rTtGqt+M61Ke8fpouy0qkq4CH9EMbf0o+6yWXV3+3oC3TTM68MBwAF0YuVdaK8S6sk/9LhwWqFBXF5O+HVl09X5Yra2rdAMkYKduBc33+scc8pDRmyrwyV7kfAg6+AIcz677eFS65OFQ==';
+  for (const k of [p256, p384, p521]) {
+    assert.equal(isSshKeyLine(corrupt(k)), false, k.slice(0, 22));
+    assert.equal(isSshKeyLine(k), true, `the real ${k.slice(0, 22)} key still passes`);
+  }
 });

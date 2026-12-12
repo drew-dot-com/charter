@@ -11,7 +11,8 @@ const SSH_KEY = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) ([A-Za-z
  * written without Node APIs: canonical base64 that decodes to length-prefixed wire-format fields which
  * exactly consume the blob, the first naming the declared type, and the fields that key type requires:
  * ed25519 is exactly one 32-byte field, RSA is exactly the two mpints (e, n), and ECDSA is exactly its
- * curve name and one uncompressed point of that curve's length (65/97/133 bytes).
+ * curve name and one uncompressed point of that curve's length (65/97/133 bytes) that actually lies on
+ * the curve — a point corrupted in the paste keeps its length but is not a key sshd accepts (#592).
  */
 function isSshKeyBlob(type: string, b64: string): boolean {
   let raw: Uint8Array;
@@ -37,15 +38,28 @@ function isSshKeyBlob(type: string, b64: string): boolean {
   if (fields.length < 2 || text.decode(fields[0]) !== type) return false;
   if (type === 'ssh-ed25519') return fields.length === 2 && fields[1].length === 32;
   if (type === 'ssh-rsa') return fields.length === 3 && fields[1].length > 0 && fields[2].length > 0;
-  const ECDSA: Record<string, { curve: string; point: number }> = {
-    'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65 },
-    'ecdsa-sha2-nistp384': { curve: 'nistp384', point: 97 },
-    'ecdsa-sha2-nistp521': { curve: 'nistp521', point: 133 },
+  const ECDSA: Record<string, { curve: string; point: number; p: bigint; b: bigint }> = {
+    'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65, p: 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFFn, b: 0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604Bn },
+    'ecdsa-sha2-nistp384': { curve: 'nistp384', point: 97, p: 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFFFF0000000000000000FFFFFFFFn, b: 0xB3312FA7E23EE7E4988E056BE3F82D19181D9C6EFE8141120314088F5013875AC656398D8A2ED19D2A85C8EDD3EC2AEFn },
+    'ecdsa-sha2-nistp521': { curve: 'nistp521', point: 133, p: 0x01FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFn, b: 0x0051953EB9618E1C9A1F929A21A0B68540EEA2DA725B99B315F3B8B489918EF109E156193951EC7E937B1652C0BD3BB1BF073573DF883D2C34F1EF451FD46B503F00n },
   };
   const ecdsa = ECDSA[type];
   if (!ecdsa) return false;
   return fields.length === 3 && text.decode(fields[1]) === ecdsa.curve
-    && fields[2].length === ecdsa.point && fields[2][0] === 0x04;
+    && fields[2].length === ecdsa.point && fields[2][0] === 0x04 && isOnCurve(ecdsa, fields[2]);
+}
+
+/**
+ * Whether an uncompressed point (0x04 || x || y) lies on its NIST curve: x, y < p and
+ * y² ≡ x³ − 3x + b (mod p). Written without Node APIs, like the blob check above.
+ */
+function isOnCurve(curve: { p: bigint; b: bigint }, point: Uint8Array): boolean {
+  const n = (point.length - 1) / 2;
+  const hex = (bs: Uint8Array) => Array.from(bs, (b) => b.toString(16).padStart(2, '0')).join('');
+  const x = BigInt(`0x${hex(point.subarray(1, 1 + n))}`);
+  const y = BigInt(`0x${hex(point.subarray(1 + n))}`);
+  if (x >= curve.p || y >= curve.p) return false;
+  return (y * y) % curve.p === (((x * x * x - 3n * x + curve.b) % curve.p) + curve.p) % curve.p;
 }
 
 /** One key per line, blank lines skipped: the trimmed lines, or a message naming what is wrong. */
