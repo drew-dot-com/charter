@@ -37,10 +37,10 @@ class FakeDoor implements DoorClient {
   homes = new Map<string, { leaseId: string | null; offerId: string | null; hostKnown: boolean; grantLive: boolean }>();
   leases = new Map<string, FakeLease>();
   offer = { offerId: OFFER, intervalSeconds: 3600, tickPrice: '7000', images: ['charter-home', 'charter-hermes'] };
-  pays: Array<{ path: string; json: any; status: number }> = [];
+  pays: Array<{ path: string; json: any; status: number; maxMicro?: bigint }> = [];
   posts: Array<{ id: string; json: any; status: number }> = [];
   gets: string[] = [];
-  onPay?: (path: string, json: any) => Answer | undefined;
+  onPay?: (path: string, json: any, maxMicro?: bigint) => Answer | undefined;
   onFund?: (method: string, path: string, json: any) => Answer | undefined;
   /** What the saved state looked like when each pay was sent. */
   savedAtPay: string[] = [];
@@ -102,17 +102,17 @@ class FakeDoor implements DoorClient {
     throw new Error('the biller sends no free POST');
   }
 
-  async pay(path: string, json: any): Promise<Answer> {
+  async pay(path: string, json: any, maxMicro?: bigint): Promise<Answer> {
     this.savedAtPay.push(this.saved.s);
     let a: Answer | undefined;
     try {
-      a = this.onPay?.(path, json);
+      a = this.onPay?.(path, json, maxMicro);
     } catch (e) {
-      this.pays.push({ path, json, status: 0 });
+      this.pays.push({ path, json, status: 0, maxMicro });
       throw e;
     }
     a ??= this.answerPay(path, json);
-    this.pays.push({ path, json, status: a.status });
+    this.pays.push({ path, json, status: a.status, maxMicro });
     return a;
   }
 
@@ -1299,4 +1299,29 @@ test('a closed home with a higher historical lease price still tracks lapsedSinc
   await r.run();
   assert.equal(r.door.stateOf(id), 'ended');
   assert.equal(r.door.a(id).endReason, 'home_gone');
+});
+
+test('a re-open whose rent challenge rose above the approved price after the listing read pays nothing', async () => {
+  const r = rig();
+  const { id, homeId, leaseId } = r.door.home({}, { state: 'closed' });
+  r.state.entries[id] = { allowanceId: id, creditMicro: '14000' };
+  // The listing still asks the approved 7000; by the rent the door's challenge is 9000 (the host raised
+  // its price and the door's offers cache turned over between the two calls). A client that signs up to
+  // its own cap would pay 9000 of the person's credit; the biller must cap the sign at the approved price.
+  r.door.onPay = (path, _json, maxMicro) => {
+    if (path !== '/v1/rent') return undefined;
+    if (maxMicro !== undefined && maxMicro < 9000n) throw new Error('no acceptable payment requirement');
+    const newLease = '88'.repeat(16);
+    const paidThrough = r.clock.t + HOUR;
+    r.door.leases.set(newLease, { state: 'running', paidIntervals: 1, paidThrough });
+    r.door.homes.get(homeId)!.leaseId = newLease;
+    return { status: 200, body: { leaseId: newLease, state: 'running', paidIntervals: 1, paidThrough }, paid: 9000n };
+  };
+  await r.run();
+  const rents = r.door.pays.filter((p) => p.path === '/v1/rent');
+  assert.equal(rents.length, 1);
+  assert.equal(rents[0]!.maxMicro, 7000n, 'the rent sign is capped at the price the person approved');
+  assert.equal(r.credit(id), '14000', 'nothing of the credit was spent above the approved price');
+  assert.equal(r.door.homes.get(homeId)!.leaseId, leaseId, 'no lease was opened at the raised price');
+  assert.equal(r.door.a(id).hoursPaid, 0);
 });
