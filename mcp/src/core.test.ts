@@ -329,10 +329,13 @@ test('a lease view gives no ssh command for an address that is not a valid login
   for (const ssh of bad) {
     const d = fake({ [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals: 1, access: { ssh } } } } });
     const { view } = await lease(d, ID);
-    assert.match(view.ssh!.how, /not a valid ssh login/, JSON.stringify(ssh));
-    assert.ok(!view.ssh!.how.includes(String(ssh.host)), `no value repeated: ${JSON.stringify(ssh)}`);
-    assert.ok(!view.ssh!.how.includes(String(ssh.port)), `no port repeated: ${JSON.stringify(ssh)}`);
+    assert.equal(view.ssh, undefined, JSON.stringify(ssh));
+    assert.ok(!JSON.stringify(view).includes(String(ssh.host)), `no host repeated: ${JSON.stringify(ssh)}`);
   }
+  const badOnion = fake({ [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals: 1, access: { onion: { host: 'fake.anyone', port: 22, user: 'tenant' } } } } } });
+  const { view: onionView } = await lease(badOnion, ID);
+  assert.equal(onionView.onion, undefined);
+  assert.ok(!JSON.stringify(onionView).includes('fake.anyone'), 'no onion host repeated');
   assert.equal(sshHow({ host: 'box.example.com', port: 22003, user: 'tenant' }), 'Plain SSH: ssh -p 22003 tenant@box.example.com');
   // A hex-looking label beside a real name is still a DNS name, not an inet_aton address.
   assert.equal(sshHow({ host: '0x7f.example.com', port: 22003, user: 'tenant' }), 'Plain SSH: ssh -p 22003 tenant@0x7f.example.com');

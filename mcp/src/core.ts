@@ -379,7 +379,10 @@ export function sshHow(ssh: { host?: unknown; port?: unknown; user?: unknown }):
   return `Plain SSH: ssh -p ${port} tenant@${host}`;
 }
 
-const way = (a: { host?: unknown; port?: unknown; user?: unknown }) => ({ host: String(a.host), port: Number(a.port ?? 22), user: String(a.user ?? 'tenant'), how: sshHow(a) });
+const way = (a: { host?: unknown; port?: unknown; user?: unknown }) => {
+  const how = sshHow(a);
+  return how === BAD_SSH ? undefined : { host: String(a.host), port: Number(a.port ?? 22), user: String(a.user ?? 'tenant'), how };
+};
 
 /**
  * A home's https address as a host publishes it (https://<name>, no userinfo, port or path), or undefined: a URL of
@@ -403,6 +406,8 @@ export async function lease(d: Pick<Deps, 'get' | 'now'>, leaseId: string): Prom
   const through = typeof l.paidThrough === 'number' ? l.paidThrough : undefined;
   const ssh = l.access?.ssh;
   const http = httpAccess(l.access?.http);
+  const sshWay = ssh?.host ? way(ssh) : undefined;
+  const onionWay = l.access?.onion?.host ? way(l.access.onion) : undefined;
   const view: LeaseView = {
     leaseId,
     state: String(l.state),
@@ -410,8 +415,8 @@ export async function lease(d: Pick<Deps, 'get' | 'now'>, leaseId: string): Prom
     paidIntervals: Number(l.paidIntervals ?? 0),
     paidThrough: iso(through),
     minutesLeft: through === undefined ? null : Math.round((through - d.now()) / 60_000),
-    ...(ssh?.host ? { ssh: way(ssh) } : {}),
-    ...(l.access?.onion?.host ? { onion: way(l.access.onion) } : {}),
+    ...(sshWay ? { ssh: sshWay } : {}),
+    ...(onionWay ? { onion: onionWay } : {}),
     ...(http ? { http } : {}),
     outputParts: Number.isSafeInteger(l.outputParts) && l.outputParts > 0 ? l.outputParts : 0,
     ...(r.body.stopped ? { note: 'stopped by the door' } : {}),
