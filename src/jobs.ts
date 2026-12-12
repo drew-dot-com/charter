@@ -41,7 +41,23 @@ function isSshKeyBlob(type: string, b64: string): boolean {
   }
   if (fields.length < 2 || fields[0].toString('utf8') !== type) return false;
   if (type === 'ssh-ed25519') return fields.length === 2 && fields[1].length === 32;
-  if (type === 'ssh-rsa') return fields.length === 3 && fields[1].length > 0 && fields[2].length > 0;
+  if (type === 'ssh-rsa') {
+    if (fields.length !== 3) return false;
+    const mpint = (value: Buffer): Buffer | null => {
+      if (value.length === 0 || (value[0] & 0x80) !== 0) return null;
+      let start = 0;
+      while (start < value.length && value[start] === 0) start += 1;
+      return value.subarray(start);
+    };
+    const exponent = mpint(fields[1]);
+    const modulus = mpint(fields[2]);
+    if (!exponent || !modulus || exponent.length === 0 || modulus.length === 0) return false;
+    if ((exponent[exponent.length - 1] & 1) === 0) return false;
+    if ((modulus[modulus.length - 1] & 1) === 0) return false;
+    if (exponent.length === 1 && exponent[0] < 3) return false;
+    const modulusBits = (modulus.length - 1) * 8 + (32 - Math.clz32(modulus[0]));
+    return modulusBits >= 1024;
+  }
   // ecdsa-sha2-nistp{256,384,521}: the curve name, then one uncompressed point.
   const ECDSA: Record<string, { curve: string; point: number }> = {
     'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65 },
@@ -133,3 +149,4 @@ export function jobFromBody(body: { urls?: unknown; python?: unknown; home?: unk
   const { script } = python as { script?: unknown };
   return isScript(script) ? pythonJob(script) : null;
 }
+if (type === 'ssh-rsa') {    if (fields.length 
