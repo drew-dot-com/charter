@@ -308,3 +308,14 @@ test("the card is served unpaid, with CORS, naming the paid route and payTo", as
   assert.equal((await fetch(`${base}/.well-known/charter-card.json`, { method: "POST" })).status, 404);
   assert.equal(fac.calls.filter((c) => c.url === "/verify").length, verifiesBefore);
 });
+
+test("a paid call to a respelled route is served and settled, not a crash", async () => {
+  // The x402 server normalizes the path before matching, so these spellings verify as the paid
+  // route; the handler lookup used the raw path, found nothing, and the process died unsettled.
+  for (const path of ["/v1/hello/", "/v1/%68ello", "//v1/hello"]) {
+    const out = await buy(`${base}${path}?name=world`, { account: BUYER });
+    assert.equal(out.status, 200, `${path}: ${JSON.stringify(out.body)}`);
+    assert.equal(out.body.hello, "world");
+    assert.equal(out.payment.success, true);
+  }
+});
