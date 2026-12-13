@@ -21,7 +21,12 @@ export const DEFAULT_MAX_MICRO = 10000n;
 /**
  * The payment policy: of what a 402 offers, only `exact` in USDC on Base at no more than `maxMicro`
  * is ever signed. Without it the buyer signed whatever the seller quoted (the x402 client's own
- * default cap is $1, five hundred times this example's price).
+ * default cap is $1, five hundred times this example's price). The time and transfer terms are
+ * bounded too, as the door's own client policy bounds them (`isTheTick` in src/door/host-http.ts):
+ * `maxTimeoutSeconds` becomes the signed authorization's `validBefore`, so an unbounded one lets a
+ * seller hold a settleable authorization for years, and `extra.assetTransferMethod: "permit2"`
+ * would switch the signature to a Permit2 authorization instead of the EIP-3009 one this buyer
+ * documents ("no approval is needed"). The example seller asks 60 seconds; 300 is the door's cap.
  */
 export function onlyUsdcExact(maxMicro = DEFAULT_MAX_MICRO) {
   return (_version, reqs) =>
@@ -31,7 +36,11 @@ export function onlyUsdcExact(maxMicro = DEFAULT_MAX_MICRO) {
         r.network === NETWORK &&
         String(r.asset).toLowerCase() === BASE_USDC.toLowerCase() &&
         /^\d+$/.test(String(r.amount)) &&
-        BigInt(r.amount) <= maxMicro,
+        BigInt(r.amount) <= maxMicro &&
+        Number.isSafeInteger(r.maxTimeoutSeconds) &&
+        r.maxTimeoutSeconds > 0 &&
+        r.maxTimeoutSeconds <= 300 &&
+        (r.extra?.assetTransferMethod === undefined || r.extra.assetTransferMethod === "eip3009"),
     );
 }
 
