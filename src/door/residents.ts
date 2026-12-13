@@ -37,11 +37,16 @@ export interface ResidentListing {
   cardFailingSince?: number;
 }
 
-/** The shape `save` writes; anything else on disk is a corrupt file, not a listing. */
+/**
+ * The shape `save` writes; anything else on disk is a corrupt file, not a listing. That includes the
+ * invariants the writers keep, not just the types: `put` lower-cases the wallet (and `countTick` compares
+ * against a lower-cased payer, so a checksummed wallet would load yet never accumulate), and the counts
+ * and epoch-ms stamps are only ever non-negative integers.
+ */
 function isListing(v: unknown): v is ResidentListing {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
   const l = v as Record<string, unknown>;
-  const num = (x: unknown): boolean => typeof x === 'number' && Number.isFinite(x);
+  const count = (x: unknown): boolean => typeof x === 'number' && Number.isSafeInteger(x) && x >= 0;
   return (
     typeof l.homeId === 'string' &&
     typeof l.leaseId === 'string' &&
@@ -49,10 +54,11 @@ function isListing(v: unknown): v is ResidentListing {
     typeof l.category === 'string' &&
     (RESIDENT_CATEGORIES as readonly string[]).includes(l.category) &&
     typeof l.wallet === 'string' &&
-    num(l.listedAt) &&
-    num(l.selfPaidHours) &&
-    (l.cardSeenAt === undefined || num(l.cardSeenAt)) &&
-    (l.cardFailingSince === undefined || num(l.cardFailingSince))
+    l.wallet === l.wallet.toLowerCase() &&
+    count(l.listedAt) &&
+    count(l.selfPaidHours) &&
+    (l.cardSeenAt === undefined || count(l.cardSeenAt)) &&
+    (l.cardFailingSince === undefined || count(l.cardFailingSince))
   );
 }
 
@@ -80,7 +86,9 @@ export class ResidentStore {
     } catch {
       list = undefined;
     }
-    if (!Array.isArray(list) || !list.every(isListing)) return this.quarantine();
+    // One listing per home: `save` writes a Map's values, so a repeated homeId is corrupt too. Building
+    // the Map from it would silently collapse the duplicates and lose the discarded listing on next save.
+    if (!Array.isArray(list) || !list.every(isListing) || new Set(list.map((l) => l.homeId)).size !== list.length) return this.quarantine();
     return new Map((list as ResidentListing[]).map((l) => [l.homeId, l]));
   }
 

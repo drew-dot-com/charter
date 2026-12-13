@@ -381,3 +381,42 @@ test('a residents file that is not a list of listings is quarantined the same wa
     assert.ok(readdirSync(dir).some((n) => /^residents\.json\.corrupt-\d+$/.test(n)), raw);
   }
 });
+
+const quarantined = (listings: unknown): boolean => {
+  const dir = mkdtempSync(join(tmpdir(), 'residents-'));
+  const file = join(dir, RESIDENTS_FILE);
+  writeFileSync(file, JSON.stringify(listings));
+  return new ResidentStore(file).all().length === 0 && readdirSync(dir).some((n) => /^residents\.json\.corrupt-\d+$/.test(n));
+};
+
+test('a residents file with two listings for one home is quarantined, not collapsed into one', () => {
+  assert.equal(quarantined([entry(1), entry(1, { leaseId: 'lease-other', category: 'search' })]), true);
+});
+
+test('a residents file with a checksummed (not lower-case) wallet is quarantined', () => {
+  // put lower-cases and countTick compares against a lower-cased payer, so this listing could never
+  // accumulate selfPaidHours if it loaded.
+  assert.equal(quarantined([entry(1, { wallet: PAY })]), true);
+});
+
+test('a residents file with a negative or fractional count or stamp is quarantined', () => {
+  for (const patch of [
+    { selfPaidHours: -1 },
+    { selfPaidHours: 0.5 },
+    { listedAt: -1 },
+    { listedAt: 1.5 },
+    { cardSeenAt: -1 },
+    { cardSeenAt: 1.5 },
+    { cardFailingSince: -1 },
+    { cardFailingSince: 1.5 },
+  ]) assert.equal(quarantined([entry(1, patch)]), true, JSON.stringify(patch));
+});
+
+test('valid listings on disk still load, counters and card stamps included', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'residents-'));
+  const file = join(dir, RESIDENTS_FILE);
+  const rows = [entry(1, { listedAt: NOW, selfPaidHours: 7, cardSeenAt: NOW }), entry(2, { cardFailingSince: NOW })];
+  writeFileSync(file, JSON.stringify(rows));
+  assert.deepEqual(new ResidentStore(file).all(), rows);
+  assert.deepEqual(readdirSync(dir), [RESIDENTS_FILE]);
+});
