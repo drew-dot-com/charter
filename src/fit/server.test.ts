@@ -51,6 +51,33 @@ test('the card, the facts page and the info read are free; anything else is 404'
     await s.close();
   }
 });
+test('a missing card or facts file answers 503, not an empty 200', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fit-srv-missing-'));
+  const handler = fitHandler({
+    store: new FitStore(),
+    payments: { check: async () => ({ kind: 'reject', answer: { status: 402, body: {} } }) },
+    run: () => {},
+    homeFree: async () => true,
+    cardFile: join(dir, 'card.json'),
+    aboutFile: join(dir, 'facts.md'),
+    priceMicro: 50_000,
+    now: () => Date.UTC(2026, 11, 13, 12),
+    log: () => {},
+  });
+  const server = createServer((req, res) => void handler(req, res));
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const card = await fetch(base + '/.well-known/charter-card.json');
+    assert.equal(card.status, 503);
+    assert.equal(await card.text(), 'unavailable\n');
+    const about = await fetch(base + '/about');
+    assert.equal(about.status, 503);
+    assert.equal(await about.text(), 'unavailable\n');
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
 
 test('an unpaid call with a good body gets the 402; a paid one is taken, settled, started and answered 202', async () => {
   const s = await start();
