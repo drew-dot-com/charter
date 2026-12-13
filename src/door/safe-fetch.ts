@@ -9,8 +9,8 @@ export const SAFE_FETCH_TIMEOUT_MS = 10_000;
 
 /**
  * bad_url: not https, carries userinfo, does not resolve, or resolves to an address that is not public.
- * redirect: the answer was a redirect; none is followed. too_large: the body passed `maxBytes`.
- * timeout: no full answer within `timeoutMs`.
+ * redirect: the answer was a redirect; none is followed. too_large: a request or response body passed
+ * `maxBytes`. timeout: no full answer within `timeoutMs`.
  */
 export type SafeFetchCode = 'bad_url' | 'redirect' | 'too_large' | 'timeout';
 
@@ -71,7 +71,7 @@ export function blockedAddress(ip: string): boolean {
 }
 
 export interface SafeFetchInit extends RequestInit {
-  /** Body bytes read before the answer is refused as too_large. Default SAFE_FETCH_MAX_BYTES. */
+  /** Request and response body bytes read before the call is refused as too_large. Default SAFE_FETCH_MAX_BYTES. */
   maxBytes?: number;
   /** The whole call, body included. Default SAFE_FETCH_TIMEOUT_MS. */
   timeoutMs?: number;
@@ -103,6 +103,41 @@ function parse(href: string, allowHttp: boolean): URL {
   if (url.protocol !== 'https:' && !(allowHttp && url.protocol === 'http:')) throw new SafeFetchError('bad_url', 'not https');
   if (url.username || url.password) throw new SafeFetchError('bad_url', 'userinfo');
   return url;
+}
+
+/**
+ * Reads a request body the way the response body is read: streamed through a byte-counting reader,
+ * raced against `signal` so `timeoutMs` covers it, and refused as too_large past `maxBytes` instead
+ * of buffered without bound. A bare `req.arrayBuffer()` did neither: a stalled body stream hung the
+ * call past its timeout, and an endless one grew the buffer until the process ran out of memory.
+ */
+async function readRequestBody(req: Request, maxBytes: number, signal: AbortSignal, why: () => unknown): Promise<Buffer | undefined> {
+  if (!req.body) return undefined;
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let seen = 0;
+  let rejectAborted!: (e: unknown) => void;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    rejectAborted = reject;
+  });
+  const onAbort = (): void => rejectAborted(why());
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    for (;;) {
+      if (signal.aborted) throw why();
+      const { done, value } = await Promise.race([reader.read(), aborted]);
+      if (done) break;
+      seen += value.byteLength;
+      if (seen > maxBytes) throw new SafeFetchError('too_large', `request body over ${maxBytes} bytes`);
+      chunks.push(value);
+    }
+    return Buffer.concat(chunks);
+  } catch (e) {
+    await reader.cancel(e).catch(() => undefined);
+    throw e;
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
 }
 
 /**
@@ -147,7 +182,7 @@ export async function safeFetch(input: string | URL | Request, init: SafeFetchIn
     }
     if (addrs.length === 0 || addrs.some((a) => blocked(a))) throw new SafeFetchError('bad_url', 'resolves inward');
 
-    const body = req.body ? Buffer.from(await req.arrayBuffer()) : undefined;
+    const body = await readRequestBody(req, maxBytes, signal, why);
     const headers: Record<string, string> = {};
     req.headers.forEach((v, k) => void (headers[k] = v));
     delete headers.host;

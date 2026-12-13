@@ -141,6 +141,44 @@ test('safeFetch takes a Request with method, headers and body, as the x402 fetch
   }
 });
 
+test('safeFetch times out a request body that never produces a byte', async () => {
+  const s = await server((_req, res) => res.end('ok'));
+  try {
+    const stalled = new Request(`${s.url()}/v1/leases`, {
+      method: 'POST',
+      body: new ReadableStream({ start() { /* never enqueues, never closes */ } }),
+      duplex: 'half',
+    } as RequestInit);
+    const start = Date.now();
+    await refusedWith(safeFetch(stalled, { timeoutMs: 100 }, local), 'timeout');
+    assert.ok(Date.now() - start < 1000, `took ${Date.now() - start} ms`);
+    assert.equal(s.hits.length, 0, 'the stalled body never reaches the server');
+  } finally {
+    await s.close();
+  }
+});
+
+test('safeFetch refuses a request body over maxBytes instead of buffering it', async () => {
+  const s = await server((_req, res) => res.end('ok'));
+  try {
+    let produced = 0;
+    const chunk = new Uint8Array(64 * 1024);
+    const endless = new ReadableStream<Uint8Array>({
+      pull(ctrl) {
+        produced += chunk.length;
+        ctrl.enqueue(chunk);
+      },
+    });
+    const req = new Request(`${s.url()}/v1/leases`, { method: 'POST', body: endless, duplex: 'half' } as RequestInit);
+    await refusedWith(safeFetch(req, { maxBytes: 1000 }, local), 'too_large');
+    await new Promise((r) => setTimeout(r, 50));
+    assert.ok(produced < 1024 * 1024, `the reader kept pulling: ${produced} bytes produced`);
+    assert.equal(s.hits.length, 0, 'the over-cap body never reaches the server');
+  } finally {
+    await s.close();
+  }
+});
+
 test('safeFetch refuses a redirect', async () => {
   const s = await server((_req, res) => res.writeHead(302, { location: 'http://127.0.0.1:2375/' }).end());
   try {
