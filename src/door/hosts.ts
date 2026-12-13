@@ -425,11 +425,20 @@ export function capitalAllocator(o: {
  * A proven host the door cannot fund now: nothing locked in its channels, and the allocator has no deposit for
  * it. It stays listed with `funding: 'waiting'` and is not picked. A host whose channel already holds funds needs
  * no deposit, so a full tier never freezes the hosts already funded.
+ *
+ * One call takes one snapshot for one read (`GET /v1/hosts`, `GET /v1/offers`, a pick): the waiting set is
+ * worked out in a single pass, and the predicate it returns only looks hosts up in that set. Asking per host
+ * instead re-ran the allocator per host, and the allocator sums `locked` over the whole tier per ask — with
+ * H proven hosts that is H² `locked` reads for one unauthenticated read, each a synchronous scan of a host's
+ * channel files (`chargedNow`). The allocator's answer for a proven host with nothing locked depends only on
+ * the proven tier's total, so one ask answers for every such host. A snapshot is as fresh as the read that
+ * took it; the next read takes its own.
  */
-export function hostFundingWaiting(o: { registry: HostRegistry; locked: (hostId: string) => bigint; depositFor: DepositFor }): (hostId: string) => boolean {
-  return (hostId) => {
-    const r = o.registry.get(hostId);
-    return r !== undefined && isProven(r) && o.locked(hostId) === 0n && o.depositFor(hostId) === 'over_cap';
+export function hostFundingWaiting(o: { registry: HostRegistry; locked: (hostId: string) => bigint; depositFor: DepositFor }): () => (hostId: string) => boolean {
+  return () => {
+    const unfunded = o.registry.all().filter((r) => r.state !== 'dropped' && isProven(r) && o.locked(r.hostId) === 0n);
+    const waiting = unfunded.length > 0 && o.depositFor(unfunded[0]!.hostId) === 'over_cap' ? new Set(unfunded.map((r) => r.hostId)) : new Set<string>();
+    return (hostId) => waiting.has(hostId);
   };
 }
 

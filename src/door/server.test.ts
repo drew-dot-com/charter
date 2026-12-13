@@ -303,7 +303,7 @@ test('GET /v1/offers lists in the door\'s ranking: a proven 0.95 host before a c
   const d = await start(fakeHost(), {
     registry: new HostRegistry(join(dir, HOSTS_FILE)),
     offers: async () => [on(waiting!, 500n), on(flaky!, 800n), on(fresh!, 1000n), on(proven!, 9000n)],
-    fundingWaiting: (id) => id === waiting,
+    fundingWaiting: () => (id) => id === waiting,
   });
   try {
     const list = (await (await d.get('/v1/offers')).json()) as Array<{ offerId: string }>;
@@ -2673,7 +2673,7 @@ test('a proven host over the capital cap shows funding waiting and is never pick
   const m = multiHost();
   const registry = listedRegistry(mkdtempSync(join(tmpdir(), 'reg-')), [OFFER.hostId, H2]);
   const offers = async () => [{ ...OFFER, tickPrice: 1000n }, { ...OFFER, hostId: H2, url: 'https://h2.example', tickPrice: 9000n }];
-  const d = await start(m.host, { offers, api: m.api, registry, fundingWaiting: (id) => id === OFFER.hostId });
+  const d = await start(m.host, { offers, api: m.api, registry, fundingWaiting: () => (id) => id === OFFER.hostId });
   try {
     const list = (await (await d.get('/v1/offers')).json()) as Array<{ offerId: string; record: { funding?: string } }>;
     // Listed in the door's order: the host waiting for funding comes after the one it would pick.

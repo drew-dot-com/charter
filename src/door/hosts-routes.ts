@@ -24,7 +24,8 @@ export function hostRoutes(d: {
   now: () => number;
   /** The most a host's tick may cost, in micro-USDC. */
   maxTickPrice: Micro;
-  waiting: (hostId: string) => boolean;
+  /** One funding-waiting snapshot per read (see hostFundingWaiting). */
+  waiting: () => (hostId: string) => boolean;
 }): express.Router {
   const router = express.Router();
   const allowIp = slidingLimit(d.now, REGISTERS_PER_IP_HOUR, HOUR_MS);
@@ -53,12 +54,13 @@ export function hostRoutes(d: {
   });
 
   router.get('/v1/hosts', (_req, res) => {
+    const waiting = d.waiting();
     res.json(
       d.registry
         .all()
         .filter((r) => r.state !== 'dropped')
         .sort((a, b) => a.registeredAt - b.registeredAt || (a.hostId < b.hostId ? -1 : 1))
-        .map((r) => ({ hostId: r.hostId, url: r.url, state: r.state, record: publicRecord(r, d.waiting(r.hostId)) })),
+        .map((r) => ({ hostId: r.hostId, url: r.url, state: r.state, record: publicRecord(r, waiting(r.hostId)) })),
     );
   });
 

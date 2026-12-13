@@ -398,13 +398,27 @@ test('hostFundingWaiting: a proven host with nothing locked that the allocator r
   const locked = new Map<string, bigint>();
   let answer: bigint | 'over_cap' = 'over_cap';
   const waiting = hostFundingWaiting({ registry: reg, locked: (h) => locked.get(h) ?? 0n, depositFor: () => answer });
-  assert.equal(waiting(id), true);
-  assert.equal(waiting(unproven), false, 'an unproven host is not listed, so never waiting');
+  assert.equal(waiting()(id), true);
+  assert.equal(waiting()(unproven), false, 'an unproven host is not listed, so never waiting');
   locked.set(id, 100_000n);
-  assert.equal(waiting(id), false, 'a channel that holds funds needs no deposit');
+  assert.equal(waiting()(id), false, 'a channel that holds funds needs no deposit');
   locked.delete(id);
   answer = 500_000n;
-  assert.equal(waiting(id), false);
+  assert.equal(waiting()(id), false, 'a fresh snapshot sees the allocator answer now');
+});
+
+test('hostFundingWaiting: one snapshot for 50 proven hosts reads locked once per host, not once per host per host', () => {
+  const { reg } = registry();
+  const ids = Array.from({ length: 50 }, (_, i) => withRecord(reg, `h${i}`, 1, 0));
+  let calls = 0;
+  const locked = (_id: string): bigint => (calls++, 0n);
+  const depositFor = capitalAllocator({ registry: reg, locked, ...CAPS, hostCap: 0n });
+  const waiting = hostFundingWaiting({ registry: reg, locked, depositFor })();
+  assert.deepEqual(ids.map((id) => waiting(id)), Array(50).fill(true), 'the proven tier has no room: every unfunded proven host waits');
+  // One pass over the registry plus the allocator's one tier sum. Asking the allocator per host
+  // (the old shape) read locked 50 * 52 = 2600 times for this same answer; in production each
+  // read is a synchronous scan of the host's channel files (chargedNow), on unauthenticated reads.
+  assert.ok(calls <= 2 * 50 + 1, `locked read ${calls} times for one snapshot of 50 hosts`);
 });
 
 /** A fake chain and payer for the reaper: channels by id, writes recorded. */

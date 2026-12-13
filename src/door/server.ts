@@ -42,8 +42,8 @@ export interface DoorDeps {
   hostDailyLoss?: Micro;
   /** Door-wide `deposit_timeout` spend allowed in a UTC day (CHARTER_DEPOSIT_TIMEOUT_DAILY_CAP); past it they go to the host's budget. Default 100000. */
   depositTimeoutDailyCap?: Micro;
-  /** A proven host the door cannot fund now: listed with `funding: 'waiting'`, never picked. Default: none. */
-  fundingWaiting?: (hostId: string) => boolean;
+  /** One snapshot of the proven hosts the door cannot fund now, per read: listed with `funding: 'waiting'`, never picked. Default: none. */
+  fundingWaiting?: () => (hostId: string) => boolean;
   /** fetch for a registering host's offer. Default: safeFetch. */
   hostFetch?: typeof fetch;
   ledger: DoorLedger;
@@ -234,7 +234,7 @@ export function doorApp(deps: DoorDeps): express.Express {
   const { ledger, registry } = deps;
   const now = deps.now ?? Date.now;
   const fee = deps.fee ?? 0n;
-  const waiting = deps.fundingWaiting ?? (() => false);
+  const waiting = deps.fundingWaiting ?? (() => () => false);
   const hostDailyLoss = deps.hostDailyLoss ?? HOST_DAILY_LOSS;
   const depositTimeoutDailyCap = deps.depositTimeoutDailyCap ?? DEPOSIT_TIMEOUT_DAILY_CAP;
   const listed = (hostId: string): boolean => registry.get(hostId)?.state === 'listed';
@@ -391,7 +391,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     const fits = rankOffers(
       open.filter((o) => !job || o.images.includes(job.image)),
       registry,
-      { home: homeOf(job) !== undefined, waiting },
+      { home: homeOf(job) !== undefined, waiting: waiting() },
     );
     return fits[0] ? { offer: fits[0], job } : 'not_found';
   };
@@ -799,10 +799,10 @@ export function doorApp(deps: DoorDeps): express.Express {
    * Offers in the order the door picks from: what rankOffers picks first, then, tier by tier, what it passed
    * over (a host below the success floor), and hosts waiting for funding last, ranked the same way.
    */
-  const doorOrder = (shown: Offer[]): Offer[] => {
+  const doorOrder = (shown: Offer[], waitingNow: (hostId: string) => boolean): Offer[] => {
     const out: Offer[] = [];
     let left = shown;
-    for (const opts of [{ waiting }, {}]) {
+    for (const opts of [{ waiting: waitingNow }, {}]) {
       for (let tier = rankOffers(left, registry, opts); tier.length > 0; tier = rankOffers(left, registry, opts)) {
         out.push(...tier);
         left = left.filter((x) => !tier.includes(x));
@@ -818,9 +818,10 @@ export function doorApp(deps: DoorDeps): express.Express {
     } catch {
       return void res.status(502).json({ error: 'offers_unavailable' });
     }
+    const waitingNow = waiting();
     res.json(
-      doorOrder(list.filter((o) => trusted(o) && o.images.some((i) => JOB_IMAGES.includes(i)) && o.expiresAt > now() && listed(o.hostId)))
-        .map((o) => ({ ...publicOffer(o, registry.get(o.hostId), fee, waiting(o.hostId), shareFor(o, fee)), ...hostStats(o.hostId) })),
+      doorOrder(list.filter((o) => trusted(o) && o.images.some((i) => JOB_IMAGES.includes(i)) && o.expiresAt > now() && listed(o.hostId)), waitingNow)
+        .map((o) => ({ ...publicOffer(o, registry.get(o.hostId), fee, waitingNow(o.hostId), shareFor(o, fee)), ...hostStats(o.hostId) })),
     );
   });
 
