@@ -389,7 +389,7 @@ class One {
     this.save();
   }
 
-  /** A re-open sent last time whose answer never came: counted when the home's newest lease is a new, paid one on the offer that was re-opened. A newest lease on another offer is someone else's (the grant fund rents the same home on its own offer), so it is dropped unpaid and never adopted. */
+  /** A re-open sent last time whose answer never came: counted when the home's newest lease is a new, paid one on the offer that was re-opened. A newest lease proven to be on another offer is someone else's (the grant fund rents the same home on its own offer), so it is dropped unpaid and never adopted. A paid lease whose offer cannot be read is not proof either way, so it goes through the unreadable path instead: kept and retried while young, booked as spent only past the give-up age. */
   private async settleOpen(endPending: boolean): Promise<void> {
     const f = this.e.openInFlight;
     if (!f) return;
@@ -408,10 +408,18 @@ class One {
       return;
     }
     if (lease && lease.paidIntervals >= 1) {
-      if (offer?.offerId !== f.offerId) {
+            if (typeof offer?.offerId !== 'string') {
+              // GET /v1/leases/:id omits `offer` when the ledger holds no record for the lease, so this paid
+              // lease cannot be proven to be ours or someone else's. Treat it like a lease that could not be
+              // read at all, not like a proven other-offer lease: retry while young, book as spent past the
+              // give-up age, exactly as the unreadable path does.
+              if (this.unreadable('open', f.micro, f.at, endPending, new Error('the home\'s newest lease carries no readable offer; cannot tell whether the re-open landed'))) await this.post({ creditMicro: this.e.creditMicro });
+              return;
+            }
+      if (offer.offerId !== f.offerId) {
         delete this.e.openInFlight;
         this.save();
-        this.problem('open', `allowance ${short(this.id)}: the home's newest lease is on offer ${typeof offer?.offerId === 'string' ? offer.offerId : 'unknown'}, not the re-opened ${f.offerId}; the re-open is dropped unpaid`);
+        this.problem('open', `allowance ${short(this.id)}: the home's newest lease is on offer ${offer.offerId}, not the re-opened ${f.offerId}; the re-open is dropped unpaid`);
         return;
       }
       this.spend(BigInt(f.micro));
