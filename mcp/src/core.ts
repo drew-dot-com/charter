@@ -573,8 +573,37 @@ const SSH_KEY = /^(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) ([A-Za-z
 /**
  * Whether `b64` is a real SSH public key blob of `type` — the same rules as the door's src/jobs.ts
  * isSshKeyBlob: canonical base64 that decodes to length-prefixed wire-format fields which exactly
- * consume the blob, the first naming the declared type, and the fields that key type requires.
+ * consume the blob, the first naming the declared type, and the fields that key type requires: an
+ * ed25519 key is exactly one 32-byte field, an RSA key is exactly the two mpints (e, n) with values
+ * sshd can verify a signature with (both positive, e odd and at least 3, n odd and at least 1024
+ * bits — #721), and an ECDSA key is exactly its curve name and one uncompressed point of that
+ * curve's length. Without this, charter-mcp would pass the door a key the door now refuses.
  */
+/** Bit length of an mpint's value: leading zero bytes carry no value. */
+function mpintBits(b: Buffer): number {
+  let i = 0;
+  while (i < b.length && b[i] === 0) i++;
+  if (i === b.length) return 0;
+  return (b.length - i - 1) * 8 + (32 - Math.clz32(b[i]!));
+}
+
+/**
+ * Whether the two mpints of an ssh-rsa blob are numbers sshd can verify a signature with
+ * (#721): both positive (no sign bit), the exponent odd and at least 3, the modulus odd and
+ * at least 1024 bits (OpenSSH's minimum). Mirrors src/jobs.ts isRsaMpints.
+ */
+function isRsaMpints(e: Buffer, n: Buffer): boolean {
+  if (e.length === 0 || n.length === 0) return false;
+  if (e[0]! >= 0x80 || n[0]! >= 0x80) return false; // negative mpint
+  if ((e[e.length - 1]! & 1) === 0 || (n[n.length - 1]! & 1) === 0) return false; // even
+  // e >= 3: a multi-byte positive mpint is already >= 256; a single byte must be >= 3.
+  let i = 0;
+  while (i < e.length && e[i] === 0) i++;
+  const eLen = e.length - i;
+  if (eLen === 0 || (eLen === 1 && e[i]! < 3)) return false;
+  return mpintBits(n) >= 1024;
+}
+
 function isSshKeyBlob(type: string, b64: string): boolean {
   const raw = Buffer.from(b64, 'base64');
   if (raw.toString('base64') !== b64) return false; // non-canonical base64
@@ -590,7 +619,7 @@ function isSshKeyBlob(type: string, b64: string): boolean {
   }
   if (fields.length < 2 || fields[0]?.toString('utf8') !== type) return false;
   if (type === 'ssh-ed25519') return fields.length === 2 && fields[1]?.length === 32;
-  if (type === 'ssh-rsa') return fields.length === 3 && (fields[1]?.length ?? 0) > 0 && (fields[2]?.length ?? 0) > 0;
+  if (type === 'ssh-rsa') return fields.length === 3 && isRsaMpints(fields[1]!, fields[2]!);
   const ECDSA: Record<string, { curve: string; point: number }> = {
     'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65 },
     'ecdsa-sha2-nistp384': { curve: 'nistp384', point: 97 },

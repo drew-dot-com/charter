@@ -11,6 +11,7 @@ import {
   firstFitOffer,
   extend,
   grantStatus,
+  isSshKeyLine,
   lease,
   microToUsdc,
   onlyDoorExact,
@@ -729,4 +730,34 @@ test('referralStatus refuses a bad address before any request and maps the door\
   await assert.rejects(referralStatus(bad, REF), /referral address was refused/);
   const other = fake({ [`/v1/referrals/${REF}`]: { status: 500, body: {} } });
   await assert.rejects(referralStatus(other, REF), /answered 500/);
+});
+
+test('isSshKeyLine refuses an RSA key sshd can never verify, and takes a usable 1024-bit one (#721)', () => {
+  const str = (s: string) => {
+    const b = Buffer.alloc(4 + Buffer.byteLength(s));
+    b.writeUInt32BE(Buffer.byteLength(s), 0);
+    b.write(s, 4);
+    return b;
+  };
+  const field = (b: Buffer) => {
+    const h = Buffer.alloc(4);
+    h.writeUInt32BE(b.length, 0);
+    return Buffer.concat([h, b]);
+  };
+  const blob = (...parts: Buffer[]) => Buffer.concat(parts).toString('base64');
+  const rsa = (e: Buffer, n: Buffer) => 'ssh-rsa ' + blob(str('ssh-rsa'), field(e), field(n));
+  const goodE = Buffer.from([1, 0, 1]);
+  // A usable 1024-bit odd modulus: leading zero byte, top bit set, odd tail.
+  const goodN = Buffer.concat([Buffer.from([0, 0x80]), Buffer.alloc(127, 1)]);
+  for (const [why, key] of [
+    ['an RSA key with exponent 0', rsa(Buffer.from([0]), goodN)],
+    ['an RSA key with exponent 1', rsa(Buffer.from([1]), goodN)],
+    ['an RSA key with an even exponent', rsa(Buffer.from([1, 0, 2]), goodN)],
+    ['an RSA key with a negative exponent mpint', rsa(Buffer.from([0x80]), goodN)],
+    ['an RSA key with an even modulus', rsa(goodE, Buffer.concat([Buffer.from([0, 0x80]), Buffer.alloc(126, 1), Buffer.from([2])]))],
+    ['an RSA key with a negative modulus mpint', rsa(goodE, Buffer.concat([Buffer.from([0x80]), Buffer.alloc(128, 1)]))],
+    ['an RSA key with a modulus under 1024 bits', rsa(goodE, Buffer.alloc(127, 1))],
+    ['an RSA key with a 12-bit modulus', rsa(goodE, Buffer.from([0x0f, 0xff]))],
+  ] as const) assert.equal(isSshKeyLine(key), false, why);
+  assert.equal(isSshKeyLine(rsa(goodE, goodN)), true);
 });
