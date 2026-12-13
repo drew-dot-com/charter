@@ -151,6 +151,18 @@ test('rent exits 1 when the host stalls paidIntervals: the lease is running but 
   assert.deepEqual(door.paid, [{ index: 0 }]);
 });
 
+test('rent exits 1 when the final tick stalls under --max-intervals 1: it is stalled, not merely maxed out', async () => {
+  const clock = { t: 1_000_000 };
+  const door = fakeDoor({ stallTicks: true, clock });
+  const r = await cli(['rent', '--urls', 'https://e.com', '--max-intervals', '1', '--json'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+  assert.equal(r.code, 1, r.err);
+  const j = JSON.parse(r.out);
+  assert.equal(j.state, 'running');
+  assert.equal(j.paidIntervals, 0);
+  assert.equal(j.stopped, 'stalled');
+  assert.deepEqual(door.paid, [{ index: 0 }]);
+});
+
 test('rent exits 1 when a tick is refused 409 not_running but the lease still reads running', async () => {
   const clock = { t: 1_000_000 };
   const door = fakeDoor({ refuseTicks: 'not_running', clock });

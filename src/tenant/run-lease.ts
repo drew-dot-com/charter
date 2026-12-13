@@ -264,6 +264,12 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
       // No more ticks, but the last interval is paid for: watch it out, to its end.
       const last = await watchUntil(paidUntil!);
       if (!last.finished) {
+        if (last.lease.paidIntervals < ticksSent) {
+          // The host never counted the final tick: the lease stalled, it did not merely
+          // run out of intervals, so the caller must not proceed as if it has a paid home.
+          emit({ kind: 'stopped', reason: 'stalled' });
+          return result(last.lease, { stopped: 'stalled' });
+        }
         emit({ kind: 'stopped', reason: 'max_intervals' });
         return result(last.lease, { stopped: 'max_intervals' });
       }

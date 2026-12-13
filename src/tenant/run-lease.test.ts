@@ -205,6 +205,23 @@ test('a host that stalls paidIntervals: at most 2 ticks are paid and runLease re
   }
 });
 
+test('a host that stalls the final tick under maxIntervals 1 reports stalled, not max_intervals', async () => {
+  const h = await testHost({
+    afterTick: (host) => {
+      const l = host.store.all()[0]!;
+      host.store.put({ ...l, paidIntervals: 0 });
+    },
+  });
+  try {
+    const r = await runLease(h.api, OFFER, JOB, { maxIntervals: 1, now: () => h.clock.t, sleep: h.sleep });
+    assert.equal(h.sent.tick, 1);
+    assert.equal(r.stopped, 'stalled');
+    assert.equal(r.lease.state, 'running');
+  } finally {
+    h.close();
+  }
+});
+
 test('never more than maxIntervals ticks, whatever the host reports', async () => {
   // The host forgets every tick: status always says 0 paid intervals.
   const h = await testHost({
