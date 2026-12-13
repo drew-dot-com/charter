@@ -1051,6 +1051,87 @@ test('I1: a revoked allowance with an open in flight and an unreadable home stil
   assert.equal(r.credit(id), '0');
 });
 
+test('R17: a lost re-open is dropped unpaid when the home\'s newest paid lease is on another offer', async () => {
+  const r = rig();
+  const { id, homeId, leaseId } = r.door.home();
+  const stranger = hex();
+  r.door.leases.set(stranger, { state: 'running', paidIntervals: 1, paidThrough: T0 + HOUR });
+  r.door.homes.get(homeId)!.leaseId = stranger;
+  r.door.offer = { offerId: 'hostpub:offer9', intervalSeconds: 3600, tickPrice: '7000', images: ['charter-home', 'charter-hermes'] };
+  r.state.entries[id] = { allowanceId: id, creditMicro: '7000', openInFlight: { offerId: OFFER, prevLeaseId: leaseId, micro: '7000', at: T0 - 60_000 } };
+  await r.run();
+  assert.equal(r.credit(id), '7000', 'credit untouched');
+  assert.equal(r.state.entries[id]?.openInFlight, undefined, 'flight dropped');
+  assert.equal(r.door.a(id).leaseId, undefined, 'stranger lease not adopted');
+  assert.equal(r.door.a(id).hoursPaid, 0, 'no hour counted');
+  assert.ok(r.problems.some((p) => p.key === 'open' && /hostpub:offer9/.test(p.msg) && /dropped unpaid/.test(p.msg)));
+  assert.equal(r.door.pays.length, 0, 'nothing re-sent');
+  assert.deepEqual(r.chain.sends(), []);
+});
+
+test('R17: a lost re-open still books when the home\'s newest paid lease is on the same offer', async () => {
+  const r = rig();
+  const { id, homeId, leaseId } = r.door.home();
+  const newest = hex();
+  r.door.leases.set(newest, { state: 'running', paidIntervals: 1, paidThrough: T0 + HOUR });
+  r.door.homes.get(homeId)!.leaseId = newest;
+  r.state.entries[id] = { allowanceId: id, creditMicro: '7000', openInFlight: { offerId: OFFER, prevLeaseId: leaseId, micro: '7000', at: T0 - 60_000 } };
+  await r.run();
+  assert.equal(r.credit(id), '0', 'the tick is spent');
+  assert.equal(r.state.entries[id]?.openInFlight, undefined, 'flight settled');
+  assert.equal(r.door.a(id).leaseId, newest, 'lease adopted');
+  assert.equal(r.door.a(id).hoursPaid, 1, 'one hour counted');
+  assert.ok(!r.problems.some((p) => p.key === 'open'), 'no open problem on the normal path');
+  assert.equal(r.door.pays.length, 0, 'nothing re-sent');
+  assert.deepEqual(r.chain.sends(), []);
+});
+
+test('R17: a paid newest lease with no readable offer keeps the re-open while young, then books it as spent', async () => {
+  const r = rig();
+  const { id, homeId, leaseId } = r.door.home();
+  const newest = hex();
+  r.door.leases.set(newest, { state: 'running', paidIntervals: 1, paidThrough: T0 + HOUR});
+  r.door.homes.get(homeId)!.leaseId = newest;
+  // The door's GET /v1/leases/:id omits `offer` when the ledger holds no record for the lease.
+  r.door.onGet = (path) => {
+    const m = /^/v1/leases/([0-9a-f]{32})$/.exec(path);
+    if (!m || !r.door.leases.has(m[1]!)) return undefined;
+    const l = r.door.leases.get(m[1]!);
+    return { status: 200, body: { lease: { id: m[1], ...l }, stopped: false } } ;
+};
+  r.state.entries[id] = { allowanceId: id, creditMicro: '7000', openInFlight: { offerId: OFFER, prevLeaseId: leaseId, micro: '7000', at: T0 - 60_000 } };
+  await r.run();
+  assert.ok(r.state.entries[id]?.openInFlight, 'kept while young');
+  assert.equal(r.credit(id), '7000');
+  assert.equal(r.door.a(id).leaseId, undefined, 'nothing adopted while the offer is unreadable');
+  assert.equal(r.door.pays.length, 0);
+  r.clock.t += HOUR + 1;
+  await r.run();
+  assert.equal(r.state.entries[id]?.openInFlight, undefined);
+  assert.equal(r.credit(id), '0', 'booked as spent past the give-up age, like an unreadable lease');
+  assert.ok(r.problems.some((p) => p.key === 'open' && /booked as spent/.test(p.msg)));
+});
+
+test('R17: a paid newest lease whose offer carries no offerId is also retried, not dropped unpaid', async () => {
+  const r = rig();
+  const { id, homeId, leaseId } = r.door.home();
+  const newest = hex();
+  r.door.leases.set(newest, { state: 'running', paidIntervals: 1, paidThrough: T0 + HOUR});
+  r.door.homes.get(homeId)!.leaseId = newest;
+  r.door.onGet = (path) => {
+    const m = /^/v1/leases/([0-9a-f]{32})$/.exec(path);
+    if (!m || !r.door.leases.has(m[1]!)) return undefined;
+    const l = r.door.leases.get(m[1]!);
+    return { status: 200, body: { lease: { id: m[1], ...l }, stopped: false, offer: { intervalSeconds: 3600 } } };
+  };
+  r.state.entries[id] = { allowanceId: id, creditMicro: '7000', openInFlight: { offerId: OFFER, prevLeaseId: leaseId, micro: '7000', at: T0 - 60_000 } };
+  await r.run();
+  assert.ok(r.state.entries[id]?.openInFlight, 'kept while young');
+  assert.equal(r.credit(id), '7000');
+  assert.equal(r.door.a(id).leaseId, undefined, 'nothing adopted while the offer is unreadable');
+  assert.equal(r.door.pays.length, 0);
+});
+
 test('I1: an unreadable lease with a young tick in flight and no end waits; an hour-old one is dropped as spent', async () => {
   const r = rig();
   const { id, leaseId } = r.door.home();
