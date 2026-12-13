@@ -1094,10 +1094,11 @@ test('R17: a paid newest lease with no readable offer keeps the re-open while yo
   r.door.homes.get(homeId)!.leaseId = newest;
   // The door's GET /v1/leases/:id omits `offer` when the ledger holds no record for the lease.
   r.door.onGet = (path) => {
-    const m = /^/v1/leases/([0-9a-f]{32})$/.exec(path);
-    if (!m || !r.door.leases.has(m[1]!)) return undefined;
-    const l = r.door.leases.get(m[1]!);
-    return { status: 200, body: { lease: { id: m[1], ...l }, stopped: false } } ;
+    if (!path.startsWith('/v1/leases/')) return undefined;
+    const id = path.slice('/v1/leases/'.length);
+    if (!/^[0-9a-f]{32}$/.test(id) || !r.door.leases.has(id)) return undefined;
+    const l = r.door.leases.get(id)!;
+    return { status: 200, body: { lease: { id, ...l }, stopped: false } } ;
 };
   r.state.entries[id] = { allowanceId: id, creditMicro: '7000', openInFlight: { offerId: OFFER, prevLeaseId: leaseId, micro: '7000', at: T0 - 60_000 } };
   await r.run();
@@ -1119,10 +1120,11 @@ test('R17: a paid newest lease whose offer carries no offerId is also retried, n
   r.door.leases.set(newest, { state: 'running', paidIntervals: 1, paidThrough: T0 + HOUR});
   r.door.homes.get(homeId)!.leaseId = newest;
   r.door.onGet = (path) => {
-    const m = /^/v1/leases/([0-9a-f]{32})$/.exec(path);
-    if (!m || !r.door.leases.has(m[1]!)) return undefined;
-    const l = r.door.leases.get(m[1]!);
-    return { status: 200, body: { lease: { id: m[1], ...l }, stopped: false, offer: { intervalSeconds: 3600 } } };
+    if (!path.startsWith('/v1/leases/')) return undefined;
+    const id = path.slice('/v1/leases/'.length);
+    if (!/^[0-9a-f]{32}$/.test(id) || !r.door.leases.has(id)) return undefined;
+    const l = r.door.leases.get(id)!;
+    return { status: 200, body: { lease: { id, ...l }, stopped: false, offer: { intervalSeconds: 3600 } } };
   };
   r.state.entries[id] = { allowanceId: id, creditMicro: '7000', openInFlight: { offerId: OFFER, prevLeaseId: leaseId, micro: '7000', at: T0 - 60_000 } };
   await r.run();
