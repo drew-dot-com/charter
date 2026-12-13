@@ -421,6 +421,18 @@ test('hostFundingWaiting: one snapshot for 50 proven hosts reads locked once per
   assert.ok(calls <= 2 * 50 + 1, `locked read ${calls} times for one snapshot of 50 hosts`);
 });
 
+test('hostFundingWaiting: a snapshot whose predicate is never called reads locked zero times', () => {
+  const { reg } = registry();
+  Array.from({ length: 50 }, (_, i) => withRecord(reg, `h${i}`, 1, 0));
+  let calls = 0;
+  const locked = (_id: string): bigint => (calls++, 0n);
+  const depositFor = capitalAllocator({ registry: reg, locked, ...CAPS, hostCap: 0n });
+  hostFundingWaiting({ registry: reg, locked, depositFor })();
+  // An empty or all-filtered read never invokes the predicate, so it must not pay the scan:
+  // the waiting set is computed on the predicate's first call, not when the snapshot is taken.
+  assert.equal(calls, 0, `locked read ${calls} times for a snapshot nobody asked`);
+});
+
 /** A fake chain and payer for the reaper: channels by id, writes recorded. */
 function fakeChannels() {
   const config = (n: number): ChannelConfig => ({
