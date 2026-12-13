@@ -199,6 +199,17 @@ export function homeWebOrigin(url: string, homeId: string): string | undefined {
   return u.origin;
 }
 
+/** True when the stored listing is still the one the pass snapshotted: same lease, wallet, web and listing time. */
+function sameListing(snapshot: ResidentListing, current: ResidentListing | undefined): boolean {
+  return (
+    current !== undefined &&
+    current.leaseId === snapshot.leaseId &&
+    current.wallet === snapshot.wallet &&
+    current.web === snapshot.web &&
+    current.listedAt === snapshot.listedAt
+  );
+}
+
 /**
  * One pass over every listing. A listing goes when its lease is gone, no longer live, its home lost its
  * web name, or its stored web address is not the home's own origin. With `skipLiveness` (the first pass
@@ -207,6 +218,11 @@ export function homeWebOrigin(url: string, homeId: string): string | undefined {
  * as seen; anything else starts (or continues) a run of failures, and the listing goes once that run is
  * CARD_GRACE_MS old. A first-ever failed check never removes: the 24 hours start at that failure. One
  * listing's error never stops the pass.
+ *
+ * A home can relist while the pass is part-way through it — a new lease, wallet or web origin stored under
+ * the same home id — so the listing is re-read before it is judged and again after the card fetch, and a
+ * listing that changed under the pass is skipped for this pass and left for the next one to judge as it now
+ * stands, instead of being marked or removed for the old listing's state.
  */
 export async function checkResidents(d: {
   store: ResidentStore;
@@ -220,6 +236,9 @@ export async function checkResidents(d: {
   for (const l of d.store.all()) {
     try {
       const now = d.now();
+      // The snapshot above can be stale: a home that relisted while an earlier home's card was fetched
+      // is judged on its new listing by the next pass, not on this snapshot.
+      if (!sameListing(l, d.store.get(l.homeId))) continue;
       const lease = d.lease(l.leaseId);
       if (!lease || lease.stopped || (!d.skipLiveness && !leaseLive(lease, now)) || d.webOff(l.homeId) || homeWebOrigin(l.web, l.homeId) !== l.web) {
         d.store.remove(l.homeId);
@@ -232,6 +251,9 @@ export async function checkResidents(d: {
       } catch {
         ok = false;
       }
+      // The listing may have changed while the card was fetched; never mark or remove the new listing
+      // for the old one's card.
+      if (!sameListing(l, d.store.get(l.homeId))) continue;
       if (ok) {
         d.store.cardOk(l.homeId, now);
         continue;

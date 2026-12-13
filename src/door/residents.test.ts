@@ -311,6 +311,47 @@ test('one lease lookup that throws does not stop the others', async () => {
   assert.equal(logs.length, 1);
 });
 
+test('checkResidents leaves a home that relisted while its card was fetched unmarked, even when the old card parses', async () => {
+  const store = new ResidentStore();
+  store.put(entry(1));
+  const relisted = entry(1, { leaseId: 'lease-1b', listedAt: 2 });
+  await pass(store, {
+    fetchCard: async () => { store.put(relisted); return card({ payTo: WALLET }); },
+  }).run();
+  assert.deepEqual(store.get(entry(1).homeId), relisted);
+});
+
+test('checkResidents does not mark a relisted home failed for the old listing\'s bad card', async () => {
+  const store = new ResidentStore();
+  store.put(entry(1));
+  const relisted = entry(1, { leaseId: 'lease-1b', listedAt: 2 });
+  await pass(store, {
+    fetchCard: async () => { store.put(relisted); return 'not json'; },
+  }).run();
+  assert.deepEqual(store.get(entry(1).homeId), relisted);
+});
+
+test('checkResidents does not remove a home that relisted while an earlier home was checked, even when the old lease stopped', async () => {
+  const store = new ResidentStore();
+  store.put(entry(1));
+  store.put(entry(2));
+  const leases: Record<string, DoorLease> = {
+    'lease-1': liveLease('lease-1'),
+    'lease-2': { ...liveLease('lease-2'), stopped: true } as DoorLease,
+  };
+  const relisted = entry(2, { leaseId: 'lease-2b', listedAt: 2 });
+  const p = pass(store, {
+    leases,
+    fetchCard: async (u) => {
+      if (u.startsWith(entry(1).web)) store.put(relisted);
+      return card({ payTo: WALLET });
+    },
+  });
+  await p.run();
+  assert.deepEqual(store.get(entry(2).homeId), relisted);
+  assert.equal(store.get(entry(1).homeId)!.cardSeenAt, NOW);
+});
+
 test('doorFetchCard refuses a non-https url, another path, a query and a hash before any network call', async () => {
   const f = doorFetchCard();
   for (const u of [
