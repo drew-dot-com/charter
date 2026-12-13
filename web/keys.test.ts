@@ -54,6 +54,10 @@ test('parseSshKeys refuses a base64 payload that is not an SSH key blob', () => 
     ['an RSA key with a negative exponent mpint', rsa(Buffer.from([0x80]), goodN)],
     ['an RSA key with an even modulus', rsa(goodE, Buffer.concat([Buffer.from([0, 0x80]), Buffer.alloc(126, 1), Buffer.from([2])]))],
     ['an RSA key with a negative modulus mpint', rsa(goodE, Buffer.concat([Buffer.from([0x80]), Buffer.alloc(128, 1)]))],
+    ['an RSA key with a non-minimal exponent mpint', rsa(Buffer.from([0, 3]), goodN)],
+    ['an RSA key with a non-minimal exponent mpint (extra leading zero)', rsa(Buffer.from([0, 0, 1, 0, 1]), goodN)],
+    ['an RSA key with a non-minimal modulus mpint', rsa(goodE, Buffer.concat([Buffer.from([0, 0, 0x80]), Buffer.alloc(126, 1), Buffer.from([1])]))],
+    ['an RSA key with a modulus whose zero byte is not sign padding', rsa(goodE, Buffer.concat([Buffer.from([0, 0x7f]), Buffer.alloc(127, 1), Buffer.from([1])]))],
     ['an RSA key with a modulus under 1024 bits', rsa(goodE, Buffer.alloc(127, 1))],
     ['an RSA key with a 12-bit modulus', rsa(goodE, Buffer.from([0x0f, 0xff]))],
   ] as const) assert.equal(parseSshKeys(key), 'Line 1 is not an SSH public key.', why);

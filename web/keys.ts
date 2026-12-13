@@ -11,7 +11,7 @@ const SSH_KEY = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) ([A-Za-z
  * written without Node APIs: canonical base64 that decodes to length-prefixed wire-format fields which
  * exactly consume the blob, the first naming the declared type, and the fields that key type requires:
  * ed25519 is exactly one 32-byte field, RSA is exactly the two mpints (e, n) with values sshd can
- * verify a signature with (both positive, e odd and at least 3, n odd and at least 1024 bits — #721),
+ * verify a signature with (both positive, e odd and at least 3, n odd and at least 1024 bits, both minimally encoded (RFC 4251 §5) — #721),
  * and ECDSA is exactly its curve name and one uncompressed point of that curve's length (65/97/133 bytes).
  */
 /** Bit length of an mpint's value: leading zero bytes carry no value. */
@@ -23,9 +23,15 @@ function mpintBits(b: Uint8Array): number {
 }
 
 /** Whether the two mpints of an ssh-rsa blob are numbers sshd can verify a signature with (#721). */
+/** Whether an mpint is minimally encoded (RFC 4251 §5): a leading `0x00` is only sign padding when the following byte has its top bit set — OpenSSH rejects anything else at load time. */
+function isMinimalMpint(b: Uint8Array): boolean {
+  return b.length < 2 || b[0] !== 0 || b[1]! >= 0x80;
+}
+
 function isRsaMpints(e: Uint8Array, n: Uint8Array): boolean {
   if (e.length === 0 || n.length === 0) return false;
   if (e[0]! >= 0x80 || n[0]! >= 0x80) return false; // negative mpint
+  if (!isMinimalMpint(e) || !isMinimalMpint(n)) return false; // non-minimal encoding
   if ((e[e.length - 1]! & 1) === 0 || (n[n.length - 1]! & 1) === 0) return false; // even
   // e >= 3: a multi-byte positive mpint is already >= 256; a single byte must be >= 3.
   let i = 0;

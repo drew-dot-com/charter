@@ -20,7 +20,7 @@ const SSH_KEY = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) ([A-Za-z
  * length-prefixed wire-format fields which exactly consume the blob, the first naming the
  * declared type, and the fields that key type requires: an ed25519 key is exactly one 32-byte
  * field, an RSA key is exactly the two mpints (e, n) with values sshd can verify a signature
- * with (both positive, e odd and at least 3, n odd and at least 1024 bits — #721), and an ECDSA key is exactly its curve
+ * with (both positive, e odd and at least 3, n odd and at least 1024 bits, both minimally encoded (RFC 4251 §5) — #721), and an ECDSA key is exactly its curve
  * name and one uncompressed point of that curve's length (65 bytes for nistp256, 97 for
  * nistp384, 133 for nistp521). Without this, `ssh-ed25519 AAAA` or a payload whose embedded
  * type differs from the declared one would pass, get hashed into a homeId, and provision a
@@ -43,9 +43,15 @@ function mpintBits(b: Buffer): number {
  * genuine signature can ever verify under them — and under e = 1 anyone can forge one — so
  * the renter would pay for a home they cannot log into.
  */
+/** Whether an mpint is minimally encoded (RFC 4251 §5): a leading `0x00` is only sign padding when the following byte has its top bit set. OpenSSH rejects anything else at load time (`sshbuf_get_bignum2`), so a key with a non-minimal mpint would pass the blob check yet sshd refuses the key line. */
+function isMinimalMpint(b: Buffer): boolean {
+  return b.length < 2 || b[0] !== 0 || b[1]! >= 0x80;
+}
+
 function isRsaMpints(e: Buffer, n: Buffer): boolean {
   if (e.length === 0 || n.length === 0) return false;
   if (e[0] >= 0x80 || n[0] >= 0x80) return false; // negative mpint
+  if (!isMinimalMpint(e) || !isMinimalMpint(n)) return false; // non-minimal encoding
   if ((e[e.length - 1] & 1) === 0 || (n[n.length - 1] & 1) === 0) return false; // even
   // e >= 3: a multi-byte positive mpint is already >= 256; a single byte must be >= 3.
   let i = 0;
