@@ -367,6 +367,26 @@ test('with offerBatch false the challenge lists exact only, and a lease without 
   }
 });
 
+test('a percent-encoded lease id prices like the plain spelling: the gate decodes the path the way the guard decodes the route param (#711)', async () => {
+  const fac = await facilitator({ batch: false });
+  const g = await bareGate(fac, false);
+  try {
+    // `%61` is `a`: the guard decodes the route param to LEASE, so the gate must price the same lease.
+    for (const spelling of [`%61${'a'.repeat(31)}`, '%61'.repeat(32)]) {
+      const r = await g.post(`/v1/leases/${spelling}/ticks`);
+      assert.equal(r.status, 402, spelling);
+      assert.deepEqual(
+        unb64<Required>(r.headers.get('payment-required')!).accepts.map((a) => a.amount),
+        ['5000'],
+        spelling,
+      );
+    }
+  } finally {
+    g.close();
+    fac.close();
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Exact payments through the door
 
