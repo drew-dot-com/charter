@@ -114,6 +114,9 @@ for (const [name, bad] of [
   ['a different network', { network: 'eip155:1' }],
   ['a different payTo', { payTo: '0x' + '3'.repeat(40) }],
   ['a different scheme', { scheme: 'upto' }],
+  ['a maxTimeoutSeconds of ten years', { maxTimeoutSeconds: 315_360_000 }],
+  ['a withdrawDelay of ten years', { extra: { name: 'USD Coin', version: '2', withdrawDelay: 315_360_000 } }],
+  ['a Permit2 deposit', { extra: { name: 'USD Coin', version: '2', assetTransferMethod: 'permit2' } }],
 ] as const) {
   test(`the page signs nothing for a payment request with ${name}`, async () => {
     await with402([{ ...ACCEPT, ...bad }], async (url, paid) => {
