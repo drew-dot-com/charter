@@ -91,11 +91,13 @@ const ID = /^\/v1\/fit\/([0-9a-f]{32})(\/retry)?$/;
 
 export function fitHandler(d: FitDeps): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   const file = (res: ServerResponse, path: string, type: string): void => {
+    let body: Buffer;
     try {
-      res.writeHead(200, { 'content-type': type, 'cache-control': 'no-store', 'access-control-allow-origin': '*' }).end(readFileSync(path));
+            body = readFileSync(path);
     } catch {
-      send(res, { status: 503, body: 'unavailable\n' });
+      return send(res, { status: 503, body: 'unavailable\n' });
     }
+    res.writeHead(200, { 'content-type': type, 'cache-control': 'no-store', 'access-control-allow-origin': '*' }).end(body);
   };
 
   return async (req, res) => {
