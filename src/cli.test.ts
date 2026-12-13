@@ -35,7 +35,7 @@ interface FakeDoor {
  * A door that lists `offers`, opens LEASE on POST /v1/leases, and keeps one lease whose host count starts at
  * `paidIntervals`. Each paid tick at the expected index counts one more and costs 7000.
  */
-function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; referrals?: Record<string, unknown>; open?: unknown; access?: unknown; stallTicks?: boolean; clock: { t: number } }): FakeDoor {
+function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; referrals?: Record<string, unknown>; open?: unknown; access?: unknown; stallTicks?: boolean; refuseTicks?: 'not_running'; clock: { t: number } }): FakeDoor {
   const calls: string[] = [];
   const paid: unknown[] = [];
   let count = o.paidIntervals ?? 0;
@@ -63,6 +63,9 @@ function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; referrals?: R
       paid.push(json);
       const index = (json as { index: number }).index;
       if (index !== count) return { status: 409, body: { error: 'out_of_order', expected: count } };
+      // refuseTicks: the door refuses the tick as not_running while the lease still reads
+      // running, so the loop must end closed instead of exiting 0.
+      if (o.refuseTicks === 'not_running') return { status: 409, body: { error: 'not_running' } };
       // stallTicks: the door takes the tick but never counts it, so the lease's paid time never
       // advances past the tick just paid.
       if (!o.stallTicks) count++;
@@ -145,6 +148,18 @@ test('rent exits 1 when the host stalls paidIntervals: the lease is running but 
   const j = JSON.parse(r.out);
   assert.equal(j.state, 'running');
   assert.equal(j.stopped, 'stalled');
+  assert.deepEqual(door.paid, [{ index: 0 }]);
+});
+
+test('rent exits 1 when a tick is refused 409 not_running but the lease still reads running', async () => {
+  const clock = { t: 1_000_000 };
+  const door = fakeDoor({ refuseTicks: 'not_running', clock });
+  const r = await cli(['rent', '--urls', 'https://e.com', '--max-intervals', '10', '--json'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+  assert.equal(r.code, 1, r.err);
+  const j = JSON.parse(r.out);
+  assert.equal(j.state, 'awaiting_first_tick');
+  assert.equal(j.stopped, 'closed');
+  assert.equal(j.spent, '0');
   assert.deepEqual(door.paid, [{ index: 0 }]);
 });
 

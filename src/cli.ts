@@ -218,9 +218,9 @@ function printResult(d: CliDeps, r: RunLeaseResult, json: boolean | undefined): 
     if (r.error) d.out(`boot error ${r.error}`);
     if (output !== undefined) d.out(`output\n${typeof output === 'string' ? output : JSON.stringify(output, null, 2)}`);
   }
-  // A lease that stopped stalled or unpaid is not a success: no tick was counted, so the caller
+  // A lease that stopped stalled, unpaid, or closed is not a success: no tick was counted, so the caller
   // must not proceed as if it has a paid home. `done` and `max_intervals` keep exit 0.
-  return r.lease.state === 'closed' || r.stopped === 'stalled' || r.stopped === 'no_paid_through' ? 1 : 0;
+  return r.lease.state === 'closed' || r.stopped === 'closed' || r.stopped === 'stalled' || r.stopped === 'no_paid_through' ? 1 : 0;
 }
 
 function leaseLines(l: Lease): string[] {

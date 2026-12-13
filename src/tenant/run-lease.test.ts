@@ -91,6 +91,29 @@ test('a 409 not_running on a tick reads status and returns closed, never retryin
   }
 });
 
+test('a 409 not_running whose follow-up status still says running stops closed, not as a success', async () => {
+  let ticks = 0;
+  const h = await testHost();
+  try {
+    h.hook = async (kind, send) => {
+      // Tick 0 pays; the next tick is refused not_running while the lease stays running
+      // (door/host disagreement), so the loop must end closed instead of exiting 0.
+      if (kind === 'tick' && ++ticks === 2) throw new HostError(409, 'not_running');
+      return send();
+    };
+    const r = await runLease(h.api, OFFER, JOB, { maxIntervals: 5, now: () => h.clock.t, sleep: h.sleep });
+    assert.equal(r.lease.state, 'running');
+    assert.equal(r.stopped, 'closed');
+    assert.equal(r.lease.paidIntervals, 1);
+    assert.equal(r.output, undefined);
+    assert.equal(ticks, 2);
+    // A refused tick is not settled: only the first tick cost anything.
+    assert.equal(r.spent, 5000n);
+  } finally {
+    h.close();
+  }
+});
+
 test('a lease that goes done between the status read and the tick: 409 lease_done leads to the output', async () => {
   let ticks = 0;
   const h = await testHost({ runner: { output: async () => RESULT } });
