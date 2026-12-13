@@ -42,7 +42,25 @@ test('landingLink never builds a link from an odd chain or a malformed transacti
 
 test('tickOutcome: 200 is paid and carries the host numbers', () => {
   assert.deepEqual(tickOutcome(200, { paidIntervals: 2, paidThrough: 99, duplicate: false }), { kind: 'paid', paidIntervals: 2, paidThrough: 99 });
+  assert.deepEqual(tickOutcome(200, { paidIntervals: 0, paidThrough: 99 }), { kind: 'paid', paidIntervals: 0, paidThrough: 99 });
+  assert.deepEqual(tickOutcome(200, { paidIntervals: 2 }), { kind: 'paid', paidIntervals: 2, paidThrough: undefined });
   assert.equal(tickOutcome(200, {}).kind, 'halt', 'a 200 without the host numbers is not trusted');
+});
+
+test('tickOutcome: a 200 with fractional, negative, or infinite host numbers halts as a bad answer', () => {
+  for (const body of [
+    { paidIntervals: 1.5, paidThrough: 123 },
+    { paidIntervals: -1, paidThrough: 123 },
+    { paidIntervals: Infinity, paidThrough: 123 },
+    { paidIntervals: 2, paidThrough: Infinity },
+  ]) {
+    const o = tickOutcome(200, body);
+    assert.equal(o.kind, 'halt', JSON.stringify(body));
+    assert.equal(o.kind === 'halt' ? o.code : undefined, 'bad_answer', JSON.stringify(body));
+  }
+  const parsed = tickOutcome(200, JSON.parse('{"paidIntervals":1e999,"paidThrough":1e999}') as unknown);
+  assert.equal(parsed.kind, 'halt');
+  assert.equal(parsed.kind === 'halt' ? parsed.code : undefined, 'bad_answer');
 });
 
 test('tickOutcome: 503 retry_later retries, out_of_order resyncs', () => {
