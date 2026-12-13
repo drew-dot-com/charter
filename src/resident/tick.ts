@@ -296,7 +296,7 @@ async function removedCheck(deps: ResidentDeps, log: (kind: LogRow['kind'], text
       store.update((s) => {
         for (const r of s.sent) if (r.replyId === row.replyId) r.checked = true;
       });
-      log('error', `reply ${row.replyId}: removed check inconclusive: the comment pages read ended before it`);
+      log('skip', `reply ${row.replyId}: removed check inconclusive: the comment pages read ended before it`);
       continue;
     }
     let streak = 0;

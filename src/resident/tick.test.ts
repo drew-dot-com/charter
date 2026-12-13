@@ -419,7 +419,9 @@ test('an inconclusive removed check neither raises the streak nor halts', async 
   await t.tick();
   const s = t.store.get();
   assert.equal(s.removedStreak, 1, 'two inconclusive checks leave the streak alone');
-  assert.deepEqual(s.sent.map((r) => [r.replyId, r.checked]), [['rA', true], ['rB', true]]);
+  // r1 is the reply this same tick sends to the seeded question (fakeMb assigns r1 to the first posted reply);
+  // it stays unchecked because it is younger than the removed-check age.
+  assert.deepEqual(s.sent.map((r) => [r.replyId, r.checked]), [['rA', true], ['rB', true], ['r1', false]]);
   assert.equal(s.haltedAt, undefined);
   assert.ok(!t.tg.sent.some((m) => /removed by Moltbook/.test(m)));
   assert.ok(t.kill.get().log.some((r) => /inconclusive/.test(r.text)));
