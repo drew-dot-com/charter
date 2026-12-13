@@ -119,6 +119,23 @@ async function readLedger(path) {
 }
 
 /**
+ * The path as the x402 resource server matched it: it percent-decodes each segment, collapses
+ * repeated slashes and strips a trailing slash before route matching, so `/v1/hello/`,
+ * `/v1/%68ello` and `//v1/hello` are all the paid route. The handler lookup must use the same
+ * spelling, or a verified payment for one of those finds no handler.
+ */
+function normalizePath(path) {
+  const normalized = path.split("/").map((segment) => {
+    try {
+      return decodeURIComponent(segment).replace(/\//g, "%2F").replace(/\\/g, "%5C");
+    } catch {
+      return segment;
+    }
+  }).join("/");
+    return normalized.replace(/\/+/g, "/").replace(/(.+?)\/+$/, "$1");
+}
+
+/**
  * Builds the seller. Resolves once the facilitator's /supported answer has been checked
  * against the routes, so a misconfigured network fails here rather than on the first call.
  */
@@ -178,7 +195,9 @@ export async function createSeller({
     if (result.type === "payment-error") return send(res, result.response);
 
     // The signature verified. Serve first, then settle the payment before the answer leaves.
-    const handler = paidHandlers[`${req.method} ${adapter.getPath()}`];
+    const handler = paidHandlers[`${req.method} ${normalizePath(adapter.getPath())}`];
+    // A verified route with no handler is refused before settlement, so the buyer is not charged.
+    if (!handler) return send(res, { status: 404, body: { error: "not found" } });
     const responseHeaders = { "cache-control": "private, no-store" };
     const responseBody = Buffer.from(JSON.stringify(handler(req)));
     try {
