@@ -174,6 +174,14 @@ export class MoltbookClient {
   }
 
   async comments(postId: string): Promise<MbComment[]> {
+    return (await this.commentPage(postId)).comments;
+  }
+
+  /**
+   * The comment list plus whether the page cap cut the read short: after MAX_PAGES pages the API can still say
+   * `has_more`, so a reply past the pages read is not in the list — and must not be read as removed.
+   */
+  private async commentPage(postId: string): Promise<{ comments: MbComment[]; truncated: boolean }> {
     const out: MbComment[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < MAX_PAGES; page++) {
@@ -181,10 +189,10 @@ export class MoltbookClient {
       const { body } = await this.call('GET', `/posts/${encodeURIComponent(postId)}/comments?${qs}`);
       flatten(body.comments, postId, out);
       const next = str(body.next_cursor);
-      if (body.has_more !== true || !next) break;
+      if (body.has_more !== true || !next) return { comments: out, truncated: false };
       cursor = next;
     }
-    return out;
+    return { comments: out, truncated: true };
   }
 
   async comment(postId: string, parentId: string, text: string): Promise<MbPosted> {
@@ -215,11 +223,15 @@ export class MoltbookClient {
     return body.success === true;
   }
 
-  /** false when the comment is gone, deleted or flagged spam. */
-  async commentAlive(postId: string, commentId: string): Promise<boolean> {
-    const all = await this.comments(postId);
-    const c = all.find((x) => x.id === commentId);
-    return !!c && !c.isDeleted && !c.isSpam;
+  /**
+   * False when the comment is gone, deleted or flagged spam. Undefined when the read was cut short by the page
+   * cap before the reply was found, so the caller must not treat it as removed.
+   */
+  async commentAlive(postId: string, commentId: string): Promise<boolean | undefined> {
+    const { comments, truncated } = await this.commentPage(postId);
+    const c = comments.find((x) => x.id === commentId);
+    if (c) return !c.isDeleted && !c.isSpam;
+    return truncated ? undefined : false;
   }
 
   async markRead(postId: string): Promise<void> {

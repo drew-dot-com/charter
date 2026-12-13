@@ -215,6 +215,18 @@ test('commentAlive is false when gone, deleted or spam', async () => {
   assert.equal(await new MoltbookClient('k', spam.fn).commentAlive('p', 'c1'), false);
 });
 
+test('commentAlive is undefined when the page cap cuts the read short before the reply', async () => {
+  const page = (cs: unknown[]) => ({ body: { comments: cs, has_more: true, next_cursor: 'x' } });
+  const cutShort = fake([page([rawComment('other')])]);
+  assert.equal(await new MoltbookClient('k', cutShort.fn).commentAlive('p', 'c1'), undefined);
+  assert.equal(cutShort.calls.length, 10, 'all ten pages are read before giving up');
+  // A reply found inside the pages read still answers, and a complete read without it is false.
+  const found = fake([page([rawComment('c1')])]);
+  assert.equal(await new MoltbookClient('k', found.fn).commentAlive('p', 'c1'), true);
+  const complete = fake([{ body: { comments: [rawComment('other')], has_more: false } }]);
+  assert.equal(await new MoltbookClient('k', complete.fn).commentAlive('p', 'c1'), false);
+});
+
 test('the key is scrubbed from server error text', async () => {
   const { fn } = fake([{ status: 401, body: { error: 'bad key sekret-123 and sekret-123 again' } }]);
   await assert.rejects(new MoltbookClient('sekret-123', fn).home(), (e: unknown) => {
