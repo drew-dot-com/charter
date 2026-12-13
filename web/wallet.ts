@@ -58,13 +58,23 @@ export interface ChannelOptions {
 const SCHEMES = ['batch-settlement', 'exact'] as const;
 
 function matches(r: PaymentRequirements, e: ExpectedPayment): boolean {
+  const extra = (r.extra ?? {}) as Record<string, unknown>;
+  const delay = extra.withdrawDelay;
+  const method = extra.assetTransferMethod;
   return (
     (SCHEMES as readonly string[]).includes(r.scheme) &&
     r.network === e.network &&
     sameAddress(r.asset, e.asset) &&
     sameAddress(r.payTo, e.payTo) &&
     /^\d+$/.test(r.amount) &&
-    BigInt(r.amount) === e.amount
+    BigInt(r.amount) === e.amount &&
+    // The time terms are part of the payment: an unbounded maxTimeoutSeconds is an authorization
+    // valid for years, and an unbounded withdrawDelay locks the channel deposit just as long. The
+    // door asks 300 s and 3600 s; the door's own client policy (isTheTick) caps them at 300 s and
+    // a day, and deposits by EIP-3009 only. The page signing the renter's deposit holds the same line.
+    Number.isSafeInteger(r.maxTimeoutSeconds) && r.maxTimeoutSeconds > 0 && r.maxTimeoutSeconds <= 300 &&
+    (delay === undefined || (typeof delay === 'number' && Number.isSafeInteger(delay) && delay >= 0 && delay <= 86_400)) &&
+    (method === undefined || method === 'eip3009')
   );
 }
 
