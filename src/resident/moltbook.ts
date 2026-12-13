@@ -178,8 +178,10 @@ export class MoltbookClient {
   }
 
   /**
-   * The comment list plus whether the page cap cut the read short: after MAX_PAGES pages the API can still say
-   * `has_more`, so a reply past the pages read is not in the list — and must not be read as removed.
+   * The comment list plus whether the read was cut short: after MAX_PAGES pages the API can still say
+   * `has_more`, so a reply past the pages read is not in the list — and must not be read as removed. The
+   * same applies when a page says `has_more` but gives no `next_cursor`: the next page cannot be fetched,
+   * so the read is incomplete too.
    */
   private async commentPage(postId: string): Promise<{ comments: MbComment[]; truncated: boolean }> {
     const out: MbComment[] = [];
@@ -189,7 +191,9 @@ export class MoltbookClient {
       const { body } = await this.call('GET', `/posts/${encodeURIComponent(postId)}/comments?${qs}`);
       flatten(body.comments, postId, out);
       const next = str(body.next_cursor);
-      if (body.has_more !== true || !next) return { comments: out, truncated: false };
+      if (body.has_more !== true) return { comments: out, truncated: false };
+      // has_more with no usable cursor: the next page cannot be fetched, so the read is incomplete.
+      if (!next) return { comments: out, truncated: true };
       cursor = next;
     }
     return { comments: out, truncated: true };
@@ -224,8 +228,8 @@ export class MoltbookClient {
   }
 
   /**
-   * False when the comment is gone, deleted or flagged spam. Undefined when the read was cut short by the page
-   * cap before the reply was found, so the caller must not treat it as removed.
+   * False when the comment is gone, deleted or flagged spam. Undefined when the read was cut short (page cap,
+   * or `has_more` without a usable cursor) before the reply was found, so the caller must not treat it as removed.
    */
   async commentAlive(postId: string, commentId: string): Promise<boolean | undefined> {
     const { comments, truncated } = await this.commentPage(postId);

@@ -227,6 +227,15 @@ test('commentAlive is undefined when the page cap cuts the read short before the
   assert.equal(await new MoltbookClient('k', complete.fn).commentAlive('p', 'c1'), false);
 });
 
+test('commentAlive is undefined when has_more is true but no next_cursor is given', async () => {
+  const noCursor = fake([{ body: { comments: [rawComment('other')], has_more: true } }]);
+  assert.equal(await new MoltbookClient('k', noCursor.fn).commentAlive('p', 'c1'), undefined);
+  assert.equal(noCursor.calls.length, 1, 'no cursor means the next page cannot be fetched');
+  const emptyCursor = fake([{ body: { comments: [rawComment('other')], has_more: true, next_cursor: '' } }]);
+  assert.equal(await new MoltbookClient('k', emptyCursor.fn).commentAlive('p', 'c1'), undefined);
+  assert.equal(emptyCursor.calls.length, 1);
+});
+
 test('the key is scrubbed from server error text', async () => {
   const { fn } = fake([{ status: 401, body: { error: 'bad key sekret-123 and sekret-123 again' } }]);
   await assert.rejects(new MoltbookClient('sekret-123', fn).home(), (e: unknown) => {
