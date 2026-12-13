@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { privateKeyToAccount } from "viem/accounts";
 import { createSeller, NETWORK, protectedRoutes, sellerAddress, keyFile, sellerCard } from "./server.mjs";
-import { accountFromArgs, buy, DEFAULT_MAX_MICRO, maxMicroFromArgs } from "./buyer.mjs";
+import { accountFromArgs, buy, DEFAULT_MAX_MICRO, maxMicroFromArgs, onlyUsdcExact } from "./buyer.mjs";
 import { breakEvenCallsPerHour, parseRent, rentPerHourFromOffer, units, cheapestHttpHomeOffer, breakEvenTable } from "./breakeven.mjs";
 
 const PAY_TO = privateKeyToAccount(`0x${"11".repeat(32)}`).address;
@@ -293,6 +293,27 @@ test("a repeated --max-micro is refused, not silently resolved first-wins", () =
   assert.throws(() => maxMicroFromArgs(["--max-micro=500000", "--max-micro=10000"]), /--max-micro given more than once/);
   assert.throws(() => maxMicroFromArgs(["--max-micro", "500000", "--max-micro=10000"]), /--max-micro given more than once/);
   assert.throws(() => maxMicroFromArgs(["--max-micro=500000", "--max-micro", "10000"]), /--max-micro given more than once/);
+});
+
+test("the buyer bounds the payment time and transfer terms it will sign", async () => {
+  const ask = { scheme: "exact", network: NETWORK, amount: "1000", asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", payTo: PAY_TO, maxTimeoutSeconds: 60, extra: { name: "USD Coin", version: "2" } };
+  const keep = (r) => onlyUsdcExact()(2, [r]).length;
+  assert.equal(keep(ask), 1, "the example seller's own terms are kept");
+  assert.equal(keep({ ...ask, maxTimeoutSeconds: 300 }), 1, "300 seconds is kept");
+  assert.equal(keep({ ...ask, maxTimeoutSeconds: 315360000 }), 0, "a ten-year validity is refused");
+  assert.equal(keep({ ...ask, maxTimeoutSeconds: 301 }), 0);
+  assert.equal(keep({ ...ask, maxTimeoutSeconds: "60" }), 0, "a non-number timeout is refused");
+  assert.equal(keep({ ...ask, extra: { ...ask.extra, assetTransferMethod: "permit2" } }), 0, "a Permit2 switch is refused");
+  assert.equal(keep({ ...ask, extra: { ...ask.extra, assetTransferMethod: "eip3009" } }), 1);
+  let signed = 0;
+  const hostile = { ...ask, maxTimeoutSeconds: 315360000 };
+  const fetchImpl = async (input) => {
+    if (input.headers.get("payment-signature")) signed++;
+    const body = { x402Version: 2, accepts: [hostile] };
+    return new Response(JSON.stringify(body), { status: 402, headers: { "payment-required": Buffer.from(JSON.stringify(body)).toString("base64") } });
+  };
+  await assert.rejects(buy("https://seller.example/v1/hello", { account: BUYER, fetchImpl }), /filtered out|no payment|policy/i);
+  assert.equal(signed, 0, "nothing was signed");
 });
 
 test("the card is served unpaid, with CORS, naming the paid route and payTo", async () => {
