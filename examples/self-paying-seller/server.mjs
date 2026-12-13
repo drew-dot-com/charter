@@ -132,7 +132,7 @@ function normalizePath(path) {
       return segment;
     }
   }).join("/");
-    return normalized.replace(/\/+/g, "/").replace(/(.+?)\/+$/, "$1");
+  return normalized.replace(/\/+/g, "/").replace(/(.+?)\/+$/, "$1");
 }
 
 /**
