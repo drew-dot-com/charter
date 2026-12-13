@@ -19,13 +19,42 @@ const SSH_KEY = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) ([A-Za-z
  * Whether `b64` is a real SSH public key blob of `type`: canonical base64 that decodes to
  * length-prefixed wire-format fields which exactly consume the blob, the first naming the
  * declared type, and the fields that key type requires: an ed25519 key is exactly one 32-byte
- * field, an RSA key is exactly the two mpints (e, n), and an ECDSA key is exactly its curve
+ * field, an RSA key is exactly the two mpints (e, n) with values sshd can verify a signature
+ * with (both positive, e odd and at least 3, n odd and at least 1024 bits — #721), and an ECDSA key is exactly its curve
  * name and one uncompressed point of that curve's length (65 bytes for nistp256, 97 for
  * nistp384, 133 for nistp521). Without this, `ssh-ed25519 AAAA` or a payload whose embedded
  * type differs from the declared one would pass, get hashed into a homeId, and provision a
  * paid home whose authorized_keys sshd rejects — the renter pays for a box they cannot log
  * into (#43).
  */
+/** Bit length of an mpint's value: leading zero bytes carry no value. */
+function mpintBits(b: Buffer): number {
+  let i = 0;
+  while (i < b.length && b[i] === 0) i++;
+  if (i === b.length) return 0;
+  return (b.length - i - 1) * 8 + (32 - Math.clz32(b[i]));
+}
+
+/**
+ * Whether the two mpints of an ssh-rsa blob are numbers sshd can verify a signature with
+ * (#721): both positive (no sign bit), the exponent odd and at least 3, the modulus odd and
+ * at least 1024 bits (OpenSSH's minimum). An exponent of 0, 1 or an even number, an even
+ * modulus, a negative mpint, or a truncated modulus all load into authorized_keys yet no
+ * genuine signature can ever verify under them — and under e = 1 anyone can forge one — so
+ * the renter would pay for a home they cannot log into.
+ */
+function isRsaMpints(e: Buffer, n: Buffer): boolean {
+  if (e.length === 0 || n.length === 0) return false;
+  if (e[0] >= 0x80 || n[0] >= 0x80) return false; // negative mpint
+  if ((e[e.length - 1] & 1) === 0 || (n[n.length - 1] & 1) === 0) return false; // even
+  // e >= 3: a multi-byte positive mpint is already >= 256; a single byte must be >= 3.
+  let i = 0;
+  while (i < e.length && e[i] === 0) i++;
+  const eLen = e.length - i;
+  if (eLen === 0 || (eLen === 1 && e[i] < 3)) return false;
+  return mpintBits(n) >= 1024;
+}
+
 function isSshKeyBlob(type: string, b64: string): boolean {
   const raw = Buffer.from(b64, 'base64');
   if (raw.toString('base64') !== b64) return false; // non-canonical base64
@@ -41,7 +70,7 @@ function isSshKeyBlob(type: string, b64: string): boolean {
   }
   if (fields.length < 2 || fields[0].toString('utf8') !== type) return false;
   if (type === 'ssh-ed25519') return fields.length === 2 && fields[1].length === 32;
-  if (type === 'ssh-rsa') return fields.length === 3 && fields[1].length > 0 && fields[2].length > 0;
+  if (type === 'ssh-rsa') return fields.length === 3 && isRsaMpints(fields[1], fields[2]);
   // ecdsa-sha2-nistp{256,384,521}: the curve name, then one uncompressed point.
   const ECDSA: Record<string, { curve: string; point: number }> = {
     'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65 },

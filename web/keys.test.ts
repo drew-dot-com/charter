@@ -31,6 +31,32 @@ test('parseSshKeys refuses a base64 payload that is not an SSH key blob', () => 
     'an ECDSA key with no point',
   );
   assert.equal(parseSshKeys('ssh-rsa AAAAB3NzaC1yc2E='), 'Line 1 is not an SSH public key.', 'an RSA key with no mpints');
+  // RSA mpint semantics (#721): same refusal table as src/jobs.ts.
+  const str = (s: string) => {
+    const b = Buffer.alloc(4 + Buffer.byteLength(s));
+    b.writeUInt32BE(Buffer.byteLength(s), 0);
+    b.write(s, 4);
+    return b;
+  };
+  const field = (b: Buffer) => {
+    const h = Buffer.alloc(4);
+    h.writeUInt32BE(b.length, 0);
+    return Buffer.concat([h, b]);
+  };
+  const blob = (...parts: Buffer[]) => Buffer.concat(parts).toString('base64');
+  const rsa = (e: Buffer, n: Buffer) => 'ssh-rsa ' + blob(str('ssh-rsa'), field(e), field(n));
+  const goodE = Buffer.from([1, 0, 1]);
+  const goodN = Buffer.concat([Buffer.from([0, 0x80]), Buffer.alloc(127, 1)]);
+  for (const [why, key] of [
+    ['an RSA key with exponent 0', rsa(Buffer.from([0]), goodN)],
+    ['an RSA key with exponent 1', rsa(Buffer.from([1]), goodN)],
+    ['an RSA key with an even exponent', rsa(Buffer.from([1, 0, 2]), goodN)],
+    ['an RSA key with a negative exponent mpint', rsa(Buffer.from([0x80]), goodN)],
+    ['an RSA key with an even modulus', rsa(goodE, Buffer.concat([Buffer.from([0, 0x80]), Buffer.alloc(126, 1), Buffer.from([2])]))],
+    ['an RSA key with a negative modulus mpint', rsa(goodE, Buffer.concat([Buffer.from([0x80]), Buffer.alloc(128, 1)]))],
+    ['an RSA key with a modulus under 1024 bits', rsa(goodE, Buffer.alloc(127, 1))],
+    ['an RSA key with a 12-bit modulus', rsa(goodE, Buffer.from([0x0f, 0xff]))],
+  ] as const) assert.equal(parseSshKeys(key), 'Line 1 is not an SSH public key.', why);
   assert.equal(
     parseSshKeys('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl='),
     'Line 1 is not an SSH public key.',
