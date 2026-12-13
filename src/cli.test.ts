@@ -35,7 +35,7 @@ interface FakeDoor {
  * A door that lists `offers`, opens LEASE on POST /v1/leases, and keeps one lease whose host count starts at
  * `paidIntervals`. Each paid tick at the expected index counts one more and costs 7000.
  */
-function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; referrals?: Record<string, unknown>; open?: unknown; access?: unknown; clock: { t: number } }): FakeDoor {
+function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; referrals?: Record<string, unknown>; open?: unknown; access?: unknown; stallTicks?: boolean; clock: { t: number } }): FakeDoor {
   const calls: string[] = [];
   const paid: unknown[] = [];
   let count = o.paidIntervals ?? 0;
@@ -63,7 +63,9 @@ function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; referrals?: R
       paid.push(json);
       const index = (json as { index: number }).index;
       if (index !== count) return { status: 409, body: { error: 'out_of_order', expected: count } };
-      count++;
+      // stallTicks: the door takes the tick but never counts it, so the lease's paid time never
+      // advances past the tick just paid.
+      if (!o.stallTicks) count++;
       state = 'running';
       paidThrough = (paidThrough ?? o.clock.t) + 3_600_000;
       return { status: 200, body: { paidIntervals: count, paidThrough, duplicate: false }, paid: 7000n };
@@ -133,6 +135,17 @@ test('renew pays from the host\'s paid count', async () => {
   assert.equal(j.spent, '7000');
   // The key file's hex key, with the default door and the default cap.
   assert.deepEqual(door.built, [{ doorUrl: DEFAULT_DOOR, key: `0x${KEY_HEX}`, maxTickMicro: 20000n }]);
+});
+
+test('rent exits 1 when the host stalls paidIntervals: the lease is running but no tick was counted', async () => {
+  const clock = { t: 1_000_000 };
+  const door = fakeDoor({ stallTicks: true, clock });
+  const r = await cli(['rent', '--urls', 'https://e.com', '--max-intervals', '10', '--json'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+  assert.equal(r.code, 1, r.err);
+  const j = JSON.parse(r.out);
+  assert.equal(j.state, 'running');
+  assert.equal(j.stopped, 'stalled');
+  assert.deepEqual(door.paid, [{ index: 0 }]);
 });
 
 test('renew --from that is not the host\'s count pays nothing and exits 2', async () => {

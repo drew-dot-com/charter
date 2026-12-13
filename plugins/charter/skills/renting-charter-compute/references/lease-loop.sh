@@ -13,8 +13,8 @@
 # private key; its address needs USDC on Base). Pays the door `exact` in USDC on Base, one tick per
 # interval, never more than CHARTER_MAX_TICK micro-USDC a tick (default 20000). Opens and reads are free.
 # Progress goes to stderr; last, one line of JSON on stdout:
-#   {"leaseId","state","paidIntervals","spent","output"?}
-# Exit 0 when the lease ended done or ran its ticks, 1 when it closed, 2 on a usage error.
+#   {"leaseId","state","paidIntervals","spent","stopped"?,"output"?}
+# Exit 0 when the lease ended done or ran its ticks, 1 when it closed or stopped stalled or unpaid, 2 on a usage error.
 # A home never reaches done: it runs until <max-intervals> ticks are paid and watched out, then exits 0
 # and nothing pays for it. `charter status <leaseId>` prints the home's ssh line.
 set -euo pipefail

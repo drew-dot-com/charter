@@ -21,6 +21,7 @@ test('happy path: the job exits after the 3rd tick, output equals the runner byt
       maxIntervals: 10, now: () => h.clock.t, sleep: h.sleep, onEvent: (e) => events.push(e),
     });
     assert.equal(r.lease.state, 'done');
+    assert.equal(r.stopped, 'done');
     assert.equal(r.lease.paidIntervals, 3);
     assert.deepEqual(r.output, RESULT);
     assert.equal(h.sent.open, 1);
@@ -42,6 +43,7 @@ test('boot failure: boot_failed, no tick paid, nothing spent', async () => {
   try {
     const r = await runLease(h.api, OFFER, JOB, { maxIntervals: 5, now: () => h.clock.t, sleep: h.sleep });
     assert.equal(r.lease.state, 'closed');
+    assert.equal(r.stopped, 'closed');
     assert.equal(r.lease.closedReason, 'boot_failed');
     assert.equal(r.lease.paidIntervals, 0);
     assert.equal(r.output, undefined);
@@ -59,6 +61,7 @@ test('maxIntervals 2 with a job that never exits: exactly 2 ticks are paid', asy
     const r = await runLease(h.api, OFFER, JOB, { maxIntervals: 2, now: () => h.clock.t, sleep: h.sleep });
     assert.equal(h.sent.tick, 2);
     assert.equal(r.lease.paidIntervals, 2);
+    assert.equal(r.stopped, 'max_intervals');
     assert.equal(r.lease.state, 'running');
     assert.equal(r.output, undefined);
     assert.equal(r.spent, 2n * 5000n);
@@ -79,6 +82,7 @@ test('a 409 not_running on a tick reads status and returns closed, never retryin
   try {
     const r = await runLease(h.api, OFFER, JOB, { maxIntervals: 5, now: () => h.clock.t, sleep: h.sleep });
     assert.equal(r.lease.state, 'closed');
+    assert.equal(r.stopped, 'closed');
     assert.equal(r.lease.closedReason, 'missed_tick');
     assert.equal(r.output, undefined);
     assert.equal(h.sent.tick, 1);
@@ -171,6 +175,7 @@ test('a host that stalls paidIntervals: at most 2 ticks are paid and runLease re
   try {
     const r = await runLease(h.api, OFFER, JOB, { maxIntervals: 10, now: () => h.clock.t, sleep: h.sleep });
     assert.ok(h.sent.tick <= 2, `ticks paid: ${h.sent.tick}`);
+    assert.equal(r.stopped, 'stalled');
     assert.equal(r.lease.state, 'running');
   } finally {
     h.close();
@@ -204,6 +209,7 @@ test('a host whose tick answer leaves out paidThrough is not paid again: runLeas
     };
     const r = await runLease(h.api, OFFER, JOB, { maxIntervals: 10, now: () => h.clock.t, sleep: h.sleep });
     assert.equal(h.sent.tick, 1);
+    assert.equal(r.stopped, 'no_paid_through');
     assert.equal(r.lease.state, 'running');
     assert.equal(r.output, undefined);
   } finally {
