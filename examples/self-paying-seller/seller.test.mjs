@@ -87,6 +87,9 @@ test("breakeven CLI runs the documented --rent command", async () => {
   const body = JSON.parse(json.stdout);
   assert.equal(body.rentPerHour, 0.012);
   assert.equal(body.breakEvenCallsPerHour, 3);
+  // Flags in another order: the integer --rent value after --calls is not a call rate.
+  const reordered = await run(["--calls", "0", "3", "--rent", "5", "--price", "$0.005", "--json"]);
+  assert.deepEqual(JSON.parse(reordered.stdout).table.map((r) => r.callsPerHour), [0, 3]);
 });
 
 test("breakeven CLI runs the README command exactly as copied, through a shell", async () => {
