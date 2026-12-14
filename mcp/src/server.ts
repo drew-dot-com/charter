@@ -427,14 +427,20 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
       };
     },
     runPython: async (script, waitSeconds, referral) => {
-      if (typeof script !== 'string' || script.length === 0) throw new Error('the script is empty; nothing was paid');
+      // The door's isScript (src/jobs.ts): non-blank, no NUL, at most 8192 bytes. A blank or
+      // NUL-carrying script refused here is named; sent on, it only earns the door's bare
+      // bad_request after the offers read.
+      if (typeof script !== 'string' || script.trim() === '') throw new Error('the script is empty; nothing was paid');
+      if (script.includes('\0')) throw new Error('the script holds a NUL byte; nothing was paid');
       if (Buffer.byteLength(script, 'utf8') > 8192) throw new Error('the script is over 8192 bytes; nothing was paid');
       return runJob(deps, { python: { script } }, wait(waitSeconds), referral);
     },
     fetchPages: async (urls, waitSeconds, referral) => {
       if (!Array.isArray(urls) || urls.length < 1 || urls.length > 5) throw new Error('give one to five URLs; nothing was paid');
       for (const u of urls) {
-        if (typeof u !== 'string' || !/^https?:\/\//i.test(u) || !URL.canParse(u)) throw new Error(`not an http or https URL: ${String(u).slice(0, 80)}; nothing was paid`);
+        // The door's isUrl caps a fetch URL at 2000 characters; refuse the over-long one here,
+        // before any request, instead of after the offers read as a bare bad_request.
+        if (typeof u !== 'string' || u.length > 2000 || !/^https?:\/\//i.test(u) || !URL.canParse(u)) throw new Error(`not an http or https URL of at most 2000 characters: ${String(u).slice(0, 80)}; nothing was paid`);
       }
       return runJob(deps, { urls }, wait(waitSeconds), referral);
     },
