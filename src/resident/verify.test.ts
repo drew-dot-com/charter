@@ -46,6 +46,11 @@ test('one answer is not a number, is NaN, or is Infinity: no answer', async () =
   }
   // two Infinity values would be equal; they must still be refused
   assert.ok('noAnswer' in (await solveChallenge(fake({ answer: Infinity }, { answer: Infinity }), 'w', 'c', TEXT)));
+  // A numeric string too large for a finite number parses to Infinity and must be refused the same way,
+  // or two models returning it would "agree" on the answer "Infinity".
+  const huge = '9'.repeat(400);
+  assert.ok('noAnswer' in (await solveChallenge(fake({ answer: huge }, { answer: huge }), 'w', 'c', TEXT)));
+  assert.ok('noAnswer' in (await solveChallenge(fake({ answer: `-${huge}` }, { answer: 15 }), 'w', 'c', TEXT)));
 });
 
 test('one model call throws: no answer, and it does not throw', async () => {
