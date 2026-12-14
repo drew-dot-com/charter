@@ -162,3 +162,40 @@ test('daily defaults when absent and keeps a stored value', () => {
   st.update((s) => void (s.daily = { day: '2026-11-24', topic: 4 }));
   assert.deepEqual(st.get().daily, { day: '2026-11-24', topic: 4 });
 });
+
+test('negative counters fall back to fresh defaults, so a damaged file cannot hand the daily caps extra room', () => {
+  const f = join(dir(), 'state.json');
+  writeFileSync(f, JSON.stringify({
+    day: '2026-11-24', postsToday: -100, repliesToday: -100, authorRepliesToday: { a: -100 },
+    spendUsdToday: -1000, geminiCallsToday: -1000, attempts: { k: -100 },
+    leads: { cursors: {}, authors: [], sentToday: -5, readsToday: -5 },
+    daily: { day: '', topic: -3 },
+    week: { key: '2026-W48', hoursPaidAtStart: -50, summaryPosted: false, reportSent: false },
+  }));
+  const s = new StateStore(f, () => D1).get();
+  assert.equal(s.postsToday, 0);
+  assert.equal(s.repliesToday, 0);
+  assert.deepEqual(s.authorRepliesToday, {});
+  assert.equal(s.spendUsdToday, 0);
+  assert.equal(s.geminiCallsToday, 0);
+  assert.deepEqual(s.attempts, {});
+  assert.equal(s.leads.sentToday, 0);
+  assert.equal(s.leads.readsToday, 0);
+  assert.equal(s.daily.topic, 0);
+  assert.deepEqual(s.week, { key: '', hoursPaidAtStart: 0, summaryPosted: false, reportSent: false });
+});
+
+test('non-negative counters, fractional spend included, are kept as stored', () => {
+  const f = join(dir(), 'state.json');
+  writeFileSync(f, JSON.stringify({
+    day: '2026-11-24', postsToday: 3, spendUsdToday: 1.25, geminiCallsToday: 77,
+    authorRepliesToday: { a: 2 }, attempts: { k: 1 }, daily: { day: '2026-11-24', topic: 4 },
+  }));
+  const s = new StateStore(f, () => D1).get();
+  assert.equal(s.postsToday, 3);
+  assert.equal(s.spendUsdToday, 1.25);
+  assert.equal(s.geminiCallsToday, 77);
+  assert.deepEqual(s.authorRepliesToday, { a: 2 });
+  assert.deepEqual(s.attempts, { k: 1 });
+  assert.equal(s.daily.topic, 4);
+});
