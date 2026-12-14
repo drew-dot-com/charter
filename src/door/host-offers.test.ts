@@ -106,3 +106,29 @@ test('listedOffers: a down host is fetched once per refresh window, not on every
   await offers();
   assert.equal(fetches, 3, 'tried again after the window');
 });
+
+test('listedOffers: an offer stamped in the future is refetched now, not served until the clock catches up', async () => {
+  const reg = new HostRegistry(join(mkdtempSync(join(tmpdir(), 'hostoffers-')), 'hosts.json'));
+  const clock = { t: 1_000_000 };
+  const a = (reg.register(URL_A, clock.t) as { hostId: string }).hostId;
+  reg.probeResult(a, true, clock.t);
+  // Fetched while the door's clock was an hour ahead; the clock then stepped back.
+  reg.setOffer(a, offerOf(URL_A, { tickPrice: 111n }), clock.t + 3_600_000);
+  let up = false;
+  let fetches = 0;
+  const offers = listedOffers({
+    registry: reg,
+    now: () => clock.t,
+    fetchOffer: async (url) => {
+      fetches++;
+      if (!up) throw new Error('down');
+      return offerOf(url, { tickPrice: 222n });
+    },
+  });
+  assert.equal((await offers())[0]!.tickPrice, 111n, 'the refetch is tried at once; failing, the kept offer is served');
+  assert.equal(fetches, 1);
+  clock.t -= 3_600_000;
+  up = true;
+  assert.equal((await offers())[0]!.tickPrice, 222n, 'a failure stamp ahead of the clock does not block the retry');
+  assert.equal(fetches, 2);
+});
