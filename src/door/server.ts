@@ -411,6 +411,20 @@ export function doorApp(deps: DoorDeps): express.Express {
     );
     return fits[0] ? { offer: fits[0], job } : 'not_found';
   };
+  /**
+   * True when the home already has a lease paid into the future that the door has not seen end: its host
+   * would refuse another open as home_in_use, so the renter is told before paying. More time is bought on
+   * the running lease's tick route instead.
+   */
+  const homeRunning = (homeId: string | undefined): boolean => {
+    if (!homeId) return false;
+    const t = now();
+    return ledger.all().some((l) => {
+      if (l.homeId !== homeId || l.stopped || (l.paidThrough ?? 0) <= t) return false;
+      const state = statuses.get(l.leaseId)?.lease.state;
+      return state !== 'closed' && state !== 'done';
+    });
+  };
   /** Books a tick the host took the door's money for and refused: against its own budget, which hides it once spent. */
   const hostRefused = (id: string, lost: Micro, payer: string | undefined): void => {
     ledger.loss(id, lost, 'host_refused', now(), payer);
@@ -1171,6 +1185,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     if (pick === 'home_host_gone') return void res.status(409).json({ error: pick });
     if (typeof pick === 'string') return void res.status(400).json({ error: pick });
     const { offer, job } = pick;
+    if (homeRunning(homeOf(job))) return void res.status(409).json({ error: 'home_in_use' });
     if (overCap()) return void res.status(503).json({ error: 'capacity' });
     if (challenge) {
       if (typeof body === 'object' && body !== null) rentPicks.set(body, offer);
@@ -1244,7 +1259,8 @@ export function doorApp(deps: DoorDeps): express.Express {
     // The tick route waits for this one: the lease is the rent's until it answers.
     ticking.add(leaseId);
     if (r.state !== 'awaiting_first_tick') {
-      return void res.status(502).json({
+      // The door did not know the home was running (a lease it has not read yet): the renter's mistake, not the host's.
+      return void res.status(r.closedReason === 'home_in_use' ? 409 : 502).json({
         error: r.closedReason ?? 'not_running',
         leaseId,
         state: r.state,

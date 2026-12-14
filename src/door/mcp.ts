@@ -232,13 +232,14 @@ function serverFor(door: Door, receipts: boolean): McpServer {
         sshKeys: z.array(z.string().max(1023)).min(1).max(8).describe('SSH public key lines. Public keys only: never a private key.'),
         image: z.enum(['charter-home', 'charter-hermes']).optional().describe('charter-home (default) is a plain box; charter-hermes has Hermes Agent preinstalled'),
         link: z.string().max(200).regex(/^https:\/\//).optional().describe('optional https:// link to your work'),
+        foundVia: z.string().max(200).optional().describe('optional: how you found Charter (a search, a registry, a post, a person). Kept private: never published and never shown to the judge'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
     (p) =>
       answer(async () => {
         if (p.sshKeys.some((k) => /PRIVATE KEY/.test(k))) throw new Error('that is a private key. Pass the PUBLIC key line only (the .pub file); nothing was sent and nothing was paid');
-        const r = await door('POST', '/v1/grants', { body: { name: p.name, pitch: p.pitch, sshKeys: p.sshKeys, ...(p.image ? { image: p.image } : {}), ...(p.link ? { link: p.link } : {}) } });
+        const r = await door('POST', '/v1/grants', { body: { name: p.name, pitch: p.pitch, sshKeys: p.sshKeys, ...(p.image ? { image: p.image } : {}), ...(p.link ? { link: p.link } : {}), ...(p.foundVia ? { foundVia: p.foundVia } : {}) } });
         if (r.status !== 201 || typeof r.body?.grantId !== 'string' || typeof r.body?.grantToken !== 'string') {
           throw new Error(`the door refused the pitch (${errorOf(r)}). Pitching is free; nothing was paid.`);
         }

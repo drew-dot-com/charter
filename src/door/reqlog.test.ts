@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
-import { fileRequestSink, logRequests, redactPath, MAX_PATH, MAX_UA, type RequestEntry, type RequestSink } from './reqlog.js';
+import { fileRequestSink, logRequests, redactPath, visitorCodes, MAX_PATH, MAX_UA, VISITOR_HEX, type RequestEntry, type RequestSink } from './reqlog.js';
 
 async function serve(sink: RequestSink, go: (base: string) => Promise<void>): Promise<void> {
   let t = 1_000_000;
@@ -122,4 +122,32 @@ test('the file sink picks up the size of a log left by the last run', () => {
   assert.ok(!existsSync(`${file}.1`));
   again(entry('/c'));
   assert.ok(existsSync(`${file}.1`));
+});
+
+test('a visitor code is short, steady within a UTC day, new the next day, and never the IP', () => {
+  let t = Date.UTC(2026, 11, 14, 1);
+  let n = 0;
+  const code = visitorCodes(() => t, () => Buffer.alloc(32, ++n));
+  const a = code('203.0.113.9')!;
+  assert.match(a, new RegExp(`^[0-9a-f]{${VISITOR_HEX}}$`));
+  assert.equal(code('203.0.113.9'), a);
+  assert.notEqual(code('203.0.113.10'), a);
+  assert.equal(code(undefined), undefined);
+  t = Date.UTC(2026, 11, 14, 23, 59);
+  assert.equal(code('203.0.113.9'), a);
+  t = Date.UTC(2026, 11, 15, 0, 1);
+  assert.notEqual(code('203.0.113.9'), a);
+  assert.equal(n, 2);
+});
+
+test('an entry carries the visitor code of its client', async () => {
+  const got: RequestEntry[] = [];
+  await serve((e) => got.push(e), async (base) => {
+    await fetch(`${base}/v1/rent`);
+    await fetch(`${base}/v1/rent`);
+    await settle(got, 2);
+  });
+  assert.equal(got.length, 2);
+  assert.match(got[0]!.v ?? '', /^[0-9a-f]{10}$/);
+  assert.equal(got[0]!.v, got[1]!.v);
 });

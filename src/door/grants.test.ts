@@ -236,3 +236,16 @@ test('homeIdOnGrant: true only while the fund has approved or is paying a grant 
   s.update(g.grantId, { state: 'completed' });
   assert.equal(s.homeIdOnGrant(g.homeId), false, 'over: a later lease on this home is its renter\'s own');
 });
+
+test('foundVia is optional, trimmed, capped, stored, and never public', () => {
+  assert.equal(validatePitch({ ...good(), foundVia: 'x'.repeat(201) }).ok, false);
+  assert.equal(validatePitch({ ...good(), foundVia: 42 }).ok, false);
+  assert.equal(pitch({ ...good(), foundVia: '   ' }).foundVia, undefined);
+  assert.equal(pitch(good()).foundVia, undefined);
+  const { s } = store();
+  const g = s.add(pitch({ ...good(), foundVia: '  an Exa search for agent compute ' }), 'tok');
+  assert.equal(g.foundVia, 'an Exa search for agent compute');
+  assert.equal(s.get(g.grantId)!.foundVia, 'an Exa search for agent compute');
+  assert.equal((publicView(g) as Record<string, unknown>).foundVia, undefined);
+  assert.equal((ownerView(g) as Record<string, unknown>).foundVia, undefined);
+});

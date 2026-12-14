@@ -3204,3 +3204,38 @@ test('output and receipt: a malformed host 200 part answers 502 bad_host_answer 
     d.close();
   }
 });
+
+test('a home that already has a running lease answers 409 home_in_use before payment; one the door has not seen running gets 409 from the host answer', async () => {
+  let paidThrough = 0;
+  const m = multiHost({ tick: async (_id, index) => ({ paidIntervals: index + 1, paidThrough, duplicate: false }) });
+  const offers = async () => [{ ...OFFER, images: ['charter-home'], home: HOME_TERMS }];
+  const d = await start(m.host, { offers, api: m.api });
+  try {
+    paidThrough = d.clock.t + 3_600_000;
+    assert.equal((await d.post('/v1/rent', { home: { sshKeys: [KEY_A] } })).status, 200);
+    const opens = m.ids.length;
+    d.clock.t += 61_000;
+    const again = await d.post('/v1/rent', { home: { sshKeys: [KEY_A] } });
+    assert.equal(again.status, 409);
+    assert.deepEqual(await again.json(), { error: 'home_in_use' });
+    assert.equal(m.ids.length, opens, 'the host was not asked to open');
+    // Other keys are another home.
+    assert.equal((await d.post('/v1/rent', { home: { sshKeys: [KEY_A.replace('IOMqq', 'IOMqr')] } })).status, 200);
+    // Once the paid time has run out, the same keys open the home again.
+    d.clock.t = paidThrough + 1;
+    paidThrough = d.clock.t + 3_600_000;
+    assert.equal((await d.post('/v1/rent', { home: { sshKeys: [KEY_A] } })).status, 200);
+  } finally {
+    await d.close();
+  }
+
+  const refusing = multiHost({ open: async () => ({ leaseId: 'ab'.repeat(16), state: 'closed', closedReason: 'home_in_use' }) });
+  const d2 = await start(refusing.host, { offers, api: refusing.api });
+  try {
+    const r = await d2.post('/v1/rent', { home: { sshKeys: [KEY_A] } });
+    assert.equal(r.status, 409);
+    assert.equal(((await r.json()) as { error: string }).error, 'home_in_use');
+  } finally {
+    await d2.close();
+  }
+});

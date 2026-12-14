@@ -1,10 +1,13 @@
+import { createHmac, randomBytes } from 'node:crypto';
 import { appendFileSync, renameSync, statSync } from 'node:fs';
 import type { NextFunction, Request, Response } from 'express';
 
 /**
  * One line per request, so the operator can see whether an index or an agent ever reaches the door.
  * Deliberately not here: the client IP, the query string, the body, and every header but the user agent
- * and the referrer's host. Lease, grant and allowance ids are bearer tokens (whoever holds one reads
+ * and the referrer's host. In the IP's place, `v`: a short code made from the IP with a secret held only in
+ * memory and replaced every UTC day, so one visitor's requests read as one within a day, and no code can
+ * be turned back into an address or matched across days. Lease, grant and allowance ids are bearer tokens (whoever holds one reads
  * the lease), so a 32+ hex path segment is logged as `:id`, never raw.
  */
 export interface RequestEntry {
@@ -19,6 +22,8 @@ export interface RequestEntry {
   ua?: string;
   /** The Referer's host, never its path. Absent when there is none or it does not parse. */
   ref?: string;
+  /** The visitor code (see above). Absent when the request has no client IP. */
+  v?: string;
   /** The request carried an x402 payment header (valid or not). */
   paid: boolean;
 }
@@ -60,8 +65,30 @@ export function redactPath(p: string): string {
     .join('/');
 }
 
+/** Hex characters kept of a visitor code: enough to tell a day's visitors apart, too few to be a fingerprint. */
+export const VISITOR_HEX = 10;
+const DAY_MS = 86_400_000;
+
+/**
+ * Codes for client IPs: HMAC-SHA256 under a random secret that lives only in this closure and is drawn
+ * afresh when the UTC day changes. Yesterday's secret is gone, so yesterday's codes cannot be recomputed.
+ */
+export function visitorCodes(now: () => number = Date.now, secret: () => Buffer = () => randomBytes(32)): (ip: string | undefined) => string | undefined {
+  let day = -1;
+  let key: Buffer = Buffer.alloc(0);
+  return (ip) => {
+    if (!ip) return undefined;
+    const d = Math.floor(now() / DAY_MS);
+    if (d !== day) {
+      day = d;
+      key = secret();
+    }
+    return createHmac('sha256', key).update(ip).digest('hex').slice(0, VISITOR_HEX);
+  };
+}
+
 /** Express middleware: hands `sink` one entry when each response finishes. A failing sink never touches the request. */
-export function logRequests(sink: RequestSink, now: () => number = Date.now) {
+export function logRequests(sink: RequestSink, now: () => number = Date.now, visitor: (ip: string | undefined) => string | undefined = visitorCodes(now)) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const start = now();
     // `req.path` is rewritten inside a mounted router, so it is read here, before any route runs.
@@ -72,7 +99,8 @@ export function logRequests(sink: RequestSink, now: () => number = Date.now) {
       const ref = refererHost(req.get('referer'));
       const paid = req.headers['payment-signature'] !== undefined || req.headers['x-payment'] !== undefined;
       try {
-        sink({ t: new Date(end).toISOString(), m: req.method, p, s: res.statusCode, ms: end - start, ...(ua ? { ua } : {}), ...(ref ? { ref } : {}), paid });
+        const v = visitor(req.ip);
+        sink({ t: new Date(end).toISOString(), m: req.method, p, s: res.statusCode, ms: end - start, ...(ua ? { ua } : {}), ...(ref ? { ref } : {}), ...(v ? { v } : {}), paid });
       } catch {
         // The log is for the operator's curiosity; a request never pays for it.
       }

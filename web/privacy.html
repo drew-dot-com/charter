@@ -31,10 +31,10 @@
       <li><b>Payments.</b> The wallet address that paid for a lease, what it paid and when. These payments are public on Base in any case.</li>
       <li><b>Leases.</b> The lease id, the job you sent (a script or a list of pages), and a copy of a finished job's output.</li>
       <li><b>SSH public keys.</b> The keys you give for a home. The host keeps them; Charter's storefront keeps them too if you ask for a grant or a monthly allowance.</li>
-      <li><b>Grant pitches.</b> Your name, pitch and optional link, with the decision and its reason, are public at <a href="/grants">/grants</a>. The pitch is sent to a model run by Google to be judged.</li>
+      <li><b>Grant pitches.</b> Your name, pitch and optional link, with the decision and its reason, are public at <a href="/grants">/grants</a>. The pitch is sent to a model run by Google to be judged. If you say how you found Charter, that answer is kept by the storefront only: it is not published and not sent to the model.</li>
       <li><b>Monthly allowances.</b> The account address that approved the allowance and the permission it signed.</li>
       <li><b>Receipts.</b> A hash of an output, never the output itself.</li>
-      <li><b>A request log.</b> The time, the path, the answer code, the user agent and the referring site's name. It does not hold your IP address, the query or the body, and it is overwritten as it fills.</li>
+      <li><b>A request log.</b> The time, the path, the answer code, the user agent, the referring site's name, and a short visitor code. The code is made from your IP address with a secret that is kept only in memory and replaced every day, so it tells one visitor's requests apart from another's within a day; it cannot be turned back into your address or matched across days. The log does not hold your IP address, the query or the body, and it is overwritten as it fills.</li>
     </ul>
 
     <h2>IP addresses</h2>
