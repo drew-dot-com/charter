@@ -631,6 +631,19 @@ test('a bad referral on a paid tool is refused before any request', async () => 
   assert.deepEqual(d.seen.urls, []);
 });
 
+test('a blank or NUL script and an over-long fetch URL are refused before any request, as the door would refuse them', async () => {
+  const d = door({ '/v1/offers': [OFFER] });
+  const { call } = await connect(options(), d.fetchFn);
+  for (const script of ['  \n\t ', 'print(1)\0print(2)']) {
+    const r = await call('charter_run_python', { script });
+    assert.equal(r.isError, true, JSON.stringify(script));
+  }
+  const long = await call('charter_fetch_pages', { urls: [`https://example.com/${'a'.repeat(2000)}`] });
+  assert.equal(long.isError, true);
+  assert.deepEqual(d.seen.unpaidPosts, []);
+  assert.deepEqual(d.seen.urls, [], 'nothing was sent, so nothing was paid');
+});
+
 test('charter_referral_status reads the right path and shows USDC; a bad address sends nothing', async () => {
   const body = { address: REFERRAL.toLowerCase(), bps: 1000, hours: 3, earned: '21000', paid: '0', owed: '21000', held: false, payouts: [] };
   const d = door({ [`/v1/referrals/${REFERRAL}`]: body });
