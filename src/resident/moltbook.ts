@@ -67,7 +67,7 @@ function str(v: unknown): string {
 function ms(v: unknown): number {
   const t = typeof v === 'string' ? Date.parse(v) : NaN;
   return Number.isNaN(t) ? 0 : t;
-
+}
 
   /** A retry delay in seconds: a plain non-negative number, as a number or a decimal string. */
   function retrySeconds(v: unknown): number | undefined {
@@ -78,8 +78,7 @@ function ms(v: unknown): number {
     }
     return undefined;
   }
-    }
-
+    
 function mapComment(raw: Json, postId: string): MbComment {
   const author = obj(raw.author);
   const parent = str(raw.parent_id);
