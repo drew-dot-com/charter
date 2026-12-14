@@ -3,7 +3,7 @@
 // On failure: /out/error.txt and exit 2.
 import { chromium } from 'playwright';
 import { writeFile } from 'node:fs/promises';
-import { checkUrl } from './guard.mjs';
+import { checkUrl, redirectTarget } from './guard.mjs';
 import { chromiumArgs } from './launch.mjs';
 
 const MAX_URLS = 5;
@@ -87,7 +87,8 @@ async function main() {
         }
         const location = response.headers()['location'];
         if (location && response.status() >= 300 && response.status() < 400) {
-          const next = new URL(location, url).href;
+          const next = redirectTarget(location, url);
+          if (!next) return route.abort('failed');
           if (isMain) {
             pendingRedirect = next;
             return route.abort('aborted');
