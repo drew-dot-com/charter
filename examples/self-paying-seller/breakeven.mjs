@@ -78,7 +78,13 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const door = opt("--door", DOOR);
   const price = opt("--price", "$0.002");
   const defaults = [0, 3, 6, 12, 30];
-  const callRates = args.includes("--calls") ? args.slice(args.indexOf("--calls") + 1).filter((a) => /^\d+$/.test(a)).map(Number) : defaults;
+  // The call rates end at the next flag: a later flag's value (an integer --rent) is not a call rate,
+  // so the flags may come in any order.
+  const afterCalls = args.includes("--calls") ? args.slice(args.indexOf("--calls") + 1) : [];
+  const callsEnd = afterCalls.findIndex((a) => a.startsWith("--"));
+  const callRates = args.includes("--calls")
+    ? (callsEnd === -1 ? afterCalls : afterCalls.slice(0, callsEnd)).filter((a) => /^\d+$/.test(a)).map(Number)
+    : defaults;
   const json = args.includes("--json");
   let rent = opt("--rent", undefined);
   if (rent !== undefined) rent = parseRent(rent);
