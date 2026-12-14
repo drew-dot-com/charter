@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { privateKeyToAccount } from 'viem/accounts';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -659,7 +660,8 @@ test('charter_offers passes referralShare through when the door sends it', async
 const RECEIPT_KEY = privateKeyToAccount(`0x${'33'.repeat(32)}`);
 /** A receipt as the door answers it, signed by `account`. */
 async function signedReceipt(account = RECEIPT_KEY, over: Record<string, unknown> = {}) {
-  const receipt = { v: 1, kind: 'job', door: 'https://charterhome.dev', leaseRef: 'ab'.repeat(32), hostId: 'cd'.repeat(32), ticksPaid: 1, intervalSeconds: 3600, sha256: 'ef'.repeat(32), bytes: 187, at: 1795000000000, ...over };
+  const leaseRef = createHash('sha256').update(`charter-lease:${ID}`).digest('hex');
+  const receipt = { v: 1, kind: 'job', door: 'https://charterhome.dev', leaseRef, hostId: 'cd'.repeat(32), ticksPaid: 1, intervalSeconds: 3600, sha256: 'ef'.repeat(32), bytes: 187, at: 1795000000000, ...over };
   const message = `Charter receipt v1\n${JSON.stringify(receipt)}`;
   return { receipt, message, signer: account.address, signature: await account.signMessage({ message }) };
 }
@@ -690,6 +692,7 @@ test('charter_receipt refuses a receipt that does not check out', async () => {
     ['the signature is not the signer\'s', { ...good, signature: (await signedReceipt(other)).signature }, RECEIPT_KEY.address, /signature does not verify/],
     ['the message has no prefix', { ...good, message: JSON.stringify(good.receipt) }, RECEIPT_KEY.address, /does not match what was signed/],
     ['the door names no signer', good, undefined, /names no receipt signer/],
+    ['a valid receipt for a different lease', await signedReceipt(RECEIPT_KEY, { leaseRef: 'ab'.repeat(32) }), RECEIPT_KEY.address, /different lease/],
   ];
   for (const [what, body, signer, want] of cases) {
     const d = door({ [`/v1/leases/${ID}/receipt`]: body }, { receiptSigner: signer });
