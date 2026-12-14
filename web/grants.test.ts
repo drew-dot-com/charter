@@ -73,3 +73,10 @@ test('formatBalance is exact', () => {
   assert.equal(formatBalance('9007199254740993'), '9007199254.740993');
   assert.equal(formatBalance('junk'), 'unknown');
 });
+
+test('renderGrants survives a createdAt outside the Date range instead of throwing', () => {
+  for (const createdAt of [1e20, -1e20, Number.NaN]) {
+    const html = renderGrants(data([{ ...base, createdAt }]));
+    assert.ok(html.includes('Agent'), String(createdAt));
+  }
+});
