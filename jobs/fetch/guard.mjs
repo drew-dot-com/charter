@@ -89,6 +89,20 @@ function cleanHost(h) {
   return h.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
 }
 
+/**
+ * A redirect's next hop: `location` resolved against the request URL, or null when the server sent a
+ * Location that is not a URL at all (`http://[::1`, a space in the host). The route handler must abort
+ * that request itself: an uncaught throw there leaves the route neither fulfilled nor aborted, so the
+ * navigation hangs until its timeout instead of failing the one request.
+ */
+export function redirectTarget(location, base) {
+  try {
+    return new URL(location, base).href;
+  } catch {
+    return null;
+  }
+}
+
 export function isBlockedHostname(host) {
   const h = cleanHost(host);
   return BLOCKED_HOSTS.has(h) || h.endsWith('.localhost');
