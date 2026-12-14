@@ -24,3 +24,12 @@ test('exec feeds stdin, returns the exit code, and kills at the timeout', async 
   assert.equal((await exec('sleep', ['30'], { timeoutMs: 200 })).code, null);
   assert.equal((await exec('/no/such/program', [], { timeoutMs: 1000 })).code, null);
 });
+
+test('exec decodes output whole: a character split across pipe chunks is not corrupted, and the cap is in bytes', async () => {
+  const split = "process.stdout.write(Buffer.from([0xf0, 0x9f])); setTimeout(() => process.stdout.write(Buffer.from([0x98, 0x80, 10])), 50)";
+  const r = await exec('node', ['-e', split], { timeoutMs: 5000 });
+  assert.equal(r.stdout, '\u{1f600}\n');
+  const big = await exec('node', ['-e', "process.stdout.write('\u{1f600}'.repeat(20000))"], { timeoutMs: 5000 });
+  assert.equal(Buffer.byteLength(big.stdout, 'utf8'), 64 * 1024);
+  assert.ok(!big.stdout.includes('\ufffd'));
+});
