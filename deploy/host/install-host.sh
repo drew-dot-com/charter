@@ -45,10 +45,10 @@ set -euo pipefail
 # version's .deb (amd64 on 2026-11-21, arm64 on 2026-12-06). anon is one .deb per
 # architecture, so the pin is chosen below for the machine's; anon-geoipdb is one
 # .deb for all of them (Architecture: all).
-ANON_VERSION=0.4.10.2-live-1~noble+1
-ANON_DEB_SHA256_amd64=0031cac5a51e394408af28433234be70ce37ffeaee5db7c3b82b6a4ef9991eb0
-ANON_DEB_SHA256_arm64=bf0a7df492b998f093a019e90540037659dea1c2488389a60c71fa10ed8c9d12
-ANON_GEOIPDB_SHA256=0e9197056e468d3ad5db56fa5340ce9445a1dd5f2cf85e0ded46c151df98aa1d
+ANON_VERSION=0.4.11.0-live-1~noble+1
+ANON_DEB_SHA256_amd64=d10247a95db6f3f0b96c6cdf501828043f41d3c4bd75173aa3b32a12282e9630
+ANON_DEB_SHA256_arm64=a4fc1c485c25517e76a78eb9a003f924c249d123b95da4b32c812b3fc1bcaf3d
+ANON_GEOIPDB_SHA256=ceade880f3e478c619c0e8908793ef75de01ce433bc70824124bb72bec744a3a
 ANON_KEY_FPR=DC73B31AA1F797B180A87CBC7571AA42A0CBEFE9
 # Docker Release (CE deb), gVisor Authors, NodeSource (NSolid): primary key fingerprints.
 DOCKER_KEY_FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
