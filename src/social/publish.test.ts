@@ -9,6 +9,7 @@ import type { Telegram } from './telegram.js';
 import {
   publish,
   hasLink,
+  hourlyAlertDue,
   MAX_ATTEMPTS,
   MAX_EVENT_POSTS_DAY,
   MAX_REPLIES_AUTHOR_DAY,
@@ -74,6 +75,26 @@ test('constants', () => {
   assert.equal(MAX_REPLIES_DAY, 20);
   assert.equal(MAX_REPLIES_AUTHOR_DAY, 2);
   assert.equal(MAX_ATTEMPTS, 3);
+});
+
+test('hourlyAlertDue: a stamp far in the future does not silence the alert until the clock catches up', () => {
+  const { state } = setup();
+  const dueAt = (now: number): boolean => {
+    let due = false;
+    state.update((s) => void (due = hourlyAlertDue(s, 'k', now)));
+    return due;
+  };
+  assert.equal(dueAt(NOW), true, 'never alerted');
+  assert.equal(dueAt(NOW + HOUR - 1), false, 'alerted under an hour ago');
+  assert.equal(dueAt(NOW + HOUR), true, 'alerted exactly an hour ago');
+  state.update((s) => void (s.alertedAt.k = NOW + 365 * 24 * HOUR));
+  assert.equal(dueAt(NOW), true, 'a stamp a year ahead is not a recent alert');
+  assert.equal(state.get().alertedAt.k, NOW, 'the future stamp is replaced with now');
+  assert.equal(dueAt(NOW + 1), false, 'and the hour runs from there');
+  state.update((s) => void (s.alertedAt.k = NOW + HOUR));
+  assert.equal(dueAt(NOW), true, 'exactly an hour ahead is due, as exactly an hour ago is');
+  state.update((s) => void (s.alertedAt.k = NOW + HOUR - 1));
+  assert.equal(dueAt(NOW), false, 'under an hour ahead still counts as recent (clock jitter)');
 });
 
 test('a live event post calls X, records spend and log, and tells Telegram the url', async () => {
