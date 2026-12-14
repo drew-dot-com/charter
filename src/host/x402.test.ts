@@ -157,6 +157,29 @@ test('hostTickGate asks priceOf with the lease id from the path', async () => {
   }
 });
 
+test('a respelled lease id prices like the plain spelling: the gate decodes the path the way the guard decodes the route param', async () => {
+  const fac = await facilitator();
+  const asked: string[] = [];
+  const g = await gated(fac.url, (id) => {
+    asked.push(id);
+    return id === LEASE ? 5000n : PRICE;
+  });
+  try {
+    // `%61` is `a`: the known-lease guard decodes the route param to LEASE, so the gate must
+    // price that lease's fixed price, not fall back to the host's current one. A trailing
+    // slash is the same Express route, so it prices the same too.
+    for (const url of [g.url.replace(LEASE, `%61${'a'.repeat(31)}`), g.url.replace(LEASE, '%61'.repeat(32)), `${g.url}/`]) {
+      const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"index":0}' });
+      assert.equal(r.status, 402, url);
+      assert.equal(unb64<Required>(r.headers.get('payment-required')!).accepts[0]!.amount, '5000', url);
+    }
+    assert.ok(asked.length > 0 && asked.every((id) => id === LEASE), JSON.stringify(asked));
+  } finally {
+    g.close();
+    fac.close();
+  }
+});
+
 test('a payer other than the door is 403 not_door and never settled', async () => {
   const fac = await facilitator();
   const g = await gated(fac.url);
