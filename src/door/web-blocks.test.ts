@@ -55,7 +55,7 @@ test('enforceWeb: a blocked home\'s running lease is turned off once, and on aga
   const blocks = new WebBlocks();
   const h = hosts();
   const applied = new Map<string, boolean>();
-  const pass = () => enforceWeb({ blocks, leases: () => [lease('l1', A), lease('l2', B)], web: h.web, applied, onGrant: () => false });
+  const pass = () => enforceWeb({ blocks, leases: () => [lease('l1', A), lease('l2', B)], web: h.web, applied, grantWeb: () => undefined });
   await pass();
   assert.deepEqual(h.calls, [], 'no block: nothing is sent');
   blocks.set(A, true, T0);
@@ -75,7 +75,7 @@ test('enforceWeb: a lifted block turns a never-told running lease on once, even 
   blocks.set(A, false, T0);
   const h = hosts();
   const applied = new Map<string, boolean>();
-  const pass = () => enforceWeb({ blocks, leases: () => [lease('l1', A)], web: h.web, applied, onGrant: () => false });
+  const pass = () => enforceWeb({ blocks, leases: () => [lease('l1', A)], web: h.web, applied, grantWeb: () => undefined });
   await pass();
   await pass();
   assert.deepEqual(h.calls, [['l1', true]], 'sent once, not repeated on the next pass');
@@ -87,7 +87,7 @@ test('enforceWeb: skips a stopped lease and a host with no web names, never turn
   const h = hosts(new Set(['l1']));
   const applied = new Map<string, boolean>();
   const leases = () => [lease('l1', A), lease('l3', A, { stopped: true }), lease('l4', A, { http: false })];
-  const pass = (onGrant = false) => enforceWeb({ blocks, leases, web: h.web, applied, onGrant: () => onGrant });
+  const pass = (onGrant = false) => enforceWeb({ blocks, leases, web: h.web, applied, grantWeb: () => (onGrant ? 'off' : undefined) });
   await pass();
   assert.deepEqual(h.calls, [], 'the host was down; the others are skipped');
   h.down.clear();
@@ -108,9 +108,27 @@ test('enforceWeb: a lease its host says is over (409) is done with: not sent aga
     if (leaseId === 'dead') throw Object.assign(new Error('host answered 409 not_live'), { status: 409 });
   };
   const applied = new Map<string, boolean>();
-  const pass = () => enforceWeb({ blocks, leases: () => [lease('dead', A), lease('l1', A)], web, applied, onGrant: () => false, log: (m) => void logs.push(m) });
+  const pass = () => enforceWeb({ blocks, leases: () => [lease('dead', A), lease('l1', A)], web, applied, grantWeb: () => undefined, log: (m) => void logs.push(m) });
   await pass();
   await pass();
   assert.deepEqual(calls, ['dead', 'l1'], 'each asked once');
   assert.deepEqual(logs, ['web off for lease l1 (home 0123456789abcdef)'], 'only the live lease is reported');
+});
+
+test('enforceWeb: a grant home is off until the grantee pays an hour, then on; a block still wins', async () => {
+  const blocks = new WebBlocks();
+  const h = hosts(new Set());
+  const applied = new Map<string, boolean>();
+  let grant: 'on' | 'off' | undefined = 'off';
+  const pass = () => enforceWeb({ blocks, leases: () => [lease('g1', A), lease('p1', B)], web: h.web, applied, grantWeb: (id) => (id === A ? grant : undefined) });
+  await pass();
+  assert.deepEqual(h.calls, [['g1', false]], 'told off once; a home with no grant and no block is left alone');
+  await pass();
+  assert.deepEqual(h.calls, [['g1', false]], 'not sent again');
+  grant = 'on';
+  await pass();
+  assert.deepEqual(h.calls, [['g1', false], ['g1', true]], 'the grantee paid an hour: on');
+  blocks.set(A, true, T0);
+  await pass();
+  assert.deepEqual(h.calls.at(-1), ['g1', false], 'a block still takes it down');
 });

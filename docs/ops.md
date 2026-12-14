@@ -1028,9 +1028,11 @@ opened with no web address. Off means the name answers 404, no certificate is or
 lease status carries no `access.http`; SSH and the lease itself are untouched. `unblock` turns a running
 lease on again within a minute.
 
-**Grant homes have none.** A home the fund has approved or is paying for is opened with no web address
-(job arg `WEB=0`), and unblocking never turns one on. A lease its renter opens after the grant is over is
-an ordinary one.
+**Grant homes have none until the grantee pays.** A home the fund has approved or is paying for is opened
+with no web address (job arg `WEB=0`) while the grantee has paid no hour of their own. Once the fund sees
+an hour it did not pay (`renewedByGrantee`), the door turns the address on within a minute (the same
+pass that applies blocks), and it stays on after the grant ends. A block still wins. A lease its renter
+opens after a grant that ended unpaid is an ordinary one.
 
 **How it is wired.** The home's port 8080 is published on the host's loopback only (`127.0.0.1:<SSH
 port + 1000>`, so 23000 to 23099), never on the public address. `charter-host` runs a web router on

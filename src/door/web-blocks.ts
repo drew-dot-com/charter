@@ -100,16 +100,18 @@ export async function enforceWeb(d: {
   leases: () => WebLease[];
   web: (leaseId: string, on: boolean) => Promise<void>;
   applied: Map<string, boolean>;
-  onGrant: (homeId: string) => boolean;
+  /** A home's web address under a live grant ('off' until the grantee pays an hour), undefined with none. */
+  grantWeb: (homeId: string) => 'on' | 'off' | undefined;
   log?: (m: string) => void;
 }): Promise<void> {
   const blocks = new Map(d.blocks.all().map((b) => [b.homeId, b.blocked]));
-  if (blocks.size === 0) return;
   for (const l of d.leases()) {
     if (l.stopped || !l.http || !l.homeId) continue;
     const blocked = blocks.get(l.homeId);
-    if (blocked === undefined) continue;
-    const on = !blocked && !d.onGrant(l.homeId);
+    const grant = d.grantWeb(l.homeId);
+    // A home neither blocked nor on a grant is left as it opened.
+    if (blocked === undefined && grant === undefined) continue;
+    const on = blocked !== true && grant !== 'off';
     // Never told anything: the host's state is unknown — a lease opened on a blocked home starts
     // WEB=0, and a restart wipes `applied` before the first pass — so send the desired state once
     // rather than assuming the host is already on. The host handler is idempotent.

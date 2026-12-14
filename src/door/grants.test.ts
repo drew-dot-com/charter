@@ -249,3 +249,22 @@ test('foundVia is optional, trimmed, capped, stored, and never public', () => {
   assert.equal((publicView(g) as Record<string, unknown>).foundVia, undefined);
   assert.equal((ownerView(g) as Record<string, unknown>).foundVia, undefined);
 });
+
+test('grantWeb: off while a grant is live and unpaid by the grantee, on once they paid an hour, none after', () => {
+  const { s } = store();
+  const g = s.add(pitch(good()), 'tok');
+  assert.equal(s.grantWeb(g.homeId), undefined, 'queued');
+  s.update(g.grantId, { state: 'approved_waiting' });
+  assert.equal(s.grantWeb(g.homeId), 'off');
+  s.update(g.grantId, { state: 'active' });
+  assert.equal(s.grantWeb(g.homeId), 'off');
+  s.update(g.grantId, { renewedByGrantee: true });
+  assert.equal(s.grantWeb(g.homeId), 'on');
+  s.update(g.grantId, { state: 'completed' });
+  assert.equal(s.grantWeb(g.homeId), 'on', 'the grantee paid: their lease keeps its address after the grant');
+  const h = s.add(pitch({ ...good(), sshKeys: [KEY2] }), 'tok2');
+  s.update(h.grantId, { state: 'approved_waiting' });
+  s.update(h.grantId, { state: 'active' });
+  s.update(h.grantId, { state: 'completed' });
+  assert.equal(s.grantWeb(h.homeId), undefined, 'ended unpaid: no say over a later renter');
+});

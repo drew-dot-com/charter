@@ -183,6 +183,19 @@ export class GrantStore {
     return this.all().some((g) => g.homeId === homeId && (g.state === 'approved_waiting' || g.state === 'active'));
   }
 
+  /**
+   * The web address of a home on a grant: 'off' while the fund has approved or is paying a grant on it and the
+   * grantee has paid no hour of their own, 'on' once they have (renewedByGrantee), also after the grant ends, so
+   * a lease opened without one gets it back; undefined for a home no grant has a say over.
+   * A free home serves nothing public; one hour paid from the grantee's own wallet is the bar.
+   */
+  grantWeb(homeId: string): 'on' | 'off' | undefined {
+    const mine = this.all().filter((g) => g.homeId === homeId);
+    const live = mine.filter((g) => g.state === 'approved_waiting' || g.state === 'active');
+    if (live.length > 0) return live.every((g) => g.renewedByGrantee) ? 'on' : 'off';
+    return mine.some((g) => g.renewedByGrantee) ? 'on' : undefined;
+  }
+
   tokenOk(id: string, token: string): boolean {
     const g = this.grants.get(id);
     if (!g) return false;
