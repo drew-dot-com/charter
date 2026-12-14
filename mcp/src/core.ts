@@ -291,7 +291,14 @@ export async function rent(d: Deps, job: Job, referral?: string | null): Promise
   };
 }
 
-const iso = (ms: unknown): string => (typeof ms === 'number' && Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 19) + 'Z' : 'unknown');
+// A time the door names, or undefined: finite is not enough, since a host's paidThrough past the
+// Date range (8.64e15 ms) makes toISOString throw — after a rent or tick has already settled.
+const when = (ms: unknown): number | undefined =>
+  typeof ms === 'number' && Number.isFinite(ms) && Math.abs(ms) <= 8.64e15 ? ms : undefined;
+const iso = (ms: unknown): string => {
+  const t = when(ms);
+  return t === undefined ? 'unknown' : new Date(t).toISOString().slice(0, 19) + 'Z';
+};
 const cut = (s: unknown): string => {
   const t = typeof s === 'string' ? s : '';
   return t.length > MAX_TEXT ? `${t.slice(0, MAX_TEXT)}\n[cut: ${t.length - MAX_TEXT} more characters]` : t;
@@ -400,14 +407,19 @@ export async function lease(d: Pick<Deps, 'get' | 'now'>, leaseId: string): Prom
   if (r.status === 429) throw new Error('the door is rate limiting reads of this lease. Wait a minute and ask again.');
   const l = r.body?.lease;
   if (r.status !== 200 || !l) throw new Error(`the status read answered ${r.status}`);
-  const through = typeof l.paidThrough === 'number' ? l.paidThrough : undefined;
+  const through = when(l.paidThrough);
+  // extend pays tick index paidIntervals, so a count that is not a whole number is a bad answer,
+  // not a number to sign a payment for: NaN would go out as a null index, 1.5 or -1 as itself.
+  if (l.paidIntervals !== undefined && !(Number.isSafeInteger(l.paidIntervals) && l.paidIntervals >= 0)) {
+    throw new Error('the status read named a paidIntervals that is not a whole count, so no tick index can be trusted from it; nothing was paid');
+  }
   const ssh = l.access?.ssh;
   const http = httpAccess(l.access?.http);
   const view: LeaseView = {
     leaseId,
     state: String(l.state),
     ...(l.closedReason ? { closedReason: String(l.closedReason) } : {}),
-    paidIntervals: Number(l.paidIntervals ?? 0),
+    paidIntervals: l.paidIntervals ?? 0,
     paidThrough: iso(through),
     minutesLeft: through === undefined ? null : Math.round((through - d.now()) / 60_000),
     ...(ssh?.host ? { ssh: way(ssh) } : {}),
