@@ -53,6 +53,10 @@ test('tickOutcome: a 200 with fractional, negative, or infinite host numbers hal
     { paidIntervals: -1, paidThrough: 123 },
     { paidIntervals: Infinity, paidThrough: 123 },
     { paidIntervals: 2, paidThrough: Infinity },
+    // A timestamp that overflowed on its way through JSON arrives as null,
+    // not as an omitted field: null halts, where an omitted paidThrough
+    // above is a paid answer with no timestamp. Keep the two apart.
+    { paidIntervals: 1, paidThrough: null },
   ]) {
     const o = tickOutcome(200, body);
     assert.equal(o.kind, 'halt', JSON.stringify(body));
