@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { sweepOnce } from './sweep.js';
+import { startSweep, sweepOnce } from './sweep.js';
 
 const TO = '0x00000000000000000000000000000000000000aa' as const;
 const HASH = '0x1111111111111111111111111111111111111111111111111111111111111111' as const;
@@ -98,4 +98,25 @@ test('a throwing before alerts and the sweep still sends', async () => {
   assert.equal(t.alerts.length, 1);
   assert.match(t.alerts[0]!, /^referral /);
   assert.match(t.alerts[0]!, /payout rpc down/);
+});
+
+test('startSweep never runs two sweeps at once, and resumes once the first lands', async () => {
+  let calls = 0;
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  const t = deps(40_000_000n, async () => {
+    calls++;
+    if (calls === 1) await held;
+    return HASH;
+  });
+  const stop = startSweep(t.d, 5);
+  try {
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(calls, 1, 'rounds that came due while the first transfer was in flight sent nothing');
+    release();
+    for (let i = 0; i < 100 && calls < 2; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(calls >= 2, 'the next round runs after the first sweep finishes');
+  } finally {
+    stop();
+  }
 });
