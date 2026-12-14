@@ -67,7 +67,18 @@ function str(v: unknown): string {
 function ms(v: unknown): number {
   const t = typeof v === 'string' ? Date.parse(v) : NaN;
   return Number.isNaN(t) ? 0 : t;
-}
+
+
+  /** A retry delay in seconds: a plain non-negative number, as a number or a decimal string. */
+  function retrySeconds(v: unknown): number | undefined {
+    if (typeof v === 'number') return Number.isFinite(v) && v >= 0 ? v : undefined;
+    if (typeof v === 'string' && /^\d+(?:\.\d+)?$/.test(v.trim())) {
+      const n = Number(v.trim());
+      return Number.isFinite(n) ? n : undefined;
+    }
+    return undefined;
+  }
+    }
 
 function mapComment(raw: Json, postId: string): MbComment {
   const author = obj(raw.author);
@@ -141,8 +152,13 @@ export class MoltbookClient {
     if (!res.ok && !okStatuses.includes(res.status)) {
       const raw = jsonOk ? str(b.error) || str(b.message) : '';
       const detail = this.apiKey ? raw.split(this.apiKey).join('[redacted]') : raw;
-      const n = b.retry_after_seconds === undefined || b.retry_after_seconds === '' ? NaN : Number(b.retry_after_seconds);
-      const retry = Number.isFinite(n) ? n : undefined;
+      // Number() also reads null, false and [] as 0 and true/[30] as a
+      // delay, and a negative value as a wait already over: each defeats
+      // the 429 backoff the caller sets from this field (an immediate
+      // retry loop against a rate limit). A malformed value is no delay
+      // at all, so the caller's default applies.
+      const retry = retrySeconds(b.retry_after_seconds);
+    
       throw new MoltbookError(res.status, `${res.status} ${detail}`.trim().slice(0, 200), retry);
     }
     if (!jsonOk) throw new MoltbookError(res.status, `${res.status} response was not JSON`);
