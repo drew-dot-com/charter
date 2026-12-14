@@ -252,6 +252,18 @@ test('retry_after_seconds as a numeric string is parsed', async () => {
   await assert.rejects(new MoltbookClient('k', bad.fn).home(), (e: unknown) => e instanceof MoltbookError && e.retryAfterSeconds === undefined);
 });
 
+test('a retry_after_seconds that is not a sane wait does not silence or unleash the resident', async () => {
+  // The caller persists now + retryAfterSeconds as nextAllowedAt: a year would mute replies
+  // for a year, a negative or zero would retry at once. Both read as no wait named (the
+  // caller's default), and a long but positive wait is capped at an hour.
+  for (const v of [-5, 0, true, null]) {
+    const { fn } = fake([{ status: 429, body: { error: 'slow', retry_after_seconds: v } }]);
+    await assert.rejects(new MoltbookClient('k', fn).home(), (e: unknown) => e instanceof MoltbookError && e.retryAfterSeconds === undefined, String(v));
+  }
+  const { fn } = fake([{ status: 429, body: { error: 'slow', retry_after_seconds: 31_536_000 } }]);
+  await assert.rejects(new MoltbookClient('k', fn).home(), (e: unknown) => e instanceof MoltbookError && e.retryAfterSeconds === 3600);
+});
+
 test('every fetch passes redirect error', async () => {
   const { fn, calls } = fake([{ body: {} }]);
   await new MoltbookClient('k', fn).home();
