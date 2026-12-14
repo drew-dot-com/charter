@@ -141,8 +141,13 @@ export class MoltbookClient {
     if (!res.ok && !okStatuses.includes(res.status)) {
       const raw = jsonOk ? str(b.error) || str(b.message) : '';
       const detail = this.apiKey ? raw.split(this.apiKey).join('[redacted]') : raw;
-      const n = b.retry_after_seconds === undefined || b.retry_after_seconds === '' ? NaN : Number(b.retry_after_seconds);
-      const retry = Number.isFinite(n) ? n : undefined;
+      // Only a positive number (or numeric string) is a wait, and at most an hour: the caller
+      // persists now + retry as nextAllowedAt, so a year-long or negative value from a buggy
+      // 429 would silence the resident for that long, or let it retry at once. Anything else
+      // reads as no wait named, and the caller's default applies.
+      const retryRaw = b.retry_after_seconds;
+      const n = typeof retryRaw === 'number' || (typeof retryRaw === 'string' && retryRaw.trim() !== '') ? Number(retryRaw) : NaN;
+      const retry = Number.isFinite(n) && n > 0 ? Math.min(n, 3600) : undefined;
       throw new MoltbookError(res.status, `${res.status} ${detail}`.trim().slice(0, 200), retry);
     }
     if (!jsonOk) throw new MoltbookError(res.status, `${res.status} response was not JSON`);
