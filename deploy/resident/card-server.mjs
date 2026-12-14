@@ -8,20 +8,26 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
+const CARD_PATH = '/.well-known/charter-card.json';
 const routes = {
-  '/.well-known/charter-card.json': [join(here, 'card.json'), 'application/json; charset=utf-8'],
+  [CARD_PATH]: [join(here, 'card.json'), 'application/json; charset=utf-8'],
   '/about': [join(here, 'config', 'resident-facts.md'), 'text/plain; charset=utf-8'],
 };
 
 createServer((req, res) => {
-  const route = req.method === 'GET' ? routes[(req.url ?? '').split('?')[0]] : undefined;
+  const path = (req.url ?? '').split('?')[0];
+  const route = req.method === 'GET' ? routes[path] : undefined;
   if (!route) {
     res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('not found\n');
     return;
   }
+  // The /residents page reads the card in the visitor's browser, from another origin, so the card
+  // answer must carry Access-Control-Allow-Origin: * or the browser blocks the read and the
+  // resident's name, about and services silently never show. The fit service's card sends it too.
+  const cors = path === CARD_PATH ? { 'access-control-allow-origin': '*' } : {};
   try {
-    res.writeHead(200, { 'content-type': route[1], 'cache-control': 'no-store' }).end(readFileSync(route[0]));
+    res.writeHead(200, { 'content-type': route[1], 'cache-control': 'no-store', ...cors }).end(readFileSync(route[0]));
   } catch {
-    res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' }).end('unavailable\n');
+    res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8', ...cors }).end('unavailable\n');
   }
 }).listen(Number(process.env.PORT ?? 8080), '0.0.0.0');
