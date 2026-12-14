@@ -46,12 +46,14 @@ function usdc(micro: number): string {
 }
 
 function day(ms: number): string {
-  return Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 10) : '';
+  const d = new Date(ms);
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
 }
 
 /** YYYY-MM-DD HH:MM UTC. */
 function minute(ms: number): string {
-  return Number.isFinite(ms) ? `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC` : '';
+  const d = new Date(ms);
+  return Number.isNaN(d.getTime()) ? '' : `${d.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 }
 
 export function renderResident(row: ResidentRow, card: Card | undefined): string {
