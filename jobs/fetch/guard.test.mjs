@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isBlockedAddress, isBlockedHostname, checkUrl } from './guard.mjs';
+import { isBlockedAddress, isBlockedHostname, checkUrl, redirectTarget } from './guard.mjs';
 
 test('blocks loopback, private, link-local, CGNAT and unspecified IPv4', () => {
   for (const a of [
@@ -93,4 +93,12 @@ test('checkUrl refuses other schemes but lets data and about through', async () 
   assert.equal((await checkUrl('ftp://example.com/', { lookup })).ok, false);
   assert.equal((await checkUrl('data:text/plain,hi', { lookup })).ok, true);
   assert.equal((await checkUrl('about:blank', { lookup })).ok, true);
+});
+
+test('redirectTarget resolves a Location against the request URL, and refuses one that is not a URL', () => {
+  assert.equal(redirectTarget('/next', 'https://example.com/a/b'), 'https://example.com/next');
+  assert.equal(redirectTarget('https://other.example/x?y=1', 'https://example.com/a'), 'https://other.example/x?y=1');
+  // A server can send these; new URL throws on both, and the route handler must abort, not hang.
+  assert.equal(redirectTarget('http://[::1', 'https://example.com/a'), null);
+  assert.equal(redirectTarget('https://exa mple.com/', 'https://example.com/a'), null);
 });
