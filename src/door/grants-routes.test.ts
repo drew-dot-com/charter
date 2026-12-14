@@ -186,7 +186,7 @@ test('GET /v1/grants never contains pitch text, lists newest first, and shows th
   s.close();
 });
 
-test('a fund report older than 10 minutes reads closed: no pitches, open false, 0 grants left', async () => {
+test('a fund report more than 10 minutes from now, older or ahead, reads closed: no pitches, open false, 0 grants left', async () => {
   const s = await start({ fundToken: TOKEN, fundOpen: () => readFundPublic(join(s.dir, 'fund-public.json'), s.clock.t)?.open === true });
   try {
     const pub = { address: '0x' + 'ab'.repeat(20), balanceMicro: '5000000', grantsLeft: 3, open: true };
@@ -201,6 +201,16 @@ test('a fund report older than 10 minutes reads closed: no pitches, open false, 
     // a fresh report opens it again
     assert.equal((await jpost(s, '/v1/fund/public', pub, auth, 'PUT')).status, 200);
     assert.equal((await s.post(body())).status, 201);
+    // the door clock steps back: the stamp is now in the future, and past the same window it
+    // is not fresh either, or a fund that stopped reporting would read open until the clock
+    // caught up with its own stamp
+    s.clock.t -= 10 * 60_000;
+    assert.equal(((await (await s.get('/v1/grants')).json()) as { fund: { open: boolean } }).fund.open, true, 'exactly 10 minutes ahead is still fresh');
+    s.clock.t -= 1;
+    const ahead = (await (await s.get('/v1/grants')).json()) as { fund: Record<string, unknown> };
+    assert.equal(ahead.fund.open, false);
+    assert.equal(ahead.fund.grantsLeft, 0);
+    assert.deepEqual(await (await s.post(body())).json(), { error: 'fund_closed' });
   } finally {
     s.close();
   }
