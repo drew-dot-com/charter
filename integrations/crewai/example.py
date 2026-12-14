@@ -54,8 +54,8 @@ def validate_urls(urls: list[str]) -> list[str]:
     for url in urls:
         if not isinstance(url, str) or not _HTTP_URL.match(url) or any(c.isspace() for c in url):
             raise UsageError(f"not an http or https URL: {url!r}; nothing was called or paid")
-        parsed = urlparse(url)
         try:
+            parsed = urlparse(url)
             _ = parsed.port
         except ValueError:
             raise UsageError(f"not an http or https URL: {url!r}; nothing was called or paid") from None
