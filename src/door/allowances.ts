@@ -240,8 +240,10 @@ export class AllowanceStore {
     return this.newestForHome(homeId, CLAIMED_STATES);
   }
 
-  /** Expire every other `waiting` allowance for the home: approval is the claim, so the links that
-   *  lost can no longer be approved into a second allowance for the same home. */
+  /** Expire every other `waiting` allowance for the home: activation is the claim, so once an
+   *  allowance is actually paying, the links that lost can no longer be approved into a second
+   *  allowance for the same home. An approval alone must not call this: the biller can still refuse
+   *  it, and the owner then falls back to a link they already hold. */
   expireWaitingForHome(homeId: string, exceptId: string): void {
     for (const a of [...this.items.values()]) {
       if (a.homeId === homeId && a.state === 'waiting' && a.allowanceId !== exceptId) this.update(a.allowanceId, { state: 'expired' });
