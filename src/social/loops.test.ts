@@ -387,6 +387,22 @@ test('a mentionTick at the spend cap reads nothing and alerts once', async () =>
   assert.equal(t.tg.sent.filter((m) => m.startsWith('spend cap reached')).length, 1);
 });
 
+test('a mentionTick whose worst read plus a reply would pass the spend cap reads nothing', async () => {
+  const t = setup({});
+  t.state.update((s) => {
+    s.mentionsInitialized = true;
+    s.mentionSinceId = '100';
+    // 1.80 + the dearest post (0.20) fits the cap of 2, but the read itself can return
+    // 100 mentions at 0.005 each, so reading here can spend 2.30 in the day.
+    s.spendUsdToday = 1.8;
+  });
+  t.x.setMentions({ mentions: Array.from({ length: 100 }, (_, i) => mention(String(101 + i))), newestId: '200' });
+  await mentionTick(t.deps);
+  assert.deepEqual(t.x.reads, []);
+  assert.equal(t.state.get().spendUsdToday, 1.8);
+  assert.equal(t.state.get().mentionSinceId, '100');
+});
+
 // weeklyTick
 
 test('isoWeekKey follows ISO 8601', () => {
