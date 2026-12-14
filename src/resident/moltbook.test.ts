@@ -249,8 +249,22 @@ test('retry_after_seconds as a numeric string is parsed', async () => {
   const { fn } = fake([{ status: 429, body: { error: 'slow', retry_after_seconds: '30' } }]);
   await assert.rejects(new MoltbookClient('k', fn).home(), (e: unknown) => e instanceof MoltbookError && e.retryAfterSeconds === 30);
   const bad = fake([{ status: 429, body: { error: 'slow', retry_after_seconds: 'soon' } }]);
+
   await assert.rejects(new MoltbookClient('k', bad.fn).home(), (e: unknown) => e instanceof MoltbookError && e.retryAfterSeconds === undefined);
-});
+  // Values Number() would coerce into a delay (null/false/[] to 0, true
+  // and [30] to a number, a negative to a wait already over) are no
+  // delay: each would defeat the caller's 429 backoff.
+  for (const retry_after_seconds of [null, true, false, [30], [], -30, '-5', '0x10']) {
+    const malformed = fake([{ status: 429, body: { error: 'slow', retry_after_seconds } }]);
+    await assert.rejects(
+      new MoltbookClient('k', malformed.fn).home(),
+      (e: unknown) => e instanceof MoltbookError && e.retryAfterSeconds === undefined,
+      JSON.stringify(retry_after_seconds),
+      );
+  }
+  const zero = fake([{ status: 429, body: { error: 'slow', retry_after_seconds: 0 } }]);
+  await assert.rejects(new MoltbookClient('k', zero.fn).home(), (e: unknown) => e instanceof MoltbookError && e.retryAfterSeconds === 0);
+  });
 
 test('every fetch passes redirect error', async () => {
   const { fn, calls } = fake([{ body: {} }]);
