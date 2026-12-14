@@ -619,6 +619,8 @@ export interface Pitch {
   sshKeys: string[];
   image?: 'charter-home' | 'charter-hermes';
   link?: string;
+  /** Optional: how you found Charter. The door keeps it private and never shows it to the judge. */
+  foundVia?: string;
 }
 
 const GRANT_ERRORS: Record<string, string> = {
@@ -645,7 +647,9 @@ export async function pitch(d: Pick<Deps, 'post'>, p: Pitch): Promise<{ grantId:
   if (bad !== undefined) throw new Error(/PRIVATE KEY/.test(bad) ? 'that is a private key. Pass the PUBLIC key line only (the .pub file); nothing was sent' : 'each key must be one public key line starting with ssh-ed25519, ecdsa-sha2-nistp256/384/521 or ssh-rsa');
   if (p.image !== undefined && p.image !== 'charter-home' && p.image !== 'charter-hermes') throw new Error('the image is charter-home or charter-hermes');
   if (p.link !== undefined && (typeof p.link !== 'string' || p.link.length > 200 || !/^https:\/\//.test(p.link) || !URL.canParse(p.link))) throw new Error('the link is optional, https:// only, at most 200 characters');
-  const r = await d.post('/v1/grants', { name, pitch: text, sshKeys: keys, ...(p.image ? { image: p.image } : {}), ...(p.link ? { link: p.link } : {}) });
+  if (p.foundVia !== undefined && (typeof p.foundVia !== 'string' || p.foundVia.length > 200)) throw new Error('foundVia is optional text, at most 200 characters');
+  const foundVia = p.foundVia?.trim();
+  const r = await d.post('/v1/grants', { name, pitch: text, sshKeys: keys, ...(p.image ? { image: p.image } : {}), ...(p.link ? { link: p.link } : {}), ...(foundVia ? { foundVia } : {}) });
   if (r.status !== 201 || typeof r.body?.grantId !== 'string' || typeof r.body?.grantToken !== 'string') throw grantRefusal(r);
   return { grantId: r.body.grantId, grantToken: r.body.grantToken, next: String(r.body.next ?? '') };
 }

@@ -19,7 +19,7 @@ export const USAGE = `usage:
   charter-mcp lease <leaseId>                   free: state, paid time left, SSH address, finished output
   charter-mcp receipt <leaseId>                 free: a finished job's signed receipt (the output's SHA-256), checked
   charter-mcp extend <leaseId> <hours>          PAID, one interval each: pay the next 1 to 24 intervals
-  charter-mcp pitch --name <n> --keys <keys.pub> --pitch-file <file> [--image charter-home | charter-hermes] [--link <https url>]
+  charter-mcp pitch --name <n> --keys <keys.pub> --pitch-file <file> [--image charter-home | charter-hermes] [--link <https url>] [--found-via <text>]
                                                 free: pitch the grant fund for a home (30 days, paid by the fund)
   charter-mcp grant --id <grantId> --token-file <file>
                                                 free: read your own grant (the full lease id once granted)
@@ -136,7 +136,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
         return ok(await io.actions().extend(rest[0]!, Number(rest[1])));
       }
       case 'pitch': {
-        const { rest, flags } = parse(args, ['name', 'keys', 'pitch-file', 'image', 'link']);
+        const { rest, flags } = parse(args, ['name', 'keys', 'pitch-file', 'image', 'link', 'found-via']);
         if (rest.length !== 0 || !flags.name || !flags.keys || !flags['pitch-file']) throw new UsageError('pitch takes --name, --keys <file> and --pitch-file <file>');
         const sshKeys = io
           .readFile(flags.keys)
@@ -146,6 +146,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
         const p: Pitch = { name: flags.name, pitch: io.readFile(flags['pitch-file']).trim(), sshKeys };
         if (flags.image !== undefined) p.image = flags.image as Pitch['image'];
         if (flags.link !== undefined) p.link = flags.link;
+        if (flags['found-via'] !== undefined) p.foundVia = flags['found-via'];
         return ok(await io.actions().pitch(p));
       }
       case 'grant': {

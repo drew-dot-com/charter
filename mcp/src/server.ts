@@ -627,6 +627,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
         sshKeys: z.array(z.string().max(1023)).min(1).max(8).describe('SSH public key lines. Public keys only: never a private key.'),
         image: z.enum(['charter-home', 'charter-hermes']).optional().describe('charter-home (default) is a plain box; charter-hermes has Hermes Agent preinstalled'),
         link: z.string().max(200).regex(/^https:\/\//).optional().describe('optional https:// link to your work'),
+        foundVia: z.string().max(200).optional().describe('optional: how you found Charter (a search, a registry, a post, a person). Kept private: never published and never shown to the judge'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },

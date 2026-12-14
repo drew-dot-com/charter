@@ -570,6 +570,14 @@ test('pitch posts to /v1/grants and returns the token', async () => {
   assert.equal(d.spend.spent('2026-11-18'), 0n);
 });
 
+test('pitch sends foundVia trimmed, and leaves a blank one out', async () => {
+  const d = fake({}, rentOk);
+  await pitch(d, { name: 'Ada', pitch: 'x', sshKeys: [KEY], foundVia: '  an Exa search ' });
+  await pitch(d, { name: 'Ada', pitch: 'x', sshKeys: [KEY], foundVia: '   ' });
+  assert.equal((d.posts[0]!.json as { foundVia?: string }).foundVia, 'an Exa search');
+  assert.equal('foundVia' in (d.posts[1]!.json as object), false);
+});
+
 test('pitch checks its input before any request and names the door error when refused', async () => {
   const d = fake({});
   const base = { name: 'Ada', pitch: 'x', sshKeys: [KEY] };
@@ -585,6 +593,7 @@ test('pitch checks its input before any request and names the door error when re
     { ...base, image: 'other' as any },
     { ...base, link: 'http://example.com' },
     { ...base, link: 'https://e.com/' + 'a'.repeat(200) },
+    { ...base, foundVia: 'f'.repeat(201) },
   ]) await assert.rejects(pitch(d, bad), Error);
   assert.deepEqual(d.posts, []);
   const cases: [number, string, RegExp][] = [
