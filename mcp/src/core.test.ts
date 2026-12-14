@@ -544,6 +544,30 @@ test('extend refuses a lease that is over and pays nothing', async () => {
   assert.equal(d.paid.length, 0);
 });
 
+test('a paidIntervals that is not a whole count stops extend before any payment is signed', async () => {
+  for (const paidIntervals of [1.5, -1, '2', null, Number.NaN]) {
+    const d = fake(
+      { [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals, paidThrough: 0 }, offer: OFFER } } },
+      rentOk,
+    );
+    await assert.rejects(extend(d, ID, 1), /not a whole count/, String(paidIntervals));
+    assert.equal(d.paid.length, 0, String(paidIntervals));
+  }
+});
+
+test('a paidThrough past the Date range reads unknown instead of throwing after the payment settled', async () => {
+  const d = fake(
+    { [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals: 1, paidThrough: 1e20 }, offer: OFFER } } },
+    () => ({ status: 200, body: { paidThrough: 1e20 }, tx: '0x1' }),
+  );
+  const { view } = await lease(d, ID);
+  assert.equal(view.paidThrough, 'unknown');
+  assert.equal(view.minutesLeft, null);
+  const r = await extend(d, ID, 1);
+  assert.equal(r.hoursPaid, 1);
+  assert.equal(r.paidThrough, 'unknown');
+});
+
 const KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL6GHRl6kuACvtyvt4Dact1/vOFOty0ZmRPBMUeSCR2k test@charter';
 const JUNK_KEY = 'ssh-ed25519 AAAA one';
 test('the door\'s 409 busy is a payment already in flight, not a full machine; the host\'s busy still says full', async () => {
