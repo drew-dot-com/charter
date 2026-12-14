@@ -20,19 +20,29 @@ const MAX_OUTPUT_BYTES = 64 * 1024;
 export function exec(cmd: string, args: string[], opts: { input?: string; timeoutMs: number }): Promise<ExecResult> {
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-    const keep = (have: string, d: Buffer): string => (have.length >= MAX_OUTPUT_BYTES ? have : have + d.toString('utf8').slice(0, MAX_OUTPUT_BYTES - have.length));
-    child.stdout.on('data', (d: Buffer) => (stdout = keep(stdout, d)));
-    child.stderr.on('data', (d: Buffer) => (stderr = keep(stderr, d)));
+    // Keep bytes, decode once at the end: a pipe chunk can split a multi-byte character, and
+    // decoding each chunk on its own turns both halves into replacement characters. The cap is
+    // in bytes, as its name says, not in UTF-16 code units.
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    const keep = (chunks: Buffer[], have: number, d: Buffer): number => {
+      if (have >= MAX_OUTPUT_BYTES) return have;
+      const take = d.subarray(0, MAX_OUTPUT_BYTES - have);
+      chunks.push(take);
+      return have + take.length;
+    };
+    child.stdout.on('data', (d: Buffer) => (outBytes = keep(outChunks, outBytes, d)));
+    child.stderr.on('data', (d: Buffer) => (errBytes = keep(errChunks, errBytes, d)));
     const timer = setTimeout(() => child.kill('SIGKILL'), opts.timeoutMs);
     child.on('error', (e) => {
       clearTimeout(timer);
-      resolve({ code: null, stdout, stderr: stderr + e.message });
+      resolve({ code: null, stdout: Buffer.concat(outChunks).toString('utf8'), stderr: Buffer.concat(errChunks).toString('utf8') + e.message });
     });
     child.on('close', (code) => {
       clearTimeout(timer);
-      resolve({ code, stdout, stderr });
+      resolve({ code, stdout: Buffer.concat(outChunks).toString('utf8'), stderr: Buffer.concat(errChunks).toString('utf8') });
     });
     child.stdin.on('error', () => {});
     child.stdin.end(opts.input ?? '');
