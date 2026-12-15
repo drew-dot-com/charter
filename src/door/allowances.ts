@@ -163,6 +163,61 @@ export function permissionKey(account: string, salt: string): string {
   return `${account.toLowerCase()}:${n}`;
 }
 
+const END_REASONS: EndReason[] = ['cancelled', 'stopped', 'home_gone', 'operator'];
+const optString = (v: unknown) => v === undefined || (typeof v === 'string' && v.length <= 2000);
+const optDigits = (v: unknown) => v === undefined || (typeof v === 'string' && DIGITS.test(v));
+const optTime = (v: unknown) => v === undefined || (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0);
+
+/** A stored `signed` is the permission validatePermission returned, so it must still be that shape:
+ *  permissionHolder and the biller read its account and salt without re-checking. The spender and
+ *  token are only checked as addresses here — which spender is this door's is validatePermission's
+ *  call at approval time, and a stored record must not be dropped for naming an older one. */
+function isSignedPermission(v: unknown): boolean {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
+  const b = v as Record<string, unknown>;
+  if (typeof b.signature !== 'string' || b.signature.length < 4 || b.signature.length > MAX_SIGNATURE_CHARS || !BYTES.test(b.signature)) return false;
+  if (b.chainId !== BASE_CHAIN_ID) return false;
+  if (b.permissionHash !== undefined && (typeof b.permissionHash !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(b.permissionHash))) return false;
+  const p = b.permission;
+  if (typeof p !== 'object' || p === null || Array.isArray(p)) return false;
+  const q = p as Record<string, unknown>;
+  if (typeof q.account !== 'string' || !ADDRESS.test(q.account)) return false;
+  if (typeof q.spender !== 'string' || !ADDRESS.test(q.spender)) return false;
+  if (typeof q.token !== 'string' || !ADDRESS.test(q.token)) return false;
+  if (q.period !== PERIOD_SECONDS) return false;
+  if (typeof q.allowance !== 'string' || !DIGITS.test(q.allowance) || BigInt(q.allowance) >= UINT160) return false;
+  if (typeof q.start !== 'number' || !Number.isSafeInteger(q.start) || q.start < 0 || q.start >= UINT48) return false;
+  if (typeof q.end !== 'number' || !Number.isSafeInteger(q.end) || q.end >= UINT48 || q.end <= q.start) return false;
+  if (typeof q.salt !== 'string' || !/^0x[0-9a-fA-F]{1,128}$/.test(q.salt) || BigInt(q.salt) >= UINT256) return false;
+  return typeof q.extraData === 'string' && q.extraData.length <= MAX_EXTRA_DATA_CHARS && BYTES.test(q.extraData);
+}
+
+/** The record add()/update() write. The file is append-only and the last line for an allowanceId
+ *  wins, so a line that parses but is not that record — a state outside ALLOWED_MOVES, a missing
+ *  tokenHash or tickMicro, a signed whose permission is not an object — must be skipped like a torn
+ *  line, or it overwrites a good allowance and update()/tokenOk()/pageView()/permissionHolder()
+ *  throw on it. The SSH key blob check stays off for stored keys (normalizeSshKeys' own note):
+ *  a key accepted before that check must not lose its allowance on upgrade. */
+function isAllowanceRecord(a: unknown): a is Allowance {
+  if (typeof a !== 'object' || a === null || Array.isArray(a)) return false;
+  const r = a as Record<string, unknown>;
+  if (typeof r.allowanceId !== 'string' || !/^[0-9a-f]{32}$/.test(r.allowanceId)) return false;
+  if (typeof r.state !== 'string' || !Object.hasOwn(ALLOWED_MOVES, r.state)) return false;
+  const keys = normalizeSshKeys(r.sshKeys, { checkBlob: false });
+  if (!keys || JSON.stringify(keys) !== JSON.stringify(r.sshKeys)) return false;
+  if (r.homeId !== homeIdOf(keys)) return false;
+  if (r.image !== 'charter-home' && r.image !== 'charter-hermes') return false;
+  if (typeof r.tickMicro !== 'string' || !DIGITS.test(r.tickMicro)) return false;
+  if (typeof r.tokenHash !== 'string' || !/^[0-9a-f]{64}$/.test(r.tokenHash)) return false;
+  if (typeof r.createdAt !== 'number' || !Number.isFinite(r.createdAt) || r.createdAt < 0) return false;
+  if (typeof r.updatedAt !== 'number' || !Number.isFinite(r.updatedAt) || r.updatedAt < 0) return false;
+  if (typeof r.hoursPaid !== 'number' || !Number.isInteger(r.hoursPaid) || r.hoursPaid < 0) return false;
+  if (r.signed !== undefined && !isSignedPermission(r.signed)) return false;
+  if (!optString(r.account) || !optString(r.reason) || !optString(r.lastPullTx) || !optString(r.leaseId)) return false;
+  if (r.endReason !== undefined && !(END_REASONS as unknown[]).includes(r.endReason)) return false;
+  return optDigits(r.remainingMicro) && optDigits(r.creditMicro) && optTime(r.periodEndsAt);
+}
+
 export class AllowanceStore {
   private readonly items = new Map<string, Allowance>();
 
@@ -172,8 +227,8 @@ export class AllowanceStore {
     for (const line of text.split('\n')) {
       if (!line.trim()) continue;
       try {
-        const a = JSON.parse(line) as Allowance;
-        if (typeof a !== 'object' || a === null || typeof a.allowanceId !== 'string') continue;
+        const a: unknown = JSON.parse(line);
+        if (!isAllowanceRecord(a)) continue;
         this.items.set(a.allowanceId, a);
       } catch {
         // a torn line: skip it
