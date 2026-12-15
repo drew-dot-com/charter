@@ -277,8 +277,13 @@ async function send(deps: ProactiveDeps, what: string, call: () => Promise<MbPos
   return { result: 'live', id: posted.id };
 }
 
-/** Approved drafts, used word for word before anything is written: config/approved-posts.json, [{topic, title, text}]. */
-export function approvedPosts(configDir: string): { topic: string; title: string; text: string }[] {
+export interface ApprovedPost { topic: string; title: string; text: string; notBefore?: string }
+
+/**
+ * Approved drafts, used word for word before anything is written: config/approved-posts.json,
+ * [{topic, title, text, notBefore?}]. A draft with notBefore (an ISO time) waits until then, and the drafts after it go first.
+ */
+export function approvedPosts(configDir: string): ApprovedPost[] {
   let text: string;
   try {
     text = readFileSync(join(configDir, 'approved-posts.json'), 'utf8');
@@ -287,11 +292,18 @@ export function approvedPosts(configDir: string): { topic: string; title: string
     throw e;
   }
   const raw = JSON.parse(text) as unknown;
-  const ok = (v: unknown): v is { topic: string; title: string; text: string } =>
-    !!v && typeof v === 'object' && (['topic', 'title', 'text'] as const).every((k) => typeof (v as Record<string, unknown>)[k] === 'string');
-  if (!Array.isArray(raw) || !raw.every(ok)) throw new Error('approved-posts.json must be a list of {topic, title, text}');
+  const ok = (v: unknown): v is ApprovedPost => {
+    if (!v || typeof v !== 'object') return false;
+    const r = v as Record<string, unknown>;
+    if (!(['topic', 'title', 'text'] as const).every((k) => typeof r[k] === 'string')) return false;
+    return r.notBefore === undefined || (typeof r.notBefore === 'string' && Number.isFinite(Date.parse(r.notBefore)));
+  };
+  if (!Array.isArray(raw) || !raw.every(ok)) throw new Error('approved-posts.json must be a list of {topic, title, text, notBefore?}');
   return raw;
 }
+
+/** Whether an approved draft may go out at `now`. */
+export const approvedDue = (p: ApprovedPost, now: number): boolean => p.notBefore === undefined || Date.parse(p.notBefore) <= now;
 
 async function postTick(deps: ProactiveDeps, log: Log): Promise<void> {
   const { store, cfg } = deps;
@@ -301,7 +313,7 @@ async function postTick(deps: ProactiveDeps, log: Log): Promise<void> {
   if (!POST_WEEKDAYS.includes(d.getUTCDay()) || d.getUTCHours() < POST_HOUR || store.get().lastPostDay === day) return;
   const s = store.get();
   const free = (id: string): boolean => !s.posts.some((p) => p.topic === id) && !s.droppedTopics.includes(id);
-  const ready = approvedPosts(cfg.configDir).find((p) => free(p.topic));
+  const ready = approvedPosts(cfg.configDir).find((p) => free(p.topic) && approvedDue(p, now));
   const topic = ready ? undefined : TOPICS.find((t) => free(t.id));
   const id = ready?.topic ?? topic?.id;
   if (!id) return;
@@ -312,7 +324,7 @@ async function postTick(deps: ProactiveDeps, log: Log): Promise<void> {
     });
 
   let post: { title: string; text: string };
-  if (ready) post = ready;
+  if (ready) post = { title: ready.title, text: ready.text };
   else {
     const draft = await draftPost(deps, topic!);
     if ('dropped' in draft) {

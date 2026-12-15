@@ -7,7 +7,7 @@ import { DEFAULT_BANNED } from '../social/files.js';
 import type { Model } from '../social/model.js';
 import { StateStore } from '../social/state.js';
 import { MoltbookError, type MbComment, type MbPost } from './moltbook.js';
-import { disclosure, liveFacts, OUTSIDE_JUDGE, OUTSIDE_MAX_DAY, outsideGate, proactiveTick, splitPost, TOPICS, type ProactiveDeps } from './proactive.js';
+import { approvedPosts, disclosure, liveFacts, OUTSIDE_JUDGE, OUTSIDE_MAX_DAY, outsideGate, proactiveTick, splitPost, TOPICS, type ProactiveDeps } from './proactive.js';
 import { ResidentStore } from './store.js';
 import { residentTick } from './tick.js';
 
@@ -114,6 +114,24 @@ test('an approved draft is posted word for word first', async () => {
   const r = rig({ approved: [{ topic: 'wallet_dry', title: 'T', text: 'Body' }] });
   await r.tick();
   assert.deepEqual(r.made, [{ submolt: 'agents', title: 'T', text: 'Body' }]);
+});
+
+test('an approved draft with notBefore waits, and the drafts after it go first', async () => {
+  const r = rig({ approved: [
+    { topic: 'later', title: 'Later', text: 'L', notBefore: new Date(TUE + 3 * DAY).toISOString() },
+    { topic: 'now', title: 'Now', text: 'N' },
+  ] });
+  await r.tick();
+  assert.deepEqual(r.made.map((m) => m.title), ['Now']);
+  r.to(TUE + 3 * DAY);
+  await r.tick();
+  assert.deepEqual(r.made.map((m) => m.title), ['Now', 'Later']);
+});
+
+test('approved-posts.json with a notBefore that is not a time is refused', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'appr-'));
+  writeFileSync(join(dir, 'approved-posts.json'), JSON.stringify([{ topic: 'x', title: 'T', text: 'B', notBefore: 'soon' }]));
+  assert.throws(() => approvedPosts(dir), /notBefore/);
 });
 
 test('a failed send is never repeated; a 429 is', async () => {
