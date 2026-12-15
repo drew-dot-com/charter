@@ -49,6 +49,17 @@ test('a wrong-shaped blocklist.json throws rather than becoming empty', () => {
   }
 });
 
+test('a wrong-shaped rules.json throws rather than dropping the custom banned words', () => {
+  for (const body of ['{"banned":"casino"}', '{"banned":[123,"casino"]}', 'null', '"casino"', '["casino"]']) {
+    const d = tmp();
+    writeFileSync(join(d, 'rules.json'), body);
+    assert.throws(() => loadConfigFiles(d), /rules\.json/, body);
+  }
+  const d = tmp();
+  writeFileSync(join(d, 'rules.json'), '{"banned":["casino"]}');
+  assert.ok(loadConfigFiles(d).rules.banned.includes('casino'));
+});
+
 test('rules.json banned adds to the defaults and never removes them', () => {
   const d = tmp();
   writeFileSync(join(d, 'rules.json'), '{"banned": []}');
