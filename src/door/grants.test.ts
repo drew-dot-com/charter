@@ -193,6 +193,22 @@ test('a line that parses but is not a grant is skipped at load', () => {
   assert.deepEqual(s2.all().map((g) => g.grantId), [a.grantId]);
 });
 
+test('a line that parses but is not the record add() writes is skipped, and cannot overwrite a good grant', () => {
+  const { s, file, now } = store();
+  const a = s.add(pitch(good()), 'a');
+  s.update(a.grantId, { state: 'approved_waiting' });
+  const before = s.get(a.grantId);
+  // "false" is truthy: read as the grant, grantWeb would turn this free home's web address on unpaid.
+  appendFileSync(file, JSON.stringify({ ...before, renewedByGrantee: 'false', paidHours: -5 }) + '\n');
+  appendFileSync(file, JSON.stringify({ ...before, grantId: 'b'.repeat(32), state: 'Active' }) + '\n');
+  appendFileSync(file, JSON.stringify({ grantId: 'c'.repeat(32), state: 'active', leaseId: 42 }) + '\n');
+  const s2 = new GrantStore(file, () => now.t);
+  assert.deepEqual(s2.all(), [before], 'the last well-shaped record wins');
+  assert.equal(s2.grantWeb(a.homeId), 'off');
+  assert.equal(s2.tokenOk(a.grantId, 'a'), true);
+  assert.equal(s2.update(a.grantId, { state: 'active' }).state, 'active');
+});
+
 test('publicView has no pitch, keys or full leaseId', () => {
   const { s } = store();
   const g = s.add(pitch(good()), 'tok');
