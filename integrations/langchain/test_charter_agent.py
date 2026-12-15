@@ -153,6 +153,23 @@ class CharterAgentTest(unittest.TestCase):
         self.assertEqual(calls[2][1], {"leaseId": LEASE_ID})
         self.assertEqual(json.loads(out)["output"], OUTPUT)
 
+    def test_malformed_rented_field_does_not_lose_the_output(self):
+        # A non-dict "rented" used to raise AttributeError on .get, so a paid
+        # job that returned output still exited 1 with nothing printed.
+        run = {"rented": "oops", "lease": {"leaseId": LEASE_ID}, "output": OUTPUT}
+        tools, _ = make_tools(run_result=run)
+        code, out, _ = run_main([str(self.script)], tools)
+        self.assertEqual(code, 0)
+        doc = json.loads(out)
+        self.assertEqual(doc["leaseId"], LEASE_ID)
+        self.assertEqual(doc["output"], OUTPUT)
+
+    def test_malformed_lease_field_reports_still_unknown(self):
+        tools, _ = make_tools(run_result=RUN_RUNNING, lease_result={"lease": "oops"})
+        code, _, err = run_main([str(self.script)], tools)
+        self.assertEqual(code, 1)
+        self.assertIn("still unknown", err)
+
     def test_missing_script_file_exits_2_with_no_calls(self):
         tools, calls = make_tools()
         code, _, err = run_main([str(Path(self.tmp.name) / "nope.py")], tools)
