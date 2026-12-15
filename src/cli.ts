@@ -261,6 +261,7 @@ function printResult(d: CliDeps, r: RunLeaseResult, json: boolean | undefined): 
       JSON.stringify({
         leaseId: r.lease.id,
         state: r.lease.state,
+        stopped: r.stopped,
         paidIntervals: r.lease.paidIntervals,
         spent: r.spent.toString(),
         ...(r.lease.closedReason ? { closedReason: r.lease.closedReason } : {}),
@@ -271,12 +272,16 @@ function printResult(d: CliDeps, r: RunLeaseResult, json: boolean | undefined): 
   } else {
     for (const line of leaseLines(r.lease)) d.out(line);
     d.out(`spent ${formatUsdc(r.spent)} USDC`);
+    if (r.stopped === 'stalled') d.out('stopped stalled: the host did not count the paid tick');
+    if (r.stopped === 'no_paid_through') d.out('stopped no_paid_through: the host named no paid time');
     if (r.error) d.out(`boot error ${r.error}`);
     const rattle = parseRattle(output);
     if (rattle) for (const line of rattleLines(rattle, r.lease.id)) d.out(line);
     else if (output !== undefined) d.out(`output\n${typeof output === 'string' ? output : JSON.stringify(output, null, 2)}`);
   }
-  return r.lease.state === 'closed' ? 1 : 0;
+  // A lease that closed, or a loop that stopped stalled or unpaid, is a failure automation must see:
+  // only a finished job or a fully run tick budget exits 0.
+  return r.stopped === 'done' || r.stopped === 'max_intervals' ? 0 : 1;
 }
 
 function leaseLines(l: Lease): string[] {

@@ -104,8 +104,9 @@ CHARTER_KEY_FILE=~/.charter/payer.key charter rent --python job.py --max-interva
 ```
 
 It opens, pays tick 0, pays each later tick half an interval before the paid time ends, up to
-`--max-intervals`, and prints one line: `{"leaseId", "state", "paidIntervals", "spent", "output"?}`.
-Exit 0 when the lease ended `done` or ran its ticks, 1 when it closed. `references/lease-loop.sh
+`--max-intervals`, and prints one line: `{"leaseId", "state", "stopped", "paidIntervals", "spent", "output"?}`.
+Exit 0 when the lease ended `done` or ran its ticks, 1 when it closed or the loop stopped stalled or
+unpaid (`stopped` says which; the lease is not paid for then). `references/lease-loop.sh
 <body.json> <max-intervals> [offerId]` does the same from an open body, but for a Rattle job: use
 `charter rent --rattle` for that.
 

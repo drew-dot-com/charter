@@ -603,3 +603,62 @@ test('a mid-run duplicate: true tick response resyncs ticksSent and paidUntil, a
     h.close();
   }
 });
+
+/** A HostApi whose tick answers and status reads are scripted; spent counts 5000 a tick. */
+function fakeApi(script: { tick: (index: number) => { paidIntervals: number; paidThrough?: number }; status: () => Record<string, unknown> }): HostApi {
+  let spent = 0n;
+  const lease = (over: Record<string, unknown>) => ({
+    id: 'lease-1', offerId: OFFER.id, job: JOB, state: 'running', createdAt: 0, paidIntervals: 0, ...over,
+  }) as never;
+  return {
+    open: async () => ({ leaseId: 'lease-1', state: 'awaiting_first_tick' as never }),
+    tick: async (_id, index) => {
+      spent += 5000n;
+      return { ...script.tick(index), duplicate: false };
+    },
+    status: async () => lease(script.status()),
+    output: async () => Buffer.alloc(0),
+    outputPart: async () => ({ part: 0, parts: 1, data: '' }),
+    spent: () => spent,
+  };
+}
+
+test('a host that never counts the paid tick stops stalled, and the result says so', async () => {
+  const clock = { t: 1_000_000 };
+  const api = fakeApi({
+    tick: () => ({ paidIntervals: 1, paidThrough: clock.t + 30_000 }),
+    status: () => ({ paidIntervals: 0 }),
+  });
+  const r = await runLease(api, OFFER, JOB, { maxIntervals: 5, now: () => clock.t, sleep: async (ms) => void (clock.t += ms) });
+  assert.equal(r.stopped, 'stalled');
+  assert.equal(r.lease.state, 'running');
+  assert.equal(r.spent, 5000n);
+});
+
+test('a host that accepts a tick but names no paid time stops no_paid_through, and the result says so', async () => {
+  const clock = { t: 1_000_000 };
+  const api = fakeApi({
+    tick: () => ({ paidIntervals: 1 }),
+    status: () => ({ paidIntervals: 1 }),
+  });
+  const r = await runLease(api, OFFER, JOB, { maxIntervals: 5, now: () => clock.t, sleep: async (ms) => void (clock.t += ms) });
+  assert.equal(r.stopped, 'no_paid_through');
+  assert.equal(r.lease.state, 'running');
+});
+
+test('done and max_intervals stops carry their reasons too', async () => {
+  const h = await testHost({ runner: { output: async () => RESULT }, afterTick: (host, n) => { if (n === 1) exitJob(host, host.store.all()[0]!.id, RESULT); } });
+  try {
+    const r = await runLease(h.api, OFFER, JOB, { maxIntervals: 5, now: () => h.clock.t, sleep: h.sleep });
+    assert.equal(r.stopped, 'done');
+  } finally {
+    h.close();
+  }
+  const h2 = await testHost();
+  try {
+    const r = await runLease(h2.api, OFFER, JOB, { maxIntervals: 1, now: () => h2.clock.t, sleep: h2.sleep });
+    assert.equal(r.stopped, 'max_intervals');
+  } finally {
+    h2.close();
+  }
+});
