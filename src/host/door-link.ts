@@ -55,7 +55,9 @@ export function doorWatch(o: { doorUrl: string; fetch?: typeof fetch; timeoutMs?
 /**
  * Registers the host with its door: `POST {doorUrl}/v1/hosts {url}`, tried again every REGISTER_RETRY_MS
  * until the door answers 202. `register()` tries at once (on boot, and when the offer changes), replacing a
- * retry that was waiting; it resolves true on a 202.
+ * retry that was waiting; it resolves true on a 202. Attempts can overlap (the retry timer fires while a
+ * change registers again, and the door is slow to answer): only the latest attempt schedules the next
+ * retry, so overlapping failures leave one retry loop, not one per attempt, and `stop()` stops it.
  */
 export function hostRegistrar(o: {
   doorUrl: string;
@@ -77,7 +79,9 @@ export function hostRegistrar(o: {
     });
   let cancel: (() => void) | undefined;
   let stopped = false;
+  let attempt = 0;
   const register = async (): Promise<boolean> => {
+    const mine = ++attempt;
     cancel?.();
     cancel = undefined;
     let status = 0;
@@ -95,7 +99,7 @@ export function hostRegistrar(o: {
     }
     if (status === 202) return true;
     if (status !== 0) o.log(`register with ${o.doorUrl} answered ${status}; trying again in ${REGISTER_RETRY_MS / 1000} s`);
-    if (!stopped) cancel = schedule(() => void register(), REGISTER_RETRY_MS);
+    if (!stopped && mine === attempt) cancel = schedule(() => void register(), REGISTER_RETRY_MS);
     return false;
   };
   return {
