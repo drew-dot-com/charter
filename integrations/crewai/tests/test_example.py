@@ -116,6 +116,30 @@ def test_summarize_still_running_result_names_the_lease():
     )
 
 
+def test_summarize_malformed_fields_read_as_absent_not_a_crash():
+    # The summary is built after the paid call: a field that is not the
+    # object the tool writes must not raise and lose the job's output.
+    page = {"url": "https://a.example", "text": "Page text."}
+    assert example.summarize(
+        json.dumps({"output": "done", "lease": {"leaseId": "a" * 32}, "next": "wait"})
+    ) == "Lease " + "a" * 32 + ": wait"
+    assert example.summarize(
+        json.dumps(
+            {
+                "output": {"pages": [page]},
+                "rented": "yes",
+                "lease": {"leaseId": "a" * 32},
+            }
+        )
+    ).splitlines() == ["Lease " + "a" * 32 + ":", "- https://a.example: Page text."]
+    assert example.summarize(
+        json.dumps({"output": {"pages": ["https://a.example", page]}})
+    ).splitlines() == ["- ?: ", "- https://a.example: Page text."]
+    assert example.summarize(
+        json.dumps({"lease": "running", "rented": ["x"], "next": "wait"})
+    ) == "Lease ?: wait"
+
+
 def test_server_env_forwards_only_charter_and_runtime_vars(monkeypatch):
     monkeypatch.setenv("CHARTER_MAX_USDC_PER_DAY", "5")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "not-forwarded")
