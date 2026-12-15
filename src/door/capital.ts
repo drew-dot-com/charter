@@ -21,7 +21,20 @@ export class CapitalBook {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') return;
       throw e;
     }
-    for (const [hostId, v] of Object.entries(JSON.parse(raw) as Record<string, string>)) this.hosts.set(hostId, BigInt(v));
+    const parsed: unknown = JSON.parse(raw);
+    // The book is what the deposit caps count, so a file that does not read back as decimal strings
+    // stops the door rather than understating it: BigInt alone takes "-500000" (a negative locked
+    // swallows the next deposit, so the cap lets a second one through), "" and false (both 0, the
+    // host's locked silently erased), and an array (its entries keyed "0", "1", ...).
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new Error(`capital file ${file} must hold an object of host id to decimal micro-USDC`);
+    }
+    for (const [hostId, v] of Object.entries(parsed)) {
+      if (typeof v !== 'string' || !/^\d+$/.test(v)) {
+        throw new Error(`capital file ${file}: locked for ${hostId} must be a decimal micro-USDC string`);
+      }
+      this.hosts.set(hostId, BigInt(v));
+    }
   }
 
   locked(hostId: string): bigint {
