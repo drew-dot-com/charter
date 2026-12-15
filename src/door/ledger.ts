@@ -153,29 +153,30 @@ export class DoorLedger {
     this.unpaidFile = `${file}.unpaid`;
     this.hostLossFile = `${file}.hostloss`;
     this.depositTimeoutsFile = `${file}.deposittimeouts`;
+    // The three daily-budget files beside the ledger are read strictly: one that is not the shape its
+    // writer writes throws, instead of silently resetting that day's spend to zero and letting the
+    // door spend past the cap the file was keeping.
     const timeouts = readIfThere(this.depositTimeoutsFile);
     if (timeouts !== undefined) {
-      const t = JSON.parse(timeouts) as { day?: unknown; hosts?: Record<string, unknown>; micro?: unknown };
-      if (typeof t.day === 'string' && t.hosts && typeof t.hosts === 'object') {
-        const hosts = new Map<string, number>();
-        for (const [id, v] of Object.entries(t.hosts)) if (Number.isSafeInteger(v) && (v as number) > 0) hosts.set(id, v as number);
-        const micro = typeof t.micro === 'string' && /^\d+$/.test(t.micro) ? BigInt(t.micro) : 0n;
-        this.depositTimeouts = { day: t.day, hosts, micro };
+      const t = budgetRecord(this.depositTimeoutsFile, timeouts, ['day', 'hosts', 'micro']);
+      const hosts = new Map<string, number>();
+      for (const [id, v] of Object.entries(budgetHosts(this.depositTimeoutsFile, t.hosts))) {
+        if (!Number.isSafeInteger(v) || (v as number) <= 0) throw budgetError(this.depositTimeoutsFile, `hosts.${id}`);
+        hosts.set(id, v as number);
       }
+      this.depositTimeouts = { day: budgetDay(this.depositTimeoutsFile, t.day), hosts, micro: budgetMicro(this.depositTimeoutsFile, t.micro) };
     }
     const hostLoss = readIfThere(this.hostLossFile);
     if (hostLoss !== undefined) {
-      const h = JSON.parse(hostLoss) as { day?: unknown; hosts?: Record<string, unknown> };
-      if (typeof h.day === 'string' && h.hosts && typeof h.hosts === 'object') {
-        const hosts = new Map<string, Micro>();
-        for (const [id, v] of Object.entries(h.hosts)) if (typeof v === 'string' && /^\d+$/.test(v)) hosts.set(id, BigInt(v));
-        this.hostLoss = { day: h.day, hosts };
-      }
+      const h = budgetRecord(this.hostLossFile, hostLoss, ['day', 'hosts']);
+      const hosts = new Map<string, Micro>();
+      for (const [id, v] of Object.entries(budgetHosts(this.hostLossFile, h.hosts))) hosts.set(id, budgetMicro(this.hostLossFile, v, `hosts.${id}`));
+      this.hostLoss = { day: budgetDay(this.hostLossFile, h.day), hosts };
     }
     const unpaid = readIfThere(this.unpaidFile);
     if (unpaid !== undefined) {
-      const u = JSON.parse(unpaid) as { day?: unknown; micro?: unknown };
-      if (typeof u.day === 'string' && typeof u.micro === 'string' && /^\d+$/.test(u.micro)) this.unpaid = { day: u.day, micro: BigInt(u.micro) };
+      const u = budgetRecord(this.unpaidFile, unpaid, ['day', 'micro']);
+      this.unpaid = { day: budgetDay(this.unpaidFile, u.day), micro: budgetMicro(this.unpaidFile, u.micro) };
     }
     const raw = readIfThere(file);
     if (raw !== undefined) {
@@ -472,6 +473,40 @@ export class DoorLedger {
     writeFileSync(tmp, JSON.stringify(rows, null, 2), { mode: 0o600 });
     renameSync(tmp, this.file);
   }
+}
+
+function budgetError(file: string, what: string): Error {
+  return new Error(`door ledger budget ${file} is not valid (${what}); refusing to start with that day's spend reset to zero`);
+}
+
+/** A daily-budget file as its writer writes it: one JSON object with exactly `keys`. Anything else throws. */
+function budgetRecord(file: string, raw: string, keys: string[]): Record<string, unknown> {
+  let v: unknown;
+  try {
+    v = JSON.parse(raw);
+  } catch {
+    throw budgetError(file, 'not JSON');
+  }
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) throw budgetError(file, 'not an object');
+  const got = Object.keys(v).sort();
+  if (got.length !== keys.length || got.some((k, i) => k !== [...keys].sort()[i])) throw budgetError(file, `keys ${got.join(',')}`);
+  return v as Record<string, unknown>;
+}
+
+function budgetDay(file: string, v: unknown): string {
+  const at = typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? Date.parse(`${v}T00:00:00Z`) : NaN;
+  if (!Number.isFinite(at) || utcDay(at) !== v) throw budgetError(file, 'day');
+  return v as string;
+}
+
+function budgetMicro(file: string, v: unknown, what = 'micro'): Micro {
+  if (typeof v !== 'string' || !/^\d+$/.test(v)) throw budgetError(file, what);
+  return BigInt(v);
+}
+
+function budgetHosts(file: string, v: unknown): Record<string, unknown> {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) throw budgetError(file, 'hosts');
+  return v as Record<string, unknown>;
 }
 
 function readIfThere(file: string): string | undefined {
