@@ -78,12 +78,32 @@ function numbersIn(text: string): string[] {
 
 /**
  * A banned word as a whole word in lowercased text, its letters allowed to be split by any run of non-alphanumerics
- * ("t o k e n", "t.o.k.e.n"), with an optional inflection ("tokens", "escaped", "jailbreaking"). Shared by lint and
- * the reply pre-filter.
+ * ("t o k e n", "t.o.k.e.n"), with an optional inflection ("tokens", "escaped", "jailbreaking"). Inflections that
+ * change the stem count too: a final silent e drops before -ing/-er/-est ("escaping", "escaper"), a final
+ * consonant + y becomes i ("parties", "partied"), and a final consonant after a single vowel doubles
+ * ("stopping", "stopped", "airdropping"). Agent and adverb suffixes (-er, -ers, -est, -ly) count as well.
+ * Shared by lint and the reply pre-filter.
  */
 export function bannedWordRe(word: string): RegExp {
   const letters = Array.from(word.toLowerCase().trim()).filter((c) => /\S/.test(c));
-  return new RegExp('(?<![a-z0-9])' + letters.map(escapeRe).join('[^a-z0-9]*') + '(?:s|es|d|ed|ing)?(?![a-z0-9])');
+  const joined = (ls: string[]): string => ls.map(escapeRe).join('[^a-z0-9]*');
+  const alts = [`${joined(letters)}(?:s|es|d|ed|ing|er|ers|est|ly)?`];
+  const last = letters[letters.length - 1];
+  const prev = letters[letters.length - 2];
+  const beforePrev = letters[letters.length - 3];
+  const isVowel = (c: string | undefined): boolean => c !== undefined && 'aeiou'.includes(c);
+  const isConsonant = (c: string | undefined): boolean => c !== undefined && /[a-z]/.test(c) && !isVowel(c);
+  // escape -> escaping/escaper. A word ending in -ee keeps both before -ing (guarantee -> guaranteeing, the
+  // plain suffix above) but drops one before -er (guaranteer).
+  if (last === 'e' && isConsonant(prev)) alts.push(`${joined(letters.slice(0, -1))}(?:ing|er|ers|est)`);
+  if (last === 'e' && prev === 'e') alts.push(`${joined(letters.slice(0, -1))}(?:er|ers)`);
+  // party -> parties/partied/partier; a vowel + y keeps the y (the plain suffix above).
+  if (last === 'y' && isConsonant(prev)) alts.push(`${joined([...letters.slice(0, -1), 'i'])}(?:es|ed|er|ers|est|ly)`);
+  // stop -> stopping/stopped/stopper; airdrop -> airdropping. Only after one vowel, and never w/x/y.
+  if (isConsonant(last) && !'wxy'.includes(last!) && isVowel(prev) && isConsonant(beforePrev)) {
+    alts.push(`${joined(letters)}${escapeRe(last!)}(?:ed|ing|er|ers|est)`);
+  }
+  return new RegExp(`(?<![a-z0-9])(?:${alts.join('|')})(?![a-z0-9])`);
 }
 
 /** Deterministic gate: returns the reasons a text may not be published. Empty means pass. */
