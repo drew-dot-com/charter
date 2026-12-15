@@ -105,6 +105,35 @@ export function validatePitch(body: unknown): { ok: true; pitch: NewPitch } | { 
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 
+/**
+ * A line that is the record add()/update() write. Anything else is skipped at load, like a torn line: a
+ * wrong-typed field must not be read as the grant (a `renewedByGrantee` of "false" is truthy, so grantWeb
+ * would turn a free home's web address on with no hour paid; a state outside ALLOWED_MOVES, a missing
+ * tokenHash or a numeric leaseId crash update()/tokenOk()/publicView()). Skipping also keeps the last
+ * well-shaped record for a grantId, so one bad appended line cannot overwrite a good grant. The key blob
+ * check stays off, as for other stored keys: a key accepted before that check must not lose its grant.
+ */
+function isGrantRecord(g: unknown): g is Grant {
+  if (typeof g !== 'object' || g === null || Array.isArray(g)) return false;
+  const r = g as Record<string, unknown>;
+  const optStr = (v: unknown, max?: number) => v === undefined || (typeof v === 'string' && (max === undefined || v.length <= max));
+  const time = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  if (typeof r.grantId !== 'string' || !/^[0-9a-f]{32}$/.test(r.grantId)) return false;
+  if (typeof r.state !== 'string' || !Object.hasOwn(ALLOWED_MOVES, r.state)) return false;
+  if (typeof r.name !== 'string' || r.name.trim().length < 1 || r.name.length > MAX_NAME) return false;
+  if (!optStr(r.link, MAX_LINK) || !optStr(r.pitch, MAX_PITCH) || !optStr(r.foundVia, MAX_FOUND_VIA)) return false;
+  if (r.image !== 'charter-home' && r.image !== 'charter-hermes') return false;
+  if (!Array.isArray(r.sshKeys)) return false;
+  const keys = normalizeSshKeys(r.sshKeys, { checkBlob: false });
+  if (!keys || keys.length !== r.sshKeys.length || keys.some((k, i) => k !== r.sshKeys[i])) return false;
+  if (r.homeId !== homeIdOf(keys)) return false;
+  if (typeof r.tokenHash !== 'string' || !/^[0-9a-f]{64}$/.test(r.tokenHash)) return false;
+  if (!time(r.createdAt) || !time(r.updatedAt) || (r.decidedAt !== undefined && !time(r.decidedAt))) return false;
+  if (!optStr(r.summary) || !optStr(r.reason) || !optStr(r.leaseId)) return false;
+  if (typeof r.paidHours !== 'number' || !Number.isFinite(r.paidHours) || r.paidHours < 0) return false;
+  return typeof r.renewedByGrantee === 'boolean';
+}
+
 export class GrantStore {
   private readonly grants = new Map<string, Grant>();
 
@@ -114,8 +143,8 @@ export class GrantStore {
     for (const line of text.split('\n')) {
       if (!line.trim()) continue;
       try {
-        const g = JSON.parse(line) as Grant;
-        if (typeof g !== 'object' || g === null || typeof g.grantId !== 'string') continue;
+        const g: unknown = JSON.parse(line);
+        if (!isGrantRecord(g)) continue;
         this.grants.set(g.grantId, g);
       } catch {
         // a torn line: skip it
