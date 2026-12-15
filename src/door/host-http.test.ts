@@ -22,7 +22,7 @@ import { HostError } from '../tenant/host-api.js';
 import type { JobSpec, Offer } from '../types.js';
 import { BASE_USDC, type Gate } from '../x402/seller.js';
 import { stubGate } from './x402.js';
-import { CapitalCapError, channelSalt, DepositPendingError, DepositTimeoutError, doorPayer, httpHostApi, DOOR_MAX_TIMEOUT_SECONDS, MAX_OUTPUT_PARTS, PENDING_CHECK_MS, paysOnly, UnexpectedPaymentError, type DepositFor, type DoorPayer, type ReadContract } from './host-http.js';
+import { CapitalCapError, channelSalt, DepositPendingError, DepositTimeoutError, doorPayer, httpHostApi, DOOR_MAX_TIMEOUT_SECONDS, MAX_OUTPUT_PARTS, PENDING_CHECK_MS, paysOnly, UnexpectedPaymentError, tickResultOf, type DepositFor, type DoorPayer, type ReadContract } from './host-http.js';
 import { CapitalBook } from './capital.js';
 import { HostQueue } from './host-queue.js';
 import { reapChannels } from './hosts.js';
@@ -844,5 +844,28 @@ test('after a host cuts its tick price, an open lease\'s next tick pays the lowe
   } finally {
     server.closeAllConnections();
     server.close();
+  }
+});
+
+test('a host tick answer that is not a TickResult is refused as a bad host answer', () => {
+  assert.deepEqual(tickResultOf({ paidIntervals: 1, paidThrough: T0 + 30_000, duplicate: false }), { paidIntervals: 1, paidThrough: T0 + 30_000, duplicate: false });
+  assert.deepEqual(tickResultOf({ paidIntervals: 0, duplicate: true }), { paidIntervals: 0, duplicate: true });
+  assert.deepEqual(tickResultOf({ paidIntervals: 2, duplicate: false, extra: 'x' }), { paidIntervals: 2, duplicate: false });
+  const bad: unknown[] = [
+    {},
+    null,
+    [],
+    'ok',
+    { paidIntervals: '3', duplicate: false },
+    { paidIntervals: -1, duplicate: false },
+    { paidIntervals: 1.5, duplicate: false },
+    { paidIntervals: 1, duplicate: 'false' },
+    { paidIntervals: 1, duplicate: false, paidThrough: 'soon' },
+    { paidIntervals: 1, duplicate: false, paidThrough: 0 },
+    { paidIntervals: 1, duplicate: false, paidThrough: Number.NaN },
+    { paidIntervals: 1, duplicate: false, paidThrough: Number.POSITIVE_INFINITY },
+  ];
+  for (const body of bad) {
+    assert.throws(() => tickResultOf(body), (e: unknown) => e instanceof HostError && e.status === 502 && e.error === 'bad_tick_answer');
   }
 });

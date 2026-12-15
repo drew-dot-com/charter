@@ -623,6 +623,26 @@ function hostErrorOf(a: Answer): HostError {
   return new HostError(a.status, typeof e === 'string' ? e : (a.reason ?? 'unknown'));
 }
 
+export function tickResultOf(body: unknown): TickResult {
+  const b = body as { paidIntervals?: unknown; paidThrough?: unknown; duplicate?: unknown } | null;
+  if (
+    !b ||
+    typeof b !== 'object' ||
+    Array.isArray(b) ||
+    !Number.isSafeInteger(b.paidIntervals) ||
+    (b.paidIntervals as number) < 0 ||
+    typeof b.duplicate !== 'boolean' ||
+    (b.paidThrough !== undefined && (typeof b.paidThrough !== 'number' || !Number.isFinite(b.paidThrough) || b.paidThrough <= 0))
+  ) {
+    throw new HostError(502, 'bad_tick_answer');
+  }
+  return {
+    paidIntervals: b.paidIntervals as number,
+    ...(b.paidThrough === undefined ? {} : { paidThrough: b.paidThrough as number }),
+    duplicate: b.duplicate,
+  };
+}
+
 const ok = (a: Answer): boolean => a.status >= 200 && a.status < 300;
 
 /**
@@ -734,7 +754,7 @@ export function httpHostApi(
         }
         await settle();
         if (!ok(a)) throw hostErrorOf(a);
-        return a.body as TickResult;
+        return tickResultOf(a.body);
       }, now);
     },
     // Free and unqueued: `priority` has nothing to jump. A deadline still bounds the read.
