@@ -403,6 +403,50 @@ test('a mentionTick whose worst read plus a reply would pass the spend cap reads
   assert.equal(t.state.get().mentionSinceId, '100');
 });
 
+test('a skipped mention read does not stop the event loop while a post still fits the cap', async () => {
+  const t = setup({ leases: [lease()] });
+  await eventTick(t.deps);
+  t.write({ leases: [lease({ ticksPaidByRenter: 2 })] });
+  t.state.update((s) => {
+    s.mentionsInitialized = true;
+    s.mentionSinceId = '100';
+    // 1.50 + a mention tick's worst 0.70 passes the cap of 2, so the read is skipped,
+    // but 1.50 + the dearest post (0.20) still fits: events must keep posting.
+    s.spendUsdToday = 1.5;
+  });
+  t.x.setMentions({ mentions: [mention('200')], newestId: '200' });
+  await mentionTick(t.deps);
+  assert.deepEqual(t.x.reads, []);
+  assert.equal(t.state.get().spendUsdToday, 1.5);
+  assert.equal(t.state.get().mentionSinceId, '100');
+  assert.equal(t.state.get().capAlerted, false, 'a skipped read alone must not latch the shared cap flag');
+  assert.equal(t.tg.sent.filter((m) => m.startsWith('spend cap reached')).length, 0);
+  await eventTick(t.deps);
+  assert.deepEqual(t.x.posts, [{ text: POST, replyTo: undefined }]);
+  assert.ok(t.state.get().seen.includes('returned:L1'));
+});
+
+test('a mentionTick that leaves no room for a post still latches the cap and alerts once', async () => {
+  const t = setup({ leases: [lease()] });
+  await eventTick(t.deps);
+  t.write({ leases: [lease({ ticksPaidByRenter: 2 })] });
+  t.state.update((s) => {
+    s.mentionsInitialized = true;
+    s.mentionSinceId = '100';
+    // 1.90 + the dearest post (0.20) passes the cap of 2: both loops stop for the day.
+    s.spendUsdToday = 1.9;
+  });
+  t.x.setMentions({ mentions: [mention('200')], newestId: '200' });
+  await mentionTick(t.deps);
+  await mentionTick(t.deps);
+  assert.deepEqual(t.x.reads, []);
+  assert.equal(t.state.get().capAlerted, true);
+  assert.equal(t.tg.sent.filter((m) => m.startsWith('spend cap reached')).length, 1);
+  await eventTick(t.deps);
+  assert.equal(t.x.posts.length, 0);
+  assert.ok(!t.state.get().seen.includes('returned:L1'));
+});
+
 // weeklyTick
 
 test('isoWeekKey follows ISO 8601', () => {
