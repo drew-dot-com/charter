@@ -81,7 +81,8 @@ function isImageToken(v: unknown): v is string {
     if (i === 0 && segments.length > 1) {
       const port = seg.lastIndexOf(':');
       if (port !== -1) {
-        if (!/^[0-9]{1,5}$/.test(seg.slice(port + 1))) return false;
+        const portText = seg.slice(port + 1);
+        if (!/^[0-9]{1,5}$/.test(portText) || Number(portText) < 1 || Number(portText) > 65535) return false;
         seg = seg.slice(0, port);
       }
     }
