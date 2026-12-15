@@ -106,3 +106,32 @@ test('listedOffers: a down host is fetched once per refresh window, not on every
   await offers();
   assert.equal(fetches, 3, 'tried again after the window');
 });
+
+test('listedOffers: concurrent calls share one fetch per host instead of fetching it twice', async () => {
+  const reg = new HostRegistry(join(mkdtempSync(join(tmpdir(), 'hostoffers-')), 'hosts.json'));
+  const clock = { t: 1_000_000 };
+  const a = (reg.register(URL_A, clock.t) as { hostId: string }).hostId;
+  reg.probeResult(a, true, clock.t);
+  let fetches = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const offers = listedOffers({
+    registry: reg,
+    now: () => clock.t,
+    fetchOffer: async (url) => {
+      fetches++;
+      await gate;
+      return offerOf(url);
+    },
+  });
+  const first = offers();
+  const second = offers();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fetches, 1, 'the second call waits on the fetch already running');
+  release();
+  assert.deepEqual((await first).map((o) => o.hostId), [a]);
+  assert.deepEqual((await second).map((o) => o.hostId), [a]);
+  clock.t += OFFER_REFRESH_MS;
+  await offers();
+  assert.equal(fetches, 2, 'once it settles, the next refresh window fetches again');
+});
