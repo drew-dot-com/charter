@@ -99,3 +99,11 @@ test('a throwing before alerts and the sweep still sends', async () => {
   assert.match(t.alerts[0]!, /^referral /);
   assert.match(t.alerts[0]!, /payout rpc down/);
 });
+
+test('a negative reserve sends nothing and alerts, instead of dipping into keep', async () => {
+  const t = deps(20_000_000n);
+  assert.equal(await sweepOnce({ ...t.d, reserve: () => -3_000_000n }), null);
+  assert.deepEqual(t.sent, []);
+  assert.equal(t.alerts.length, 1);
+  assert.match(t.alerts[0]!, /reserve is negative/);
+});
