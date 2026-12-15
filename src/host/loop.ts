@@ -46,9 +46,13 @@ export interface LoopDeps {
   sleep?: (ms: number) => Promise<void>;
 }
 
-/** Home slots not held by a live home lease, and no more than the new disks that fit (`disksFit`); never below 0. */
-export function homesFree(store: LeaseStore, maxHomes: number, disksFit = Infinity): number {
-  return Math.max(0, Math.min(disksFit, maxHomes - store.all().filter((l) => isLive(l) && isHome(l)).length));
+/**
+ * Home slots not held by a live home lease, no more than the new disks that fit (`disksFit`), and no more
+ * than the lease slots left (`maxLeases`, which home slots sit inside: a live job holds one too); never below 0.
+ */
+export function homesFree(store: LeaseStore, maxHomes: number, disksFit = Infinity, maxLeases = Infinity): number {
+  const live = store.all().filter(isLive);
+  return Math.max(0, Math.min(disksFit, maxHomes - live.filter(isHome).length, maxLeases - live.length));
 }
 
 function liveHomeIds(deps: LoopDeps): Set<string> {
