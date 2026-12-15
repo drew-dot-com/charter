@@ -168,3 +168,59 @@ test('doorWatch and hostRegistrar time out a door that accepts but never finishe
   assert.ok(regLogs.some((m) => m.includes(`register with ${doorUrl} failed:`)));
   r.stop();
 });
+
+test('hostRegistrar overlapping attempts leave one retry loop, and stop() stops it', async () => {
+  // The retry timer's attempt is still in flight (the door is slow) when a free-slot change
+  // registers again. Both fail: only the latest attempt may schedule the next retry, or each
+  // failure starts its own minute loop and stop() cancels only the last one tracked.
+  const timers: Array<{ fn: () => void; cancelled: boolean }> = [];
+  let release: (status: number) => void = () => undefined;
+  const gate = new Promise<number>((res) => void (release = res));
+  let fetches = 0;
+  const r = hostRegistrar({
+    doorUrl: DOOR_URL,
+    hostUrl: 'https://host.example',
+    log: () => undefined,
+    fetch: (async () => {
+      fetches++;
+      return new Response('{}', { status: await gate });
+    }) as typeof fetch,
+    schedule: (fn) => {
+      const t = { fn, cancelled: false };
+      timers.push(t);
+      return () => void (t.cancelled = true);
+    },
+  });
+  const first = r.register();
+  const second = r.register();
+  release(500);
+  assert.deepEqual(await Promise.all([first, second]), [false, false]);
+  assert.equal(fetches, 2);
+  assert.equal(timers.length, 1, 'one retry loop, not one per overlapping attempt');
+  r.stop();
+  assert.equal(timers[0]!.cancelled, true, 'stop() cancels the one retry loop');
+});
+
+test('hostRegistrar an older attempt failing after a newer one succeeded schedules no retry', async () => {
+  const timers: Array<{ cancelled: boolean }> = [];
+  const releases: Array<(status: number) => void> = [];
+  const r = hostRegistrar({
+    doorUrl: DOOR_URL,
+    hostUrl: 'https://host.example',
+    log: () => undefined,
+    fetch: (async () => new Response('{}', { status: await new Promise<number>((res) => void releases.push(res)) })) as typeof fetch,
+    schedule: () => {
+      const t = { cancelled: false };
+      timers.push(t);
+      return () => void (t.cancelled = true);
+    },
+  });
+  const older = r.register();
+  const newer = r.register();
+  releases[1]!(202);
+  assert.equal(await newer, true);
+  releases[0]!(500);
+  assert.equal(await older, false);
+  assert.equal(timers.length, 0, 'the door already accepted a registration: no retry loop');
+  r.stop();
+});
