@@ -163,7 +163,11 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
     } catch (e) {
       if (e instanceof HostError && e.status === 409 && (e.error === 'lease_done' || e.error === 'not_running')) {
         const s = await settle();
-        return { ended: result(s.lease, s.stopped!, s.output ? { output: s.output } : {}) };
+        // The host refused the tick because the lease is done or not running; if its status read
+        // still lags behind that refusal, the lease is closed to payment all the same, so say so
+        // instead of leaving `stopped` unset.
+        if (!s.finished) emit({ kind: 'stopped', reason: 'closed' });
+        return { ended: result(s.lease, s.finished ? s.stopped! : 'closed', s.output ? { output: s.output } : {}) };
       }
       if (e instanceof HostError && e.status === 409 && e.error === 'out_of_order' && races < opts.maxIntervals) {
         races++;
