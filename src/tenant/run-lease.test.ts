@@ -635,6 +635,31 @@ test('a host that never counts the paid tick stops stalled, and the result says 
   assert.equal(r.spent, 5000n);
 });
 
+test('a host that stalls on the final tick stops stalled, not max_intervals', async () => {
+  const clock = { t: 1_000_000 };
+  const api = fakeApi({
+    tick: () => ({ paidIntervals: 1, paidThrough: clock.t + 30_000 }),
+    status: () => ({ paidIntervals: 0 }),
+  });
+  const r = await runLease(api, OFFER, JOB, { maxIntervals: 1, now: () => clock.t, sleep: async (ms) => void (clock.t += ms) });
+  assert.equal(r.stopped, 'stalled');
+  assert.equal(r.lease.state, 'running');
+  assert.equal(r.lease.paidIntervals, 0);
+  assert.equal(r.spent, 5000n);
+});
+
+test('a final tick counted only on the last read still ran its budget', async () => {
+  const clock = { t: 1_000_000 };
+  const api = fakeApi({
+    tick: () => ({ paidIntervals: 1, paidThrough: clock.t + 30_000 }),
+    // The host counts the tick only once the paid time has run out: every earlier read lags.
+    status: () => ({ paidIntervals: clock.t >= 1_030_000 ? 1 : 0 }),
+  });
+  const r = await runLease(api, OFFER, JOB, { maxIntervals: 1, now: () => clock.t, sleep: async (ms) => void (clock.t += ms) });
+  assert.equal(r.stopped, 'max_intervals');
+  assert.equal(r.lease.paidIntervals, 1);
+});
+
 test('a host that accepts a tick but names no paid time stops no_paid_through, and the result says so', async () => {
   const clock = { t: 1_000_000 };
   const api = fakeApi({

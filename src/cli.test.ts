@@ -244,6 +244,17 @@ test('rent exits 1 when the lease loop stops stalled: the host took a tick it ne
   assert.equal(door.paid.length, 1, 'the stalled loop pays no second tick');
 });
 
+test('rent exits 1 when the host stalls on the only tick the budget allows', async () => {
+  const clock = { t: 1_000_000 };
+  const door = fakeDoor({ clock, stall: true });
+  const r = await cli(['rent', '--urls', 'https://e.com', '--max-intervals', '1', '--json'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+  assert.equal(r.code, 1);
+  const out = JSON.parse(r.out);
+  assert.equal(out.stopped, 'stalled');
+  assert.equal(out.paidIntervals, 0);
+  assert.equal(out.spent, '7000');
+});
+
 test('rent --json names the lease a moved home open created when the holder is over CHARTER_MAX_TICK', async () => {
   const keys = join(mkdtempSync(join(tmpdir(), 'charter-cli-')), 'keys.pub');
   writeFileSync(keys, 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl a@b\n');
