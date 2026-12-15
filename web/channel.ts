@@ -45,12 +45,22 @@ function write(store: Storage, key: string, value: string | undefined): void {
 /** The session key that signs this wallet's vouchers; made on first use and kept in the store. */
 export function sessionSigner(address: `0x${string}`, store: Storage): ClientEvmSigner {
   const key = `${prefix(address)}.key`;
-  let pk = read(store, key);
-  if (!pk || !/^0x[0-9a-f]{64}$/.test(pk)) {
-    pk = generatePrivateKey();
-    write(store, key, pk);
+  const pk = read(store, key);
+  // A stored value can match the shape yet not be a key (all zero, or at/above the curve order):
+  // privateKeyToAccount throws on those, so a corrupted entry would break every load. Replace it.
+  let account: ReturnType<typeof privateKeyToAccount> | undefined;
+  if (pk && /^0x[0-9a-f]{64}$/.test(pk)) {
+    try {
+      account = privateKeyToAccount(pk as `0x${string}`);
+    } catch {
+      account = undefined;
+    }
   }
-  const account = privateKeyToAccount(pk as `0x${string}`);
+  if (!account) {
+    const fresh = generatePrivateKey();
+    write(store, key, fresh);
+    account = privateKeyToAccount(fresh);
+  }
   return {
     address: account.address,
     signTypedData: (m) => account.signTypedData(m as unknown as Parameters<typeof account.signTypedData>[0]),
