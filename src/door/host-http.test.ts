@@ -904,3 +904,107 @@ test('deposits chosen at once for many hosts count against the tier cap before a
   assert.equal(hostIds.reduce((sum, h) => sum + locked(h), 0n), 100_000n, 'the tier holds exactly its cap');
   assert.equal(hostIds.reduce((sum, h) => sum + payer.reservedNow(h), 0n), 0n, 'no reservation is left behind');
 });
+
+/** A host fetch that answers the first request with a 402 asking `ask`, then `paid` for a signed payment. */
+function depositGate(ask: PaymentRequirements, paid: () => Response) {
+  const sent: boolean[] = [];
+  const hostFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const headers = new Headers(init?.headers);
+    const hasPayment = headers.has('payment-signature') || headers.has('x-payment');
+    sent.push(hasPayment);
+    if (!hasPayment) {
+      return new Response('{}', {
+        status: 402,
+        headers: {
+          'content-type': 'application/json',
+          'PAYMENT-REQUIRED': encodePaymentRequiredHeader({ x402Version: 2, resource: { url: String(input) }, accepts: [ask] }),
+        },
+      });
+    }
+    return paid();
+  }) as typeof fetch;
+  return { hostFetch, sent };
+}
+
+const settledTick = () =>
+  new Response(JSON.stringify({ paidIntervals: 1, duplicate: false }), {
+    status: 200,
+    headers: {
+      'content-type': 'application/json',
+      'PAYMENT-RESPONSE': encodePaymentResponseHeader({
+        success: true, transaction: '', network: 'eip155:8453',
+        extra: { chargedAmount: String(PRICE), channelState: { chargedCumulativeAmount: String(PRICE) } },
+      }),
+    },
+  });
+
+test('a failed sign releases the deposit reservation', async () => {
+  // The 402 omits the EIP-712 domain name, so the deposit authorization cannot be signed: the ask passes every door check and the deposit
+  // amount is chosen (and reserved), then signing the deposit authorization throws. Nothing was
+  // signed, so the reservation must be given back, not count against the cap for the door's life.
+  const dir = mkdtempSync(join(tmpdir(), 'door-deposit-sign-fail-'));
+  const { name: _name, ...extraWithoutName } = ASK.extra;
+  const badAsk = { ...ASK, extra: extraWithoutName };
+  const deposits: bigint[] = [];
+  let ask = badAsk;
+  const gate = depositGate(ASK, settledTick);
+  const hostFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const headers = new Headers(init?.headers);
+    if (!headers.has('payment-signature') && !headers.has('x-payment')) {
+      return new Response('{}', {
+        status: 402,
+        headers: {
+          'content-type': 'application/json',
+          'PAYMENT-REQUIRED': encodePaymentRequiredHeader({ x402Version: 2, resource: { url: String(input) }, accepts: [ask] }),
+        },
+      });
+    }
+    return gate.hostFetch(input, init);
+  }) as typeof fetch;
+  const payer = doorPayer({
+    key: KEY, channelDir: join(dir, 'channels'), depositFor: () => 100_000n, atRisk: () => 0n, fetch: hostFetch,
+    onDeposit: (_hostId, _channelId, amount) => void deposits.push(amount),
+  });
+  const offer = offerAt('https://h.example');
+  await assert.rejects(payer.paidFetch(offer, PRICE)(`${offer.url}/v1/leases/x/ticks`, { method: 'POST', body: '{"index":0}' }));
+  assert.equal(payer.reservedNow(HOST_ID), 0n, 'the failed sign left no reservation behind');
+  assert.deepEqual(deposits, [], 'nothing was signed or booked');
+  // The cap is free again: the same deposit, now signable, goes through.
+  ask = ASK;
+  await payer.paidFetch(offer, PRICE)(`${offer.url}/v1/leases/x/ticks`, { method: 'POST', body: '{"index":0}' });
+  assert.deepEqual(deposits, [100_000n], 'the deposit signs once the reservation is released');
+  assert.equal(payer.reservedNow(HOST_ID), 0n, 'and the book, not a reservation, holds it');
+});
+
+test('a refused deposit releases the reservation', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'door-deposit-refused-'));
+  // Refused before signing: the allocator allows less than the channel needs, so depositStrategy
+  // refuses (CapitalCapError) and nothing is signed.
+  const deposits: bigint[] = [];
+  let allowed = 1n;
+  const gate = depositGate(ASK, settledTick);
+  const payer = doorPayer({
+    key: KEY, channelDir: join(dir, 'channels'), depositFor: () => allowed, atRisk: () => 0n, fetch: gate.hostFetch,
+    onDeposit: (_hostId, _channelId, amount) => void deposits.push(amount),
+  });
+  const offer = offerAt('https://h.example');
+  await assert.rejects(
+    payer.paidFetch(offer, PRICE)(`${offer.url}/v1/leases/x/ticks`, { method: 'POST', body: '{"index":0}' }),
+    (e: unknown) => e instanceof CapitalCapError,
+  );
+  assert.equal(payer.reservedNow(HOST_ID), 0n, 'the refused deposit left no reservation behind');
+  assert.deepEqual(deposits, [], 'nothing was signed or booked');
+  assert.deepEqual(gate.sent, [false], 'no payment was sent');
+  // Refused after signing: the host answers the signed deposit with an error. The reservation is
+  // already handed to the book (onDeposit), so nothing is left reserved and nothing is double-counted.
+  allowed = 100_000n;
+  const refusing = depositGate(ASK, () => new Response(JSON.stringify({ error: 'deposit refused' }), { status: 500 }));
+  const payer2 = doorPayer({
+    key: KEY, channelDir: join(dir, 'channels2'), depositFor: () => allowed, atRisk: () => 0n, fetch: refusing.hostFetch,
+    onDeposit: (_hostId, _channelId, amount) => void deposits.push(amount),
+  });
+  const res = await payer2.paidFetch(offer, PRICE)(`${offer.url}/v1/leases/x/ticks`, { method: 'POST', body: '{"index":0}' });
+  assert.ok(res.status >= 400, 'the host refused the signed deposit');
+  assert.equal(payer2.reservedNow(HOST_ID), 0n, 'no reservation is left behind');
+  assert.deepEqual(deposits, [100_000n], 'the signed deposit is booked exactly once');
+});
