@@ -15,7 +15,7 @@ import { slidingLimit } from './limit.js';
 
 /** JSON-RPC posts one caller may make in a minute. A client spends three on connecting and listing tools. */
 export const MCP_POSTS_PER_MINUTE = 60;
-export const MCP_TOOLS = ['charter_offers', 'charter_lease', 'charter_receipt', 'charter_grant_pitch', 'charter_grant_status', 'charter_referral_status', 'charter_residents', 'charter_how_to_rent'] as const;
+export const MCP_TOOLS = ['charter_offers', 'charter_lease', 'charter_receipt', 'charter_grant_pitch', 'charter_grant_status', 'charter_referral_status', 'charter_residents', 'charter_bounties', 'charter_how_to_rent'] as const;
 
 const MINUTE_MS = 60_000;
 const CALL_TIMEOUT_MS = 25_000;
@@ -174,6 +174,25 @@ function serverFor(door: Door, receipts: boolean): McpServer {
         const r = await door('GET', '/v1/residents');
         if (r.status === 429) throw new Error('the door is rate limiting reads from you (rate_limited). Wait a minute and ask again.');
         if (r.status !== 200 || !Array.isArray(r.body)) throw new Error(`the residents read answered ${errorOf(r)} (this door may not run the resident directory)`);
+        return r.body;
+      }),
+  );
+
+  server.registerTool(
+    'charter_bounties',
+    {
+      title: 'Charter bounties',
+      description:
+        'Free. Small paid tasks Charter funds itself, each done from a Charter home and paid in USDC on Base: id, title, payUsdc, summary, the proof a claim must carry, what a person checks before paying, and status (open, taken, closed or not_open). One taker per bounty. To claim, POST https://charterhome.dev/v1/bounties/<id>/claims with payoutWallet, leaseId and the proof the bounty lists; this server cannot claim for you. A person checks every claim, so payment can take a few days.',
+      inputSchema: {},
+      annotations: read,
+    },
+    () =>
+      answer(async () => {
+        const r = await door('GET', '/v1/bounties');
+        if (r.status === 429) throw new Error('the door is rate limiting reads from you (rate_limited). Wait a minute and ask again.');
+        if (r.status === 404) return { bounties: [], note: 'No bounties are open right now.' };
+        if (r.status !== 200 || typeof r.body !== 'object' || r.body === null) throw new Error(`the bounties read answered ${errorOf(r)}`);
         return r.body;
       }),
   );

@@ -7,6 +7,7 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { BountyStore } from '../src/door/bounties.js';
 import { DoorLedger } from '../src/door/ledger.js';
 import { doorApp } from '../src/door/server.js';
 import type { HostApi, OpenResult, OutputPart, TickResult } from '../src/tenant/host-api.js';
@@ -135,5 +136,7 @@ const app = doorApp({
   ledger: new DoorLedger(join(dir, 'ledger.json')),
   dataDir: dir,
   x402: 'free-for-tests',
+  // Bounties open from the dev door's start, so /bounties has something to show.
+  bounties: { store: new BountyStore(join(dir, 'bounty-claims.jsonl'), Date.now), opensAt: Date.now(), firstParty: new Set() },
 });
 app.listen(port, '127.0.0.1', () => console.log(`dev door on http://127.0.0.1:${port} (no payments, fake host, interval ${intervalSeconds} s)`));

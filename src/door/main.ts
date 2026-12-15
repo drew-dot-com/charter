@@ -27,6 +27,7 @@ import { blockAddresses, safeFetch } from './safe-fetch.js';
 import { errorReason } from './redact.js';
 import { doorApp } from './server.js';
 import { AllowanceStore } from './allowances.js';
+import { BOUNTY_CLAIMS_FILE, BountyStore, bountiesCommand } from './bounties.js';
 import { GrantStore, readFundPublic } from './grants.js';
 import { BASE_USDC, buildSchemes, facilitatorOffersBatch, facilitatorSupportedKinds, parseClaimKey, type Schemes, type X402Config } from '../x402/seller.js';
 import { baseUsdcWallet, startSweep } from './sweep.js';
@@ -135,6 +136,10 @@ async function main(): Promise<void> {
   blockAddresses(funding.selfAddrs);
 
   const grants = new GrantStore(join(dataDir, 'grants.jsonl'), Date.now);
+  // Bounties are off until CHARTER_BOUNTIES_OPEN_AT names when they open (an ISO time): no routes, no page data.
+  const bountiesRaw = env.CHARTER_BOUNTIES_OPEN_AT?.trim();
+  const bountiesOpenAt = bountiesRaw ? Date.parse(bountiesRaw) : undefined;
+  if (bountiesOpenAt !== undefined && !Number.isFinite(bountiesOpenAt)) throw new Error(`CHARTER_BOUNTIES_OPEN_AT must be an ISO time: ${JSON.stringify(bountiesRaw)}`);
   const webBlocks = new WebBlocks(join(dataDir, WEB_BLOCKS_FILE));
   const residentStore = new ResidentStore(join(dataDir, RESIDENTS_FILE));
   const firstParty = new Set(
@@ -257,6 +262,7 @@ async function main(): Promise<void> {
     grants,
     webOff: (homeId) => webBlocks.blocked(homeId) || grants.grantWeb(homeId) === 'off',
     residents: { store: residentStore, fetchCard, firstParty, alert: (m) => console.error(`charter-door ${m}`) },
+    ...(bountiesOpenAt !== undefined ? { bounties: { store: new BountyStore(join(dataDir, BOUNTY_CLAIMS_FILE), Date.now), opensAt: bountiesOpenAt, firstParty } } : {}),
     fundOpen,
     ...(fundToken ? { fundToken } : {}),
     ...(fundAddressRaw ? { fundAddress: fundAddressRaw.toLowerCase() } : {}),
@@ -403,6 +409,10 @@ if (process.argv[2] === 'web') {
 
 if (process.argv[2] === 'residents') {
   process.exit(residentsCommand(process.argv.slice(3), process.env, (m) => console.log(m)));
+}
+
+if (process.argv[2] === 'bounties') {
+  process.exit(bountiesCommand(process.argv.slice(3), process.env, Date.now, (m) => console.log(m)));
 }
 
 if (process.argv[2] === 'hosts') {

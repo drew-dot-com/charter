@@ -9,6 +9,7 @@
 #   - such a lease paying its second hour: the renter came back, which a one-tick probe never does (sent for
 #     every outside wallet, PROBE_PAYERS included)
 #   - a new grant pitch, and the judge's decision on it
+#   - a new bounty claim (bounty-claims.jsonl), with the command that shows it in full
 #   - a new listing in the resident directory (residents.json), marked "yours" when its wallet is first party;
 #     listing again from the same wallet keeps its listedAt and sends nothing. The first run that knows about
 #     residents records the listings already there and sends nothing for them.
@@ -88,12 +89,14 @@ if biller:
         if hit: by_allowance[l["leaseId"]] = True
 
 first = not os.path.exists(state_file)
-seen = {"leases": [], "renewed": [], "pitches": [], "decided": [], "residents": []}
+seen = {"leases": [], "renewed": [], "pitches": [], "decided": [], "residents": [], "claims": []}
 residents_known = False
+claims_known = False
 if not first:
     try:
         loaded = json.load(open(state_file))
         residents_known = "residents" in loaded
+        claims_known = "claims" in loaded
         seen.update(loaded)
     except Exception:
         pass
@@ -153,6 +156,25 @@ for r in sorted(listings, key=lambda r: r.get("listedAt", 0)):
     w = str(r.get("wallet") or "").lower()
     who = "yours (first-party wallet)" if w in mine else "NOT a first-party wallet"
     out.append(f"🏘️ Charter: new resident listed ({r.get('category', '?')})\n{r.get('web', '?')}\nwallet {short(w)}, {who}")
+
+claims = {}
+try:
+    for line in open(os.path.join(data, "bounty-claims.jsonl")):
+        try:
+            c = json.loads(line)
+            claims[c["claimId"]] = c  # the log appends; the last line for an id is its state
+        except Exception:
+            pass
+except FileNotFoundError:
+    pass
+for cid, c in sorted(claims.items(), key=lambda kv: kv[1].get("createdAt", 0)):
+    if cid in S["claims"]:
+        continue
+    S["claims"].add(cid)
+    if not claims_known and not first:
+        continue  # the first run with this check only records the claims already there
+    proof = ", ".join(k for k in ("report", "url", "txHash") if c.get(k))
+    out.append(f"🎯 Charter: bounty claim on {c.get('bountyId', '?')}\nlease {str(c.get('leaseId', ''))[:8]}, pay to {short(str(c.get('payoutWallet') or ''))}, proof: {proof or 'none'}\ncharter-door bounties show {cid}")
 
 if first and not (os.environ["USAGE_SHOW_ALL"] == "1" and not alert):
     out = []  # the first run only records what is already there

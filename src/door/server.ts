@@ -7,6 +7,7 @@ import { HostError, type HostApi, type OpenResult, type OutputPart, type TickRes
 import { JOB_IMAGES, homeIdOf, isHomeImage, jobFromBody } from '../jobs.js';
 import { ALLOWED_MOVES as ALLOWANCE_MOVES, KEEP_HOME_FROM_HOURS, BadMove as AllowanceBadMove, LIVE_STATES as ALLOWANCE_LIVE, billerView, personMessage, ownerView as allowanceOwnerView, pageView as allowancePageView, validatePermission, validateRequest as validateAllowanceRequest, type AllowanceState, type AllowanceStore, type EndReason } from './allowances.js';
 import { mountMcp } from './mcp.js';
+import { BOUNTY_DAYS, bountyById, doorChecks, ownerClaim, PENDING_CAP, publicBounty, validateClaim, BOUNTIES, type BountyStore } from './bounties.js';
 import { ALLOWED_MOVES, BadMove, ownerView, publicView, readFundPublic, validatePitch, type Grant, type GrantState, type GrantStore } from './grants.js';
 import type { JobSpec, Lease, Micro, Offer } from '../types.js';
 import { DeadlinePassedError, SendTimeoutError } from '../errors.js';
@@ -84,6 +85,11 @@ export interface DoorDeps {
   residents?: { store: ResidentStore; fetchCard: (url: string) => Promise<string>; firstParty: ReadonlySet<string>; alert?: (m: string) => void };
   /** The grant fund's pitch log. Left out: the /v1/grants routes are not mounted. */
   grants?: GrantStore;
+  /**
+   * Bounties (bounties.ts). Left out: the /v1/bounties routes are not mounted. `opensAt` is epoch ms; a lease
+   * opened before it cannot claim. `firstParty` holds lower case payer addresses, as for residents.
+   */
+  bounties?: { store: BountyStore; opensAt: number; firstParty: ReadonlySet<string> };
   /** False answers a pitch `503 fund_closed`. Default: open. */
   fundOpen?: () => boolean;
   /** The grant fund's bearer token. Left out (or no `grants`): the /v1/fund routes do not exist. */
@@ -109,6 +115,7 @@ export interface DoorDeps {
 }
 
 const PITCHES_PER_HOUR = 5;
+const CLAIMS_PER_HOUR = 20;
 const QUEUE_CAP = 50;
 const LIST_CAP = 200;
 
@@ -1630,6 +1637,64 @@ export function doorApp(deps: DoorDeps): express.Express {
       }
       rows.sort((a, b) => a.residentSince - b.residentSince);
       res.json(rows.map((r) => r.row));
+    });
+  }
+
+  if (deps.bounties) {
+    const bounties = deps.bounties;
+    const allowClaim = slidingLimit(now, CLAIMS_PER_HOUR, HOUR_MS);
+    // The grant fund and the allowance biller pay leases on others' behalf: neither is an outside payer.
+    const bountyFirstParty = new Set([...bounties.firstParty, ...[deps.fundAddress, deps.allowAddress].filter((a): a is string => typeof a === 'string').map((a) => a.toLowerCase())]);
+
+    app.get('/v1/bounties', (req, res) => {
+      if (!allowGet(req.ip ?? 'unknown')) return void res.status(429).json({ error: 'rate_limited' });
+      const t = now();
+      res.json({
+        opensAt: bounties.opensAt,
+        closesAt: bounties.opensAt + BOUNTY_DAYS * 86_400_000,
+        paidFrom: 'the Charter grant fund wallet, in USDC on Base, by hand after a person checks the claim',
+        rules: 'One taker per bounty: the first claim a person checks and pays. Each claim needs a lease opened after the bounty opened, from a wallet that is not Charter\'s, and is paid to that wallet.',
+        bounties: BOUNTIES.map((b) => publicBounty(bounties.store, b, bounties.opensAt, t)),
+      });
+    });
+
+    app.post('/v1/bounties/:id/claims', (req, res) => {
+      if (!allowClaim(req.ip ?? 'unknown')) return void res.status(429).json({ error: 'rate_limited' });
+      const bounty = bountyById(req.params.id as string);
+      if (!bounty) return void res.status(404).json({ error: 'not_found' });
+      const status = publicBounty(bounties.store, bounty, bounties.opensAt, now()).status;
+      if (status !== 'open') return void res.status(409).json({ error: status });
+      const v = validateClaim(bounty, req.body);
+      if (!v.ok) return void res.status(400).json({ error: 'bad_request', detail: v.error });
+      const lease = ledger.get(v.claim.leaseId);
+      if (!lease) return void res.status(422).json({ error: 'unknown_lease' });
+      const listed = lease.homeId ? deps.residents?.store.get(lease.homeId)?.wallet : undefined;
+      const check = doorChecks(bounty, v.claim, lease, ledger.all(), bounties.opensAt, bountyFirstParty, listed);
+      if (!check.ok) return void res.status(check.status).json(check.body);
+      // Checked after the lease: payoutWallet is now the lease's own payer, so nobody can block another's wallet.
+      const live = bounties.store.all().filter((c) => c.state !== 'rejected');
+      const mine = live.filter((c) => c.bountyId === bounty.id);
+      if (mine.some((c) => c.leaseId === v.claim.leaseId || c.payoutWallet === v.claim.payoutWallet)) return void res.status(409).json({ error: 'already_claimed' });
+      if (v.claim.txHash !== undefined && live.some((c) => c.txHash === v.claim.txHash)) return void res.status(409).json({ error: 'tx_already_used' });
+      if (mine.filter((c) => c.state === 'pending').length >= PENDING_CAP) return void res.status(503).json({ error: 'full' });
+      const token = randomBytes(24).toString('hex');
+      const c = bounties.store.add(bounty.id, v.claim, token);
+      res.status(201).json({
+        claimId: c.claimId,
+        claimToken: token,
+        state: c.state,
+        next: `/v1/bounty-claims/${c.claimId}`,
+        message: 'A person checks every claim by hand. Read the next URL with the header x-claim-token to see when it is paid or why it was not.',
+      });
+    });
+
+    app.get('/v1/bounty-claims/:id', (req, res) => {
+      if (!allowGet(req.ip ?? 'unknown')) return void res.status(429).json({ error: 'rate_limited' });
+      const id = req.params.id as string;
+      const c = bounties.store.get(id);
+      if (!c) return void res.status(404).json({ error: 'not_found' });
+      if (!bounties.store.tokenOk(id, req.get('x-claim-token'))) return void res.status(403).json({ error: 'bad_token' });
+      res.json(ownerClaim(c));
     });
   }
 
