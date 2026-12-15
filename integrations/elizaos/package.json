@@ -1,0 +1,54 @@
+{
+  "name": "charter-elizaos-plugin",
+  "version": "0.1.0",
+  "description": "ElizaOS plugin: an agent reads the machines Charter has on sale for free, and rents or extends a Linux home with USDC on Base through charter-mcp, never past the spend caps in the agent's own settings.",
+  "type": "module",
+  "license": "MIT",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "eliza-source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "src/index.ts"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run typecheck && npm run build && node --test 'test/*.test.mjs'"
+  },
+  "keywords": [
+    "elizaos",
+    "plugin",
+    "charter",
+    "x402",
+    "usdc",
+    "base",
+    "compute",
+    "ssh",
+    "rent"
+  ],
+  "peerDependencies": {
+    "@elizaos/core": ">=2.0.5"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2"
+  },
+  "devDependencies": {
+    "@elizaos/core": "2.0.5",
+    "@elizaos/plugin-sql": "2.0.5",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}
