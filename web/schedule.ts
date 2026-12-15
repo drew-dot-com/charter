@@ -14,7 +14,11 @@ export const POLL_MS = 5_000;
  * (one a paid minute) last the whole interval instead of the first four minutes.
  */
 export function pollMs(intervalSeconds?: number): number {
-  return Math.max(POLL_MS, ((intervalSeconds ?? 0) * 1000) / 60);
+  // A non-finite interval (a host-relayed offer can carry 1e999, which JSON.parse reads as
+  // Infinity) is an unknown interval, not a period: Math.max would hand setTimeout NaN or
+  // Infinity, both of which fire at once and busy-poll the door instead of every POLL_MS.
+  if (intervalSeconds === undefined || !Number.isFinite(intervalSeconds)) return POLL_MS;
+  return Math.max(POLL_MS, (intervalSeconds * 1000) / 60);
 }
 
 /**
