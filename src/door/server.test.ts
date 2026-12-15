@@ -2183,7 +2183,7 @@ test('rent: a home rent with no offerId skips a host with no free home slot and 
   }
 });
 
-test('rent: a home rent with no offerId and no free home slot anywhere answers 404 and opens nothing', async () => {
+test('rent: a home rent with no offerId and no free home slot anywhere answers busy and opens nothing', async () => {
   const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl you@host';
   const terms = { diskGiB: 10, retentionDays: 30, slots: 2 };
   const full: Offer = { ...OFFER, id: 'full', hostId: 'aa'.repeat(32), tickPrice: 5000n, images: ['charter-home'], home: { ...terms, free: 0 } };
@@ -2196,12 +2196,32 @@ test('rent: a home rent with no offerId and no free home slot anywhere answers 4
   });
   try {
     const r = await d.post('/v1/rent', { home: { sshKeys: [key] } });
-    assert.equal(r.status, 404);
-    assert.deepEqual(await r.json(), { error: 'not_found' });
+    assert.equal(r.status, 409);
+    assert.deepEqual(await r.json(), { error: 'busy' });
     assert.deepEqual(fullHost.calls, [], 'nothing is opened');
     assert.deepEqual(d.settled, [], 'nothing settles');
     assert.deepEqual(d.gate, [], 'no payment is taken');
     assert.equal(d.ledger.get(LEASE), undefined);
+  } finally {
+    d.close();
+  }
+});
+
+test('rent: naming a host that publishes no free home slot still lets the host answer (stale free count)', async () => {
+  const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl you@host';
+  const terms = { diskGiB: 10, retentionDays: 30, slots: 2 };
+  const full: Offer = { ...OFFER, id: 'full', hostId: 'aa'.repeat(32), tickPrice: 5000n, images: ['charter-home'], home: { ...terms, free: 0 } };
+  const host = fakeHost();
+  const dir = mkdtempSync(join(tmpdir(), 'door-free-slot-'));
+  const d = await start(fakeHost(), {
+    offers: async () => [full],
+    registry: listedRegistry(dir, [full.hostId]),
+    api: () => host.api,
+  });
+  try {
+    const r = await d.post('/v1/rent', { offerId: `${full.hostId}:full`, home: { sshKeys: [key] } });
+    assert.equal(r.status, 200, 'the named host is tried despite its published free: 0');
+    assert.deepEqual(host.calls, ['open', 'tick:0']);
   } finally {
     d.close();
   }
