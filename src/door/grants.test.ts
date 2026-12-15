@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BadMove, GrantStore, ownerView, publicView, validatePitch } from './grants.js';
+import { BadMove, FUND_STALE_MS, GrantStore, ownerView, publicView, readFundPublic, validatePitch } from './grants.js';
 
 const KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@host';
 const KEY2 = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGkqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl';
@@ -280,4 +280,22 @@ test('grantWeb: off while a grant is live and unpaid by the grantee, on once the
   s.update(h.grantId, { state: 'active' });
   s.update(h.grantId, { state: 'completed' });
   assert.equal(s.grantWeb(h.homeId), undefined, 'ended unpaid: no say over a later renter');
+});
+
+test('readFundPublic: a report timestamped far in the future reads closed, not fresh forever', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fund-public-'));
+  const file = join(dir, 'fund-public.json');
+  const now = 1_800_000_000_000;
+  const at = (reportedAt: number) => {
+    writeFileSync(file, JSON.stringify({ address: '0xabc', balanceMicro: '5000000', grantsLeft: 3, open: true, reportedAt }));
+    return readFundPublic(file, now);
+  };
+  assert.equal(at(now)?.open, true);
+  assert.equal(at(now - FUND_STALE_MS)?.open, true, 'exactly stale-bound old is still fresh');
+  assert.equal(at(now - FUND_STALE_MS - 1)?.open, false);
+  // A small step back of the door clock is tolerated, a large one is not: before, any future
+  // reportedAt satisfied `now - reportedAt <= FUND_STALE_MS`, so one report stayed open for a year.
+  assert.equal(at(now + FUND_STALE_MS)?.open, true);
+  assert.equal(at(now + FUND_STALE_MS + 1)?.open, false);
+  assert.equal(at(now + 365 * 86_400_000)?.grantsLeft, 0);
 });
