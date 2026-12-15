@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FitStore, KEEP_MS, MAX_HOMES_DAY, MAX_RETRIES, MAX_RUNS_DAY, MAX_SCRIPT_BYTES, parseRequest, publicJob } from './jobs.js';
@@ -96,4 +96,30 @@ test('the file store survives a new process; recover turns a running job into a 
   assert.equal(b.get(running.id, T0 + 5)!.status, 'no_home');
   assert.equal(b.retryBlocked(running.id, T0 + 5), undefined);
   assert.equal(b.get(done.id, T0 + KEEP_MS + 1), undefined);
+});
+
+test('a state file that is not the shape save writes throws, instead of resetting the daily caps', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'fit-jobs-')), 'state.json');
+  const job = { id: 'a'.repeat(32), status: 'no_home', as: 'tenant', createdAt: T0, finishedAt: T0, script: 'echo hi', retries: 0, reason: 'x' };
+  const state = { day: '2026-12-13', runs: MAX_RUNS_DAY, homes: MAX_HOMES_DAY, jobs: [job] };
+  const write = (s: unknown) => writeFileSync(file, JSON.stringify(s));
+  write(state);
+  assert.equal(new FitStore(file).blocked(T0), 'daily_cap');
+  // A negative or null count reads as room left today, so paid runs past the cap would start; a
+  // negative retries count hands out free retries past MAX_RETRIES, each opening another home.
+  for (const bad of [
+    { ...state, runs: -100 },
+    { ...state, homes: -100 },
+    { ...state, runs: null },
+    { ...state, homes: 1.5 },
+    { ...state, day: 20261213 },
+    { ...state, jobs: {} },
+    { ...state, jobs: [{ ...job, retries: -5 }] },
+    { ...state, jobs: [{ ...job, status: 'bogus' }] },
+    { ...state, jobs: [{ ...job, createdAt: 'now' }] },
+    { ...state, jobs: [{ ...job, script: 5 }] },
+  ]) {
+    write(bad);
+    assert.throws(() => new FitStore(file).blocked(T0), /not valid/, JSON.stringify(bad));
+  }
 });
