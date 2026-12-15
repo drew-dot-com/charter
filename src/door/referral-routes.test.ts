@@ -149,6 +149,10 @@ test('rent with a referral on a 30-minute offer: a settled tick accrues half an 
     assert.equal(d.store.get(A)!.hours, 0.5);
     const referral = (await (await d.get(`/v1/referrals/${A}`)).json()) as { hours: number };
     assert.equal(referral.hours, 0.5);
+    const doc = (await (await d.get('/openapi.json')).json()) as {
+      paths: Record<string, Record<string, { responses: Record<string, { content: Record<string, { schema: { properties: Record<string, { type: string }> } }> }> }>>;
+    };
+    assert.equal(doc.paths['/v1/referrals/{address}']!.get!.responses['200']!.content['application/json']!.schema.properties.hours!.type, 'number', 'the published 200 schema admits the fractional hours the first read returns');
     assert.equal((await d.tick(j.leaseId, 1)).status, 200);
     assert.equal(d.store.get(A)!.hours, 1);
   });

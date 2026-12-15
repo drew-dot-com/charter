@@ -187,7 +187,7 @@ export function openApiDoc(prices: Micro[], max: Micro, usd: (m: Micro) => strin
               properties: {
                 address: { type: 'string' },
                 bps: { type: 'integer' },
-                hours: { type: 'integer' },
+                hours: { type: 'number' },
                 earned: { type: 'string' },
                 paid: { type: 'string' },
                 owed: { type: 'string' },
