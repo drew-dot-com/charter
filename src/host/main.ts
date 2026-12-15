@@ -172,7 +172,7 @@ async function main(argv: string[]): Promise<number> {
 
   const registrar = hostRegistrar({ doorUrl: cfg.doorUrl, hostUrl: cfg.hostUrl, log });
   let lastFree = cfg.offer.home ? homesFree(store, cfg.maxHomes, disksFit, cfg.maxLeases) : undefined;
-  // Free home slots change when a home opens or closes, or a kept disk is removed: the door is told at once, not at its next refresh.
+  // Re-register when a check observes a change in free home slots.
   const registerIfFreeChanged = async () => {
     if (!cfg.offer.home) return;
     await readDisks();
