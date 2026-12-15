@@ -45,7 +45,7 @@ export function newLease(id: string, offer: Offer, job: JobSpec, now: number, ho
  * asked a running lease for a raised price would stop it. A lease with no fixed price pays `current`.
  */
 export function leaseTickPrice(l: Pick<Lease, 'tickPrice'>, current: Micro): Micro {
-  if (l.tickPrice === undefined || !/^\d{1,15}$/.test(l.tickPrice)) return current;
+  if (l.tickPrice === undefined || !/^[1-9]\d{0,14}$/.test(l.tickPrice)) return current;
   const fixed = BigInt(l.tickPrice);
   return fixed < current ? fixed : current;
 }
