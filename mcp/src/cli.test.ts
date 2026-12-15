@@ -155,6 +155,10 @@ test('a command typed wrong is refused with exit 2 before any action runs', asyn
     [],
     ['rent'],
     ['offers', '--wait', '10'],
+    ['offers', 'charter-home'],
+    ['offers', '-h'],
+    ['wallet', 'balance'],
+    ['wallet', '-h'],
     ['run-python'],
     ['run-python', 'job.py', 'extra.py'],
     ['run-python', 'job.py', '--wait'],
@@ -172,6 +176,7 @@ test('a command typed wrong is refused with exit 2 before any action runs', asyn
     assert.match(JSON.parse(r.out).error, /charter-mcp --help/);
   }
   assert.deepEqual(t.calls, []);
+  assert.equal(t.made(), 0);
 });
 
 test('a failure in an action is one JSON error and exit 1', async () => {
