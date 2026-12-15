@@ -20,8 +20,17 @@ import { decodePaymentResponseHeader, wrapFetchWithPaymentFromConfig } from '@x4
 
 const DOOR = (process.env.CHARTER_DOOR_URL ?? 'https://charterhome.dev').replace(/\/$/, '');
 const CATALOG = 'https://facilitator.payai.network/discovery/resources';
-const dryRun = process.argv.includes('--dry-run');
-const viaRent = process.argv.includes('--rent');
+const args = process.argv.slice(2);
+const unknown = args.filter((a) => a !== '--dry-run' && a !== '--rent');
+if (unknown.length) {
+  // A mistyped --dry-run must never fall through to the paid path below: with a key
+  // file set, `--dryrun` (or --help) used to spend a real tick instead of probing.
+  console.error(`unknown argument(s): ${unknown.join(' ')}`);
+  console.error('usage: node scripts/bazaar-tick.mjs [--dry-run] [--rent]');
+  process.exit(2);
+}
+const dryRun = args.includes('--dry-run');
+const viaRent = args.includes('--rent');
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 
 const b64json = (s) => JSON.parse(Buffer.from(s, 'base64').toString('utf8'));
