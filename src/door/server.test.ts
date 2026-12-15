@@ -2216,14 +2216,14 @@ test('rent and tick: a host tick answer cannot book paid time far past the inter
   // the renter and kept in the ledger, it would hold the home home_in_use long after the lease ended.
   const year = 365 * 86_400_000;
   const host = fakeHost({
-    tick: async (_id, index) => ({ paidIntervals: index + 1, paidThrough: 1_000_000 + year, duplicate: false }),
+    tick: async () => ({ paidIntervals: 1_000_000, paidThrough: 1_000_000 + year, duplicate: false }),
   });
   const d = await start(host);
   try {
     const r = await d.post('/v1/rent', { offerId: OFFER_ID, urls: URLS });
     assert.equal(r.status, 200);
     const body = (await r.json()) as Record<string, unknown>;
-    assert.equal(body.paidIntervals, 1);
+    assert.equal(body.paidIntervals, undefined, 'intervals no tick bought are not shown as paid');
     assert.equal(body.paidThrough, undefined, 'paid time no tick bought is not shown as paid');
     assert.equal(d.ledger.get(LEASE)!.paidThrough, undefined, 'and not kept in the ledger');
     assert.equal(d.ledger.get(LEASE)!.ticksPaidToHost, 1, 'the tick itself still counts');

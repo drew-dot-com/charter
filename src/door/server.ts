@@ -240,14 +240,15 @@ function asPart(v: unknown, part: number): OutputPart | undefined {
  * out rather than shown as sent; a non-boolean `duplicate` is no duplicate. `paidThrough` past
  * `maxPaidThrough` is left out the same way: the door keeps it in its ledger, where it holds a home
  * home_in_use, and one tick buys one interval, so paid time far past the intervals paid for is the host's word
- * for time nobody bought.
+ * for time nobody bought. `paidIntervals` past `maxPaidIntervals` is left out too, for the same reason: a
+ * renter shown a million paid intervals on a lease one tick bought would stop ticking and let it lapse.
  */
-function tickAnswer(t: TickResult, maxPaidThrough: number): { paidIntervals?: number; paidThrough?: number; duplicate: boolean } {
+function tickAnswer(t: TickResult, maxPaidThrough: number, maxPaidIntervals: number): { paidIntervals?: number; paidThrough?: number; duplicate: boolean } {
   const raw = t as { paidIntervals?: unknown; paidThrough?: unknown; duplicate?: unknown } | null;
   if (!raw || typeof raw !== 'object') return { duplicate: false };
   const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
   return {
-    ...(count(raw.paidIntervals) ? { paidIntervals: raw.paidIntervals } : {}),
+    ...(count(raw.paidIntervals) && raw.paidIntervals <= maxPaidIntervals ? { paidIntervals: raw.paidIntervals } : {}),
     ...(count(raw.paidThrough) && raw.paidThrough <= maxPaidThrough ? { paidThrough: raw.paidThrough } : {}),
     duplicate: raw.duplicate === true,
   };
@@ -1137,8 +1138,9 @@ export function doorApp(deps: DoorDeps): express.Express {
       // host clock ahead of the door's.
       const rec0 = ledger.get(id);
       const intervalMs = offer.intervalSeconds * 1000;
-      const maxPaidThrough = Math.max(now(), (rec0?.createdAt ?? now()) + ((rec0?.ticksPaidToHost ?? 0) + 1) * intervalMs) + intervalMs;
-      const t = tickAnswer(await api.tick(id, index, deadline === undefined ? {} : { deadline }), maxPaidThrough);
+      const maxPaidIntervals = (rec0?.ticksPaidToHost ?? 0) + 1;
+      const maxPaidThrough = Math.max(now(), (rec0?.createdAt ?? now()) + maxPaidIntervals * intervalMs) + intervalMs;
+      const t = tickAnswer(await api.tick(id, index, deadline === undefined ? {} : { deadline }), maxPaidThrough, maxPaidIntervals);
       if (t.duplicate) {
         // The host already counted this index: it was paid for nothing, and the renter is not charged.
         const lost = api.spent() - before;
