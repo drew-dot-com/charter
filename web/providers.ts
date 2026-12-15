@@ -73,11 +73,16 @@ export function chooseWallet(found: readonly AnnouncedWallet[], chosen: string |
 
 /** `eth_requestAccounts`, with any wallet error turned into a line the renter can act on. */
 export async function requestAccounts(eth: Eip1193): Promise<string[]> {
+  let accounts: unknown;
   try {
-    return (await eth.request({ method: 'eth_requestAccounts' })) as string[];
+    accounts = await eth.request({ method: 'eth_requestAccounts' });
   } catch {
     throw new Error(WALLET_REFUSED);
   }
+  // A provider that answers with anything but a list of account strings has not connected:
+  // passing it through would throw a raw TypeError at the caller's accounts[0], not the line above.
+  if (!Array.isArray(accounts) || accounts.some((a) => typeof a !== 'string')) throw new Error(WALLET_REFUSED);
+  return accounts;
 }
 
 /** The event surface an EIP-1193 provider may carry beside `request`. */
