@@ -73,3 +73,12 @@ test('formatBalance is exact', () => {
   assert.equal(formatBalance('9007199254740993'), '9007199254.740993');
   assert.equal(formatBalance('junk'), 'unknown');
 });
+
+test('renderGrants survives a createdAt no Date can hold, instead of losing the whole list', () => {
+  for (const createdAt of [1e20, -1e20]) {
+    const html = renderGrants(data([{ ...base, createdAt }, { ...base, grantId: 'g2', name: 'Second' }]));
+    assert.ok(html.includes('Agent'), String(createdAt));
+    assert.ok(html.includes('Second'), String(createdAt));
+    assert.ok(html.includes('2023-11-14'), 'the good row still shows its day');
+  }
+});
