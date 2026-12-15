@@ -90,3 +90,12 @@ test('a row with paidThrough says when the rent is paid through; one without say
   assert.ok(html.includes('rent paid through 2026-12-14 09:55 UTC'));
   assert.equal(renderResident(ROW, undefined).includes('rent paid through'), false);
 });
+
+test('a timestamp no Date can hold renders no date instead of throwing the whole list away', () => {
+  for (const bad of [1e20, -1e20]) {
+    const html = renderResident({ ...ROW, residentSince: bad, cardSeenAt: bad, paidThrough: bad }, undefined);
+    assert.ok(html.includes('What the door observed'), String(bad));
+    assert.equal(html.includes('card last answered'), false, String(bad));
+    assert.equal(html.includes('rent paid through'), false, String(bad));
+  }
+});
