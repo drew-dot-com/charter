@@ -137,3 +137,12 @@ test('announcedWalletsKey changes when a second wallet announces late, so the le
   assert.notEqual(announcedWalletsKey(found), one, 'a late second wallet changes the key');
   assert.equal(chooseWallet(found, undefined, undefined).kind, 'pick', 'and Connect now needs the picker the rebuilt box shows');
 });
+
+test('requestAccounts refuses an answer that is not a list of account strings, instead of passing it to accounts[0]', async () => {
+  for (const answer of [null, undefined, '0x' + '1'.repeat(40), 42, [42], {}]) {
+    const broken: Eip1193 = { request: async () => answer };
+    await assert.rejects(requestAccounts(broken), { message: WALLET_REFUSED }, String(answer));
+  }
+  const empty: Eip1193 = { request: async () => [] };
+  assert.deepEqual(await requestAccounts(empty), [], 'an empty list is still a list: no account shared');
+});
