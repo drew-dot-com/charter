@@ -148,6 +148,9 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object
 const isStrs = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
 const isNumMap = (v: unknown): v is Record<string, number> => isObj(v) && Object.values(v).every((x) => typeof x === 'number' && Number.isFinite(x));
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+/** A daily counter the caps compare against: a whole count, never below zero. A negative one would inflate its cap. */
+const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+const isCountMap = (v: unknown): v is Record<string, number> => isObj(v) && Object.values(v).every(isCount);
 const KINDS = ['post', 'reply', 'skip', 'error', 'lead'];
 const isStrMap = (v: unknown): v is Record<string, string> => isObj(v) && Object.values(v).every((x) => typeof x === 'string');
 const isLogRow = (v: unknown): v is LogRow =>
@@ -180,11 +183,11 @@ function checked(raw: Record<string, unknown>, day: string): SocialState {
       typeof raw.mentionsInitialized === 'boolean' ? raw.mentionsInitialized : raw.mentionsInitialized === undefined && typeof raw.mentionSinceId === 'string',
     repliedConversations: isStrs(raw.repliedConversations) ? raw.repliedConversations : d.repliedConversations,
     day: typeof raw.day === 'string' ? raw.day : d.day,
-    postsToday: isNum(raw.postsToday) ? raw.postsToday : d.postsToday,
-    repliesToday: isNum(raw.repliesToday) ? raw.repliesToday : d.repliesToday,
-    authorRepliesToday: isNumMap(raw.authorRepliesToday) ? raw.authorRepliesToday : d.authorRepliesToday,
-    spendUsdToday: isNum(raw.spendUsdToday) ? raw.spendUsdToday : d.spendUsdToday,
-    geminiCallsToday: isNum(raw.geminiCallsToday) ? raw.geminiCallsToday : d.geminiCallsToday,
+    postsToday: isCount(raw.postsToday) ? raw.postsToday : d.postsToday,
+    repliesToday: isCount(raw.repliesToday) ? raw.repliesToday : d.repliesToday,
+    authorRepliesToday: isCountMap(raw.authorRepliesToday) ? raw.authorRepliesToday : d.authorRepliesToday,
+    spendUsdToday: isNum(raw.spendUsdToday) && raw.spendUsdToday >= 0 ? raw.spendUsdToday : d.spendUsdToday,
+    geminiCallsToday: isCount(raw.geminiCallsToday) ? raw.geminiCallsToday : d.geminiCallsToday,
     capAlerted: typeof raw.capAlerted === 'boolean' ? raw.capAlerted : d.capAlerted,
     paused: raw.paused === undefined ? d.paused : typeof raw.paused === 'boolean' ? raw.paused : true,
     alertedAt: isNumMap(raw.alertedAt) ? raw.alertedAt : d.alertedAt,
