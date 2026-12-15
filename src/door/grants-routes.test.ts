@@ -219,6 +219,9 @@ test('fund routes answer 401 without the bearer, 404 when no token is configured
     assert.equal((await s.get('/v1/fund/queue', { authorization: 'Bearer nope' })).status, 401);
     assert.deepEqual(await (await s.get('/v1/fund/grants', { authorization: 'Bearer x' })).json(), { error: 'unauthorized' });
     assert.equal((await jpost(s, '/v1/fund/public', {}, {}, 'PUT')).status, 401);
+    // The auth scheme is case-insensitive and takes one or more spaces (RFC 9110): a correct token under a respelled scheme is still the fund.
+    assert.equal((await s.get('/v1/fund/queue', { authorization: `bearer ${TOKEN}` })).status, 200);
+    assert.equal((await s.get('/v1/fund/queue', { authorization: `BEARER  ${TOKEN}` })).status, 200);
     assert.equal((await n.get('/v1/fund/queue', auth)).status, 404);
   } finally {
     s.close();
