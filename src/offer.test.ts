@@ -86,10 +86,10 @@ test('the id is a bounded token starting alphanumeric', () => {
 
 test('each image is a bounded image token', () => {
   const digest = `sha256:${'a'.repeat(64)}`;
-  for (const good of ['alpine:3.20', 'ghcr.io/acme/home:1.2', 'charter-home', 'charter-job-python', 'localhost:5000/x/y:Tag_1.2', 'localhost:65535/x', `alpine@${digest}`, `alpine:3.20@${digest}`, 'docker.io/library/alpine']) {
+  for (const good of ['alpine:3.20', 'ghcr.io/acme/home:1.2', 'charter-home', 'charter-job-python', 'localhost:5000/x/y:Tag_1.2', 'localhost:65535/x', 'reg--1:5000/acme/worker:v2', 'reg-1.example.com:5000/acme/worker', 'my_team/job', `alpine@${digest}`, `alpine:3.20@${digest}`, 'docker.io/library/alpine']) {
     assert.deepEqual(offerFromJson(json({ images: [good] }))!.images, [good], good);
   }
-  for (const bad of ['', 'alpine latest; rm', 'alpine latest', 'UPPER', 'a//b', '/a', 'a/', '-bad', 'img:', 'localhost:0/x', 'localhost:65536/x', 'localhost:99999/x', 'img@sha256:xyz', `img@sha256:${'a'.repeat(63)}`, 'img@sha512:' + 'a'.repeat(64), 'a b/c', 'img\n', 'a'.repeat(257)]) {
+  for (const bad of ['', 'alpine latest; rm', 'alpine latest', 'UPPER', 'a//b', '/a', 'a/', '-bad', 'img:', 'localhost:0/x', 'localhost:65536/x', 'localhost:99999/x', 'reg_1:5000/acme/worker:v2', '-reg:5000/x', 'reg-:5000/x', 'reg..example.com:5000/x', 'img@sha256:xyz', `img@sha256:${'a'.repeat(63)}`, 'img@sha512:' + 'a'.repeat(64), 'a b/c', 'img\n', 'a'.repeat(257)]) {
     assert.equal(offerFromJson(json({ images: [bad] })), null, JSON.stringify(bad));
   }
   assert.equal(offerFromJson(json({ images: ['alpine:3.20', 'bad image'] })), null, 'one bad image refuses the offer');

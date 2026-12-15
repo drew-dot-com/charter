@@ -57,6 +57,7 @@ function isOfferId(v: unknown): v is string {
 
 /** One lowercase image name segment: alphanumerics joined by single `.`, `_` or `-` separators. */
 const IMAGE_SEGMENT = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
+const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
 
 /**
  * An image token the container runtime can pull: name segments joined by `/` (the first may be a
@@ -83,7 +84,9 @@ function isImageToken(v: unknown): v is string {
       if (port !== -1) {
         const portText = seg.slice(port + 1);
         if (!/^[0-9]{1,5}$/.test(portText) || Number(portText) < 1 || Number(portText) > 65535) return false;
-        seg = seg.slice(0, port);
+        // With a port the first component is a registry host, not a repository
+        // namespace: each label must be a hostname label (no underscores).
+        return seg.slice(0, port).split('.').every((label) => HOST_LABEL.test(label));
       }
     }
     return IMAGE_SEGMENT.test(seg);
