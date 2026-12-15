@@ -141,7 +141,7 @@ import { mkdtempSync, mkdirSync as mkdir, readFileSync as readFile, statSync, wr
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { declareReceipt, fileToPin, listHome, main, RESIDENT_CATEGORIES, unlistHome, onlyPinataExact, pinFile, pinPrice, PINATA_402 } from './x402-rent.mjs';
+import { declareReceipt, fileToPin, listHome, main, RESIDENT_CATEGORIES, sshKeysOf, unlistHome, onlyPinataExact, pinFile, pinPrice, PINATA_402 } from './x402-rent.mjs';
 
 const PINATA_PAYEE = '0xc900f41481B4F7C612AF9Ce3B1d16A7A1B6bd96E';
 const CID = 'bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy';
@@ -421,4 +421,12 @@ test('main unlist: a refusal prints it and exits 1', async () => {
   const r = await runMain(['unlist', '--lease', LEASE], 404, { error: 'not_listed' });
   assert.equal(r.code, 1);
   assert.deepEqual(r.err, ['unlist refused 404: not_listed']);
+});
+
+test('sshKeysOf skips comment and blank lines, keeping only the key lines', () => {
+  const text = '# my laptop key\nssh-ed25519 AAAA laptop\n\n  # work key\nssh-rsa BBBB work\r\n';
+  assert.deepEqual(sshKeysOf(text), ['ssh-ed25519 AAAA laptop', 'ssh-rsa BBBB work']);
+  assert.deepEqual(sshKeysOf('ssh-ed25519 AAAA laptop\n'), ['ssh-ed25519 AAAA laptop']);
+  assert.deepEqual(sshKeysOf('# only a comment\n\n'), []);
+  assert.deepEqual(sshKeysOf(''), []);
 });
