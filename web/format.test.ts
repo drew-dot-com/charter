@@ -22,6 +22,10 @@ test('pricePerHour is the tick price times the intervals in an hour', () => {
   assert.equal(pricePerHour('5000', 30), 600_000n);
   assert.equal(formatUsdc(pricePerHour('5000', 30)), '$0.60');
   assert.equal(pricePerHour('5000', 60), 300_000n);
+  // A paid offer slower than an hour still costs something an hour: rounding down read as free.
+  assert.equal(pricePerHour('1', 86_400), 1n);
+  assert.equal(pricePerHour('23', 86_400), 1n);
+  assert.equal(perHourNote('1', 86_400), '$0.000001 an hour');
 });
 
 test('landingLink: Basescan for base and evm, Solscan for solana, shared marked', () => {
