@@ -77,13 +77,22 @@ def is_tool_error(result_text: str) -> bool:
     return str(result_text).lstrip().startswith("Error:")
 
 
+def _as_dict(value: Any) -> dict[str, Any]:
+    """`value` when it is a JSON object, else an empty one: a field of the
+    wrong shape reads as absent, never as a crash."""
+    return value if isinstance(value, dict) else {}
+
+
 def summarize(result_text: str) -> str:
     """Summarize a `charter_fetch_pages` result by excerpting its text.
 
     Deterministic and extractive only: every word comes from the tool
     result. A fetch result is JSON with `output.pages[].text` when the job
     finished inside the wait; while it is still running the result carries
-    the lease id and a `next` note instead.
+    the lease id and a `next` note instead. A field that is not the object
+    the tool writes (a string `output`, `rented` or `lease`, a page entry
+    that is not an object) reads as absent: the summary is built after the
+    paid call, so it must not crash and lose what the job returned.
     """
     try:
         data = json.loads(result_text)
@@ -91,25 +100,26 @@ def summarize(result_text: str) -> str:
         return _excerpt(result_text, limit=500)
     if not isinstance(data, dict):
         return _excerpt(result_text, limit=500)
-    pages = (data.get("output") or {}).get("pages")
+    pages = _as_dict(data.get("output")).get("pages")
     if isinstance(pages, list) and pages:
         lines = []
-        rented = data.get("rented") or {}
-        lease_id = rented.get("leaseId") or (data.get("lease") or {}).get("leaseId")
+        rented = _as_dict(data.get("rented"))
+        lease_id = rented.get("leaseId") or _as_dict(data.get("lease")).get("leaseId")
         if lease_id:
             header = f"Lease {lease_id}"
             if rented.get("tx"):
                 header += f" (paid {rented.get('paidUsdc', '?')} USDC, tx {rented['tx']})"
             lines.append(header + ":")
-        for page in pages:
+        for raw_page in pages:
+            page = _as_dict(raw_page)
             url = page.get("url", "?")
             if page.get("error"):
                 lines.append(f"- {url}: (page error: {page['error']})")
             else:
                 lines.append(f"- {url}: {_excerpt(page.get('text', ''))}")
         return "\n".join(lines)
-    lease = data.get("lease") or {}
-    lease_id = lease.get("leaseId") or (data.get("rented") or {}).get("leaseId", "?")
+    lease = _as_dict(data.get("lease"))
+    lease_id = lease.get("leaseId") or _as_dict(data.get("rented")).get("leaseId", "?")
     note = data.get("next") or "the fetch job returned no page text"
     return f"Lease {lease_id}: {_excerpt(note, limit=500)}"
 
