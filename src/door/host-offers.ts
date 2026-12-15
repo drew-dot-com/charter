@@ -64,6 +64,8 @@ export function listedOffers(d: {
 }): () => Promise<Offer[]> {
   /** When each host's last fetch failed (epoch ms). */
   const failedAt = new Map<string, number>();
+  /** Each host's fetch already running: concurrent calls share it instead of fetching the same host twice. */
+  const inFlight = new Map<string, Promise<Offer | 'bad_offer'>>();
   return async () => {
     const offers = await Promise.all(
       d.registry.listed().map(async (r): Promise<Offer | undefined> => {
@@ -72,19 +74,31 @@ export function listedOffers(d: {
         if (age < OFFER_REFRESH_MS) return r.offer;
         const failed = failedAt.get(r.hostId);
         if (failed !== undefined && d.now() - failed < OFFER_REFRESH_MS) return kept;
-        let o: Offer | 'bad_offer';
+        let pending = inFlight.get(r.hostId);
+        if (!pending) {
+          pending = (async (): Promise<Offer | 'bad_offer'> => {
+            let o: Offer | 'bad_offer';
+            try {
+              o = await d.fetchOffer(r.url);
+            } catch {
+              o = 'bad_offer';
+            }
+            if (o !== 'bad_offer') {
+              failedAt.delete(r.hostId);
+              d.registry.setOffer(r.hostId, o, d.now());
+              return o;
+            }
+            failedAt.set(r.hostId, d.now());
+            return 'bad_offer';
+          })();
+          inFlight.set(r.hostId, pending);
+        }
         try {
-          o = await d.fetchOffer(r.url);
-        } catch {
-          o = 'bad_offer';
+          const o = await pending;
+          return o === 'bad_offer' ? kept : o;
+        } finally {
+          if (inFlight.get(r.hostId) === pending) inFlight.delete(r.hostId);
         }
-        if (o !== 'bad_offer') {
-          failedAt.delete(r.hostId);
-          d.registry.setOffer(r.hostId, o, d.now());
-          return o;
-        }
-        failedAt.set(r.hostId, d.now());
-        return kept;
       }),
     );
     return offers.filter((o): o is Offer => o !== undefined);
