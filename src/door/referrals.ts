@@ -45,6 +45,32 @@ interface StoredRecord {
   lastPayoutId?: string;
 }
 
+const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
+const isLowerAddress = (x: unknown): x is string => typeof x === 'string' && isAddress(x) && x === x.toLowerCase();
+const isDecimal = (x: unknown) => typeof x === 'string' && /^(0|[1-9]\d*)$/.test(x);
+const isNonNegative = (x: unknown) => typeof x === 'number' && Number.isFinite(x) && x >= 0;
+const optString = (x: unknown) => x === undefined || typeof x === 'string';
+
+/** Why a parsed referrals file is not the shape `save` writes, or undefined when it is. */
+function check(j: unknown): string | undefined {
+  if (!isObj(j)) return 'file';
+  if (!isObj(j.referrers)) return 'referrers';
+  if (!isObj(j.homes)) return 'homes';
+  for (const [a, r] of Object.entries(j.referrers)) {
+    if (!isLowerAddress(a)) return `referrer ${a}`;
+    if (!isObj(r)) return `referrer ${a} record`;
+    if (!isDecimal(r.earned)) return `referrer ${a} earned`;
+    if (!isDecimal(r.paid)) return `referrer ${a} paid`;
+    if (!isNonNegative(r.hours)) return `referrer ${a} hours`;
+    if (!optString(r.held) || !optString(r.lastPayoutId)) return `referrer ${a} strings`;
+    if (r.owedSince !== undefined && !isNonNegative(r.owedSince)) return `referrer ${a} owedSince`;
+  }
+  for (const [h, a] of Object.entries(j.homes)) {
+    if (h === '' || !isLowerAddress(a)) return `home ${h}`;
+  }
+  return undefined;
+}
+
 /** Per-address earned and paid totals, and which referrer each home is bound to. bigints are decimal strings on disk. */
 export class ReferralStore {
   private readonly referrers = new Map<string, ReferrerRecord>();
@@ -53,7 +79,15 @@ export class ReferralStore {
   constructor(private readonly file: string) {
     const raw = readIfThere(file);
     if (raw === undefined) return;
-    const j = JSON.parse(raw) as { referrers?: Record<string, StoredRecord>; homes?: Record<string, string> };
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error(`referrals file ${file} is not JSON; refusing to drop what referrers are owed`);
+    }
+    const bad = check(parsed);
+    if (bad) throw new Error(`referrals file ${file} is not valid (${bad}); refusing to drop what referrers are owed`);
+    const j = parsed as { referrers: Record<string, StoredRecord>; homes: Record<string, string> };
     for (const [a, r] of Object.entries(j.referrers ?? {})) {
       const rec: ReferrerRecord = { earned: BigInt(r.earned), paid: BigInt(r.paid), hours: r.hours };
       if (r.held !== undefined) rec.held = r.held;
