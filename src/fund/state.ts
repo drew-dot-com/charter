@@ -79,6 +79,8 @@ export function emptyState(): FundState {
   return { grants: {}, spend: { day: '', micro: '0' }, stopAll: false, stopped: [], judgeAttempts: {} };
 }
 
+const GRANT_STATES: GrantState[] = ['queued', 'declined', 'approved_waiting', 'active', 'completed', 'ended_early', 'stopped', 'expired'];
+
 const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
 const isCount = (x: unknown) => typeof x === 'number' && Number.isSafeInteger(x) && x >= 0;
 const isTime = (x: unknown) => x === undefined || (typeof x === 'number' && Number.isFinite(x));
@@ -104,6 +106,21 @@ function check(s: unknown): string | undefined {
     if (h !== undefined && !(isObj(h) && typeof h.leaseId === 'string' && isCount(h.index))) return `grant ${id} hostPaid`;
     const d = g.daySpend;
     if (d !== undefined && !(isObj(d) && typeof d.day === 'string' && typeof d.micro === 'string' && /^\d+$/.test(d.micro))) return `grant ${id} daySpend`;
+    if (g.renewedByGrantee !== undefined && typeof g.renewedByGrantee !== 'boolean') return `grant ${id} renewedByGrantee`;
+    const home = g.home;
+    if (home !== undefined && !(isObj(home) && Array.isArray(home.sshKeys) && home.sshKeys.every((k) => typeof k === 'string') && typeof home.image === 'string')) return `grant ${id} home`;
+    const p = g.pending;
+    if (
+      p !== undefined &&
+      !(
+        isObj(p) &&
+        (p.state === undefined || GRANT_STATES.includes(p.state as GrantState)) &&
+        (p.leaseId === undefined || typeof p.leaseId === 'string') &&
+        (p.paidHours === undefined || isCount(p.paidHours)) &&
+        (p.renewedByGrantee === undefined || typeof p.renewedByGrantee === 'boolean')
+      )
+    )
+      return `grant ${id} pending`;
   }
   const j = s.judgeAttempts;
   if (j !== undefined && !(isObj(j) && Object.values(j).every(isCount))) return 'judgeAttempts';
