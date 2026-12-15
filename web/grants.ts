@@ -39,7 +39,10 @@ export function formatBalance(micro: string | number): string {
 }
 
 function day(ms: number): string {
-  return Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 10) : '';
+  // Finite is not enough: a timestamp past the Date range (about +/-8.64e15 ms) is an Invalid Date,
+  // and toISOString() on it throws, which would lose the whole grants list over one bad row.
+  const d = new Date(ms);
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
 }
 
 function row(g: GrantRow): string {
