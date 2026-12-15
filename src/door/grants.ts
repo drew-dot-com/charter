@@ -123,9 +123,10 @@ function isGrantRecord(g: unknown): g is Grant {
   if (typeof r.name !== 'string' || r.name.trim().length < 1 || r.name.length > MAX_NAME) return false;
   if (!optStr(r.link, MAX_LINK) || !optStr(r.pitch, MAX_PITCH) || !optStr(r.foundVia, MAX_FOUND_VIA)) return false;
   if (r.image !== 'charter-home' && r.image !== 'charter-hermes') return false;
-  if (!Array.isArray(r.sshKeys)) return false;
-  const keys = normalizeSshKeys(r.sshKeys, { checkBlob: false });
-  if (!keys || keys.length !== r.sshKeys.length || keys.some((k, i) => k !== r.sshKeys[i])) return false;
+  const storedKeys: unknown = r.sshKeys;
+  if (!Array.isArray(storedKeys)) return false;
+  const keys = normalizeSshKeys(storedKeys, { checkBlob: false });
+  if (!keys || keys.length !== storedKeys.length || keys.some((k, i) => k !== storedKeys[i])) return false;
   if (r.homeId !== homeIdOf(keys)) return false;
   if (typeof r.tokenHash !== 'string' || !/^[0-9a-f]{64}$/.test(r.tokenHash)) return false;
   if (!time(r.createdAt) || !time(r.updatedAt) || (r.decidedAt !== undefined && !time(r.decidedAt))) return false;
