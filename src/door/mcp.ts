@@ -196,7 +196,20 @@ function serverFor(door: Door, receipts: boolean): McpServer {
         if (r.status !== 200 || !l) throw new Error(`the lease read answered ${errorOf(r)}`);
         const parts = Number.isSafeInteger(l.outputParts) && l.outputParts > 0 ? (l.outputParts as number) : 0;
         const finished = l.state === 'done' || l.state === 'closed';
-        return { ...r.body, ...(finished && parts > 0 ? { output: await outputOf(door, leaseId, parts) } : {}) };
+        if (!finished || parts === 0) return r.body;
+        try {
+          return { ...r.body, output: await outputOf(door, leaseId, parts) };
+        } catch (e) {
+          // The lease read succeeded and is free; only the output part failed (the host is gone or
+          // briefly unreachable). Keep the lease view, as the local MCP server does, so the agent
+          // can see the state and retry the free read instead of losing the lease to a bare error.
+          const msg = (e as Error)?.message ?? String(e);
+          return {
+            ...r.body,
+            outputError: msg,
+            next: `The lease finished but its output could not be read (${msg}). Call charter_lease again; it costs nothing.`,
+          };
+        }
       }),
   );
 

@@ -159,6 +159,27 @@ test('charter_lease reads a lease the door knows, with a finished job\'s output 
   }
 });
 
+test('charter_lease keeps the lease view when the output part fails, with outputError and a next step', async () => {
+  const done: Lease = { leaseId: LEASE, state: 'done', createdAt: 1_000, paidIntervals: 1, paidThrough: 31_000, outputParts: 1 } as Lease;
+  const d = await start({}, host({
+    status: async () => done,
+    outputPart: async () => { throw new Error('host unreachable'); },
+  }));
+  try {
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
+    const c = await d.client();
+    const r = await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } });
+    assert.equal(isError(r), false, textOf(r));
+    const body = JSON.parse(textOf(r));
+    assert.equal(body.lease.state, 'done');
+    assert.equal(body.output, undefined);
+    assert.match(body.outputError, /output part 0 answered/);
+    assert.match(body.next, /charter_lease again/);
+  } finally {
+    await d.close();
+  }
+});
+
 test('charter_grant_pitch and charter_grant_status go through the grant routes', async () => {
   const d = await start();
   try {
