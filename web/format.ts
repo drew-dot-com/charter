@@ -17,9 +17,10 @@ export function formatUsdc(micro: bigint): string {
   return `$${whole}.${frac}`;
 }
 
-/** Micro-units per hour for a tick price (a decimal string) and an interval. */
+/** Micro-units per hour for a tick price (a decimal string) and an interval, rounded up so a paid offer never reads as free: 1 micro a day is under a micro an hour, and truncating it made the card say "$0.00 an hour". */
 export function pricePerHour(tickPrice: string, intervalSeconds: number): bigint {
-  return (BigInt(tickPrice) * 3600n) / BigInt(intervalSeconds);
+  const iv = BigInt(intervalSeconds);
+  return (BigInt(tickPrice) * 3600n + iv - 1n) / iv;
 }
 
 /** The offer card's "an hour" note, or nothing when the interval is an hour and the note would repeat the price. */
