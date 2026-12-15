@@ -1,5 +1,5 @@
 import type { Lease } from '../src/types.js';
-import { ago, clock, decodeOutput, duration, formatUsdc, landingLink, offerFreshness, parseOffer, perHourNote, recordLabel, shortHex, sizeLabel, type JobOutput, type PublicOffer, type PythonOutput } from './format.js';
+import { ago, clock, decodeOutput, duration, formatUsdc, landingLink, offerFreshness, parseLease, parseOffer, perHourNote, recordLabel, shortHex, sizeLabel, type JobOutput, type PublicOffer, type PythonOutput } from './format.js';
 import { call, makePost, type Answer, type DoorInfo } from './pay.js';
 import { leaseSettled, nextTickAt, pollMs } from './schedule.js';
 import { applyStatus, clearHalt, newTickState, runTick, shouldTick, type TickState } from './ticker.js';
@@ -708,7 +708,9 @@ async function readStatus(p: LeasePage): Promise<void> {
   try {
     const a = await call(fetch, `/v1/leases/${p.id}`);
     if (!p.alive) return;
-    const lease = (a.body as { lease?: Lease } | undefined)?.lease;
+    // The door relays the host's status answer; only a lease in the shape this page pays on is
+    // taken (parseLease). A bad one reads as no answer: the last good status stays in force.
+    const lease = parseLease((a.body as { lease?: unknown } | undefined)?.lease);
     if (a.status === 200 && lease) {
       applyStatus(p.t, lease);
       p.notice = undefined;
