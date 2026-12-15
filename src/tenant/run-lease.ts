@@ -279,8 +279,16 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
     if (ticksPaid >= opts.maxIntervals) {
       // No more ticks, but the last interval is paid for: watch it out, to its end.
       const last = await watchUntil(() => Math.max(paidUntil!, slept?.through ?? 0));
-      if (!last.finished) emit({ kind: 'stopped', reason: 'max_intervals' });
-      return result(last.lease, last.finished ? last.stopped! : 'max_intervals', last.output ? { output: last.output } : {});
+      if (last.finished) return result(last.lease, last.stopped!, last.output ? { output: last.output } : {});
+      // The budget branch returns before waitDue's count check, so a host that stalled on the final
+      // tick would otherwise read as a fully run budget. Judge the count only now, after the final
+      // watch: a late acknowledgement that catches up on this read still ran its ticks.
+      if (last.lease.paidIntervals < ticksSent) {
+        emit({ kind: 'stopped', reason: 'stalled' });
+        return result(last.lease, 'stalled');
+      }
+      emit({ kind: 'stopped', reason: 'max_intervals' });
+      return result(last.lease, 'max_intervals', last.output ? { output: last.output } : {});
     }
     const w = await waitDue(s);
     if (w) return w.ended;
