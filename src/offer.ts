@@ -47,6 +47,49 @@ function isStringArray(v: unknown): v is string[] {
 }
 
 /**
+ * An offer id: a bounded token of letters, digits, `.`, `_`, `-`, `:` starting alphanumeric. The id is
+ * how renters address the offer (URLs, logs), so a token with spaces, slashes or control characters
+ * would register and then be unaddressable.
+ */
+function isOfferId(v: unknown): v is string {
+  return typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(v);
+}
+
+/** One lowercase image name segment: alphanumerics joined by single `.`, `_` or `-` separators. */
+const IMAGE_SEGMENT = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
+
+/**
+ * An image token the container runtime can pull: name segments joined by `/` (the first may be a
+ * registry host with a `:port`), an optional `:tag`, an optional `@sha256:` digest, 256 chars at most.
+ */
+function isImageToken(v: unknown): v is string {
+  if (typeof v !== 'string' || v.length === 0 || v.length > 256) return false;
+  let name = v;
+  const at = name.indexOf('@');
+  if (at !== -1) {
+    if (!/^sha256:[0-9a-f]{64}$/.test(name.slice(at + 1))) return false;
+    name = name.slice(0, at);
+  }
+  const slash = name.lastIndexOf('/');
+  const colon = name.lastIndexOf(':');
+  if (colon > slash) {
+    if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(name.slice(colon + 1))) return false;
+    name = name.slice(0, colon);
+  }
+  const segments = name.split('/');
+  return segments.every((seg, i) => {
+    if (i === 0 && segments.length > 1) {
+      const port = seg.lastIndexOf(':');
+      if (port !== -1) {
+        if (!/^[0-9]{1,5}$/.test(seg.slice(port + 1))) return false;
+        seg = seg.slice(0, port);
+      }
+    }
+    return IMAGE_SEGMENT.test(seg);
+  });
+}
+
+/**
  * An offer from its JSON, or null for anything that is not a well-formed Charter offer. `expiresAt` may be 0:
  * a host's own offer, as it hands it to a box, has none.
  */
@@ -59,7 +102,7 @@ export function offerFromJson(text: string): Offer | null {
   } catch {
     return null;
   }
-  if (typeof c.id !== 'string' || !c.id) return null;
+  if (!isOfferId(c.id)) return null;
   if (typeof c.hostId !== 'string' || !/^[0-9a-f]{64}$/.test(c.hostId)) return null;
   if (!isHttpUrl(c.url)) return null;
   if (typeof c.payTo !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(c.payTo)) return null;
@@ -74,7 +117,7 @@ export function offerFromJson(text: string): Offer | null {
   if (!isPositiveInt(c.cpu) || !isPositiveInt(c.memoryMiB) || !isIntervalSeconds(c.intervalSeconds) || !isPositiveInt(c.firstTickGraceSeconds)) {
     return null;
   }
-  if (!isStringArray(c.images)) return null;
+  if (!isStringArray(c.images) || !c.images.every(isImageToken)) return null;
   if (typeof c.hiddenHost !== 'boolean' || typeof c.hiddenEgress !== 'boolean') return null;
 
   let home: Offer['home'];
