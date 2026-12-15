@@ -63,6 +63,17 @@ test("break-even maths", () => {
   ];
   assert.equal(cheapestHttpHomeOffer(mixed).offerId, "hourly");
   assert.equal(cheapestHttpHomeOffer([...mixed].reverse()).offerId, "hourly");
+  // A malformed host-registered offer never wins as cheapest: negative tick or
+  // interval reads as negative rent, a non-numeric tick as NaN, an empty tick as free.
+  const malformed = [
+    { offerId: "neg-tick", tickPrice: "-9000", intervalSeconds: 3600, home: { http: true } },
+    { offerId: "neg-interval", tickPrice: "9000", intervalSeconds: -3600, home: { http: true } },
+    { offerId: "nan-tick", tickPrice: "x", intervalSeconds: 3600, home: { http: true } },
+    { offerId: "empty-tick", tickPrice: "", intervalSeconds: 3600, home: { http: true } },
+    { offerId: "zero-interval", tickPrice: "9000", intervalSeconds: 0, home: { http: true } },
+  ];
+  for (const bad of malformed) assert.equal(cheapestHttpHomeOffer([bad, ...mixed]).offerId, "hourly");
+  assert.equal(cheapestHttpHomeOffer(malformed), undefined);
 });
 
 test("parseRent accepts a plain number string and rejects the rest", () => {
