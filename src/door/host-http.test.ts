@@ -22,7 +22,7 @@ import { HostError } from '../tenant/host-api.js';
 import type { JobSpec, Offer } from '../types.js';
 import { BASE_USDC, type Gate } from '../x402/seller.js';
 import { stubGate } from './x402.js';
-import { CapitalCapError, channelSalt, DepositPendingError, DepositTimeoutError, doorPayer, httpHostApi, DOOR_MAX_TIMEOUT_SECONDS, MAX_OUTPUT_PARTS, PENDING_CHECK_MS, paysOnly, UnexpectedPaymentError, type DepositFor, type DoorPayer, type ReadContract } from './host-http.js';
+import { CapitalCapError, channelSalt, DepositPendingError, DepositTimeoutError, doorPayer, httpHostApi, DOOR_MAX_TIMEOUT_SECONDS, MAX_OUTPUT_PARTS, PENDING_CHECK_MS, paysOnly, UnexpectedPaymentError, openResultOf, type DepositFor, type DoorPayer, type ReadContract } from './host-http.js';
 import { CapitalBook } from './capital.js';
 import { HostQueue } from './host-queue.js';
 import { reapChannels } from './hosts.js';
@@ -844,5 +844,34 @@ test('after a host cuts its tick price, an open lease\'s next tick pays the lowe
   } finally {
     server.closeAllConnections();
     server.close();
+  }
+});
+
+test('a host open answer that is not an OpenResult is refused as a bad host answer', () => {
+  const id = 'a'.repeat(32);
+  assert.deepEqual(openResultOf({ leaseId: id, state: 'awaiting_first_tick' }), { leaseId: id, state: 'awaiting_first_tick' });
+  assert.deepEqual(openResultOf({ leaseId: id, state: 'closed', closedReason: 'busy' }), { leaseId: id, state: 'closed', closedReason: 'busy' });
+  assert.deepEqual(openResultOf({ leaseId: id, state: 'closed', closedReason: 'boot_failed', error: 'no_port' }), {
+    leaseId: id,
+    state: 'closed',
+    closedReason: 'boot_failed',
+    error: 'no_port',
+  });
+  assert.deepEqual(openResultOf({ leaseId: id, state: 'awaiting_first_tick', extra: 'x' }), { leaseId: id, state: 'awaiting_first_tick' });
+  const bad: unknown[] = [
+    {},
+    null,
+    [],
+    'ok',
+    { leaseId: 42, state: 'awaiting_first_tick' },
+    { leaseId: 'not-a-lease-id', state: 'awaiting_first_tick' },
+    { leaseId: id, state: 'running-ish' },
+    { leaseId: id, state: 200 },
+    { leaseId: id, state: 'closed', closedReason: 'whatever_i_say' },
+    { leaseId: id, state: 'closed', closedReason: 'boot_failed', error: { detail: 'x' } },
+    { leaseId: id, state: 'closed', closedReason: 'boot_failed', error: 500 },
+  ];
+  for (const body of bad) {
+    assert.throws(() => openResultOf(body), (e: unknown) => e instanceof HostError && e.status === 502 && e.error === 'bad_open_answer');
   }
 });
