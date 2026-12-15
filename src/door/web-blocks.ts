@@ -31,7 +31,33 @@ export class WebBlocks {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') return new Map();
       throw e;
     }
-    return new Map((JSON.parse(raw) as WebBlock[]).map((b) => [b.homeId, b]));
+    // A file that does not read back as the entries set() writes throws, instead of reading a
+    // takedown as lifted: `blocked: "true"` (or 1) is not `=== true`, so blocked() said false
+    // and enforceWeb turned the home's web address back on. Throwing sends nothing: the pass
+    // in main.ts logs it, and a lease open that asks blocked() fails rather than opening with
+    // a web address the door took down.
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) throw new Error(`${WEB_BLOCKS_FILE} must be an array of web blocks`);
+    const map = new Map<string, WebBlock>();
+    for (const b of parsed as unknown[]) {
+      const e = b as Partial<WebBlock> | null;
+      if (
+        typeof e !== 'object' ||
+        e === null ||
+        Array.isArray(e) ||
+        typeof e.homeId !== 'string' ||
+        !/^[0-9a-f]{16}$/.test(e.homeId) ||
+        typeof e.blocked !== 'boolean' ||
+        typeof e.at !== 'number' ||
+        !Number.isSafeInteger(e.at) ||
+        e.at < 0 ||
+        map.has(e.homeId)
+      ) {
+        throw new Error(`${WEB_BLOCKS_FILE} holds an entry that is not a web block set() writes`);
+      }
+      map.set(e.homeId, e as WebBlock);
+    }
+    return map;
   }
 
   blocked(homeId: string): boolean {
