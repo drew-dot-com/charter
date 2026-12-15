@@ -85,6 +85,12 @@ async def _call(tool: BaseTool, args: dict[str, Any]) -> Any:
     return _parse(await tool.ainvoke(args))
 
 
+def _dict_or_empty(value: Any) -> dict[str, Any]:
+    """A nested tool-result field as a dict; a malformed (non-dict) field reads as absent
+    instead of raising AttributeError on .get and losing a paid job's output."""
+    return value if isinstance(value, dict) else {}
+
+
 def build_graph(tools: Sequence[BaseTool] | Mapping[str, BaseTool]):
     """Compile the offers -> run_python -> lease graph over injected tools.
 
@@ -115,8 +121,8 @@ def build_graph(tools: Sequence[BaseTool] | Mapping[str, BaseTool]):
             return {"error": f"charter_run_python refused: {e}"}
         update: AgentState = {"run_result": result}
         if isinstance(result, dict):
-            rented = result.get("rented") or {}
-            lease = result.get("lease") or {}
+            rented = _dict_or_empty(result.get("rented"))
+            lease = _dict_or_empty(result.get("lease"))
             lease_id = rented.get("leaseId") or lease.get("leaseId")
             if lease_id:
                 update["lease_id"] = lease_id
@@ -135,7 +141,7 @@ def build_graph(tools: Sequence[BaseTool] | Mapping[str, BaseTool]):
         if isinstance(result, dict) and "output" in result:
             update["output"] = result["output"]
             return update
-        lease = result.get("lease") or {} if isinstance(result, dict) else {}
+        lease = _dict_or_empty(result.get("lease")) if isinstance(result, dict) else {}
         lease_state = lease.get("state", "unknown")
         if lease_state in ("done", "closed"):
             update["error"] = f"lease {state['lease_id']} ended ({lease_state}) with no output"
@@ -286,7 +292,7 @@ def _summary(state: AgentState) -> dict[str, Any]:
     if state.get("lease_id"):
         summary["leaseId"] = state["lease_id"]
     run = state.get("run_result")
-    rented = run.get("rented") or {} if isinstance(run, dict) else {}
+    rented = _dict_or_empty(run.get("rented")) if isinstance(run, dict) else {}
     for key in ("paidUsdc", "paidThrough", "tx"):
         if rented.get(key):
             summary[key] = rented[key]
