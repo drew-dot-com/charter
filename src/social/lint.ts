@@ -97,6 +97,10 @@ export function bannedWordRe(word: string): RegExp {
   // plain suffix above) but drops one before -er (guaranteer).
   if (last === 'e' && isConsonant(prev)) alts.push(`${joined(letters.slice(0, -1))}(?:ing|er|ers|est)`);
   if (last === 'e' && prev === 'e') alts.push(`${joined(letters.slice(0, -1))}(?:er|ers)`);
+  // value -> valuing/valuer: vowel + e (other than -ee) also drops the e.
+  if (last === 'e' && isVowel(prev) && prev !== 'e') alts.push(`${joined(letters.slice(0, -1))}(?:ing|er|ers|est)`);
+  // die -> dying, lie -> lying: final -ie becomes y before -ing.
+  if (last === 'e' && prev === 'i') alts.push(`${joined([...letters.slice(0, -2), 'y'])}ing`);
   // party -> parties/partied/partier; a vowel + y keeps the y (the plain suffix above).
   if (last === 'y' && isConsonant(prev)) alts.push(`${joined([...letters.slice(0, -1), 'i'])}(?:es|ed|er|ers|est|ly)`);
   // stop -> stopping/stopped/stopper; airdrop -> airdropping. Only after one vowel, and never w/x/y.

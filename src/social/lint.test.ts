@@ -141,13 +141,13 @@ test('rejects inflected banned words: plural, past and -ing forms', () => {
 });
 
 test('rejects stem-changed inflections of banned words', () => {
-  const all = { rules: { banned: [...DEFAULT_BANNED, 'party', 'stop'] } };
+  const all = { rules: { banned: [...DEFAULT_BANNED, 'party', 'stop', 'value', 'die'] } };
   // e-drop, -ee kept, consonant doubling, y-to-i, and agent/adverb suffixes.
   for (const t of ['escaping', 'escaper', 'guaranteeing', 'guaranteer', 'airdropping', 'airdropper',
-    'jailbreaker', 'parties', 'partied', 'stopping', 'stopped', 'stopper']) {
+    'jailbreaker', 'parties', 'partied', 'stopping', 'stopped', 'stopper', 'valuing', 'valuer', 'dying']) {
     rej(`a ${t} here`, 'banned word', all);
   }
-  for (const ok of ['escapement', 'tokenizer', 'cartoon', 'stopwatch', 'partygoer']) {
+  for (const ok of ['escapement', 'tokenizer', 'cartoon', 'stopwatch', 'partygoer', 'valueless']) {
     assert.deepEqual(run(`a ${ok} here`, all), [], ok);
   }
 });
