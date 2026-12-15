@@ -90,6 +90,12 @@ export interface DoorPayer {
   charged(hostId: string): Promise<bigint>;
   /** `charged`, read synchronously: for the capital allocator, which answers at once. */
   chargedNow(hostId: string): bigint;
+  /**
+   * Deposits chosen for this host but not yet signed (so not yet in the capital book, which `onDeposit`
+   * writes): what the allocator must count beside the book, or two hosts' deposits signed at once each
+   * pass a tier cap that only one of them fits.
+   */
+  reservedNow(hostId: string): bigint;
   /** Forget an unconfirmed deposit for this host (after the door resyncs its channel from chain). */
   clearPendingDeposit(hostId: string): void;
   /**
@@ -324,6 +330,8 @@ export function doorPayer(o: {
   const base = o.fetch ?? fetch;
   const storageOf = (hostId: string) => new FileClientChannelStorage({ directory: hostChannelDir(o.channelDir, hostId) });
   const pending = new Map<string, PendingDeposit>();
+  /** Per host, the deposits chosen but not yet signed: reservedNow. */
+  const reserved = new Map<string, bigint>();
 
   /**
    * One record brought up to the chain (made from it when there is none yet, as after a first deposit whose
@@ -454,6 +462,7 @@ export function doorPayer(o: {
       for (const key of await channelKeys(hostChannelDir(o.channelDir, hostId))) sum += amountOf((await storage.get(key))?.chargedCumulativeAmount);
       return sum;
     },
+    reservedNow: (hostId) => reserved.get(hostId) ?? 0n,
     paidFetch(offer, tickPrice, onDepositSigned) {
       const dir = hostChannelDir(o.channelDir, offer.hostId);
       const storage = storageOf(offer.hostId);
@@ -490,6 +499,17 @@ export function doorPayer(o: {
         if ((await channelKeys(dir)).length === 0 && o.depositFor(offer.hostId) === 'over_cap') throw new CapitalCapError(offer.hostId);
         // The x402 fetch wraps every error in a plain one, so the reason is noted here and rethrown typed.
         const refused = { capped: false, unexpected: false, pending: false };
+        // This call's deposit, reserved from the moment its amount is chosen until `onDeposit` books it
+        // in the capital book (or the payment's creation fails): the allocator counts the reservation,
+        // so a second host's deposit chosen meanwhile sees the tier as this one will leave it.
+        let reservedAmount = 0n;
+        const releaseReserved = (): void => {
+          if (reservedAmount === 0n) return;
+          const left = (reserved.get(offer.hostId) ?? 0n) - reservedAmount;
+          if (left > 0n) reserved.set(offer.hostId, left);
+          else reserved.delete(offer.hostId);
+          reservedAmount = 0n;
+        };
         const scheme = new BatchSettlementEvmScheme(signer, {
           // One channel per host, even for hosts that share a payTo and receiver authorizer: the salt is the hostId.
           salt: channelSalt(offer.hostId),
@@ -505,6 +525,10 @@ export function doorPayer(o: {
               refused.capped = true;
               throw new CapitalCapError(offer.hostId);
             }
+            // No await between the allocator's answer and the reservation: a deposit chosen for
+            // another host from here on counts this one against the tier cap.
+            reserved.set(offer.hostId, (reserved.get(offer.hostId) ?? 0n) + d);
+            reservedAmount += d;
             return d;
           },
         });
@@ -533,7 +557,10 @@ export function doorPayer(o: {
               voucher?: { channelId?: unknown };
             };
             if (typeof p.voucher?.channelId === 'string') await keepConfig(dir, p.voucher.channelId.toLowerCase(), p.channelConfig);
-            if (p.type !== 'deposit' || typeof p.deposit?.amount !== 'string' || typeof p.voucher?.channelId !== 'string') return;
+            if (p.type !== 'deposit' || typeof p.deposit?.amount !== 'string' || typeof p.voucher?.channelId !== 'string') {
+              releaseReserved();
+              return;
+            }
             const channelId = p.voucher.channelId.toLowerCase();
             // Funding pins the config: the first deposit, or the first into a new config once nothing was at risk.
             const c = p.channelConfig as Partial<Record<'receiver' | 'receiverAuthorizer', string> & { withdrawDelay: number }> | undefined;
@@ -543,8 +570,15 @@ export function doorPayer(o: {
             const vb = p.deposit.authorization?.erc3009Authorization?.validBefore;
             const validBefore = typeof vb === 'string' && /^\d{1,15}$/.test(vb) ? Number(vb) : undefined;
             pending.set(offer.hostId, { channelId, balanceAfter: before + amount, amount, ...(validBefore === undefined ? {} : { validBefore }) });
+            // The book takes over from the reservation, with no await between: the allocator never
+            // sees this deposit counted twice, and never sees it counted not at all.
+            releaseReserved();
             o.onDeposit?.(offer.hostId, channelId, amount);
             onDepositSigned?.();
+          })
+          // A payment whose creation failed signed no deposit: its reservation is given back.
+          .onPaymentCreationFailure(async () => {
+            releaseReserved();
           });
         // The 402 itself is read first: when it asks for nothing the door pays, the client never sees it.
         const asked: typeof fetch = async (req, reqInit) => {
@@ -560,6 +594,9 @@ export function doorPayer(o: {
         try {
           return await wrapFetchWithPayment(asked, client)(input, init);
         } catch (e) {
+          // A reservation still held here was never booked (its creation failed): give it back, or it
+          // would count against the tier cap for the door's life.
+          releaseReserved();
           if (refused.pending) throw new DepositPendingError(offer.hostId);
           if (refused.capped) throw new CapitalCapError(offer.hostId);
           if (refused.unexpected) throw new UnexpectedPaymentError();
