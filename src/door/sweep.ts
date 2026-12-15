@@ -30,7 +30,10 @@ export async function sweepOnce(d: SweepDeps): Promise<`0x${string}` | null> {
     }
   }
   try {
-    const amount = (await d.balance()) - d.keep - (d.reserve?.() ?? 0n);
+    const reserve = d.reserve?.() ?? 0n;
+    // A negative reserve (owed read as paid past earned) would send part of the float `keep` holds back.
+    if (reserve < 0n) throw new Error(`reserve is negative (${reserve})`);
+    const amount = (await d.balance()) - d.keep - reserve;
     if (amount <= 0n) return null;
     const hash = await d.transfer(d.to, amount);
     d.log(`sweep: ${amount} micro-USDC to ${d.to}, tx ${hash}`);
