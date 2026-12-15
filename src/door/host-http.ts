@@ -11,7 +11,7 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { signDoorRequest } from '../door-auth.js';
 import { DeadlinePassedError, MIN_SEND_MS, SendTimeoutError } from '../errors.js';
 import { HostError, type HostApi, type OpenResult, type OutputPart, type TickResult } from '../tenant/host-api.js';
-import type { JobSpec, Lease, Micro, Offer } from '../types.js';
+import type { CloseReason, JobSpec, Lease, LeaseState, Micro, Offer } from '../types.js';
 import { BASE_USDC } from '../x402/seller.js';
 import type { DoorChannel } from './channel-chain.js';
 import type { HostQueue } from './host-queue.js';
@@ -623,6 +623,39 @@ function hostErrorOf(a: Answer): HostError {
   return new HostError(a.status, typeof e === 'string' ? e : (a.reason ?? 'unknown'));
 }
 
+const LEASE_STATES: ReadonlySet<string> = new Set(['booting', 'awaiting_first_tick', 'running', 'done', 'closed']);
+const CLOSE_REASONS: ReadonlySet<string> = new Set(['boot_failed', 'missed_tick', 'max_intervals', 'host_restart', 'busy', 'home_in_use']);
+
+/**
+ * A host's open answer, shaped before the door trusts it: a listed host is a stranger's box, so its JSON is
+ * untrusted input, not an OpenResult by cast. The rent route echoes `state`, `closedReason` and `error` to the
+ * renter and books the lease under `leaseId`, so anything that is not a lease id, a known state, a known close
+ * reason and a string error is refused as a bad host answer (502), the way a malformed tick answer is. Extra
+ * fields are dropped. Genuine host answers (awaiting_first_tick, or closed with a reason) pass unchanged.
+ */
+export function openResultOf(body: unknown): OpenResult {
+  const b = body as { leaseId?: unknown; state?: unknown; closedReason?: unknown; error?: unknown } | null;
+  if (
+    !b ||
+    typeof b !== 'object' ||
+    Array.isArray(b) ||
+    typeof b.leaseId !== 'string' ||
+    !/^[0-9a-f]{32}$/.test(b.leaseId) ||
+    typeof b.state !== 'string' ||
+    !LEASE_STATES.has(b.state) ||
+    (b.closedReason !== undefined && (typeof b.closedReason !== 'string' || !CLOSE_REASONS.has(b.closedReason))) ||
+    (b.error !== undefined && typeof b.error !== 'string')
+  ) {
+    throw new HostError(502, 'bad_open_answer');
+  }
+  return {
+    leaseId: b.leaseId,
+    state: b.state as LeaseState,
+    ...(b.closedReason === undefined ? {} : { closedReason: b.closedReason as CloseReason }),
+    ...(b.error === undefined ? {} : { error: b.error }),
+  };
+}
+
 const ok = (a: Answer): boolean => a.status >= 200 && a.status < 300;
 
 /**
@@ -699,7 +732,7 @@ export function httpHostApi(
   };
 
   return {
-    open: async (job: JobSpec) => (await call('POST', '/v1/leases', { job })) as OpenResult,
+    open: async (job: JobSpec) => openResultOf(await call('POST', '/v1/leases', { job })),
     tick: async (leaseId, index, opts) => {
       const key = `${leaseId}:${index}`;
       const deadline = opts?.deadline;
