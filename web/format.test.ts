@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ago, clock, decodeOutput, duration, formatUsdc, landingLink, offerFreshness, parseOffer, perHourNote, pricePerHour, recordLabel, shortHex, sizeLabel, tickOutcome } from './format.js';
+import { ago, clock, decodeOutput, duration, formatUsdc, landingLink, offerFreshness, parseLease, parseOffer, perHourNote, pricePerHour, recordLabel, shortHex, sizeLabel, tickOutcome } from './format.js';
 
 const b64 = (s: string | Uint8Array) => Buffer.from(s).toString('base64');
 
@@ -233,4 +233,41 @@ test('recordLabel says what a renter can check about a host', () => {
   assert.equal(recordLabel({ probesPassed: 1, leasesFinished: 0, successRate: 1, new: true }), 'New host: passed 1 probe, no finished leases yet');
   assert.equal(recordLabel({ probesPassed: 4, leasesFinished: 12, successRate: 0.917, new: false }), '12 leases finished, 92% success, 4 probes passed');
   assert.equal(recordLabel({ probesPassed: 2, leasesFinished: 1, successRate: 1, new: false }), '1 lease finished, 100% success, 2 probes passed');
+});
+
+test('parseLease takes a host status only in the shape the page pays on', () => {
+  const good = {
+    id: 'a'.repeat(32), offerId: 'h:o', job: { image: 'charter-home', args: {} },
+    state: 'running', createdAt: 1, paidIntervals: 2, paidThrough: 1_800_000_000_000,
+    access: { ssh: { host: '203.0.113.9', port: 22, user: 'tenant' } },
+    landing: { chain: 'base', tx: '0x' + 'ab'.repeat(32), shared: true },
+  };
+  const lease = parseLease(good);
+  assert.equal(lease?.state, 'running');
+  assert.equal(lease?.paidIntervals, 2);
+  assert.equal(lease?.paidThrough, 1_800_000_000_000);
+  assert.equal(lease?.job.image, 'charter-home');
+  assert.equal(lease?.landing?.shared, true);
+  // No paidThrough yet is a real status (a poll supplies it); a supplied one that is not a
+  // whole time the page can schedule from is not.
+  assert.ok(parseLease({ ...good, paidThrough: undefined }));
+  for (const paidThrough of ['tomorrow', Infinity, 1.5, -1, 8_640_000_000_000_001]) {
+    assert.equal(parseLease({ ...good, paidThrough }), undefined, String(paidThrough));
+  }
+  // paidIntervals is the next tick's index and BigInt() of it prices the spend: whole or nothing.
+  for (const paidIntervals of [1.5, '2', -1, null, undefined]) {
+    assert.equal(parseLease({ ...good, paidIntervals }), undefined, String(paidIntervals));
+  }
+  assert.equal(parseLease({ ...good, state: 'running ' }), undefined);
+  assert.equal(parseLease({ ...good, state: 'paused' }), undefined);
+  assert.equal(parseLease({ ...good, job: undefined }), undefined);
+  assert.equal(parseLease({ ...good, job: { args: {} } }), undefined);
+  assert.equal(parseLease(null), undefined);
+  assert.equal(parseLease('running'), undefined);
+  // Shown-only fields in the wrong shape are dropped, not fatal.
+  const shown = parseLease({ ...good, outputParts: 1.5, restarts: '2', landing: { chain: 'base' } });
+  assert.ok(shown);
+  assert.equal(shown.outputParts, undefined);
+  assert.equal(shown.restarts, undefined);
+  assert.equal(shown.landing, undefined);
 });

@@ -1,5 +1,7 @@
 /** Pure helpers for the storefront: labels, links, tick answers, output decoding. No DOM, no wallet. */
 
+import type { Lease } from '../src/types.js';
+
 const MIB_PER_GB = 1024;
 
 function trimmed(n: number): string {
@@ -292,6 +294,51 @@ export function parseOffer(o: unknown): PublicOffer | undefined {
     };
   }
   return undefined;
+}
+
+const LEASE_STATES: readonly Lease['state'][] = ['booting', 'awaiting_first_tick', 'running', 'done', 'closed'];
+/** The latest epoch ms a Date can name; a paidThrough past it is not a time this page can schedule or show. */
+const MAX_DATE_MS = 8_640_000_000_000_000;
+
+/**
+ * A lease status as this page can pay on it, or undefined. The door relays the host's own status
+ * answer and a host is an independent operator, so the fields this page acts on are checked the
+ * way parseOffer checks an offer: a state it knows, a whole paidIntervals (the next tick's index,
+ * and BigInt() of it prices the spend in render), a paidThrough that is a real time when present
+ * (it sets when the next tick is due), and the job image that says whether this is a home. A
+ * status that fails is not one this page pays on: the last good one stays in force, the poll
+ * tries again, and no fractional index or never-due tick is ever scheduled from it. Fields the
+ * page only shows are kept only in the shape it shows them in.
+ */
+export function parseLease(v: unknown): Lease | undefined {
+  const x = v as Partial<Lease> | null;
+  const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+  if (!x || typeof x !== 'object') return undefined;
+  if (!LEASE_STATES.includes(x.state as Lease['state'])) return undefined;
+  if (!count(x.paidIntervals)) return undefined;
+  if (x.paidThrough !== undefined && !(count(x.paidThrough) && x.paidThrough <= MAX_DATE_MS)) return undefined;
+  const job = x.job as Partial<Lease['job']> | undefined;
+  if (!job || typeof job.image !== 'string' || !job.image) return undefined;
+  const args = job.args && typeof job.args === 'object'
+    ? Object.fromEntries(Object.entries(job.args).filter((e): e is [string, string] => typeof e[1] === 'string'))
+    : {};
+  const landing = x.landing;
+  return {
+    id: typeof x.id === 'string' ? x.id : '',
+    offerId: typeof x.offerId === 'string' ? x.offerId : '',
+    job: { image: job.image, args },
+    state: x.state as Lease['state'],
+    createdAt: count(x.createdAt) ? x.createdAt : 0,
+    paidIntervals: x.paidIntervals,
+    ...(x.paidThrough !== undefined ? { paidThrough: x.paidThrough } : {}),
+    ...(typeof x.closedReason === 'string' ? { closedReason: x.closedReason as Lease['closedReason'] } : {}),
+    ...(count(x.outputParts) ? { outputParts: x.outputParts } : {}),
+    ...(count(x.restarts) ? { restarts: x.restarts } : {}),
+    ...(x.access && typeof x.access === 'object' ? { access: x.access } : {}),
+    ...(landing && typeof landing.chain === 'string' && typeof landing.tx === 'string'
+      ? { landing: { chain: landing.chain, tx: landing.tx, shared: landing.shared === true } }
+      : {}),
+  };
 }
 
 /** The price could not be checked (a failed lookup), as opposed to a payment request that does not match it. */
