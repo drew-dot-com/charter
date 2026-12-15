@@ -402,8 +402,9 @@ export function doorApp(deps: DoorDeps): express.Express {
       { home: homeOf(job) !== undefined, waiting },
     );
     if (fits[0]) return { offer: fits[0], job };
-    // Offers run this home but every one publishes no free slot: full, not missing.
-    return job && isHomeImage(job.image) && runs.length > 0 ? 'busy' : 'not_found';
+    // A funded offer runs this home but publishes no free slot: full, not missing.
+    // A host merely waiting for funding keeps the old not_found: it is not full.
+    return job && isHomeImage(job.image) && runs.some((o) => o.home?.free === 0 && !waiting(o.hostId)) ? 'busy' : 'not_found';
   };
   /** Books a tick the host took the door's money for and refused: against its own budget, which hides it once spent. */
   const hostRefused = (id: string, lost: Micro, payer: string | undefined): void => {

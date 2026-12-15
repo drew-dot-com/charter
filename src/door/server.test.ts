@@ -2207,6 +2207,57 @@ test('rent: a home rent with no offerId and no free home slot anywhere answers b
   }
 });
 
+test('rent: a home rent whose only match is a host waiting for funding answers not_found, not busy', async () => {
+  const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl you@host';
+  const terms = { diskGiB: 10, retentionDays: 30, slots: 2 };
+  const waiting: Offer = { ...OFFER, id: 'waiting', hostId: 'aa'.repeat(32), tickPrice: 5000n, images: ['charter-home'], home: { ...terms, free: 1 } };
+  const waitingHost = fakeHost();
+  const dir = mkdtempSync(join(tmpdir(), 'door-free-slot-'));
+  const d = await start(fakeHost(), {
+    offers: async () => [waiting],
+    registry: listedRegistry(dir, [waiting.hostId]),
+    api: () => waitingHost.api,
+    fundingWaiting: (id) => id === waiting.hostId,
+  });
+  try {
+    const r = await d.post('/v1/rent', { home: { sshKeys: [key] } });
+    assert.equal(r.status, 404);
+    assert.deepEqual(waitingHost.calls, [], 'nothing is opened');
+    assert.deepEqual(d.settled, [], 'nothing settles');
+    assert.deepEqual(d.gate, [], 'no payment is taken');
+  } finally {
+    d.close();
+  }
+});
+
+test('rent: a waiting host with a free slot plus a funded full host answers busy', async () => {
+  const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl you@host';
+  const terms = { diskGiB: 10, retentionDays: 30, slots: 2 };
+  const waiting: Offer = { ...OFFER, id: 'waiting', hostId: 'aa'.repeat(32), tickPrice: 5000n, images: ['charter-home'], home: { ...terms, free: 1 } };
+  const full: Offer = { ...OFFER, id: 'full', hostId: 'bb'.repeat(32), tickPrice: 6000n, images: ['charter-home'], home: { ...terms, free: 0 } };
+  const waitingHost = fakeHost();
+  const fullHost = fakeHost();
+  const dir = mkdtempSync(join(tmpdir(), 'door-free-slot-'));
+  const d = await start(fakeHost(), {
+    offers: async () => [waiting, full],
+    registry: listedRegistry(dir, [waiting.hostId, full.hostId]),
+    api: (o) => (o.hostId === waiting.hostId ? waitingHost.api : fullHost.api),
+    fundingWaiting: (id) => id === waiting.hostId,
+  });
+  try {
+    const r = await d.post('/v1/rent', { home: { sshKeys: [key] } });
+    assert.equal(r.status, 409);
+    assert.deepEqual(await r.json(), { error: 'busy' });
+    assert.deepEqual(waitingHost.calls, [], 'nothing is opened');
+    assert.deepEqual(fullHost.calls, [], 'nothing is opened');
+    assert.deepEqual(d.settled, [], 'nothing settles');
+    assert.deepEqual(d.gate, [], 'no payment is taken');
+  } finally {
+    d.close();
+  }
+});
+
+
 test('rent: naming a host that publishes no free home slot still lets the host answer (stale free count)', async () => {
   const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl you@host';
   const terms = { diskGiB: 10, retentionDays: 30, slots: 2 };
