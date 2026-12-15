@@ -832,6 +832,31 @@ test('loadState: a missing file is a fresh state, a broken one throws', () => {
   assert.throws(() => loadState(bad));
 });
 
+test('loadState throws on a grant whose home, pending or renewedByGrantee is not the shape saveState writes', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fund-state-'));
+  const file = join(dir, 'state.json');
+  const id = hex();
+  const grant = { grantId: id, fundTicks: 12, reopened: false, home: { sshKeys: ['ssh-ed25519 AAAA'], image: 'charter-home' }, pending: { state: 'active', paidHours: 12, renewedByGrantee: true }, renewedByGrantee: true };
+  const write = (g: unknown) => writeFileSync(file, JSON.stringify({ grants: { [id]: g }, spend: { day: '', micro: '0' }, stopAll: false, stopped: [], judgeAttempts: {} }));
+  write(grant);
+  assert.equal(loadState(file).grants[id]!.renewedByGrantee, true);
+  // A truthy string here reads as renewed, so the watch that records a real renewal never runs;
+  // a home that is not keys and an image is what a re-open is sent with; a pending patch that is
+  // not a DoorPatch is posted to the door, refused, and dropped.
+  for (const bad of [
+    { ...grant, renewedByGrantee: 'false' },
+    { ...grant, home: { sshKeys: 'ssh-ed25519 AAAA', image: 'charter-home' } },
+    { ...grant, home: { sshKeys: ['ssh-ed25519 AAAA'], image: 7 } },
+    { ...grant, pending: 'active' },
+    { ...grant, pending: { state: 'bogus' } },
+    { ...grant, pending: { paidHours: -1 } },
+    { ...grant, pending: { renewedByGrantee: 'true' } },
+  ]) {
+    write(bad);
+    assert.throws(() => loadState(file), /not valid/, JSON.stringify(bad));
+  }
+});
+
 test('loadState reads a state file written before judgeAttempts, daySpend and hostPaid existed', () => {
   const dir = mkdtempSync(join(tmpdir(), 'fund-state-'));
   const file = join(dir, 'state.json');
