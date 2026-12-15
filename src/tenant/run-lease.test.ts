@@ -646,6 +646,19 @@ test('a host that accepts a tick but names no paid time stops no_paid_through, a
   assert.equal(r.lease.state, 'running');
 });
 
+test('a 409 lease_done whose status read still reports running stops closed, with the reason set', async () => {
+  const clock = { t: 1_000_000 };
+  const events: LeaseEvent[] = [];
+  const api = fakeApi({
+    tick: () => { throw new HostError(409, 'lease_done'); },
+    status: () => ({ paidIntervals: 0 }),
+  });
+  const r = await runLease(api, OFFER, JOB, { maxIntervals: 5, now: () => clock.t, sleep: async (ms) => void (clock.t += ms), onEvent: (e) => events.push(e) });
+  assert.equal(r.stopped, 'closed');
+  assert.equal(r.lease.state, 'running');
+  assert.ok(events.some((e) => e.kind === 'stopped' && e.reason === 'closed'));
+});
+
 test('done and max_intervals stops carry their reasons too', async () => {
   const h = await testHost({ runner: { output: async () => RESULT }, afterTick: (host, n) => { if (n === 1) exitJob(host, host.store.all()[0]!.id, RESULT); } });
   try {
