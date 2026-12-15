@@ -49,6 +49,14 @@ test('pollMs: every 5 s on a short or unknown interval, a sixtieth of the interv
   assert.equal(pollMs(3600), 60_000);
 });
 
+test('pollMs: a non-finite interval is unknown, so it polls every 5 s instead of busy-polling', () => {
+  // 1e999 in a host-relayed offer is read by JSON.parse as Infinity; NaN and Infinity handed
+  // to setTimeout both fire at once, so the page would hammer the door with no pause at all.
+  assert.equal(pollMs(Number.NaN), 5_000);
+  assert.equal(pollMs(Number.POSITIVE_INFINITY), 5_000);
+  assert.equal(pollMs(Number.NEGATIVE_INFINITY), 5_000);
+});
+
 test('leaseSettled: a closed lease with its landing known has nothing left to poll for, output or not', () => {
   const landing = { chain: 'base', tx: '0x' + '1'.repeat(64), shared: false };
   // A closed lease never loads output (only a done job does), so its output stays idle for good:
