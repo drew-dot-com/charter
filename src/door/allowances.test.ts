@@ -69,6 +69,28 @@ test('the store reloads from its file and survives a torn last line', () => {
   assert.equal(s3.all().length, 2);
 });
 
+test('a line that parses but is not the record add() writes is skipped, and cannot overwrite a good allowance', () => {
+  const { s, file, now } = store();
+  const a = s.add(req(), 'tok');
+  const v = validatePermission(perm(), o());
+  assert.equal(v.ok, true);
+  const signed = (v as Extract<typeof v, { ok: true }>).signed;
+  s.update(a.allowanceId, { state: 'approved', signed, account: ACCOUNT, hoursPaid: 10 });
+  const good = s.get(a.allowanceId)!;
+  // Wrong-shaped later lines for the same id: a state outside the move table, a bare record, and a
+  // signed whose permission is not an object. Each used to win on reload and make update(),
+  // tokenOk(), pageView() or permissionHolder() throw.
+  appendFileSync(file, JSON.stringify({ ...good, state: 'Active', hoursPaid: -5 }) + '\n');
+  appendFileSync(file, JSON.stringify({ allowanceId: a.allowanceId, state: 'waiting' }) + '\n');
+  appendFileSync(file, JSON.stringify({ ...good, signed: { permission: null } }) + '\n');
+  const s2 = new AllowanceStore(file, () => now.t);
+  assert.deepEqual(s2.get(a.allowanceId), good);
+  assert.equal(s2.tokenOk(a.allowanceId, 'tok'), true);
+  assert.equal(pageView(s2.get(a.allowanceId)!, SPENDER).hoursPaid, 10);
+  assert.equal(s2.permissionHolder(ACCOUNT, '0x1'), a.allowanceId);
+  assert.equal(s2.update(a.allowanceId, { state: 'active' }).state, 'active');
+});
+
 test('liveForHome expires a waiting allowance after 7 days', () => {
   const { s, now } = store();
   const a = s.add(req(), 'tok');
