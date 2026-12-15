@@ -204,11 +204,12 @@ function serverFor(door: Door, receipts: boolean): McpServer {
           // briefly unreachable). Keep the lease view, as the local MCP server does, so the agent
           // can see the state and retry the free read instead of losing the lease to a bare error.
           const msg = (e as Error)?.message ?? String(e);
-          return {
-            ...r.body,
-            outputError: msg,
-            next: `The lease finished but its output could not be read (${msg}). Call charter_lease again; it costs nothing.`,
-          };
+          // A rate_limited part may never recover: the finished lease's host-read budget can be
+          // spent, so the retry hint is bounded instead of inviting endless polling.
+          const next = /rate_limited/.test(msg)
+            ? `The lease finished but its output read was rate limited (${msg}). Wait a minute and call charter_lease once more; if it repeats, stop polling: the finished lease may have exhausted its host-read budget.`
+            : `The lease finished but its output could not be read (${msg}). Call charter_lease again; it costs nothing.`;
+          return { ...r.body, outputError: msg, next };
         }
       }),
   );
