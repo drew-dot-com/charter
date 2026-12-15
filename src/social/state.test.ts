@@ -162,3 +162,28 @@ test('daily defaults when absent and keeps a stored value', () => {
   st.update((s) => void (s.daily = { day: '2026-11-24', topic: 4 }));
   assert.deepEqual(st.get().daily, { day: '2026-11-24', topic: 4 });
 });
+
+test('a negative or fractional daily counter falls back to zero, so it cannot inflate its cap', () => {
+  const f = join(dir(), 'state.json');
+  writeFileSync(f, JSON.stringify({
+    day: '2026-11-24', postsToday: -100, repliesToday: 1.5, authorRepliesToday: { a: -10 },
+    spendUsdToday: -100, geminiCallsToday: -1000,
+  }));
+  const s = new StateStore(f, () => D1).get();
+  assert.equal(s.postsToday, 0);
+  assert.equal(s.repliesToday, 0);
+  assert.deepEqual(s.authorRepliesToday, {});
+  assert.equal(s.spendUsdToday, 0);
+  assert.equal(s.geminiCallsToday, 0);
+  // Well-formed counters for the same day are still kept, fractional spend included.
+  writeFileSync(f, JSON.stringify({
+    day: '2026-11-24', postsToday: 3, repliesToday: 7, authorRepliesToday: { a: 1 },
+    spendUsdToday: 1.25, geminiCallsToday: 42,
+  }));
+  const kept = new StateStore(f, () => D1).get();
+  assert.equal(kept.postsToday, 3);
+  assert.equal(kept.repliesToday, 7);
+  assert.deepEqual(kept.authorRepliesToday, { a: 1 });
+  assert.equal(kept.spendUsdToday, 1.25);
+  assert.equal(kept.geminiCallsToday, 42);
+});
