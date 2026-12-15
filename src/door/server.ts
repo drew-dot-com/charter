@@ -237,15 +237,18 @@ function asPart(v: unknown, part: number): OutputPart | undefined {
  * is the type TickResult promises. A host is an untrusted operator and its answer is unvalidated JSON, so it
  * must not carry a leaseId or state of its own into the door's rent answer, where spreading it after the door's
  * fields once let a host call a paid, running lease a different, closed one. A field of the wrong type is left
- * out rather than shown as sent; a non-boolean `duplicate` is no duplicate.
+ * out rather than shown as sent; a non-boolean `duplicate` is no duplicate. `paidThrough` past
+ * `maxPaidThrough` is left out the same way: the door keeps it in its ledger, where it holds a home
+ * home_in_use, and one tick buys one interval, so paid time far past the intervals paid for is the host's word
+ * for time nobody bought.
  */
-function tickAnswer(t: TickResult): { paidIntervals?: number; paidThrough?: number; duplicate: boolean } {
+function tickAnswer(t: TickResult, maxPaidThrough: number): { paidIntervals?: number; paidThrough?: number; duplicate: boolean } {
   const raw = t as { paidIntervals?: unknown; paidThrough?: unknown; duplicate?: unknown } | null;
   if (!raw || typeof raw !== 'object') return { duplicate: false };
   const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
   return {
     ...(count(raw.paidIntervals) ? { paidIntervals: raw.paidIntervals } : {}),
-    ...(count(raw.paidThrough) ? { paidThrough: raw.paidThrough } : {}),
+    ...(count(raw.paidThrough) && raw.paidThrough <= maxPaidThrough ? { paidThrough: raw.paidThrough } : {}),
     duplicate: raw.duplicate === true,
   };
 }
@@ -1129,7 +1132,13 @@ export function doorApp(deps: DoorDeps): express.Express {
     const before = api.spent();
     try {
       // Shaped before anything reads it: the duplicate check and both answers see only the validated fields.
-      const t = tickAnswer(await api.tick(id, index, deadline === undefined ? {} : { deadline }));
+      // The paid time this tick can have bought: one interval per tick the door paid this host for, this one
+      // included, from when the lease opened or from now, whichever runs later, and one interval more for a
+      // host clock ahead of the door's.
+      const rec0 = ledger.get(id);
+      const intervalMs = offer.intervalSeconds * 1000;
+      const maxPaidThrough = Math.max(now(), (rec0?.createdAt ?? now()) + ((rec0?.ticksPaidToHost ?? 0) + 1) * intervalMs) + intervalMs;
+      const t = tickAnswer(await api.tick(id, index, deadline === undefined ? {} : { deadline }), maxPaidThrough);
       if (t.duplicate) {
         // The host already counted this index: it was paid for nothing, and the renter is not charged.
         const lost = api.spent() - before;
