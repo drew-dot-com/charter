@@ -489,6 +489,72 @@ test('a failed weekly report send is not stamped sent, and the next tick retries
   assert.equal(attempts, 2, 'once sent, the report is not sent again');
 });
 
+test('a report that fails all Monday is delivered late on Tuesday, not stamped sent unsent', async () => {
+  const t = setup({});
+  t.state.update((s) => void (s.week = { key: '2026-W48', hoursPaidAtStart: 0, summaryPosted: true, reportSent: false }));
+  let attempts = 0;
+  t.tg.send = async (text: string) => {
+    attempts++;
+    if (attempts === 1) throw new Error('telegram sendMessage: HTTP 502');
+    t.tg.sent.push(text);
+  };
+  const at = async (ms: number) => {
+    t.clock.now = ms;
+    t.beat();
+    await weeklyTick(t.deps);
+  };
+  await at(Date.UTC(2026, 10, 23, 23, 55)); // Monday, last tick of the day: Telegram down
+  assert.equal(attempts, 1);
+  assert.equal(t.state.get().week.reportSent, false);
+  await at(Date.UTC(2026, 10, 24, 0, 5)); // Tuesday: the close-out must not stamp it sent
+  assert.equal(attempts, 2, 'the Tuesday tick retries the report itself');
+  assert.equal(t.tg.sent.filter((m) => m.startsWith('Weekly report')).length, 1);
+  assert.equal(t.state.get().week.reportSent, true, 'stamped only after the late send resolves');
+  await at(Date.UTC(2026, 10, 24, 0, 10));
+  assert.equal(attempts, 2, 'once delivered late, it is not sent again');
+});
+
+test('a report still unsent after Wednesday is dropped explicitly, never claimed sent, and not retried', async () => {
+  const t = setup({});
+  t.state.update((s) => void (s.week = { key: '2026-W48', hoursPaidAtStart: 0, summaryPosted: true, reportSent: false }));
+  let attempts = 0;
+  t.tg.send = async () => {
+    attempts++;
+    throw new Error('telegram sendMessage: HTTP 502');
+  };
+  const at = async (ms: number) => {
+    t.clock.now = ms;
+    t.beat();
+    await weeklyTick(t.deps);
+  };
+  await at(Date.UTC(2026, 10, 23, 23, 55)); // Monday: fails
+  await at(Date.UTC(2026, 10, 25, 12)); // Wednesday: late window, fails again
+  assert.equal(attempts, 2);
+  assert.equal(t.state.get().week.reportSent, false);
+  await at(Date.UTC(2026, 10, 26, 12)); // Thursday: window ended
+  assert.equal(attempts, 2, 'no send attempt past the bounded late window');
+  assert.equal(t.state.get().week.reportSent, false, 'a dropped report is never stamped sent');
+  assert.ok(t.state.get().log.some((r) => r.kind === 'error' && /report dropped, never sent/.test(r.text)));
+  await at(Date.UTC(2026, 10, 27, 12)); // Friday: no retry, no second drop row
+  assert.equal(attempts, 2);
+  assert.equal(t.state.get().log.filter((r) => /report dropped/.test(r.text)).length, 1);
+});
+
+test('a Monday missed entirely still delivers the report late on Tuesday', async () => {
+  const t = setup({ leases: [lease({ ticksPaidByRenter: 5 })] });
+  t.state.update((s) => void (s.week = { key: '2026-W47', hoursPaidAtStart: 5, summaryPosted: true, reportSent: true }));
+  t.clock.now = Date.UTC(2026, 10, 24, 12); // Tuesday of W48; no Monday tick ran
+  t.beat();
+  await weeklyTick(t.deps);
+  const s = t.state.get();
+  assert.equal(s.week.key, '2026-W48');
+  assert.equal(s.week.summaryPosted, true, 'the summary is still skipped');
+  assert.equal(t.x.posts.length, 0);
+  assert.equal(t.tg.sent.filter((m) => m.startsWith('Weekly report')).length, 1, 'the report is delivered late');
+  assert.equal(s.week.reportSent, true);
+  assert.ok(s.log.some((r) => r.text === 'weekly 2026-W48: Monday missed, no summary'));
+});
+
 // Caps stop both loops for the day (fix round 1, finding 1)
 
 const LINKED = 'A renter came back. https://charter.example';
