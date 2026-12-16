@@ -198,3 +198,30 @@ test('a home opened but not read back is named by lease id, so it can still be r
     );
   }
 });
+
+test('an output part that does not name itself, miscounts its parts, or is not base64 is refused, not joined', async () => {
+  const b64 = (x: string) => Buffer.from(x).toString('base64');
+  const cases: unknown[][] = [
+    [{ part: 0, parts: 0, data: b64('half') }],
+    [{ part: 0, parts: -2, data: b64('half') }],
+    [{ part: 0, parts: 1.5, data: b64('half') }],
+    [{ part: 1, parts: 2, data: b64('AA') }],
+    [{ part: 0, parts: 2, data: b64('AA') }, { part: 0, parts: 2, data: b64('AA') }],
+    [{ part: 0, parts: 2, data: b64('AA') }, { part: 1, parts: 3, data: b64('BB') }],
+    [{ part: 0, parts: 1, data: '!!!' }],
+    [{ part: 0, parts: 1, data: 123 }],
+    [null],
+  ];
+  for (const answers of cases) {
+    const c = { get: async (p: string) => ({ status: 200, body: answers[Number(p.split('/').pop())] }) } as unknown as DoorClient;
+    await assert.rejects(
+      doorHostApi(c).output('a'.repeat(32)),
+      (e: unknown) => e instanceof HostError && e.status === 502 && e.error === 'bad_output_part',
+      JSON.stringify(answers),
+    );
+  }
+  // The well-formed two-part answer still joins whole.
+  const good = [{ part: 0, parts: 2, data: b64('AA') }, { part: 1, parts: 2, data: b64('BB') }];
+  const c = { get: async (p: string) => ({ status: 200, body: good[Number(p.split('/').pop())] }) } as unknown as DoorClient;
+  assert.equal((await doorHostApi(c).output('a'.repeat(32))).toString(), 'AABB');
+});
