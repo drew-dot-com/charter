@@ -137,3 +137,8 @@ test('announcedWalletsKey changes when a second wallet announces late, so the le
   assert.notEqual(announcedWalletsKey(found), one, 'a late second wallet changes the key');
   assert.equal(chooseWallet(found, undefined, undefined).kind, 'pick', 'and Connect now needs the picker the rebuilt box shows');
 });
+
+test('announcedWalletsKey tells one wallet announcing a comma rdns from two wallets', () => {
+  assert.notEqual(announcedWalletsKey([announced('a,b')]), announcedWalletsKey([announced('a'), announced('b')]));
+  assert.notEqual(announcedWalletsKey([announced('io.metamask', 'u1')]), announcedWalletsKey([announced('io.metamask', 'u2')]));
+});
