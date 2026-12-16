@@ -73,6 +73,28 @@ test('health redacts the RPC URL and token', async () => {
   assert.equal(h.ethWei, (10n ** 15n).toString());
 });
 
+test('health keeps every problem one cycle reports under a key, and a key reporting again replaces its old ones', async () => {
+  const d = dir();
+  await once(d, undefined, {
+    runCycle: async (b) => {
+      b.problem('allowance', 'allowance aaaa1111: pull failed');
+      b.problem('allowance', 'allowance bbbb2222: tick price rose');
+      b.problem('door', 'listing allowances: rpc down');
+    },
+  }).run();
+  assert.deepEqual(health(d).problems.map((p: { msg: string }) => p.msg), [
+    'allowance aaaa1111: pull failed',
+    'allowance bbbb2222: tick price rose',
+    'listing allowances: rpc down',
+  ]);
+  await once(d, undefined, {
+    runCycle: async (b) => {
+      b.problem('allowance', 'allowance aaaa1111: still failing');
+    },
+  }).run();
+  assert.deepEqual(health(d).problems.map((p: { msg: string }) => p.msg), ['listing allowances: rpc down', 'allowance aaaa1111: still failing']);
+});
+
 test('low ETH is a problem', async () => {
   const d = dir();
   await once(d, undefined, { eth: LOW_ETH_WEI - 1n }).run();
