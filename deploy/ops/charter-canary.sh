@@ -24,6 +24,9 @@ if [ -r "$ENV_FILE" ]; then
 fi
 DOOR="${CHARTER_DOOR_URL:-https://charterhome.dev}"
 OFFER_MIN_MINUTES="${OFFER_MIN_MINUTES:-5}"
+# A mistyped knob must not pass an expiring offer: [ 1 -lt abc ] errors, the test reads
+# false, and the canary reports ok. Anything that is not a plain count is the default.
+[[ "$OFFER_MIN_MINUTES" =~ ^[0-9]+$ ]] || OFFER_MIN_MINUTES=5
 alert=0; [ "${1:-}" = "--alert" ] && alert=1
 here="$(cd "$(dirname "$0")" && pwd)"
 
@@ -48,9 +51,15 @@ if [ -z "$reason" ]; then
     reason="no machines listed (offers empty). Hosts: $hosts"
   else
     now_ms=$(( $(date +%s) * 1000 ))
-    exp=$(jq -r '[.[] | .expiresAt] | max' "$body")
-    left=$(( (exp - now_ms) / 60000 ))
-    if [ "$left" -lt "$OFFER_MIN_MINUTES" ]; then reason="the only offer expires in $left min (host republishes every 20 min, so it has stopped)"; fi
+    # Only a numeric expiresAt can be read: a string or fractional one breaks the
+    # arithmetic below, left stays empty, and the expiry test reads false (ok).
+    exp=$(jq -r '[.[] | .expiresAt | select(type == "number")] | if length == 0 then empty else (max | floor) end' "$body")
+    if [ -z "$exp" ]; then
+      reason="GET /v1/offers carries no readable expiresAt"
+    else
+      left=$(( (exp - now_ms) / 60000 ))
+      if [ "$left" -lt "$OFFER_MIN_MINUTES" ]; then reason="the only offer expires in $left min (host republishes every 20 min, so it has stopped)"; fi
+    fi
   fi
 fi
 
