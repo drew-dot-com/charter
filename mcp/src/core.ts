@@ -637,7 +637,7 @@ const GRANT_ERRORS: Record<string, string> = {
 
 function grantRefusal(r: Answer): Error {
   const code = typeof r.body?.error === 'string' ? r.body.error.slice(0, 60) : `status ${r.status}`;
-  return new Error(`${GRANT_ERRORS[code] ?? 'the door refused the pitch'} (${code}). Pitching is free; nothing was paid.`);
+  return new Error(`${Object.hasOwn(GRANT_ERRORS, code) ? GRANT_ERRORS[code] : 'the door refused the pitch'} (${code}). Pitching is free; nothing was paid.`);
 }
 
 /** Pitches the grant fund: one free POST. Checks the input first so a mistake costs no request. */
@@ -719,7 +719,7 @@ function allowanceRefusal(r: Answer): Error {
     // The door does not say which allowance: anyone who knows a home's public keys can ask.
     return new Error('this home already has an approved allowance (already_live). If you asked for it, read it with charter_allowance_status or stop it with charter_allowance_stop, using the allowanceId and ownerToken its link returned. A new link can be asked for once it has ended. Nothing was paid.');
   }
-  return new Error(`${ALLOWANCE_ERRORS[code] ?? 'the door refused the allowance request'} (${code}). Nothing was paid.`);
+  return new Error(`${Object.hasOwn(ALLOWANCE_ERRORS, code) ? ALLOWANCE_ERRORS[code] : 'the door refused the allowance request'} (${code}). Nothing was paid.`);
 }
 
 function allowanceArgs(allowanceId: string, ownerToken: string): string {
