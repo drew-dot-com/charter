@@ -4,7 +4,10 @@ import type { StateStore } from './state.js';
 export function timedFetch(ms: number, base: typeof fetch = fetch): typeof fetch {
   return (input, init) => {
     const limit = AbortSignal.timeout(ms);
-    return base(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, limit]) : limit });
+    // A caller may carry its signal on a Request input instead of in init; spreading init alone
+    // would drop it, so only the timeout could ever abort the call.
+    const passed = init && 'signal' in init ? init.signal : input instanceof Request ? input.signal : undefined;
+    return base(input, { ...init, signal: passed ? AbortSignal.any([passed, limit]) : limit });
   };
 }
 
