@@ -41,6 +41,14 @@ test('timedFetch keeps a caller signal', async () => {
   await assert.rejects(p, /aborted by caller/);
 });
 
+test('timedFetch keeps a signal carried by a Request input', async () => {
+  const hang = hanging(() => new Error('aborted by caller'));
+  const ac = new AbortController();
+  const p = timedFetch(60_000, hang)(new Request('https://example.invalid', { signal: ac.signal }));
+  ac.abort();
+  await assert.rejects(p, /aborted by caller/);
+});
+
 test('statusText says paused or live, DRY_RUN, last post and reply, spend and missing settings', () => {
   const state = store();
   const s = state.update((st) => {
