@@ -352,7 +352,10 @@ const SUMMARY_BRIEF =
  * 15:00 UTC. `week.hoursPaidAtStart` is the outside hours paid when the last summary went out (or when the service
  * first ran), so "this week" is a diff. A week with no outside hours paid gets the report but no public summary
  * (Ruling R17), and the week still moves on. A Monday missed entirely, or one that ends before the summary could post,
- * skips that week's summary and takes a new snapshot.
+ * skips that week's summary and takes a new snapshot. The report is not skipped with it: a send that fails on Monday
+ * (or a Monday missed entirely) is retried late on Tuesday and Wednesday, and only stamped sent once a send resolves;
+ * from Thursday the report is dropped with an explicit log row and `reportSent` stays false, so the state never claims
+ * a report went out that did not, and the retry never runs past that bounded window.
  */
 export async function weeklyTick(deps: LoopDeps): Promise<void> {
   const now = deps.now();
@@ -375,15 +378,38 @@ export async function weeklyTick(deps: LoopDeps): Promise<void> {
     return outsideHoursPaid(src, excluded);
   };
 
+  // Not tell(): that swallows a Telegram failure, and stamping reportSent after it would lose
+  // this week's report for good. Send directly and stamp only once the send resolves; a failure
+  // leaves reportSent false, so a later tick retries within the bounded window above.
+  const sendReport = async (): Promise<void> => {
+    try {
+      await deps.tg.send(weeklyReport(deps.state.get(), now, week, deps.cfg));
+      deps.state.update((st) => void (st.week.reportSent = true));
+    } catch (e) {
+      log(deps, { at: now, kind: 'error', text: `weekly ${week}: report send failed, will retry: ${msg(e)}` });
+    }
+  };
+  const reportDropped = (key: string): boolean =>
+    deps.state.get().log.some((r) => r.text.startsWith(`weekly ${key}: report dropped`));
+
   let s = deps.state.get();
   if (s.week.key !== week) {
     const h = await hoursNow();
     if (h === undefined) return;
     const first = s.week.key === '';
+    const prev = s.week;
     deps.state.update((st) => {
-      if (first || !monday) {
+      if (!first && !prev.reportSent && !st.log.some((r) => r.text.startsWith(`weekly ${prev.key}: report dropped`))) {
+        st.log.push({ at: now, kind: 'error', text: `weekly ${prev.key}: report dropped, never sent (the week rolled over)` });
+      }
+      if (first) {
         st.week = { key: week, hoursPaidAtStart: h, summaryPosted: true, reportSent: true };
-        if (!first) st.log.push({ at: now, kind: 'skip', text: `weekly ${week}: Monday missed, no summary` });
+      } else if (!monday) {
+        // The summary is skipped, but the report is still owed: leave
+        // reportSent false so the late retry below delivers it (or logs
+        // the drop) instead of stamping it sent unsent.
+        st.week = { key: week, hoursPaidAtStart: h, summaryPosted: true, reportSent: false };
+        st.log.push({ at: now, kind: 'skip', text: `weekly ${week}: Monday missed, no summary` });
       } else {
         st.week = { key: week, hoursPaidAtStart: st.week.hoursPaidAtStart, summaryPosted: false, reportSent: false };
       }
@@ -393,26 +419,28 @@ export async function weeklyTick(deps: LoopDeps): Promise<void> {
 
   if (!monday) {
     if (s.week.summaryPosted && s.week.reportSent) return;
-    const h = s.week.summaryPosted ? s.week.hoursPaidAtStart : await hoursNow();
-    if (h === undefined) return;
-    deps.state.update((st) => {
-      if (!st.week.summaryPosted) st.log.push({ at: now, kind: 'skip', text: `weekly ${week}: Monday ended before the summary posted` });
-      st.week = { key: week, hoursPaidAtStart: h, summaryPosted: true, reportSent: true };
-    });
+    if (!s.week.summaryPosted) {
+      const h = await hoursNow();
+      if (h !== undefined) {
+        deps.state.update((st) => {
+          st.log.push({ at: now, kind: 'skip', text: `weekly ${week}: Monday ended before the summary posted` });
+          st.week = { key: week, hoursPaidAtStart: h, summaryPosted: true, reportSent: st.week.reportSent };
+        });
+      }
+      // A sources failure must not block the report, which needs no
+      // sources: the summary close-out retries next tick.
+    }
+    if (deps.state.get().week.reportSent || reportDropped(week)) return;
+    // Late retry window: Tuesday and Wednesday only. From Thursday the
+    // report is stale, so drop it explicitly once — reportSent stays
+    // false (never claim it was sent) and the drop row stops any
+    // further retry this week.
+    if (d.getUTCDay() === 2 || d.getUTCDay() === 3) await sendReport();
+    else log(deps, { at: now, kind: 'error', text: `weekly ${week}: report dropped, never sent (late window ended)` });
     return;
   }
 
-  if (hour >= REPORT_HOUR && !s.week.reportSent) {
-    // Not tell(): that swallows a Telegram failure, and stamping reportSent after it would lose
-    // this week's report for good. Send directly and stamp only once the send resolves; a failure
-    // leaves reportSent false, so the next tick this week retries, and the summary below still runs.
-    try {
-      await deps.tg.send(weeklyReport(s, now, week, deps.cfg));
-      deps.state.update((st) => void (st.week.reportSent = true));
-    } catch (e) {
-      log(deps, { at: now, kind: 'error', text: `weekly ${week}: report send failed, will retry: ${msg(e)}` });
-    }
-  }
+  if (hour >= REPORT_HOUR && !s.week.reportSent) await sendReport();
 
   if (hour < SUMMARY_HOUR || s.week.summaryPosted) return;
   const done = (h: number): void => {
