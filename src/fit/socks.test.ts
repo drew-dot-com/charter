@@ -5,6 +5,8 @@ import { connectRequest, parseSocks, replyLength } from './socks.js';
 test('parseSocks reads ALL_PROXY as a home sets it, and nothing else', () => {
   assert.deepEqual(parseSocks('socks5h://172.19.0.1:9050'), { host: '172.19.0.1', port: 9050 });
   assert.deepEqual(parseSocks('socks5://proxy:1080/'), { host: 'proxy', port: 1080 });
+  assert.deepEqual(parseSocks('socks5h://[::1]:1080'), { host: '::1', port: 1080 });
+  assert.deepEqual(parseSocks('socks5://[2001:db8::1]:9050/'), { host: '2001:db8::1', port: 9050 });
   for (const bad of [undefined, '', 'http://x:1', 'socks5h://x', 'socks5h://x:0', 'socks5h://x:70000', 'socks5h://u:p@x:1']) assert.equal(parseSocks(bad), undefined);
 });
 
