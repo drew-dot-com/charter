@@ -31,6 +31,16 @@ test('parseSshKeys refuses a base64 payload that is not an SSH key blob', () => 
     'an ECDSA key with no point',
   );
   assert.equal(parseSshKeys('ssh-rsa AAAAB3NzaC1yc2E='), 'Line 1 is not an SSH public key.', 'an RSA key with no mpints');
+  // An RSA key no sshd would take, or one respelled so it hashes to a second homeId: the same
+  // mpint rules as src/jobs.ts, so the page names the bad line instead of passing it to the door.
+  for (const [line, why] of [
+    ['ssh-rsa AAAAB3NzaC1yc2EAAAABAQAAAAQAwQID', 'e = 1'],
+    ['ssh-rsa AAAAB3NzaC1yc2EAAAABBAAAAAQAwQID', 'an even e'],
+    ['ssh-rsa AAAAB3NzaC1yc2EAAAABAwAAAAQAwQIE', 'an even n'],
+    ['ssh-rsa AAAAB3NzaC1yc2EAAAADAAADAAAABADBAgM=', 'a respelled mpint'],
+    ['ssh-rsa AAAAB3NzaC1yc2EAAAABfwAAAAED', 'e not below n'],
+  ] as const) assert.equal(parseSshKeys(line), 'Line 1 is not an SSH public key.', why);
+  assert.deepEqual(parseSshKeys('ssh-rsa AAAAB3NzaC1yc2EAAAABAwAAAAQAwQID'), ['ssh-rsa AAAAB3NzaC1yc2EAAAABAwAAAAQAwQID'], 'a small odd e below an odd n still passes');
   assert.equal(
     parseSshKeys('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl='),
     'Line 1 is not an SSH public key.',
