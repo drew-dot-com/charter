@@ -17,8 +17,9 @@ export const X_HANDLE = /^[A-Za-z0-9_]{1,15}$/;
 
 /** A handle setting as typed (a leading '@' is dropped), or undefined when unset. Throws for anything else. */
 export function parseXHandle(v: string | undefined, name: string): string | undefined {
-  const s = v?.trim().replace(/^@+/, '');
-  if (!s) return undefined;
+  const raw = v?.trim();
+  if (!raw) return undefined;
+  const s = raw.replace(/^@+/, '');
   if (!X_HANDLE.test(s)) throw new Error(`${name} must be an X handle: 1 to 15 letters, digits or underscores`);
   return s;
 }
