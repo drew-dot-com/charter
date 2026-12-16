@@ -73,6 +73,15 @@ test('a bad number is reported, not defaulted', () => {
   assert.ok(parseSocialConfig({ ...good, GEMINI_CALLS_CAP_DAY: '0' }, read).missing.includes('GEMINI_CALLS_CAP_DAY must be a positive number'));
 });
 
+test('a cap spelled in hex, binary or exponent form is reported, not read as another cap', () => {
+  for (const v of ['0x10', '0b101', '1e2', '+5']) {
+    assert.ok(parseSocialConfig({ ...good, GEMINI_CALLS_CAP_DAY: v }, read).missing.includes('GEMINI_CALLS_CAP_DAY must be a positive number'), v);
+    assert.ok(parseSocialConfig({ ...good, SPEND_CAP_USD_DAY: v }, read).missing.includes('SPEND_CAP_USD_DAY must be a positive number'), v);
+  }
+  // A fractional call cap is not a count of calls.
+  assert.ok(parseSocialConfig({ ...good, GEMINI_CALLS_CAP_DAY: '2.5' }, read).missing.includes('GEMINI_CALLS_CAP_DAY must be a positive number'));
+});
+
 test('payer lists are lowercased, comma split and trimmed', () => {
   const r = parseSocialConfig({ ...good, FIRST_PARTY_PAYERS: `${FUND.toUpperCase().replace('0X', '0x')}, ${'0x' + 'Ef'.repeat(20)} ,,`, PROBE_PAYERS: PROBE.toUpperCase().replace('0X', '0x') }, read);
   assert.deepEqual(r.missing, []);
