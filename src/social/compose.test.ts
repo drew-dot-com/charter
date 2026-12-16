@@ -249,6 +249,12 @@ test('similarity reads numbers as one token, so a post that only bumps a count i
   assert.equal(repeats('A home keeps its disk for 7 days after the lease closes.', [a]), undefined);
 });
 
+test('similarity: a one-word post repeated exactly is a repeat', () => {
+  assert.equal(similarity('Thanks.', 'Thanks.'), 1);
+  assert.ok(repeats('Thanks.', ['Something else entirely.', 'Thanks.']));
+  assert.equal(similarity('Thanks.', 'Paid.'), 0);
+});
+
 test('compose drops a candidate that repeats a recent post and shows the writer the recent posts', async () => {
   const recent = ['Leases running now: 2. Rent is current.'];
   const m = fake({ write: { candidates: ['Leases running now: 2. Rent is current.', 'Two leases run tonight.'] }, check: sourced });
