@@ -134,6 +134,18 @@ test('approved-posts.json with a notBefore that is not a time is refused', () =>
   assert.throws(() => approvedPosts(dir), /notBefore/);
 });
 
+test('approved-posts.json with a blank topic, title or text is refused', () => {
+  for (const draft of [
+    { topic: '', title: 'T', text: 'B' },
+    { topic: 'x', title: '   ', text: 'B' },
+    { topic: 'x', title: 'T', text: '' },
+  ]) {
+    const dir = mkdtempSync(join(tmpdir(), 'appr-'));
+    writeFileSync(join(dir, 'approved-posts.json'), JSON.stringify([draft]));
+    assert.throws(() => approvedPosts(dir), /approved-posts\.json/, JSON.stringify(draft));
+  }
+});
+
 test('a failed send is never repeated; a 429 is', async () => {
   const lost = rig({ createFail: new MoltbookError(500, 'x') });
   await lost.tick();
