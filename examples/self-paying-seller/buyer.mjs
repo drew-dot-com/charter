@@ -71,6 +71,10 @@ export async function buy(url, { account, fetchImpl = globalThis.fetch, maxMicro
 }
 
 export async function accountFromArgs(args, env = process.env) {
+  // One wallet, named once: --key=A --key=B used to sign with A (find is first-wins) and
+  // --key-file a.key --key=B with B, silently paying from a wallet the caller did not last name.
+  const named = args.filter((a) => a.startsWith("--key=") || a === "--key-file" || a.startsWith("--key-file="));
+  if (named.length > 1) throw new Error("wallet given more than once: pass one of --key=0x<64 hex>, --key-file <file> or BUYER_X402_KEY_FILE=<file>");
   const inline = args.find((a) => a.startsWith("--key="))?.slice(6);
   const eqFile = args.find((a) => a.startsWith("--key-file="))?.slice(11);
   // The docs write the space form (--key-file <file>); take the next
