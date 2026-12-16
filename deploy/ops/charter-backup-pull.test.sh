@@ -49,5 +49,17 @@ out=$(run "$T/stale.tgz"); rc=$?
 [ "$rc" = 1 ] && echo "PASS exit 1 on channels.json-only tarball" || { echo "FAIL exit $rc on channels.json-only tarball"; echo "$out"; fails=1; }
 [ "$(kept)" = "$before" ] && echo "PASS channels.json-only tarball not kept" || { echo "FAIL channels.json-only tarball kept"; fails=1; }
 
+# 4. A mistyped flag is refused (exit 2), not read as "pull now": nothing is kept.
+before=$(kept)
+out=$(STUB_TARBALL="$T/good.tgz" CHARTER_BACKUP_DIR="$T/backups" CHARTER_BACKUP_SSH="$T/bin/ssh-stub" CHARTER_BOX=dummy CHARTER_BACKUP_KEY=/nonexistent "$here/charter-backup-pull.sh" --lst 2>&1); rc=$?
+[ "$rc" = 2 ] && echo "PASS exit 2 on mistyped --lst" || { echo "FAIL exit $rc on mistyped --lst"; echo "$out"; fails=1; }
+[ "$(kept)" = "$before" ] && echo "PASS mistyped flag pulled nothing" || { echo "FAIL mistyped flag pulled a backup"; fails=1; }
+
+# 5. A mistyped keep-days falls back to 30: a 40-day-old tarball still rotates out.
+touch -d '40 days ago' "$T/backups/door-data-20000101-000000.tgz" 2>/dev/null || touch -t 200001010000 "$T/backups/door-data-20000101-000000.tgz"
+out=$(STUB_TARBALL="$T/good.tgz" CHARTER_BACKUP_DIR="$T/backups" CHARTER_BACKUP_SSH="$T/bin/ssh-stub" CHARTER_BOX=dummy CHARTER_BACKUP_KEY=/nonexistent CHARTER_BACKUP_KEEP_DAYS=abc "$here/charter-backup-pull.sh"); rc=$?
+[ "$rc" = 0 ] && echo "PASS exit 0 with mistyped keep-days" || { echo "FAIL exit $rc with mistyped keep-days"; echo "$out"; fails=1; }
+[ ! -e "$T/backups/door-data-20000101-000000.tgz" ] && echo "PASS old tarball rotated out on the default" || { echo "FAIL old tarball kept with mistyped keep-days"; fails=1; }
+
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED"; exit 1; fi
