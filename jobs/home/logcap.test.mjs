@@ -95,3 +95,14 @@ test('logcap: a missing directory is waited for, not an exit', async (t) => {
   const exited = new Promise((r) => child.on('exit', () => r('exited')));
   assert.equal(await Promise.race([exited, sleep(1500).then(() => 'running')]), 'running');
 });
+
+test('logcap: a mistyped cap or interval falls back to the defaults, instead of emptying every log or busy-spinning', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'charter-logcap-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'boot.log'), 'x'.repeat(5000));
+  // max=0 used to empty the log on the first pass; every=abc made sleep fail and the loop spin.
+  run(t, dir, { CHARTER_LOG_MAX_BYTES: '0', CHARTER_LOG_CHECK_S: 'abc' });
+  await sleep(1200);
+  assert.equal(statSync(join(dir, 'boot.log')).size, 5000, 'under the default cap, left alone');
+  assert.equal(statSync(join(dir, 'boot.log.1'), { throwIfNoEntry: false }), undefined);
+});
