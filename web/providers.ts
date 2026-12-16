@@ -51,7 +51,9 @@ export function discoverWallets(target: EventTarget): AnnouncedWallet[] {
 
 /** A key for the announced-wallet set: it changes when a wallet announces late, so a region that shows the picker rebuilds. */
 export function announcedWalletsKey(found: readonly AnnouncedWallet[]): string {
-  return found.map((w) => w.info.rdns).join(',');
+  // JSON, not a comma join: an rdns is whatever the announcing page says it is, so one wallet
+  // announcing 'a,b' must not key the same as two announcing 'a' and 'b' (the picker would not rebuild).
+  return JSON.stringify(found.map((w) => [w.info.uuid, w.info.rdns, w.info.name]));
 }
 
 export type WalletChoice =
