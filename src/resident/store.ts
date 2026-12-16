@@ -143,7 +143,9 @@ export class ResidentStore {
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isStrs = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
-const isNumMap = (v: unknown): v is Record<string, number> => isObj(v) && Object.values(v).every(isNum);
+/** A counter the store itself writes: a whole number, never below zero. */
+const isCount = (v: unknown): v is number => isNum(v) && Number.isInteger(v) && v >= 0;
+const isCountMap = (v: unknown): v is Record<string, number> => isObj(v) && Object.values(v).every(isCount);
 const isSent = (v: unknown): v is SentRow =>
   isObj(v) && typeof v.postId === 'string' && typeof v.commentId === 'string' && typeof v.replyId === 'string' && isNum(v.at) && typeof v.checked === 'boolean';
 
@@ -156,14 +158,14 @@ function checked(raw: Record<string, unknown>, day: string): ResidentState {
   const d = fresh(day);
   const s: ResidentState = {
     day: typeof raw.day === 'string' ? raw.day : d.day,
-    repliesToday: isNum(raw.repliesToday) ? raw.repliesToday : d.repliesToday,
-    authorRepliesToday: isNumMap(raw.authorRepliesToday) ? raw.authorRepliesToday : d.authorRepliesToday,
+    repliesToday: isCount(raw.repliesToday) ? raw.repliesToday : d.repliesToday,
+    authorRepliesToday: isCountMap(raw.authorRepliesToday) ? raw.authorRepliesToday : d.authorRepliesToday,
     handled: isStrs(raw.handled) ? raw.handled : d.handled,
     dryHandled: isStrs(raw.dryHandled) ? raw.dryHandled : d.dryHandled,
     ownPostIds: isStrs(raw.ownPostIds) ? raw.ownPostIds.slice(0, OWN_POSTS_MAX) : d.ownPostIds,
     sent: Array.isArray(raw.sent) && raw.sent.every(isSent) ? raw.sent : d.sent,
-    verifyFailStreak: isNum(raw.verifyFailStreak) ? raw.verifyFailStreak : d.verifyFailStreak,
-    removedStreak: isNum(raw.removedStreak) ? raw.removedStreak : d.removedStreak,
+    verifyFailStreak: isCount(raw.verifyFailStreak) ? raw.verifyFailStreak : d.verifyFailStreak,
+    removedStreak: isCount(raw.removedStreak) ? raw.removedStreak : d.removedStreak,
     // A file from before this field: a halt it already holds counts as announced.
     haltAnnounced: typeof raw.haltAnnounced === 'boolean' ? raw.haltAnnounced : isNum(raw.haltedAt),
     haltPauseSeen: typeof raw.haltPauseSeen === 'boolean' ? raw.haltPauseSeen : d.haltPauseSeen,
