@@ -23,7 +23,9 @@ export function campaignSink(next: RequestSink, write: (r: CampaignRow) => void)
       day = d;
       seen = new Set();
     }
-    if (e.p === CAMPAIGN_PATH && e.m === 'GET') {
+    // Only a visit that actually landed counts: a failed answer never sent the reader on,
+    // and marking the visitor seen would attribute a later rent to a link that never worked.
+    if (e.p === CAMPAIGN_PATH && e.m === 'GET' && e.s >= 200 && e.s < 400) {
       if (e.v !== undefined) {
         if (seen.has(e.v)) return;
         seen.add(e.v);
