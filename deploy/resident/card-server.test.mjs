@@ -65,3 +65,28 @@ test('a missing resident-facts.md answers 503 on /about and the card keeps answe
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('a mistyped PORT is refused, instead of listening on a random port or throwing', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'charter-card-'));
+  await copyFile(join(here, 'card-server.mjs'), join(dir, 'card-server.mjs'));
+  await writeFile(join(dir, 'card.json'), '{"name":"resident"}\n');
+  try {
+    for (const bad of ['', 'abc', '99999', '8080.5']) {
+      const child = spawn(process.execPath, [join(dir, 'card-server.mjs')], {
+        env: { ...process.env, PORT: bad },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let stderr = '';
+      child.stderr.on('data', (d) => (stderr += d));
+      const code = await Promise.race([
+        new Promise((resolve) => child.on('exit', resolve)),
+        new Promise((resolve) => setTimeout(() => resolve('still running'), 3000)),
+      ]);
+      child.kill();
+      assert.equal(code, 2, `PORT=${JSON.stringify(bad)}: ${stderr}`);
+      assert.match(stderr, /PORT must be a port number/);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
