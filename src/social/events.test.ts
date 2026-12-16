@@ -139,3 +139,11 @@ test('a lease with no usable interval counts no hours', () => {
   const seen = new Set(['returned:L1']);
   assert.deepEqual(detectEvents(src({ leases: [lease({ ticksPaidByRenter: 500, offer: undefined })] }), seen, cfg), []);
 });
+
+test('a duplicated lease or host row yields each event once', () => {
+  const ev = detectEvents(src({
+    leases: [lease({ lastTickAt: 300 }), lease({ lastTickAt: 300 })],
+    hosts: [{ hostId: 'H1', registeredAt: 50, probes: { passed: 1, lastAt: 60 } }, { hostId: 'H1', registeredAt: 50, probes: { passed: 1, lastAt: 60 } }],
+  }), none, cfg);
+  assert.deepEqual(ev.map((e) => e.id), ['host:H1', 'opened:L1']);
+});
