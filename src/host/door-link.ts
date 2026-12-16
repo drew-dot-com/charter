@@ -48,7 +48,10 @@ export function doorWatch(o: { doorUrl: string; fetch?: typeof fetch; timeoutMs?
       timer ??= setInterval(() => void refresh(), DOOR_READ_EVERY_MS);
       timer.unref();
     },
-    stop: () => clearInterval(timer),
+    stop: () => {
+      clearInterval(timer);
+      timer = undefined; // so a later start() arms a fresh interval instead of reusing the cleared one
+    },
   };
 }
 
@@ -78,6 +81,7 @@ export function hostRegistrar(o: {
   let cancel: (() => void) | undefined;
   let stopped = false;
   const register = async (): Promise<boolean> => {
+    stopped = false; // an explicit register() after stop() resumes the retry loop
     cancel?.();
     cancel = undefined;
     let status = 0;
