@@ -120,3 +120,12 @@ test('search asks recent search for original English posts and maps them like me
   assert.equal(u.searchParams.get('max_results'), '10');
   assert.deepEqual(r, { posts: [{ id: '7', text: 'where do I host my agent', authorId: 'u1', authorHandle: 'ada', conversationId: '7', createdAt: Date.parse('2026-11-26T10:00:00.000Z') }], newestId: '7' });
 });
+
+test('every X request carries a client-side timeout signal', async () => {
+  const { fn, calls } = fake(201, { data: { id: '1' } });
+  const x = new XClient(keys, fn);
+  await x.post('hi');
+  await x.delete('55');
+  assert.equal(calls.length, 2);
+  for (const c of calls) assert.ok(c.init.signal instanceof AbortSignal);
+});
