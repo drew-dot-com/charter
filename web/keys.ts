@@ -10,9 +10,24 @@ const SSH_KEY = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) ([A-Za-z
  * Whether `b64` is a real SSH public key blob of `type` — the same rules as src/jobs.ts isSshKeyBlob,
  * written without Node APIs: canonical base64 that decodes to length-prefixed wire-format fields which
  * exactly consume the blob, the first naming the declared type, and the fields that key type requires:
- * ed25519 is exactly one 32-byte field, RSA is exactly the two mpints (e, n), and ECDSA is exactly its
+ * ed25519 is exactly one 32-byte field, RSA is exactly the two mpints (e, n) in canonical positive
+ * form, with e odd and at least 3, n odd, and e below n (e = 1 is forgeable from the public key
+ * alone, an even e or n is no RSA key at all, and a respelled mpint would hash the same key to a
+ * second homeId), and ECDSA is exactly its
  * curve name and one uncompressed point of that curve's length (65/97/133 bytes).
  */
+/**
+ * An SSH mpint's value, or null when it is not the canonical positive spelling: empty, negative
+ * (the top bit set with no leading zero), or carrying a leading zero the next byte does not need.
+ * The respelling matters beyond sshd: the normalized line is hashed into the homeId, so one RSA
+ * key spelled two ways would otherwise be two homes.
+ */
+function mpint(b: Uint8Array): bigint | null {
+  if (b.length === 0 || (b[0]! & 0x80) !== 0) return null;
+  if (b.length > 1 && b[0] === 0 && (b[1]! & 0x80) === 0) return null;
+  return BigInt(`0x${[...b].map((x) => x.toString(16).padStart(2, '0')).join('')}`);
+}
+
 function isSshKeyBlob(type: string, b64: string): boolean {
   let raw: Uint8Array;
   try {
@@ -36,7 +51,12 @@ function isSshKeyBlob(type: string, b64: string): boolean {
   }
   if (fields.length < 2 || text.decode(fields[0]) !== type) return false;
   if (type === 'ssh-ed25519') return fields.length === 2 && fields[1].length === 32;
-  if (type === 'ssh-rsa') return fields.length === 3 && fields[1].length > 0 && fields[2].length > 0;
+  if (type === 'ssh-rsa') {
+    if (fields.length !== 3) return false;
+    const e = mpint(fields[1]!);
+    const n = mpint(fields[2]!);
+    return e !== null && n !== null && e >= 3n && e % 2n === 1n && n % 2n === 1n && e < n;
+  }
   const ECDSA: Record<string, { curve: string; point: number }> = {
     'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65 },
     'ecdsa-sha2-nistp384': { curve: 'nistp384', point: 97 },
