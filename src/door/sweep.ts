@@ -4,6 +4,7 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { base } from 'viem/chains';
 import { BASE_USDC } from '../x402/seller.js';
 import { errorReason } from './redact.js';
+import { guardedPass } from './pass-guard.js';
 
 export interface SweepDeps {
   /** The wallet's free USDC (channel deposits are already out of it). */
@@ -43,8 +44,11 @@ export async function sweepOnce(d: SweepDeps): Promise<`0x${string}` | null> {
 
 /** Sweeps now and then every `everyMs`. Returns the stop function. */
 export function startSweep(d: SweepDeps, everyMs = 86_400_000): () => void {
-  void sweepOnce(d);
-  const timer = setInterval(() => void sweepOnce(d), everyMs);
+  // One sweep at a time: a transfer still in flight at the next tick must not let a second
+  // sweep read the pre-transfer balance and send the same excess (float and reserve included).
+  const run = guardedPass(async () => { await sweepOnce(d); });
+  void run();
+  const timer = setInterval(() => void run(), everyMs);
   timer.unref();
   return () => clearInterval(timer);
 }
