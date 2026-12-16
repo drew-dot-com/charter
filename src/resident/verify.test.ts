@@ -85,6 +85,9 @@ test('the worked example from the Moltbook docs', async () => {
 test('a numeric string answer is parsed as that number', async () => {
   assert.deepEqual(await solveChallenge(fake({ answer: '15' }, { answer: ' 15.0 ' }), 'w', 'c', TEXT), { answer: '15.00' });
   assert.deepEqual(await solveChallenge(fake({ answer: '-3.456' }, { answer: -3.456 }), 'w', 'c', TEXT), { answer: '-3.46' });
+  // A digit string long enough to overflow is Infinity once parsed, and two of them would agree.
+  const huge = '9'.repeat(400);
+  assert.ok('noAnswer' in (await solveChallenge(fake({ answer: huge }, { answer: huge }), 'w', 'c', TEXT)));
 });
 
 test('noAnswer reasons are fixed strings and never carry a thrown message', async () => {
