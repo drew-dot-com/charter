@@ -221,6 +221,7 @@ test('parseOffer keeps a well-formed home and drops a malformed one', () => {
   const base = { offerId: 'a:b', cpu: 1, memoryMiB: 1024, intervalSeconds: 3600, tickPrice: '7000', hiddenHost: true, images: ['charter-home'] };
   assert.deepEqual(parseOffer({ ...base, home: { diskGiB: 2, retentionDays: 7, slots: 1 } })?.home, { diskGiB: 2, retentionDays: 7, slots: 1 });
   assert.equal(parseOffer({ ...base, home: { diskGiB: 2, retentionDays: 0, slots: 1 } })?.home, undefined);
+  assert.deepEqual(parseOffer({ ...base, home: { diskGiB: 2, retentionDays: 7, shortRetentionDays: 30, slots: 1 } })?.home, { diskGiB: 2, retentionDays: 7, slots: 1 }, 'a short hold longer than the retention is not a short hold');
   assert.equal('home' in parseOffer(base)!, false);
 });
 
