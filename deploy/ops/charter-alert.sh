@@ -44,6 +44,20 @@ new="${2:?usage: charter-alert.sh <key> ok|fail <title> [detail]}"
 title="${3:?usage: charter-alert.sh <key> ok|fail <title> [detail]}"
 detail="${4:-}"
 case "$new" in ok|fail|event) ;; *) echo "charter-alert: state must be ok, fail or event" >&2; exit 2 ;; esac
+# The key names files under $STATE, so it must be one plain file name: a key
+# with a slash or ".." would write (and rm) state files outside $STATE.
+if ! [[ "$key" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || [[ "$key" == *..* ]]; then
+  echo "charter-alert: key must be a plain name (letters, digits, dot, dash, underscore)" >&2; exit 2
+fi
+# Both knobs feed shell arithmetic, where a word reads as a variable (so
+# REALERT_MINUTES=abc means 0 and re-alerts every check) and a leading zero
+# reads as octal (08 is an arithmetic error). Refuse anything but a plain
+# decimal count instead of silently alerting on the wrong cadence.
+for knob in FAIL_AFTER REALERT_MINUTES; do
+  if ! [[ "${!knob}" =~ ^(0|[1-9][0-9]*)$ ]]; then
+    echo "charter-alert: $knob must be a non-negative integer, got '${!knob}'" >&2; exit 2
+  fi
+done
 
 ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 log() { echo "$(ts) $key $*" >> "$STATE/alerts.log"; }
