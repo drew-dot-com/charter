@@ -7,7 +7,9 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { privateKeyToAccount } from 'viem/accounts';
 
 const out = process.argv[2];
-if (!out) {
+// Exactly one argument, and not a flag: a mistyped --dry-run or --help must be a usage error,
+// not the name of the file the new key is written to, and an extra argument is never ignored.
+if (process.argv.length !== 3 || !out || out.startsWith('-')) {
   console.error('usage: new-fund-key.mjs <out file>');
   process.exit(2);
 }
