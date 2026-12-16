@@ -366,10 +366,13 @@ export async function weeklyTick(deps: LoopDeps): Promise<void> {
   const excluded = excludedPayers(deps);
 
   let src: Sources | undefined;
+  let srcFailed = false;
   const hoursNow = async (): Promise<number | undefined> => {
+    if (srcFailed) return undefined;
     if (!src) {
       const read = deps.sources();
       if ('error' in read) {
+        srcFailed = true;
         await alertHourly(deps, 'weekly_sources', `weekly loop skipped: ${read.error}`, now);
         return undefined;
       }
@@ -395,21 +398,29 @@ export async function weeklyTick(deps: LoopDeps): Promise<void> {
   let s = deps.state.get();
   if (s.week.key !== week) {
     const h = await hoursNow();
-    if (h === undefined) return;
     const first = s.week.key === '';
+    // The first run owes no report, so it still waits for a snapshot.
+    // A real rollover does not: the report needs no sources, so a
+    // sources failure must not consume its bounded late window.
+    if (h === undefined && first) return;
     const prev = s.week;
     deps.state.update((st) => {
       if (!first && !prev.reportSent && !st.log.some((r) => r.text.startsWith(`weekly ${prev.key}: report dropped`))) {
         st.log.push({ at: now, kind: 'error', text: `weekly ${prev.key}: report dropped, never sent (the week rolled over)` });
       }
       if (first) {
-        st.week = { key: week, hoursPaidAtStart: h, summaryPosted: true, reportSent: true };
+        st.week = { key: week, hoursPaidAtStart: h as number, summaryPosted: true, reportSent: true };
       } else if (!monday) {
         // The summary is skipped, but the report is still owed: leave
         // reportSent false so the late retry below delivers it (or logs
-        // the drop) instead of stamping it sent unsent.
-        st.week = { key: week, hoursPaidAtStart: h, summaryPosted: true, reportSent: false };
-        st.log.push({ at: now, kind: 'skip', text: `weekly ${week}: Monday missed, no summary` });
+        // the drop) instead of stamping it sent unsent. When the
+        // sources read failed, summaryPosted stays false to mark the
+        // hours snapshot pending: the close-out below fills
+        // hoursPaidAtStart once sources recover, preserving
+        // reportSent, so the next summary diff is not skewed by the
+        // placeholder carried over here.
+        st.week = { key: week, hoursPaidAtStart: h ?? st.week.hoursPaidAtStart, summaryPosted: h !== undefined, reportSent: false };
+        if (h !== undefined) st.log.push({ at: now, kind: 'skip', text: `weekly ${week}: Monday missed, no summary` });
       } else {
         st.week = { key: week, hoursPaidAtStart: st.week.hoursPaidAtStart, summaryPosted: false, reportSent: false };
       }
