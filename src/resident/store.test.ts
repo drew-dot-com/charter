@@ -185,3 +185,25 @@ test('haltPauseSeen: false when fresh and from an older file, kept when written'
   new ResidentStore(f, () => D1).update((s) => void (s.haltPauseSeen = true));
   assert.equal(new ResidentStore(f, () => D1).get().haltPauseSeen, true);
 });
+
+test('a negative or fractional counter falls back instead of buying replies past the cap or delaying a halt', () => {
+  const f = join(dir(), 'state.json');
+  writeFileSync(f, JSON.stringify({
+    day: '2026-12-12', repliesToday: -100, authorRepliesToday: { bob: -5 },
+    verifyFailStreak: -10, removedStreak: 1.5,
+  }));
+  const s = new ResidentStore(f, () => D1).get();
+  assert.equal(s.repliesToday, 0);
+  assert.deepEqual(s.authorRepliesToday, {});
+  assert.equal(s.verifyFailStreak, 0);
+  assert.equal(s.removedStreak, 0);
+  writeFileSync(f, JSON.stringify({
+    day: '2026-12-12', repliesToday: 4, authorRepliesToday: { bob: 2 },
+    verifyFailStreak: 2, removedStreak: 1,
+  }));
+  const kept = new ResidentStore(f, () => D1).get();
+  assert.equal(kept.repliesToday, 4);
+  assert.deepEqual(kept.authorRepliesToday, { bob: 2 });
+  assert.equal(kept.verifyFailStreak, 2);
+  assert.equal(kept.removedStreak, 1);
+});
