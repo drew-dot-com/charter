@@ -9,6 +9,12 @@ import { base } from 'viem/chains';
 
 export const BASE = 'eip155:8453';
 export const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
+/**
+ * The longest `maxTimeoutSeconds` accepted from the door (matches `MAX_TIMEOUT_SECONDS` in
+ * `src/x402/seller.ts` and `DOOR_MAX_TIMEOUT_SECONDS` in `src/door/host-http.ts`): bounds the
+ * signed EIP-3009 authorization's `validBefore`.
+ */
+export const DOOR_MAX_TIMEOUT_SECONDS = 300;
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 const PAID_MS = 60_000;
 const FREE_MS = 20_000;
@@ -25,20 +31,44 @@ export interface DoorClient {
   payTo: string;
 }
 
-interface Requirement { scheme?: string; network?: string; asset?: string; payTo?: string; amount?: string }
+interface Requirement {
+  scheme?: unknown;
+  network?: unknown;
+  asset?: unknown;
+  payTo?: unknown;
+  amount?: unknown;
+  maxTimeoutSeconds?: unknown;
+  extra?: unknown;
+}
 
-/** Of what a 402 offers, only `exact` USDC on Base, to `payTo`, at a decimal amount no more than `maxTick`. */
+/**
+ * Of what a 402 offers, only `exact` EIP-3009 USDC on Base, to `payTo`, at a positive decimal amount
+ * no more than `maxTick`, with `maxTimeoutSeconds` in `1..DOOR_MAX_TIMEOUT_SECONDS`.
+ */
 export function onlyDoorExact(payTo: string, maxTick: bigint) {
-  return (_version: number, reqs: Requirement[]) =>
-    reqs.filter(
-      (r) =>
+  return <T extends Requirement>(_version: number, reqs: T[]): T[] =>
+    reqs.filter((r) => {
+      const extraOk = r.extra === undefined || (r.extra !== null && typeof r.extra === 'object' && !Array.isArray(r.extra));
+      const method = extraOk && r.extra ? (r.extra as Record<string, unknown>).assetTransferMethod : undefined;
+      return (
         r.scheme === 'exact' &&
         r.network === BASE &&
-        String(r.asset).toLowerCase() === BASE_USDC.toLowerCase() &&
-        String(r.payTo).toLowerCase() === String(payTo).toLowerCase() &&
-        /^\d+$/.test(String(r.amount)) &&
-        BigInt(String(r.amount)) <= maxTick,
-    );
+        typeof r.asset === 'string' &&
+        r.asset.toLowerCase() === BASE_USDC.toLowerCase() &&
+        typeof r.payTo === 'string' &&
+        r.payTo.toLowerCase() === String(payTo).toLowerCase() &&
+        typeof r.amount === 'string' &&
+        /^\d+$/.test(r.amount) &&
+        BigInt(r.amount) > 0n &&
+        BigInt(r.amount) <= maxTick &&
+        extraOk &&
+        (method === undefined || method === 'eip3009') &&
+        typeof r.maxTimeoutSeconds === 'number' &&
+        Number.isSafeInteger(r.maxTimeoutSeconds) &&
+        r.maxTimeoutSeconds > 0 &&
+        r.maxTimeoutSeconds <= DOOR_MAX_TIMEOUT_SECONDS
+      );
+    });
 }
 
 /** The amount of the requirement a payment header signed for, or undefined when it names none. */

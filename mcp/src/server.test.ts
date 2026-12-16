@@ -210,6 +210,34 @@ test('a 402 that names another payee is never signed', async () => {
   assert.deepEqual(d.seen.signed, []);
 });
 
+test('a 402 with unbounded maxTimeoutSeconds, permit2, or zero amount is never signed', async () => {
+  for (const [why, mutate] of [
+    ['ten-year timeout', (a: Record<string, unknown>) => { a.maxTimeoutSeconds = 315_360_000; }],
+    ['string timeout', (a: Record<string, unknown>) => { a.maxTimeoutSeconds = '300'; }],
+    ['missing timeout', (a: Record<string, unknown>) => { delete a.maxTimeoutSeconds; }],
+    ['permit2 transfer', (a: Record<string, unknown>) => { a.extra = { ...(a.extra as object), assetTransferMethod: 'permit2' }; }],
+    ['zero amount', (a: Record<string, unknown>) => { a.amount = '0'; }],
+  ] as const) {
+    const o = options();
+    const d = door({ '/v1/offers': [OFFER] });
+    const real = d.fetchFn;
+    const bad = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const res = await real(input, init);
+      const h = res.headers.get('payment-required');
+      if (!h) return res;
+      const req = JSON.parse(Buffer.from(h, 'base64').toString('utf8'));
+      for (const a of req.accepts) mutate(a);
+      return new Response('{}', { status: 402, headers: { 'payment-required': Buffer.from(JSON.stringify(req)).toString('base64') } });
+    }) as typeof fetch;
+    const { call } = await connect(o, bad);
+    const r = await call('charter_run_python', { script: 'print(1)' });
+    assert.equal(r.isError, true, why);
+    assert.match(r.text, /No payment was signed/, why);
+    assert.deepEqual(d.seen.signed, [], why);
+    assert.equal(fileSpendBook(o.spendFile, o.maxDay).spent(today()), 0n, why);
+  }
+});
+
 test('a signed payment the facilitator refuses is not counted; any other answer after signing is', async () => {
   const refused = options();
   const a = door({ '/v1/offers': [OFFER] }, { onPaid: () => new Response('{}', { status: 402 }) });

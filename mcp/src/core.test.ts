@@ -110,19 +110,38 @@ test('USDC amounts convert both ways and refuse anything that is not a plain dec
   for (const bad of ['', '-1', '1e3', '0.0000001', 'abc', '1.']) assert.throws(() => usdcToMicro(bad), /not a USDC amount/);
 });
 
-test('the policy signs only exact USDC on Base to the door payee, within the hourly cap', () => {
-  const ok = { scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAY_TO, amount: '7000' };
+test('the policy signs only exact EIP-3009 USDC on Base to the door payee, within the hourly cap and timeout', () => {
+  const ok = { scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAY_TO, amount: '7000', maxTimeoutSeconds: 300 };
   const pick = onlyDoorExact(PAY_TO.toLowerCase(), 10_000n);
   assert.deepEqual(pick(2, [ok]), [ok]);
+  const allowed = [
+    { ...ok, maxTimeoutSeconds: 1 },
+    { ...ok, extra: { name: 'USD Coin', version: '2' } },
+    { ...ok, extra: { assetTransferMethod: 'eip3009', name: 'USD Coin', version: '2' } },
+  ];
+  assert.deepEqual(pick(2, allowed), allowed);
   const refused = [
     { ...ok, scheme: 'batch-settlement' },
     { ...ok, network: 'eip155:1' },
     { ...ok, asset: '0x0000000000000000000000000000000000000001' },
     { ...ok, payTo: '0x000000000000000000000000000000000000dEaD' },
     { ...ok, amount: '10001' },
+    { ...ok, amount: '0' },
     { ...ok, amount: '-1' },
     { ...ok, amount: '7e3' },
     { ...ok, amount: undefined },
+    { ...ok, maxTimeoutSeconds: 315_360_000 },
+    { ...ok, maxTimeoutSeconds: 301 },
+    { ...ok, maxTimeoutSeconds: 0 },
+    { ...ok, maxTimeoutSeconds: -1 },
+    { ...ok, maxTimeoutSeconds: 30.5 },
+    { ...ok, maxTimeoutSeconds: '300' },
+    { ...ok, maxTimeoutSeconds: undefined },
+    { ...ok, maxTimeoutSeconds: Number.NaN },
+    { ...ok, extra: { assetTransferMethod: 'permit2' } },
+    { ...ok, extra: { assetTransferMethod: 'erc20' } },
+    { ...ok, extra: { assetTransferMethod: '' } },
+    { ...ok, extra: null },
   ];
   assert.deepEqual(pick(2, refused), []);
   assert.deepEqual(pick(2, [...refused, ok]), [ok]);

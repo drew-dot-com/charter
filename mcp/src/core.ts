@@ -20,6 +20,12 @@ import { verifyMessage } from 'viem';
 export const BASE = 'eip155:8453';
 export const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 export const DEFAULT_DOOR = 'https://charterhome.dev';
+/**
+ * The longest `maxTimeoutSeconds` accepted from the door (matches `MAX_TIMEOUT_SECONDS` in
+ * `src/x402/seller.ts` and `DOOR_MAX_TIMEOUT_SECONDS` in `src/door/host-http.ts`): bounds the
+ * signed EIP-3009 authorization's `validBefore`.
+ */
+export const DOOR_MAX_TIMEOUT_SECONDS = 300;
 export const LEASE_ID = /^[0-9a-f]{32}$/;
 
 /** Longest text handed back for one page or one stream, so a tool answer stays readable. */
@@ -93,23 +99,39 @@ export interface Requirement {
   asset?: unknown;
   payTo?: unknown;
   amount?: unknown;
+  maxTimeoutSeconds?: unknown;
+  extra?: unknown;
 }
 
 /**
- * The payment policy: of what a 402 offers, only `exact` in USDC on Base, to the door's own payee, at
- * no more than `maxHour`. Nothing left means nothing is signed.
+ * The payment policy: of what a 402 offers, only `exact` EIP-3009 in USDC on Base, to the door's
+ * own payee, at a positive amount no more than `maxHour` and `maxTimeoutSeconds` in
+ * `1..DOOR_MAX_TIMEOUT_SECONDS`. Nothing left means nothing is signed.
  */
 export function onlyDoorExact(payTo: string, maxHour: bigint) {
   return <T extends Requirement>(_version: number, reqs: T[]): T[] =>
-    reqs.filter(
-      (r) =>
+    reqs.filter((r) => {
+      const extraOk = r.extra === undefined || (r.extra !== null && typeof r.extra === 'object' && !Array.isArray(r.extra));
+      const method = extraOk && r.extra ? (r.extra as Record<string, unknown>).assetTransferMethod : undefined;
+      return (
         r.scheme === 'exact' &&
         r.network === BASE &&
-        String(r.asset).toLowerCase() === BASE_USDC.toLowerCase() &&
-        String(r.payTo).toLowerCase() === payTo.toLowerCase() &&
-        /^\d+$/.test(String(r.amount)) &&
-        BigInt(String(r.amount)) <= maxHour,
-    );
+        typeof r.asset === 'string' &&
+        r.asset.toLowerCase() === BASE_USDC.toLowerCase() &&
+        typeof r.payTo === 'string' &&
+        r.payTo.toLowerCase() === payTo.toLowerCase() &&
+        typeof r.amount === 'string' &&
+        /^\d+$/.test(r.amount) &&
+        BigInt(r.amount) > 0n &&
+        BigInt(r.amount) <= maxHour &&
+        extraOk &&
+        (method === undefined || method === 'eip3009') &&
+        typeof r.maxTimeoutSeconds === 'number' &&
+        Number.isSafeInteger(r.maxTimeoutSeconds) &&
+        r.maxTimeoutSeconds > 0 &&
+        r.maxTimeoutSeconds <= DOOR_MAX_TIMEOUT_SECONDS
+      );
+    });
 }
 
 /** What the server has spent today (UTC), kept on disk so a restart does not reset the day's cap. */

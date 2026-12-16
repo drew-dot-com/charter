@@ -23,7 +23,7 @@ function fake(door: { payTo?: string; network?: string } = {}, extra?: (url: str
 const mk = (f: typeof fetch, over: Record<string, unknown> = {}) =>
   doorClient({ doorUrl: 'https://door.test/', key: KEY, fundToken: 'tok', maxTickMicro: 10000n, fetch: f, ...over } as never);
 
-const req = (o: Record<string, unknown> = {}) => ({ scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAYTO, amount: '7000', ...o });
+const req = (o: Record<string, unknown> = {}) => ({ scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAYTO, amount: '7000', maxTimeoutSeconds: 300, ...o });
 const policy = onlyDoorExact(PAYTO, 10000n);
 const kept = (o: Record<string, unknown>) => (policy(2, [req(o)] as never) as unknown[]).length;
 
@@ -45,16 +45,33 @@ test('the policy keeps an exact Base USDC price to the payee', () => {
   assert.equal(kept({}), 1);
   assert.equal(kept({ amount: '10000' }), 1);
   assert.equal(kept({ payTo: PAYTO.toUpperCase().replace('0X', '0x') }), 1);
+  assert.equal(kept({ maxTimeoutSeconds: 1 }), 1);
+  assert.equal(kept({ extra: { name: 'USD Coin', version: '2' } }), 1);
+  assert.equal(kept({ extra: { assetTransferMethod: 'eip3009', name: 'USD Coin', version: '2' } }), 1);
 });
 
-test('the policy drops batch, other payees, other networks, other assets and a price over the cap', () => {
+test('the policy drops batch, other payees, other networks, other assets and unbounded amount, timeout, or transfer method', () => {
   assert.equal(kept({ scheme: 'batch-settlement' }), 0, 'batch');
   assert.equal(kept({ payTo: '0x2222222222222222222222222222222222222222' }), 0, 'payee');
   assert.equal(kept({ network: 'eip155:1' }), 0, 'network');
   assert.equal(kept({ asset: '0x2222222222222222222222222222222222222222' }), 0, 'asset');
   assert.equal(kept({ amount: '10001' }), 0, 'cap');
+  assert.equal(kept({ amount: '0' }), 0, 'zero amount');
+  assert.equal(kept({ amount: '00' }), 0, 'zeroes amount');
   assert.equal(kept({ amount: '1e3' }), 0, 'not decimal');
   assert.equal(kept({ amount: '-5' }), 0, 'negative');
+  assert.equal(kept({ maxTimeoutSeconds: 315_360_000 }), 0, 'ten-year maxTimeoutSeconds');
+  assert.equal(kept({ maxTimeoutSeconds: 301 }), 0, 'over maxTimeoutSeconds');
+  assert.equal(kept({ maxTimeoutSeconds: 0 }), 0, 'zero maxTimeoutSeconds');
+  assert.equal(kept({ maxTimeoutSeconds: -1 }), 0, 'negative maxTimeoutSeconds');
+  assert.equal(kept({ maxTimeoutSeconds: 30.5 }), 0, 'fractional maxTimeoutSeconds');
+  assert.equal(kept({ maxTimeoutSeconds: '300' }), 0, 'string maxTimeoutSeconds');
+  assert.equal(kept({ maxTimeoutSeconds: undefined }), 0, 'missing maxTimeoutSeconds');
+  assert.equal(kept({ maxTimeoutSeconds: Number.NaN }), 0, 'NaN maxTimeoutSeconds');
+  assert.equal(kept({ extra: { assetTransferMethod: 'permit2', name: 'USD Coin', version: '2' } }), 0, 'permit2');
+  assert.equal(kept({ extra: { assetTransferMethod: 'erc20' } }), 0, 'unknown assetTransferMethod');
+  assert.equal(kept({ extra: { assetTransferMethod: '' } }), 0, 'empty assetTransferMethod');
+  assert.equal(kept({ extra: null }), 0, 'null extra');
 });
 
 test('get() reads without a bearer, never follows redirects, parses JSON or null', async () => {
@@ -111,6 +128,23 @@ test('pay() signs nothing when the 402 offers only batch', async () => {
   await assert.rejects(c.pay('/v1/rent', { a: 1 }));
   const rents = calls.filter((x) => x.url.endsWith('/v1/rent'));
   assert.equal(rents.length, 1, 'no retry with a payment');
+});
+
+test('pay() signs nothing when the 402 asks unbounded maxTimeoutSeconds, permit2, or zero amount', async () => {
+  for (const [why, over] of [
+    ['ten-year timeout', { maxTimeoutSeconds: 315_360_000, extra: { name: 'USD Coin', version: '2' } }],
+    ['string timeout', { maxTimeoutSeconds: '300', extra: { name: 'USD Coin', version: '2' } }],
+    ['missing timeout', { maxTimeoutSeconds: undefined, extra: { name: 'USD Coin', version: '2' } }],
+    ['permit2 transfer', { extra: { assetTransferMethod: 'permit2', name: 'USD Coin', version: '2' } }],
+    ['zero amount', { amount: '0', extra: { name: 'USD Coin', version: '2' } }],
+  ] as const) {
+    const offer = { x402Version: 2, error: 'payment required', resource: { url: 'https://door.test/v1/rent' }, accepts: [req(over)] };
+    const { f, calls } = fake({}, (u) =>
+      u.endsWith('/v1/rent') ? json(402, {}, { 'payment-required': Buffer.from(JSON.stringify(offer)).toString('base64') }) : undefined);
+    const c = await mk(f);
+    await assert.rejects(c.pay('/v1/rent', { a: 1 }), why);
+    assert.equal(calls.filter((x) => x.url.endsWith('/v1/rent')).length, 1, `${why}: no retry with a payment`);
+  }
 });
 
 test('usdcBalance reads balanceOf on Base USDC through the injected reader', async () => {
