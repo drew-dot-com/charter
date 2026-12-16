@@ -581,3 +581,18 @@ test('waitWhile: returns true once busy clears, false after maxMs, sleeping in s
   assert.equal(await waitWhile(() => true, 1_000, sleep), false);
   assert.deepEqual(slept, [250, 250, 250, 250]);
 });
+
+test('ops: an applied count past the lines there are does not skip every later op', () => {
+  const r = rig();
+  op(r, { op: 'bind', homeId: 'h1', address: A });
+  assert.equal(applyReferralOps(r.d), 1);
+  // The ops file is replaced with a shorter one while the count still says 999.
+  writeFileSync(r.d.opsFile, JSON.stringify({ op: 'bind', homeId: 'h2', address: B }) + '\n');
+  writeFileSync(`${r.d.opsFile}.applied`, '999');
+  assert.equal(applyReferralOps(r.d), 0, 'the line there is not replayed');
+  assert.equal(r.d.store.homeReferrer('h2'), undefined);
+  assert.equal(readFileSync(`${r.d.opsFile}.applied`, 'utf8').trim(), '1');
+  op(r, { op: 'bind', homeId: 'h3', address: B });
+  assert.equal(applyReferralOps(r.d), 1, 'the next appended op runs');
+  assert.equal(r.d.store.homeReferrer('h3'), B);
+});
