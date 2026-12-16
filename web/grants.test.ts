@@ -72,4 +72,7 @@ test('formatBalance is exact', () => {
   assert.equal(formatBalance('12345678'), '12.345678');
   assert.equal(formatBalance('9007199254740993'), '9007199254.740993');
   assert.equal(formatBalance('junk'), 'unknown');
+  assert.equal(formatBalance(''), 'unknown');
+  assert.equal(formatBalance(' '), 'unknown');
+  assert.equal(formatBalance('0x10'), 'unknown');
 });
