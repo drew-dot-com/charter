@@ -79,9 +79,19 @@ def drain(stream, cap, sink):
     sink['truncated'] = truncated
 
 
+def positive_int_env(name, default):
+    """A knob the host set: a mistyped value falls back to the default, instead of
+    failing the wrapper (or, at 0, killing the script before it starts)."""
+    try:
+        value = int(os.environ.get(name, default))
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
 def limit_script():
     """Runs in the script's process before it starts. Best effort: a platform without a limit keeps the container's."""
-    procs = int(os.environ.get('CHARTER_SCRIPT_MAX_PROCS', SCRIPT_MAX_PROCS))
+    procs = positive_int_env('CHARTER_SCRIPT_MAX_PROCS', SCRIPT_MAX_PROCS)
     for name, value in (('RLIMIT_NPROC', procs), ('RLIMIT_AS', SCRIPT_MAX_ADDRESS_BYTES)):
         which = getattr(resource, name, None)
         if which is None:
@@ -99,7 +109,7 @@ def main():
         fail('SCRIPT is empty')
     if len(raw) > MAX_SCRIPT_BYTES:
         fail(f'SCRIPT is {len(raw)} bytes, max {MAX_SCRIPT_BYTES}')
-    wall = int(os.environ.get('CHARTER_WALL_SECONDS', WALL_SECONDS))
+    wall = positive_int_env('CHARTER_WALL_SECONDS', WALL_SECONDS)
 
     work = tempfile.mkdtemp(prefix='job-')
     path = os.path.join(work, 'job.py')
