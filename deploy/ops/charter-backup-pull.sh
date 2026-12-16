@@ -20,6 +20,9 @@ BOX="${CHARTER_BOX:-root@167.233.221.236}"
 # point it at a stub that cats a synthetic tarball.
 SSH="${CHARTER_BACKUP_SSH:-ssh}"
 KEEP_DAYS="${CHARTER_BACKUP_KEEP_DAYS:-30}"
+# A mistyped keep-days must not silently stop rotation: find -mtime +abc errors after
+# the pull already reported ok, and old tarballs pile up. Not a plain count: default.
+[[ "$KEEP_DAYS" =~ ^[0-9]+$ ]] || KEEP_DAYS=30
 LOG="$BACKUP_DIR/pull.log"
 mkdir -p "$BACKUP_DIR"
 ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -32,6 +35,9 @@ case "${1:-}" in
     mkdir -p "$dest"
     case "$inner" in charter-fund/*) member="$inner" ;; *) member="data/$inner" ;; esac
     tar -xzf "$tgz" -C "$dest" "$member" && echo "restored $dest/$member" && ls -la "$dest/$member"; exit $? ;;
+  '') ;;
+  # A mistyped flag (--lst, --restor) is refused, not read as "pull now".
+  *) echo "usage: charter-backup-pull.sh [--list | --restore <tarball> <path inside data/> [dest dir]]" >&2; exit 2 ;;
 esac
 
 stamp="$(date -u +%Y%m%d-%H%M%S)"
