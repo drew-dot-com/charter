@@ -58,6 +58,17 @@ test('comments flattens the tree and follows the cursor', async () => {
   assert.equal(calls[1].url, `${MOLTBOOK_API}/posts/p1/comments?sort=new&limit=100&cursor=CUR%201`);
 });
 
+test('comments flattens a deeply nested reply chain without recursing', async () => {
+  const depth = 50_000;
+  let nested = '{"id":"leaf","replies":[]}';
+  for (let i = depth - 2; i >= 0; i--) nested = `{"id":"c${i}","replies":[${nested}]}`;
+  const { fn } = fake([{ raw: `{"comments":[${nested}],"has_more":false}` }]);
+  const all = await new MoltbookClient('k', fn).comments('p1');
+  assert.equal(all.length, depth);
+  assert.equal(all[0].id, 'c0');
+  assert.equal(all[all.length - 1].id, 'leaf');
+});
+
 test('comments stops after 10 pages', async () => {
   const { fn, calls } = fake([{ body: { comments: [rawComment('c')], has_more: true, next_cursor: 'x' } }]);
   const all = await new MoltbookClient('k', fn).comments('p1');
