@@ -30,14 +30,26 @@ export function idleMsFor(intervalSeconds: Iterable<number>): number {
 /** The slice of BatchSettlementChannelManager the command and the timers use. */
 export type ClaimManager = Pick<BatchSettlementChannelManager, 'claim' | 'refund' | 'settle' | 'start'>;
 
-const unspent = (c: Channel): bigint => BigInt(c.balance) - BigInt(c.chargedCumulativeAmount);
-const unclaimed = (c: Channel): bigint => BigInt(c.chargedCumulativeAmount) - BigInt(c.totalClaimed);
+const DECIMAL = /^\d+$/;
+const amount = (s: string): bigint | undefined => (typeof s === 'string' && DECIMAL.test(s) ? BigInt(s) : undefined);
+/** Balance above what the vouchers cover, or undefined when a stored amount is not a decimal string. */
+const unspent = (c: Channel): bigint | undefined => {
+  const balance = amount(c.balance);
+  const charged = amount(c.chargedCumulativeAmount);
+  return balance === undefined || charged === undefined ? undefined : balance - charged;
+};
+/** Vouchers past what is claimed on chain, or undefined when a stored amount is not a decimal string. */
+const unclaimed = (c: Channel): bigint | undefined => {
+  const charged = amount(c.chargedCumulativeAmount);
+  const claimed = amount(c.totalClaimed);
+  return charged === undefined || claimed === undefined ? undefined : charged - claimed;
+};
 const pending = (c: Channel, now: number): boolean => c.pendingRequest !== undefined && c.pendingRequest.expiresAt > now;
 const idle = (c: Channel, now: number, idleMs: number): boolean => now - c.lastRequestTimestamp >= idleMs;
 
 /** Channels to refund now: idle for `idleMs`, no live request, and a balance above what their vouchers cover. */
 export function selectRefundable(channels: Channel[], now: number, idleMs = REFUND_IDLE_MS): Channel[] {
-  return channels.filter((c) => unspent(c) > 0n && !pending(c, now) && idle(c, now, idleMs));
+  return channels.filter((c) => (unspent(c) ?? 0n) > 0n && !pending(c, now) && idle(c, now, idleMs));
 }
 
 /**
@@ -55,7 +67,7 @@ export function selectRefundable(channels: Channel[], now: number, idleMs = REFU
 export function selectClaimable(channels: Channel[], now: number, idleMs = REFUND_IDLE_MS): Channel[] {
   return channels.filter(
     (c) =>
-      unclaimed(c) > 0n &&
+      (unclaimed(c) ?? 0n) > 0n &&
       (c.withdrawRequestedAt > 0 || idle(c, now, idleMs) || now - c.lastRequestTimestamp >= c.channelConfig.withdrawDelay * 1000 - 2 * CLAIM_INTERVAL_SECONDS * 1000),
   );
 }
