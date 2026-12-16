@@ -96,6 +96,12 @@ export function onTick(
   }
   if (index < l.paidIntervals) return { lease: l, duplicate: true };
   if (index > l.paidIntervals) throw new LeaseError('out_of_order');
+  // A non-finite time or interval would write a paidThrough due() can never pass (NaN compares
+  // false against every clock), leaving the lease running unpaid forever; a negative interval
+  // would move the paid time backwards. Refuse before applying the tick.
+  if (!Number.isFinite(now) || !Number.isFinite(intervalMs) || intervalMs <= 0 || !Number.isFinite((l.paidThrough ?? now) + intervalMs)) {
+    throw new Error('tick time and interval must be finite, with a positive interval');
+  }
   const from = l.paidThrough ?? now;
   return {
     lease: { ...l, state: 'running', paidIntervals: l.paidIntervals + 1, paidThrough: from + intervalMs },
