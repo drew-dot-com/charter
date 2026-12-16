@@ -98,6 +98,10 @@ export function onWalletChange(eth: Eip1193 & WalletEvents, address: string, cha
     if (typeof first !== 'string' || first.toLowerCase() !== address.toLowerCase()) onStale();
   });
   eth.on?.('chainChanged', (chainId) => {
-    if (chainId !== chainIdHex) onStale();
+    // A chain id is a number: 0X2105 and 0x02105 are the chain the page connected to, spelled
+    // another way, not a move away from it. Anything that is not a hex id is a move.
+    const same = typeof chainId === 'string' && /^0[xX][0-9a-fA-F]+$/.test(chainId)
+      && BigInt(chainId) === BigInt(chainIdHex);
+    if (!same) onStale();
   });
 }
