@@ -67,6 +67,7 @@ test('a lease id in the path is logged as :id, never raw (issue #72)', async () 
 test('redactPath only redacts 32+ hex segments, leaving short ids and words alone', () => {
   assert.equal(redactPath('/v1/leases/0123456789abcdef0123456789abcdef/output/2'), '/v1/leases/:id/output/2');
   assert.equal(redactPath('/v1/grants/0123456789abcdef0123456789abcdef0123456789abcdef'), '/v1/grants/:id');
+  assert.equal(redactPath('/v1/leases/0123456789ABCDEF0123456789ABCDEF/ticks'), '/v1/leases/:id/ticks', 'an upper-case spelling lower-cases to the bearer id');
   assert.equal(redactPath('/v1/rent'), '/v1/rent');
   assert.equal(redactPath('/v1/leases/abc123'), '/v1/leases/abc123');
   assert.equal(redactPath('/v1/leases/0123456789abcdef0123456789abcdeg'), '/v1/leases/0123456789abcdef0123456789abcdeg');
