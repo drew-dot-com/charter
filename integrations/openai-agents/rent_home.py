@@ -451,6 +451,12 @@ class CharterScriptedModel(Model):
         lease = lease_data.get("lease")
         if not isinstance(lease, Mapping):
             return self._error("charter_lease returned no lease object", lease_id)
+        if lease.get("leaseId") != lease_id:
+            return self._error(
+                "charter_lease returned a lease for a different leaseId; "
+                "no extension was paid",
+                lease_id,
+            )
         state = lease.get("state")
         if state in {"done", "closed"}:
             reason = lease.get("closedReason") or state
