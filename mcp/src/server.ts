@@ -292,7 +292,9 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
     return { status: res.status, body: await body(res) };
   };
 
-  // Where payments go is read from the door once, and nothing is signed until it is known.
+  // Where payments go is read from the door and cached, and nothing is signed until it is known. A 402
+  // drops the cache (below), so a door that rotates its payer key is picked up on the next paid call
+  // instead of this server refusing every payment until it is restarted.
   let payee: Promise<string> | undefined;
   const payTo = (): Promise<string> =>
     (payee ??= (async () => {
@@ -327,12 +329,19 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
       res = await paidFetch(`${o.door}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...agent }, body: JSON.stringify(json) });
       parsed = await body(res);
     } catch (e) {
+      // As with a 402 below: a failed paid call may be the stale-payee case (the payment wrapper throws
+      // when the policy filters every requirement out), so the next call re-reads /v1/door.
+      payee = undefined;
       log(`paid call ${path} failed ${signed ? 'after' : 'before'} a payment was signed: ${String((e as Error)?.message ?? e).slice(0, 160)}`);
       throw new PayError(
         `${String((e as Error)?.message ?? e).slice(0, 300)}. ${signed ? 'A signed payment had left, so it is counted against the day in case it settles.' : 'No payment was signed; nothing was charged.'}`,
         signed,
       );
     }
+    // A 402 may mean the cached payee is stale (the door rotated its key and its 402 now names the new
+    // one, which the policy filtered out unsigned). Forget it: the next paid call re-reads /v1/door.
+    // When the 402 was only a refused payment, that costs one free read.
+    if (res.status === 402) payee = undefined;
     const out: Answer = { status: res.status, body: parsed, signed, ...(paid !== undefined ? { paid } : {}) };
     const receipt = res.headers.get('payment-response');
     if (receipt) {
