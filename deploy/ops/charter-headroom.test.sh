@@ -50,5 +50,22 @@ out=$(run); rc=$?
 [ "$rc" = 0 ] && echo "PASS exit 0 without unpaid file" || { echo "FAIL exit $rc without unpaid file"; echo "$out"; fails=1; }
 expect '^ok: unpaid door spend today 0 micro-USDC' "$out"
 
+# 5. A spend record that does not parse as {day, micro} fails, instead of reading
+# as 0 or erroring out of the -ge test into the ok branch.
+for bad in 'not json' "{\"day\":\"$today\"}" "{\"day\":\"$today\",\"micro\":null}" "{\"day\":\"$today\",\"micro\":\"450000\"}" "{\"day\":\"$today\",\"micro\":1.5}" "{\"day\":\"$today\",\"micro\":-5}" '[]'; do
+  echo "$bad" > "$T/data/door-ledger.json.unpaid"
+  out=$(run); rc=$?
+  [ "$rc" = 1 ] && echo "PASS exit 1 on bad unpaid record $bad" || { echo "FAIL exit $rc on bad unpaid record $bad"; echo "$out"; fails=1; }
+  expect '^FAIL: .*does not parse' "$out"
+done
+out=$(run --alert); rc=$?
+[ "$rc" = 1 ] && [ "$(cat "$T/state/unpaid.state" 2>/dev/null)" = fail ] && echo "PASS bad unpaid record alerts fail" || { echo "FAIL bad unpaid record alert rc $rc"; echo "$out"; fails=1; }
+
+# 6. A malformed UNPAID_MAX fails too, instead of erroring out of the -ge test.
+echo "{\"day\":\"$today\",\"micro\":1000}" > "$T/data/door-ledger.json.unpaid"
+out=$(UNPAID_MAX=abc run); rc=$?
+[ "$rc" = 1 ] && echo "PASS exit 1 on malformed UNPAID_MAX" || { echo "FAIL exit $rc on malformed UNPAID_MAX"; echo "$out"; fails=1; }
+expect '^FAIL: UNPAID_MAX' "$out"
+
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED"; exit 1; fi
