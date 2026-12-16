@@ -73,6 +73,15 @@ test('a script past the wall cap is killed with its children and reported as tim
   assert.equal(r.result.stdout, 'started\n');
 });
 
+test('a mistyped wall or procs knob falls back to the default, instead of failing the job', opts, () => {
+  for (const wall of ['soon', '', '0', '-5']) {
+    const r = run('print("ok")', { CHARTER_WALL_SECONDS: wall, CHARTER_SCRIPT_MAX_PROCS: 'many' });
+    assert.equal(r.code, 0, `wall=${wall}`);
+    assert.equal(r.result.stdout, 'ok\n');
+    assert.equal(r.result.timedOut, false);
+  }
+});
+
 test('a script killed by an unnamed signal still reports a result: SIG<n>, not a wrapper failure', opts, () => {
   // Python's signal.Signals knows no realtime signal but 34 and 64: killed by 33, the wrapper
   // used to raise ValueError out of run.py, writing error.txt and exiting 2 with no result.json.
