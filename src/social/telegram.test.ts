@@ -252,12 +252,19 @@ test('telegramClient.send posts the right chat_id and text; empty token or chatI
   let body = '';
   const f = (async (_u: string, init?: RequestInit) => {
     body = String(init?.body);
-    return new Response('{}');
+    return new Response(JSON.stringify({ ok: true, result: {} }));
   }) as unknown as typeof fetch;
   await telegramClient('T', '42', f).send('hi');
   assert.deepEqual(JSON.parse(body), { chat_id: '42', text: 'hi' });
   assert.throws(() => telegramClient('T', '', f));
   assert.throws(() => telegramClient('', '42', f));
+});
+
+test('telegramClient.send rejects an ok:false answer instead of resolving as delivered', async () => {
+  const refused = (async () => new Response(JSON.stringify({ ok: false, description: 'chat not found' }))) as unknown as typeof fetch;
+  await assert.rejects(telegramClient('T', '42', refused).send('hi'), /sendMessage: not ok/);
+  const shapeless = (async () => new Response('{}')) as unknown as typeof fetch;
+  await assert.rejects(telegramClient('T', '42', shapeless).send('hi'), /sendMessage: not ok/);
 });
 
 test('a failing state write answers PAUSE FAILED / RESUME FAILED instead of throwing', async () => {
