@@ -78,6 +78,13 @@ export function loadConfigFiles(dir: string): ConfigFiles {
 
   const optText = read(dir, 'optins.json');
   const optRaw = (optText === undefined ? {} : JSON.parse(optText)) as Record<string, unknown>;
+  // A wrong-shaped file throws, like blocklist.json and leads.json: read as empty, it would silently
+  // drop every opt-in the operator recorded, and a bare `null` would crash on `.renters` instead.
+  const isMap = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+  if (!isMap(optRaw)) throw new Error('optins.json must be an object with renters, grants and hosts maps');
+  for (const k of ['renters', 'grants', 'hosts'] as const) {
+    if (optRaw[k] !== undefined && !isMap(optRaw[k])) throw new Error(`optins.json: ${k} must be a map`);
+  }
   const optins: Optins = { renters: optinMap(optRaw.renters), grants: optinMap(optRaw.grants), hosts: optinMap(optRaw.hosts) };
 
   const blockText = read(dir, 'blocklist.json');
