@@ -8,6 +8,15 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { smokeFreeOnly } from './smoke-args.mjs';
+
+let freeOnly;
+try {
+  freeOnly = smokeFreeOnly(process.argv.slice(2));
+} catch (e) {
+  console.error(e.message);
+  process.exit(2);
+}
 
 const main = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'main.js');
 const transport = new StdioClientTransport({ command: process.execPath, args: [main], env: process.env, stderr: 'inherit' });
@@ -23,5 +32,5 @@ const call = async (name, args = {}) => {
 console.log('tools:', (await client.listTools()).tools.map((t) => t.name).join(', '));
 await call('charter_offers');
 await call('charter_wallet');
-if (!process.argv.includes('--free')) await call('charter_run_python', { script: 'import numpy as np\nprint(int(np.arange(10).sum()))' });
+if (!freeOnly) await call('charter_run_python', { script: 'import numpy as np\nprint(int(np.arange(10).sum()))' });
 await client.close();
