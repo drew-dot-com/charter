@@ -21,8 +21,11 @@ const abi = parseAbi([
 
 const args = process.argv.slice(2);
 const dry = args.includes('--dry-run');
-const [keyFile, id, agentURI] = args.filter((a) => !a.startsWith('--'));
-if (!keyFile || !/^\d+$/.test(id ?? '') || !/^https:\/\//.test(agentURI ?? '')) {
+const positional = args.filter((a) => !a.startsWith('--'));
+const [keyFile, id, agentURI] = positional;
+// An unknown flag is refused, never ignored: a mistyped --dryrun must not
+// fall through to sending the real setAgentURI transaction.
+if (!keyFile || positional.length !== 3 || args.some((a) => a.startsWith('--') && a !== '--dry-run') || !/^\d+$/.test(id ?? '') || !/^https:\/\//.test(agentURI ?? '')) {
   console.error('usage: set-uri.mjs <key file> <agentId> <https agentURI> [--dry-run]');
   process.exit(2);
 }
