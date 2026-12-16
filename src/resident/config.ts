@@ -85,9 +85,11 @@ export function parseResidentConfig(env: NodeJS.ProcessEnv, readFile: (p: string
   let geminiCallsCapDay = 200;
   const cap = get('GEMINI_CALLS_CAP_DAY');
   if (cap) {
-    const n = Number(cap);
+    // Plain decimal only: Number() would also read a mistyped 0x10, 0b101 or 1e2 as a cap nobody
+    // set, and a fractional call cap is not a count of calls.
+    const n = /^\d+$/.test(cap) ? Number(cap) : NaN;
     if (Number.isFinite(n) && n > 0) geminiCallsCapDay = n;
-    else missing.push('GEMINI_CALLS_CAP_DAY must be a positive number');
+    else missing.push('GEMINI_CALLS_CAP_DAY must be a positive whole number');
   }
 
   const wallet = get('RESIDENT_WALLET_ADDRESS').toLowerCase();
@@ -122,3 +124,4 @@ export function parseResidentConfig(env: NodeJS.ProcessEnv, readFile: (p: string
     },
   };
 }
+
