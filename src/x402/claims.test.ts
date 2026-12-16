@@ -43,13 +43,15 @@ test('selectRefundable drops a channel that paid a tick within the idle window (
 
 test('a channel whose stored amount is not a decimal string is skipped, instead of throwing for every channel', () => {
   const good = channel();
-  for (const bad of [
-    channel({ channelId: '0x' + 'd1'.repeat(32), balance: '1.5' }),
-    channel({ channelId: '0x' + 'd2'.repeat(32), chargedCumulativeAmount: '' }),
-  ]) {
-    assert.deepEqual(selectRefundable([bad, good], NOW), [good]);
-    assert.deepEqual(selectClaimable([bad, good], NOW), [good]);
-  }
+  // A malformed balance blocks only the refund selection, which reads it; the claim selection
+  // reads charged/claimed, so that channel's vouchers still claim.
+  const badBalance = channel({ channelId: '0x' + 'd1'.repeat(32), balance: '1.5' });
+  assert.deepEqual(selectRefundable([badBalance, good], NOW), [good]);
+  assert.deepEqual(selectClaimable([badBalance, good], NOW), [badBalance, good]);
+  // A malformed charged amount is read by both selections: neither selects it, neither throws.
+  const badCharged = channel({ channelId: '0x' + 'd2'.repeat(32), chargedCumulativeAmount: '' });
+  assert.deepEqual(selectRefundable([badCharged, good], NOW), [good]);
+  assert.deepEqual(selectClaimable([badCharged, good], NOW), [good]);
   // A claimed amount BigInt() would respell (0x10) is not decimal either: no claim is selected for it.
   const respelled = channel({ channelId: '0x' + 'd3'.repeat(32), totalClaimed: '0x10', withdrawRequestedAt: NOW - 5000 });
   assert.deepEqual(selectClaimable([respelled, good], NOW), [good]);
