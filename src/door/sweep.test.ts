@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { sweepOnce } from './sweep.js';
+import { startSweep, sweepOnce } from './sweep.js';
 
 const TO = '0x00000000000000000000000000000000000000aa' as const;
 const HASH = '0x1111111111111111111111111111111111111111111111111111111111111111' as const;
@@ -98,4 +98,16 @@ test('a throwing before alerts and the sweep still sends', async () => {
   assert.equal(t.alerts.length, 1);
   assert.match(t.alerts[0]!, /^referral /);
   assert.match(t.alerts[0]!, /payout rpc down/);
+});
+
+test('startSweep never overlaps a sweep still in flight', async () => {
+  let transfers = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const t = deps(40_000_000n, async () => { transfers++; await gate; return HASH; });
+  const stop = startSweep(t.d, 5);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(transfers, 1);
+  release();
+  stop();
 });
