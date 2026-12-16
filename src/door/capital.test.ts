@@ -53,3 +53,11 @@ test('R10: a host whose deposits are mostly charged still gets a top-up, and the
   assert.equal(atRisk(a), 0n);
 });
 
+
+test('a negative deposit or withdrawal is refused, instead of moving locked below 0 or past what was deposited', () => {
+  const book = new CapitalBook(join(mkdtempSync(join(tmpdir(), 'capital-')), 'capital.json'));
+  book.deposited(A, 100_000n);
+  assert.throws(() => book.deposited(A, -500_000n), /cannot be negative/);
+  assert.throws(() => book.withdrawn(A, -500_000n), /cannot be negative/);
+  assert.equal(book.locked(A), 100_000n);
+});
