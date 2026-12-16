@@ -57,9 +57,10 @@ def validate_urls(urls: list[str]) -> list[str]:
         parsed = urlparse(url)
         try:
             _ = parsed.port
+            hostname = parsed.hostname
         except ValueError:
             raise UsageError(f"not an http or https URL: {url!r}; nothing was called or paid") from None
-        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        if parsed.scheme.lower() not in ("http", "https") or not hostname:
             raise UsageError(f"not an http or https URL: {url!r}; nothing was called or paid")
     return urls
 
