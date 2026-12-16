@@ -35,9 +35,17 @@ export async function balanceTick(deps: BalanceDeps): Promise<void> {
   } catch {
     return;
   }
-  const prices = offers.filter((o) => o.home && /^\d+$/.test(o.tickPrice) && BigInt(o.tickPrice) > 0n).map((o) => BigInt(o.tickPrice));
-  if (!prices.length) return;
-  const price = prices.reduce((a, b) => (a < b ? a : b));
+  // A tick is an hour only at a 3600 s interval, so homes are priced per hour, not per
+  // tick: a cheap short tick can cost more per hour than a dearer hourly one.
+  const homes = offers.filter(
+    (o) => o.home && /^\d+$/.test(o.tickPrice) && BigInt(o.tickPrice) > 0n && Number.isSafeInteger(o.intervalSeconds) && o.intervalSeconds > 0,
+  );
+  if (!homes.length) return;
+  const cheapest = homes.reduce((a, b) =>
+    BigInt(a.tickPrice) * BigInt(b.intervalSeconds) <= BigInt(b.tickPrice) * BigInt(a.intervalSeconds) ? a : b,
+  );
+  const price = BigInt(cheapest.tickPrice);
+  const interval = BigInt(cheapest.intervalSeconds);
 
   let balance: bigint;
   try {
@@ -45,10 +53,10 @@ export async function balanceTick(deps: BalanceDeps): Promise<void> {
   } catch {
     return;
   }
-  if (balance >= price * LOW_BALANCE_HOURS) return;
+  if (balance * interval >= price * 3600n * LOW_BALANCE_HOURS) return;
 
   try {
-    await deps.tg.send(`charterresident wallet is low: about ${balance / price} hours of rent left at the cheapest home price. Fund ${address} with USDC on Base.`);
+    await deps.tg.send(`charterresident wallet is low: about ${(balance * interval) / (price * 3600n)} hours of rent left at the cheapest home price. Fund ${address} with USDC on Base.`);
   } catch {
     return; // Not marked told: the next hourly tick retries, so a Telegram outage cannot burn the day.
   }
