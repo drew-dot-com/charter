@@ -148,6 +148,9 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object
 const isStrs = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
 const isNumMap = (v: unknown): v is Record<string, number> => isObj(v) && Object.values(v).every((x) => typeof x === 'number' && Number.isFinite(x));
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+/** A counter the store itself writes: a whole number, never below zero. A negative or fractional one would buy posts, replies or Gemini calls past the day's caps. */
+const isCount = (v: unknown): v is number => isNum(v) && Number.isInteger(v) && v >= 0;
+const isCountMap = (v: unknown): v is Record<string, number> => isObj(v) && Object.values(v).every(isCount);
 const KINDS = ['post', 'reply', 'skip', 'error', 'lead'];
 const isStrMap = (v: unknown): v is Record<string, string> => isObj(v) && Object.values(v).every((x) => typeof x === 'string');
 const isLogRow = (v: unknown): v is LogRow =>
@@ -165,26 +168,26 @@ function checked(raw: Record<string, unknown>, day: string): SocialState {
   const leads: SocialState['leads'] = {
     cursors: isStrMap(l.cursors) ? l.cursors : {},
     authors: isStrs(l.authors) ? l.authors : [],
-    sentToday: isNum(l.sentToday) ? l.sentToday : 0,
-    readsToday: isNum(l.readsToday) ? l.readsToday : 0,
+    sentToday: isCount(l.sentToday) ? l.sentToday : 0,
+    readsToday: isCount(l.readsToday) ? l.readsToday : 0,
   };
   if (isNum(l.lastRunAt)) leads.lastRunAt = l.lastRunAt;
   const dy = isObj(raw.daily) ? raw.daily : {};
-  const daily = { day: typeof dy.day === 'string' ? dy.day : d.daily.day, topic: isNum(dy.topic) ? dy.topic : d.daily.topic };
+  const daily = { day: typeof dy.day === 'string' ? dy.day : d.daily.day, topic: isCount(dy.topic) ? dy.topic : d.daily.topic };
   const s: SocialState = {
     initialized: typeof raw.initialized === 'boolean' ? raw.initialized : d.initialized,
     seen: isStrs(raw.seen) ? raw.seen : d.seen,
-    attempts: isNumMap(raw.attempts) ? raw.attempts : d.attempts,
+    attempts: isCountMap(raw.attempts) ? raw.attempts : d.attempts,
     // A file from before this field: a stored since id means the first read already happened.
     mentionsInitialized:
       typeof raw.mentionsInitialized === 'boolean' ? raw.mentionsInitialized : raw.mentionsInitialized === undefined && typeof raw.mentionSinceId === 'string',
     repliedConversations: isStrs(raw.repliedConversations) ? raw.repliedConversations : d.repliedConversations,
     day: typeof raw.day === 'string' ? raw.day : d.day,
-    postsToday: isNum(raw.postsToday) ? raw.postsToday : d.postsToday,
-    repliesToday: isNum(raw.repliesToday) ? raw.repliesToday : d.repliesToday,
-    authorRepliesToday: isNumMap(raw.authorRepliesToday) ? raw.authorRepliesToday : d.authorRepliesToday,
-    spendUsdToday: isNum(raw.spendUsdToday) ? raw.spendUsdToday : d.spendUsdToday,
-    geminiCallsToday: isNum(raw.geminiCallsToday) ? raw.geminiCallsToday : d.geminiCallsToday,
+    postsToday: isCount(raw.postsToday) ? raw.postsToday : d.postsToday,
+    repliesToday: isCount(raw.repliesToday) ? raw.repliesToday : d.repliesToday,
+    authorRepliesToday: isCountMap(raw.authorRepliesToday) ? raw.authorRepliesToday : d.authorRepliesToday,
+    spendUsdToday: isNum(raw.spendUsdToday) && raw.spendUsdToday >= 0 ? raw.spendUsdToday : d.spendUsdToday,
+    geminiCallsToday: isCount(raw.geminiCallsToday) ? raw.geminiCallsToday : d.geminiCallsToday,
     capAlerted: typeof raw.capAlerted === 'boolean' ? raw.capAlerted : d.capAlerted,
     paused: raw.paused === undefined ? d.paused : typeof raw.paused === 'boolean' ? raw.paused : true,
     alertedAt: isNumMap(raw.alertedAt) ? raw.alertedAt : d.alertedAt,
@@ -198,3 +201,4 @@ function checked(raw: Record<string, unknown>, day: string): SocialState {
   if (isNum(raw.telegramOffset) && Number.isInteger(raw.telegramOffset) && raw.telegramOffset >= 0) s.telegramOffset = raw.telegramOffset;
   return s;
 }
+
