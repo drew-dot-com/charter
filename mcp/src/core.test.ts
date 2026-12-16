@@ -758,3 +758,14 @@ test('referralStatus refuses a bad address before any request and maps the door\
   const other = fake({ [`/v1/referrals/${REF}`]: { status: 500, body: {} } });
   await assert.rejects(referralStatus(other, REF), /answered 500/);
 });
+
+test('a pitch or allowance refusal named like an Object.prototype member reads the fallback copy', async () => {
+  const d = fake({});
+  for (const code of ['constructor', 'toString', 'hasOwnProperty', '__proto__']) {
+    d.postAnswer = { status: 500, body: { error: code } };
+    await assert.rejects(pitch(d, { name: 'Ada', pitch: 'x', sshKeys: [KEY] }), new RegExp(`the door refused the pitch \\((${code})\\). Pitching is free`), code);
+    await assert.rejects(allowanceLink(d, { sshKeys: [KEY] }), new RegExp(`the door refused the allowance request \\((${code})\\). Nothing was paid`), code);
+  }
+  d.postAnswer = { status: 503, body: { error: 'fund_closed' } };
+  await assert.rejects(pitch(d, { name: 'Ada', pitch: 'x', sshKeys: [KEY] }), /the fund is closed right now \(fund_closed\)/, 'control: a known code keeps its copy');
+});
