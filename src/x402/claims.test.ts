@@ -41,6 +41,20 @@ test('selectRefundable drops a channel that paid a tick within the idle window (
   assert.deepEqual(selectRefundable([channel({ lastRequestTimestamp: NOW - REFUND_IDLE_MS + 1 })], NOW), []);
 });
 
+test('a channel whose stored amount is not a decimal string is skipped, instead of throwing for every channel', () => {
+  const good = channel();
+  for (const bad of [
+    channel({ channelId: '0x' + 'd1'.repeat(32), balance: '1.5' }),
+    channel({ channelId: '0x' + 'd2'.repeat(32), chargedCumulativeAmount: '' }),
+  ]) {
+    assert.deepEqual(selectRefundable([bad, good], NOW), [good]);
+    assert.deepEqual(selectClaimable([bad, good], NOW), [good]);
+  }
+  // A claimed amount BigInt() would respell (0x10) is not decimal either: no claim is selected for it.
+  const respelled = channel({ channelId: '0x' + 'd3'.repeat(32), totalClaimed: '0x10', withdrawRequestedAt: NOW - 5000 });
+  assert.deepEqual(selectClaimable([respelled, good], NOW), [good]);
+});
+
 const silent: ClaimManager = {
   claim: async () => { throw new Error('not expected'); },
   refund: async () => { throw new Error('not expected'); },
