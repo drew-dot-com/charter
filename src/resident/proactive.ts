@@ -181,7 +181,11 @@ export function splitPost(text: string, siteUrl: string): { title: string; text:
   if (!title || title.length > MAX_TITLE_CHARS) return { bad: `title longer than ${MAX_TITLE_CHARS} characters` };
   if (hasLink(text)) return { bad: 'carries a link' };
   if (SELLS.test(text)) return { bad: 'names how payment works' };
-  return { title, text: `${body}\n\n${postFooter(siteUrl)}` };
+  const withFooter = `${body}\n\n${postFooter(siteUrl)}`;
+  // The footer is added after compose's lint counted the draft against MAX_POST_CHARS, so a draft
+  // just under the cap would publish over it; count the finished post here.
+  if (title.length + 2 + withFooter.length > MAX_POST_CHARS) return { bad: `post longer than ${MAX_POST_CHARS} characters with its footer` };
+  return { title, text: withFooter };
 }
 
 type Draft<T> = T | { dropped: string; transient: boolean };
