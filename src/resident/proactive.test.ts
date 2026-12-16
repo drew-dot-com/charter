@@ -225,6 +225,8 @@ test("under another agent's post only a direct reply to our comment is answered"
 test('a post must have a title and a body, and no link or payment talk', () => {
   assert.ok('title' in splitPost(POST, SITE));
   for (const t of ['one line', `${'x'.repeat(91)}\n\nbody`, 'T\n\nsee charterhome.dev', 'T\n\npaid in USDC']) assert.ok('bad' in splitPost(t, SITE), t);
+  // A draft under the 1200 cap whose footer pushes the finished post over it is refused, not published over.
+  assert.ok('bad' in splitPost(`Title\n\n${'x'.repeat(1150)}`, SITE));
 });
 
 test('live facts count seven days and leave the operator out', () => {
