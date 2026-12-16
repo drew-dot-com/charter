@@ -73,3 +73,8 @@ test('formatBalance is exact', () => {
   assert.equal(formatBalance('9007199254740993'), '9007199254.740993');
   assert.equal(formatBalance('junk'), 'unknown');
 });
+
+test('a createdAt no Date can hold renders no date, instead of throwing the grants list away', () => {
+  const html = renderGrants(data([{ ...base, createdAt: 1e20 }]));
+  assert.ok(html.includes('Agent'));
+});
