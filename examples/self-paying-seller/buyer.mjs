@@ -70,6 +70,15 @@ export async function buy(url, { account, fetchImpl = globalThis.fetch, maxMicro
   return { status: res.status, headers, body, payment };
 }
 
+/** The seller URL: the first bare argument that is not a flag's value (`--key-file <file>`, `--max-micro <n>`). */
+export function urlFromArgs(args) {
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--key-file" || args[i] === "--max-micro") i++;
+    else if (!args[i].startsWith("--")) return args[i];
+  }
+  return undefined;
+}
+
 export async function accountFromArgs(args, env = process.env) {
   const inline = args.find((a) => a.startsWith("--key="))?.slice(6);
   const eqFile = args.find((a) => a.startsWith("--key-file="))?.slice(11);
@@ -88,7 +97,7 @@ export async function accountFromArgs(args, env = process.env) {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2);
-  const url = args.find((a) => !a.startsWith("--"));
+  const url = urlFromArgs(args);
   if (!url) {
     console.error("usage: node buyer.mjs <url> (--key=0x... | --key-file <file>) [--max-micro <micro-USDC>]");
     process.exit(2);
