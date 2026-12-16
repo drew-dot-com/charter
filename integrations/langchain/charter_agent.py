@@ -235,9 +235,15 @@ def load_script(path_text: str) -> str:
             f"{MAX_SCRIPT_BYTES} bytes"
         )
     try:
-        return data.decode("utf-8")
+        script = data.decode("utf-8")
     except UnicodeDecodeError as e:
         raise UsageError(f"script file is not valid UTF-8: {path_text}") from e
+    # The python job itself takes a non-blank script with no NUL (src/jobs.ts isScript):
+    # a whitespace-only or NUL-carrying file is a usage error here, before any tool call,
+    # not a paid call the tool then refuses.
+    if not script.strip() or "\0" in script:
+        raise UsageError(f"script file is blank or holds a NUL byte: {path_text}")
+    return script
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
