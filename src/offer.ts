@@ -62,7 +62,8 @@ export function offerFromJson(text: string): Offer | null {
   if (typeof c.id !== 'string' || !c.id) return null;
   if (typeof c.hostId !== 'string' || !/^[0-9a-f]{64}$/.test(c.hostId)) return null;
   if (!isHttpUrl(c.url)) return null;
-  if (typeof c.payTo !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(c.payTo)) return null;
+  // The zero address is not a payee: ticks paid to it are burned, so such an offer is not well-formed.
+  if (typeof c.payTo !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(c.payTo) || /^0x0{40}$/.test(c.payTo)) return null;
   if (typeof c.expiresAt !== 'number' || !Number.isSafeInteger(c.expiresAt) || c.expiresAt < 0) return null;
 
   // Only ticks are paid: an open or a status read may be priced at 0.
