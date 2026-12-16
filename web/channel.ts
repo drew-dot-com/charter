@@ -25,6 +25,9 @@ export function depositFor(tickPrice: bigint, minimum: bigint): bigint {
 
 const prefix = (address: string) => `charter.x402.${address.toLowerCase()}`;
 
+/** A stored channel record is a JSON object; anything else that parses (`null`, a number, a list) is no record. */
+const isRecord = (v: unknown): v is BatchSettlementClientContext => typeof v === 'object' && v !== null && !Array.isArray(v);
+
 function read(store: Storage, key: string): string | undefined {
   try {
     return store.getItem(key) ?? undefined;
@@ -65,7 +68,8 @@ export function channelStorage(address: `0x${string}`, store: Storage): ClientCh
       const raw = read(store, keyOf(channelId));
       if (!raw) return undefined;
       try {
-        return JSON.parse(raw) as BatchSettlementClientContext;
+        const c: unknown = JSON.parse(raw);
+        return isRecord(c) ? c : undefined;
       } catch {
         return undefined;
       }
@@ -109,8 +113,8 @@ export function readChannels(address: `0x${string}`, store: Storage): BatchSettl
       const raw = read(store, k);
       if (!raw) continue;
       try {
-        const c = JSON.parse(raw) as BatchSettlementClientContext;
-        if (c && typeof c === 'object') out.push(c);
+        const c: unknown = JSON.parse(raw);
+        if (isRecord(c)) out.push(c);
       } catch {
         // Not a record.
       }
