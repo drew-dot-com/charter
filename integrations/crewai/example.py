@@ -52,7 +52,9 @@ def validate_urls(urls: list[str]) -> list[str]:
     if not 1 <= len(urls) <= 5:
         raise UsageError("give one to five URLs; nothing was called or paid")
     for url in urls:
-        if not isinstance(url, str) or not _HTTP_URL.match(url) or any(c.isspace() for c in url):
+        # The fetch job's own URL rule (src/jobs.ts isUrl) also caps a URL at 2000
+        # characters and refuses a comma, which its comma-joined URL list cannot carry.
+        if not isinstance(url, str) or len(url) > 2000 or "," in url or not _HTTP_URL.match(url) or any(c.isspace() for c in url):
             raise UsageError(f"not an http or https URL: {url!r}; nothing was called or paid")
         parsed = urlparse(url)
         try:
