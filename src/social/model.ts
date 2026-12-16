@@ -46,8 +46,9 @@ export function geminiModel(apiKey: string, allowCall: () => boolean, client?: G
       const cand = res?.candidates?.[0];
       if (!cand) throw new Error('gemini returned no candidate');
       if (cand.finishReason !== 'STOP') throw new Error(`gemini did not finish: ${cand.finishReason ?? 'no finish reason'}`);
-      const text = (cand.content?.parts ?? [])
-        .filter((p) => !p.thought && typeof p.text === 'string')
+      const parts = Array.isArray(cand.content?.parts) ? cand.content.parts : [];
+      const text = parts
+        .filter((p) => p && !p.thought && typeof p.text === 'string')
         .map((p) => p.text)
         .join('');
       if (!text) throw new Error('gemini returned no text');
