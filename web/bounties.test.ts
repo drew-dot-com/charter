@@ -13,5 +13,7 @@ test('a bounty renders escaped, with pending claims while open', () => {
 test('a taken bounty links its payout and only a real tx hash', () => {
   const tx = '0x' + 'ab'.repeat(32);
   assert.match(renderBounty({ ...row, status: 'taken', payoutTx: tx }), new RegExp(`basescan.org/tx/${tx}`));
+  const upper = '0x' + 'AB'.repeat(32);
+  assert.match(renderBounty({ ...row, status: 'taken', payoutTx: upper }), new RegExp(`basescan.org/tx/${upper}`));
   assert.equal(renderBounty({ ...row, status: 'taken', payoutTx: 'javascript:x' }).includes('basescan'), false);
 });
