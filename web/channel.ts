@@ -58,7 +58,7 @@ export function sessionSigner(address: `0x${string}`, store: Storage): ClientEvm
     // order, from a corrupted store): replace it instead of failing every payment.
     pk = generatePrivateKey();
     write(store, key, pk);
-    account = privateKeyToAccount(pk);
+    account = privateKeyToAccount(pk as `0x${string}`);
   }
   return {
     address: account.address,
