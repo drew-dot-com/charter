@@ -46,10 +46,11 @@ test('a non-IP string is refused', () => {
 });
 
 test('blocks localhost names', () => {
-  for (const h of ['localhost', 'LOCALHOST', 'localhost.', 'a.localhost', 'host.docker.internal', 'host.docker.internal.']) {
+  for (const h of ['localhost', 'LOCALHOST', 'localhost.', 'a.localhost', 'host.docker.internal', 'host.docker.internal.', 'localhost..', 'a.localhost..', 'host.docker.internal..']) {
     assert.equal(isBlockedHostname(h), true, h);
   }
   assert.equal(isBlockedHostname('example.com'), false);
+  assert.equal(isBlockedHostname('example.com..'), false);
 });
 
 const resolver = (map) => async (host) => {
@@ -93,4 +94,12 @@ test('checkUrl refuses other schemes but lets data and about through', async () 
   assert.equal((await checkUrl('ftp://example.com/', { lookup })).ok, false);
   assert.equal((await checkUrl('data:text/plain,hi', { lookup })).ok, true);
   assert.equal((await checkUrl('about:blank', { lookup })).ok, true);
+});
+
+test('checkUrl blocks a double-dotted local name even when the proxy resolves', async () => {
+  const boom = async () => assert.fail('lookup must not run');
+  for (const u of ['http://localhost../', 'http://127.0.0.1../']) {
+    const r = await checkUrl(u, { lookup: boom, lookupFailure: 'allow' });
+    assert.equal(r.ok, false, u);
+  }
 });
