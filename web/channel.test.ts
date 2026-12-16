@@ -52,6 +52,11 @@ test('channelStorage: get, set and delete round-trip per wallet, and two wallets
   assert.deepEqual(await channelStorage(A, store).get(id), { balance: '100000', chargedCumulativeAmount: '5000' }, 'another instance over the same store sees it');
   await a.delete(id);
   assert.equal(await a.get(id), undefined);
+  // A record that parses but is not an object is no record, like one that does not parse.
+  for (const raw of ['null', '123', '"x"', '[]']) {
+    store.setItem(`charter.x402.${A}.ch.${id}`, raw);
+    assert.equal(await a.get(id), undefined, raw);
+  }
 });
 
 test('readChannels and channelSummary: deposited, owed (charged minus claimed) and what comes back, per wallet', async () => {
@@ -61,6 +66,8 @@ test('readChannels and channelSummary: deposited, owed (charged minus claimed) a
   await a.set('0x' + 'c2'.repeat(32), { balance: '200000', chargedCumulativeAmount: '20000' });
   await channelStorage(B, store).set('0x' + 'c3'.repeat(32), { balance: '999' });
   store.setItem(`charter.x402.${A}.ch.0x${'c4'.repeat(32)}`, '{not json');
+  store.setItem(`charter.x402.${A}.ch.0x${'c5'.repeat(32)}`, '[]');
+  store.setItem(`charter.x402.${A}.ch.0x${'c6'.repeat(32)}`, 'null');
   assert.equal(readChannels(A, store).length, 2);
   assert.deepEqual(channelSummary(readChannels(A, store)), { channels: 2, balance: 300000n, owed: 30000n, back: 270000n });
   assert.equal(channelSummary(readChannels(B, store))?.balance, 999n);
