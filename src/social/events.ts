@@ -87,5 +87,12 @@ export function detectEvents(src: Sources, seen: ReadonlySet<string>, cfg: { fir
     out.push({ id, kind: 'host_listed', at: h.probes.lastAt ?? h.registeredAt, hostId: h.hostId });
   }
 
-  return out.sort((a, b) => a.at - b.at);
+  // A duplicated lease/host row in the door's files must not announce the same event twice in one
+  // batch: the caller marks ids seen as it posts, but both copies are already in this list.
+  const ids = new Set<string>();
+  return out.sort((a, b) => a.at - b.at).filter((e) => {
+    if (ids.has(e.id)) return false;
+    ids.add(e.id);
+    return true;
+  });
 }
