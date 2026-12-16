@@ -79,8 +79,25 @@ export function doorHostApi(c: DoorClient, offerId?: string, referral?: string):
   };
 
   const part = async (leaseId: string, n: number): Promise<OutputPart> => {
-    if (n >= MAX_OUTPUT_PARTS) throw new HostError(404, 'not_found');
-    return (await read(`${leasePath(leaseId)}/output/${n}`)) as OutputPart;
+    if (!Number.isSafeInteger(n) || n < 0 || n >= MAX_OUTPUT_PARTS) throw new HostError(404, 'not_found');
+    const p = (await read(`${leasePath(leaseId)}/output/${n}`)) as Partial<OutputPart> | null;
+    // The parts are a host's answer relayed by the door: one that does not name itself, counts
+    // fewer parts than the one asked for, or carries data that is not canonical base64 is not
+    // output to hand back whole. Buffer.from would silently drop the bad characters, and a
+    // parts count of 0 would return the first chunk as if it were the whole result.
+    if (
+      !p ||
+      p.part !== n ||
+      !Number.isSafeInteger(p.parts) ||
+      p.parts! < 1 ||
+      p.parts! > MAX_OUTPUT_PARTS ||
+      n >= p.parts! ||
+      typeof p.data !== 'string' ||
+      Buffer.from(p.data, 'base64').toString('base64') !== p.data
+    ) {
+      throw new HostError(502, 'bad_output_part');
+    }
+    return p as OutputPart;
   };
 
   return {
@@ -116,9 +133,12 @@ export function doorHostApi(c: DoorClient, offerId?: string, referral?: string):
     outputPart: part,
     output: async (leaseId) => {
       const first = await part(leaseId, 0);
-      if (!Number.isSafeInteger(first.parts) || first.parts > MAX_OUTPUT_PARTS) throw new HostError(502, 'too_many_parts');
       const chunks = [Buffer.from(first.data, 'base64')];
-      for (let n = 1; n < first.parts; n++) chunks.push(Buffer.from((await part(leaseId, n)).data, 'base64'));
+      for (let n = 1; n < first.parts; n++) {
+        const p = await part(leaseId, n);
+        if (p.parts !== first.parts) throw new HostError(502, 'bad_output_part');
+        chunks.push(Buffer.from(p.data, 'base64'));
+      }
       return Buffer.concat(chunks);
     },
     spent: () => spent,
