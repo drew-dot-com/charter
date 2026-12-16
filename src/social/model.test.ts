@@ -76,3 +76,10 @@ test('geminiModel passes an API error through', async () => {
   const client: GeminiLike = { models: { generateContent: async () => { throw new Error('boom'); } } };
   await assert.rejects(geminiModel('key', () => true, client).json('gemini-w', 'p'), /boom/);
 });
+
+test('geminiModel reads past a null or non-array parts field instead of crashing on it', async () => {
+  const withNull = { candidates: [{ finishReason: 'STOP', content: { parts: [null, { text: '{"a":1}' }] } }] };
+  assert.deepEqual(await geminiModel('key', () => true, fakeClient(withNull)).json('gemini-w', 'p'), { a: 1 });
+  const notArray = { candidates: [{ finishReason: 'STOP', content: { parts: 'nope' } }] };
+  await assert.rejects(geminiModel('key', () => true, fakeClient(notArray)).json('gemini-w', 'p'), /gemini returned no text/);
+});
