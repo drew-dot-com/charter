@@ -150,6 +150,19 @@ test('MAX_TOKENS declines with the fixed reason', async () => {
   assert.deepEqual(v, { decision: 'decline', summary: '', reason: DECLINE });
 });
 
+test('a malformed candidates/parts shape declines with the fixed reason, instead of throwing', async () => {
+  for (const res of [
+    null,
+    { candidates: {} },
+    { candidates: [null] },
+    { candidates: [{ finishReason: 'STOP', content: { parts: { text: 'x' } } }] },
+    { candidates: [{ finishReason: 'STOP', content: { parts: 'x' } }] },
+    { candidates: [{ finishReason: 'STOP', content: { parts: [null] } }] },
+  ]) {
+    assert.deepEqual(await judge(fake(res), pitch, ctx), { decision: 'decline', summary: '', reason: DECLINE }, JSON.stringify(res));
+  }
+});
+
 test('malformed JSON declines with the fixed reason', async () => {
   const v = await judge(fake(textResp('not json at all')), pitch, ctx);
   assert.deepEqual(v, { decision: 'decline', summary: '', reason: DECLINE });
