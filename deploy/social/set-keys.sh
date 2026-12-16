@@ -11,6 +11,19 @@ set -euo pipefail
 
 WHAT="${1:-}"
 HOST="${2:-toonbox}"
+# The host goes to ssh as its first argument, so a value starting with '-' would be read as an
+# ssh option (e.g. -oProxyCommand=... runs a local command) instead of a destination. Refuse it,
+# and any extra argument, before a secret is asked for.
+if [ "$#" -gt 2 ]; then
+  echo "usage: bash deploy/social/set-keys.sh x|gemini|telegram [ssh-host]" >&2
+  exit 2
+fi
+case "$HOST" in
+  -*)
+    echo "set-keys: ssh host must not start with '-'" >&2
+    exit 2
+    ;;
+esac
 DIR=/root/charter-social
 
 ask() { # ask NAME -> sets $value, exits on empty
