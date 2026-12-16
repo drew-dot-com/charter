@@ -67,7 +67,9 @@ export function leadGate(
   if (!handle) return 'no author handle';
   if (ctx.blocklist.has(handle)) return 'blocklisted author';
   if (ctx.banned.some((w) => w.trim() && handle.includes(w.trim().toLowerCase()))) return 'banned word in handle';
-  if (!Number.isFinite(p.createdAt) || ctx.now - p.createdAt > LEAD_MAX_AGE_MS) return 'too old';
+  // A post dated far in the future is as unusable as an old one: its age is negative, so a one-sided
+  // check would wave it through to the judge and pitch its author.
+  if (!Number.isFinite(p.createdAt) || Math.abs(ctx.now - p.createdAt) > LEAD_MAX_AGE_MS) return 'too old';
   if (s.leads.authors.includes(p.authorId)) return 'author already sent as a lead';
   return undefined;
 }
