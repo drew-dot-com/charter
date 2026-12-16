@@ -171,13 +171,12 @@ def main():
         'stdoutTruncated': out.get('truncated', False),
         'stderrTruncated': err.get('truncated', False),
     }
-    tmp = os.path.join(OUT_DIR, 'result.json.tmp')
-    # The script shares this dir and may have left something here; never follow it.
-    try:
-        os.unlink(tmp)
-    except FileNotFoundError:
-        pass
-    with open(tmp, 'x', encoding='utf-8') as f:
+    # The script shares this dir and may have left something at any fixed name
+    # here -- a directory named result.json.tmp included, which unlink cannot
+    # clear and which used to lose the whole result. A fresh mkstemp name is
+    # never the script's, and its exclusive creation never follows a plant.
+    fd, tmp = tempfile.mkstemp(dir=OUT_DIR, prefix='result.json.', suffix='.tmp')
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
         json.dump(result, f)
     os.replace(tmp, os.path.join(OUT_DIR, 'result.json'))
 
