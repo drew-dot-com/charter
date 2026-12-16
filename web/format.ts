@@ -278,7 +278,7 @@ export function parseOffer(o: unknown): PublicOffer | undefined {
     const lastLeaseAt = num(x.lastLeaseAt);
     const h = x.home as Partial<NonNullable<PublicOffer['home']>> | undefined;
     const home = h && pos(h.diskGiB) && pos(h.retentionDays) && pos(h.slots)
-      ? { diskGiB: h.diskGiB, retentionDays: h.retentionDays, ...(pos(h.shortRetentionDays) ? { shortRetentionDays: h.shortRetentionDays } : {}), slots: h.slots, ...(typeof h.tested === 'boolean' ? { tested: h.tested } : {}) }
+      ? { diskGiB: h.diskGiB, retentionDays: h.retentionDays, ...(pos(h.shortRetentionDays) && h.shortRetentionDays <= h.retentionDays! ? { shortRetentionDays: h.shortRetentionDays } : {}), slots: h.slots, ...(typeof h.tested === 'boolean' ? { tested: h.tested } : {}) }
       : undefined;
     const record = parseRecord((x as { record?: unknown }).record);
     return {
