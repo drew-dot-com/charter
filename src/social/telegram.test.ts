@@ -260,6 +260,19 @@ test('telegramClient.send posts the right chat_id and text; empty token or chatI
   assert.throws(() => telegramClient('', '42', f));
 });
 
+test('telegramClient gives every request a client-side timeout signal', async () => {
+  const inits: RequestInit[] = [];
+  const f = (async (u: string, init?: RequestInit) => {
+    inits.push(init ?? {});
+    return new Response(JSON.stringify(u.includes('getUpdates') ? { ok: true, result: [] } : {}));
+  }) as unknown as typeof fetch;
+  const tg = telegramClient('T', '42', f);
+  await tg.updates(5, 30);
+  await tg.send('hi');
+  assert.equal(inits.length, 2);
+  for (const init of inits) assert.ok(init.signal instanceof AbortSignal);
+});
+
 test('a failing state write answers PAUSE FAILED / RESUME FAILED instead of throwing', async () => {
   const state = store();
   state.update = () => {
