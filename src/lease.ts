@@ -11,6 +11,10 @@ export const GRACE_MS = 10_000;
  * paid early extends the paid time from its current end, so being early costs nothing.
  */
 export function tickLeadMs(intervalSeconds: number): number {
+  // A non-finite interval (a host-relayed offer can carry 1e999, which JSON.parse reads as
+  // Infinity) is an unknown interval: Math.max would return NaN or Infinity, and the lease
+  // page's next-tick time would be NaN (never due) or -Infinity (due at once, again and again).
+  if (!Number.isFinite(intervalSeconds) || intervalSeconds <= 0) return GRACE_MS;
   return Math.max(intervalSeconds * 500, GRACE_MS);
 }
 
