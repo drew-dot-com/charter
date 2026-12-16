@@ -26,6 +26,9 @@ export interface GrantsData {
 
 /** Micro-USDC (6 decimals) as a decimal string, by integer math: no float error. */
 export function formatBalance(micro: string | number): string {
+  // BigInt reads '' and ' ' as 0 and '0x10' as 16: a balance that is not a plain decimal count of
+  // micro-USDC is unknown, not a number the page invents.
+  if (typeof micro === 'string' && !/^\d+$/.test(micro)) return 'unknown';
   let n: bigint;
   try {
     n = BigInt(micro);
