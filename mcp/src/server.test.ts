@@ -210,6 +210,24 @@ test('a 402 that names another payee is never signed', async () => {
   assert.deepEqual(d.seen.signed, []);
 });
 
+test('a door that rotates its payee is picked up after the 402, without a restart', async () => {
+  const o = options();
+  const opts: DoorOpts = {};
+  const d = door({ '/v1/offers': [OFFER] }, opts);
+  const { call } = await connect(o, d.fetchFn);
+  const keys = ['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL6GHRl6kuACvtyvt4Dact1/vOFOty0ZmRPBMUeSCR2k test@charter'];
+  assert.equal((await call('charter_rent_home', { sshKeys: keys })).isError, false);
+  // The door rotates its payer key: /v1/door and its 402s now name the new payee.
+  opts.payTo = '0x1111111111111111111111111111111111111111';
+  const refused = await call('charter_rent_home', { sshKeys: keys });
+  assert.equal(refused.isError, true, 'the stale cached payee signs nothing for the new one');
+  assert.equal(d.seen.signed.length, 1);
+  const again = await call('charter_rent_home', { sshKeys: keys });
+  assert.equal(again.isError, false, again.text);
+  assert.deepEqual(d.seen.signed.map((s) => s.to), [PAY_TO, '0x1111111111111111111111111111111111111111']);
+  assert.equal(fileSpendBook(o.spendFile, o.maxDay).spent(today()), 14_000n, 'the refused call in between counted nothing');
+});
+
 test('a signed payment the facilitator refuses is not counted; any other answer after signing is', async () => {
   const refused = options();
   const a = door({ '/v1/offers': [OFFER] }, { onPaid: () => new Response('{}', { status: 402 }) });
