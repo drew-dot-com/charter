@@ -179,6 +179,15 @@ class CharterAgentTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(calls, [])
 
+    def test_blank_or_nul_script_exits_2_with_no_calls(self):
+        for name, data in [("blank.py", b"  \n\t\n"), ("nul.py", b"print(1)\x00\n")]:
+            path = Path(self.tmp.name) / name
+            path.write_bytes(data)
+            tools, calls = make_tools()
+            code, _, _ = run_main([str(path)], tools)
+            self.assertEqual(code, 2, name)
+            self.assertEqual(calls, [], name)
+
     def test_wait_out_of_range_exits_2_with_no_calls(self):
         tools, calls = make_tools()
         code, _, _ = run_main([str(self.script), "--wait-seconds", "5"], tools)
