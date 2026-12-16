@@ -59,6 +59,14 @@ test('/resume older than 10 minutes is refused with "stale command, resend"', as
   assert.equal(state.get().paused, true);
 });
 
+test('/resume dated far in the future is refused, instead of never ageing out', async () => {
+  const state = store();
+  state.update((s) => void (s.paused = true));
+  const out = await handleCommand({ text: '/resume', chatId: '42', date: secs(-11 * 60_000) }, deps(state));
+  assert.equal(out, 'stale command, resend');
+  assert.equal(state.get().paused, true);
+});
+
 test('/resume when fresh unpauses', async () => {
   const state = store();
   state.update((s) => void (s.paused = true));
