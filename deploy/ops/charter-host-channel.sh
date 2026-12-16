@@ -42,6 +42,12 @@ CHAN="${HOST_CHANNEL_ID:-}"
 MIN="${HOST_HEADROOM_MIN:-300000}"
 WRITE_COST="${HOST_WRITE_COST:-1000}"        # micro-USDC per relay write
 WRITES_PER_DAY="${HOST_WRITES_PER_DAY:-72}"  # one every 20 minutes
+# A mistyped knob must not pass a spent channel: [ 10 -lt abc ] errors, the test reads
+# false, and the check reports ok; a zero write cost divides by zero the same way.
+# Anything that is not a plain count is the default (zero too, for the divisors).
+[[ "$MIN" =~ ^[0-9]+$ ]] || MIN=300000
+[[ "$WRITE_COST" =~ ^[0-9]+$ ]] && [ "$WRITE_COST" -gt 0 ] || WRITE_COST=1000
+[[ "$WRITES_PER_DAY" =~ ^[0-9]+$ ]] && [ "$WRITES_PER_DAY" -gt 0 ] || WRITES_PER_DAY=72
 alert=0; [ "${1:-}" = "--alert" ] && alert=1
 here="$(cd "$(dirname "$0")" && pwd)"
 title="Charter host channel low"
