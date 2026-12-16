@@ -101,6 +101,17 @@ test('retry_later followed by a paid answer pays the same index once', async () 
   assert.equal(s.halt, undefined);
 });
 
+test('a retry_later wait does not send again when a status read meanwhile ended the lease', async () => {
+  const s = started();
+  const t = rig([err(503, 'retry_later'), ok(1, 130_000)], {
+    sleep: async () => void applyStatus(s, lease({ state: 'done', paidIntervals: 1, paidThrough: 130_000 })),
+  });
+  await runTick(s, t.deps);
+  assert.deepEqual(t.posts, [0], 'the tick is not sent to a lease that finished during the wait');
+  assert.equal(s.halt, undefined);
+  assert.equal(s.nextIndex, 1);
+});
+
 test('out_of_order resyncs to the door index and waits for a status; after three in a row the page stops', async () => {
   const s = started();
   const t = rig([err(409, 'out_of_order', { expected: 4 })]);
