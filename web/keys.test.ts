@@ -62,10 +62,16 @@ test('sshLine gives the exact line for a plain access and nothing for anything e
 test('public access prints ssh -p', () => {
   assert.equal(sshLine({ ssh: { host: '37.27.86.235', port: 22003, user: 'tenant' } }), 'ssh -p 22003 tenant@37.27.86.235');
   assert.equal(sshLine({ ssh: { host: 'homes.example.com', port: 22, user: 'tenant' } }), 'ssh -p 22 tenant@homes.example.com');
+  // The root's trailing dot names the same host; the line prints it without the dot.
+  assert.equal(sshLine({ ssh: { host: 'homes.example.com.', port: 22, user: 'tenant' } }), 'ssh -p 22 tenant@homes.example.com');
+  assert.equal(
+    claudeCodeLink({ ssh: { host: 'homes.example.com.', port: 22, user: 'tenant' } }),
+    'claude://code/new?ssh_host=tenant%40homes.example.com&ssh_port=22&ssh_folder=%7E',
+  );
 });
 
 test('a non-public ssh target prints no line', () => {
-  for (const host of ['127.0.0.1', '10.0.0.5', '192.168.1.1', '169.254.169.254', '0.0.0.0', 'localhost', 'router.local', '127.1', '0x7f.0.0.1', '0x7f.1', '0xa9.0xfe.0xa9.0xfe']) {
+  for (const host of ['127.0.0.1', '10.0.0.5', '192.168.1.1', '169.254.169.254', '0.0.0.0', 'localhost', 'router.local', '127.1', '0x7f.0.0.1', '0x7f.1', '0xa9.0xfe.0xa9.0xfe', 'localhost.', 'router.local.', '127.0.0.1.', 'homes.example.com..']) {
     assert.equal(sshLine({ ssh: { host, port: 22, user: 'tenant' } }), undefined, host);
   }
   // A hex-looking label beside a real name is still a DNS name, not an inet_aton address.
