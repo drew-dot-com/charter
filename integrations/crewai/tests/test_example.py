@@ -103,6 +103,14 @@ def test_validate_urls_accepts_one_to_five_http_urls():
     ]
 
 
+def test_validate_urls_rejects_a_url_with_no_host():
+    # A port or userinfo alone is not a host: "http://:8080/x" has a netloc
+    # but no hostname, so it must be a usage error before any paid call.
+    for url in ("http://:8080/x", "http://user@:8080/x", "http://@/x"):
+        with pytest.raises(example.UsageError):
+            example.validate_urls([url])
+
+
 def test_summarize_still_running_result_names_the_lease():
     result = json.dumps(
         {
