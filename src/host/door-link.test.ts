@@ -168,3 +168,40 @@ test('doorWatch and hostRegistrar time out a door that accepts but never finishe
   assert.ok(regLogs.some((m) => m.includes(`register with ${doorUrl} failed:`)));
   r.stop();
 });
+
+test('doorWatch and hostRegistrar restart after stop', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  let asked = 0;
+  const w = doorWatch({
+    doorUrl: DOOR_URL,
+    log: () => undefined,
+    fetch: (async () => (asked++, Response.json({ payer: PAYER }))) as typeof fetch,
+  });
+  w.start();
+  w.stop();
+  w.start();
+  t.mock.timers.tick(10 * 60_000);
+  await new Promise((res) => setImmediate(res));
+  assert.equal(asked, 1, 'a start after stop reads the door again on the interval');
+  w.stop();
+
+  const timers: Array<{ cancelled: boolean }> = [];
+  const r = hostRegistrar({
+    doorUrl: DOOR_URL,
+    hostUrl: 'https://host.example',
+    log: () => undefined,
+    fetch: (async () => new Response('{}', { status: 500 })) as typeof fetch,
+    schedule: () => {
+      const timer = { cancelled: false };
+      timers.push(timer);
+      return () => void (timer.cancelled = true);
+    },
+  });
+  assert.equal(await r.register(), false);
+  assert.equal(timers.length, 1);
+  r.stop();
+  assert.equal(timers[0]!.cancelled, true);
+  assert.equal(await r.register(), false);
+  assert.equal(timers.length, 2, 'a register after stop schedules its retry again');
+  r.stop();
+});
