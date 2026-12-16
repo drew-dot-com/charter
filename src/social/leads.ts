@@ -42,9 +42,11 @@ export function intentUrl(postId: string, text: string): string {
 
 /** What Drew gets: the stranger's post, the draft, and the link that opens X with the reply filled in. */
 export function leadMessage(query: string, post: Mention, draft: string): string {
+  // The quote is cut by code point, not UTF-16 unit: a plain slice can split an emoji at the cap
+  // and leave a lone surrogate in the Telegram message.
   return [
     `lead (search: ${query})`,
-    `@${post.authorHandle}: ${post.text.replace(/\s+/g, ' ').slice(0, 300)}`,
+    `@${post.authorHandle}: ${Array.from(post.text.replace(/\s+/g, ' ')).slice(0, 300).join('')}`,
     `https://x.com/i/status/${post.id}`,
     '',
     'draft reply:',
