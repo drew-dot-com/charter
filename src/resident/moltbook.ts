@@ -114,10 +114,16 @@ function mapPost(raw: Json): MbPost {
 
 function flatten(list: unknown, postId: string, out: MbComment[]): void {
   if (!Array.isArray(list)) return;
-  for (const item of list) {
-    const raw = obj(item);
+  // The reply tree comes from the remote API, so its depth is not ours to trust: walk it with an
+  // explicit stack (children pushed in reverse to keep the old pre-order) instead of recursing.
+  const stack: unknown[] = [];
+  for (let i = list.length - 1; i >= 0; i--) stack.push(list[i]);
+  while (stack.length > 0) {
+    const raw = obj(stack.pop());
     out.push(mapComment(raw, postId));
-    flatten(raw.replies, postId, out);
+    if (Array.isArray(raw.replies)) {
+      for (let i = raw.replies.length - 1; i >= 0; i--) stack.push(raw.replies[i]);
+    }
   }
 }
 
