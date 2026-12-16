@@ -295,7 +295,7 @@ export function approvedPosts(configDir: string): ApprovedPost[] {
   const ok = (v: unknown): v is ApprovedPost => {
     if (!v || typeof v !== 'object') return false;
     const r = v as Record<string, unknown>;
-    if (!(['topic', 'title', 'text'] as const).every((k) => typeof r[k] === 'string')) return false;
+    if (!(['topic', 'title', 'text'] as const).every((k) => typeof r[k] === 'string' && (r[k] as string).trim() !== '')) return false;
     return r.notBefore === undefined || (typeof r.notBefore === 'string' && Number.isFinite(Date.parse(r.notBefore)));
   };
   if (!Array.isArray(raw) || !raw.every(ok)) throw new Error('approved-posts.json must be a list of {topic, title, text, notBefore?}');
