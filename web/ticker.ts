@@ -145,7 +145,9 @@ export async function runTick(s: TickState, deps: TickDeps): Promise<void> {
             return;
           }
           await deps.sleep(RETRY_LATER_DELAY_MS);
-          if (!deps.alive()) return;
+          // The page kept polling while this waited: a status read in the meantime may have ended the
+          // lease, paid this tick from elsewhere, or halted the page, and none of those is sent again.
+          if (!deps.alive() || !ready(s, deps.now())) return;
           continue;
         case 'resync':
           if (++s.resyncs > MAX_RESYNCS) {
