@@ -22,8 +22,10 @@ export function downgradeForRedirect(status, method) {
 
 /** A GET hop carries no body, so its content headers go with it. */
 export function stripContentHeaders(headers) {
-  const out = { ...headers };
-  delete out['content-length'];
-  delete out['content-type'];
+  const out = {};
+  for (const [name, value] of Object.entries(headers)) {
+    const lower = name.toLowerCase();
+    if (lower !== 'content-length' && lower !== 'content-type') out[name] = value;
+  }
   return out;
 }
