@@ -19,6 +19,19 @@ FAIL_AFTER=2 a k fail T three; check "a later fail is silent" 1 0
 FAIL_AFTER=2 a k ok T fine;   check "ok after the alert: recovery" 1 1
 a j fail T now;               check "FAIL_AFTER unset: the first fail alerts" 2 1
 
+# --- Bad inputs are refused, not acted on. ---
+# A key is a file name under the state dir: traversal must not write outside it.
+esc="../$(basename "$T")-escape"
+if a "$esc" fail T now 2>/dev/null; then echo "  FAIL: traversal key accepted"; fails=$((fails + 1));
+elif [ -e "$T/$esc.state" ]; then echo "  FAIL: traversal key wrote outside the state dir"; fails=$((fails + 1));
+else echo "  pass: traversal key refused, nothing written outside"; fi
+# A word in REALERT_MINUTES would read as 0 in arithmetic (re-alert every
+# check); a leading zero would read as octal. Both are usage errors.
+if REALERT_MINUTES=abc a k fail T now 2>/dev/null; then echo "  FAIL: REALERT_MINUTES=abc accepted"; fails=$((fails + 1));
+else echo "  pass: REALERT_MINUTES=abc refused"; fi
+if FAIL_AFTER=08 a k fail T now 2>/dev/null; then echo "  FAIL: FAIL_AFTER=08 accepted"; fails=$((fails + 1));
+else echo "  pass: FAIL_AFTER=08 refused"; fi
+
 # --- Delivery failure: a failed send must not stamp the alert as delivered. ---
 # A fake ntfy endpoint on localhost: it answers 500 while the request count is
 # at or below the number in $T/ntfy.fail_n (rewritable between calls), 200 after.
