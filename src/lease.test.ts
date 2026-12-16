@@ -153,6 +153,12 @@ test('tickLeadMs: half the interval, never under the 10 s grace', () => {
   assert.equal(tickLeadMs(120), 60_000);
   assert.equal(tickLeadMs(16), 10_000);
   assert.equal(tickLeadMs(1), 10_000);
+  // A non-finite or non-positive interval is unknown, not a lead: the grace, never NaN/Infinity.
+  assert.equal(tickLeadMs(Number.NaN), GRACE_MS);
+  assert.equal(tickLeadMs(Number.POSITIVE_INFINITY), GRACE_MS);
+  assert.equal(tickLeadMs(Number.NEGATIVE_INFINITY), GRACE_MS);
+  assert.equal(tickLeadMs(0), GRACE_MS);
+  assert.equal(tickLeadMs(-3600), GRACE_MS);
 });
 
 const KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGx1bWFueXJhbmRvbWJ5dGVzMTIzNDU2Nzg5MDEyMzQ1 edison@air';
