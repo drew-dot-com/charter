@@ -217,6 +217,9 @@ function watchExit(deps: LoopDeps, id: string): void {
     if (!cur) return;
     const next = onJobExit(cur, parts);
     if (next !== cur) deps.store.put(next);
+    // The output lives in the host's own out dir, not the container: an exited job's container holds
+    // nothing anyone reads, so remove it (and the old image it pins) instead of keeping it forever.
+    await stop(deps, id);
   })();
 }
 

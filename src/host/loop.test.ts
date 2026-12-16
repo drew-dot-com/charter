@@ -162,6 +162,32 @@ test('a job exiting 0 makes the lease done with its output part count', async ()
   assert.equal(store.get('a')!.outputParts, 3);
 });
 
+test('a finished job container is removed once its exit is recorded; its output stays readable', async () => {
+  const store = new LeaseStore();
+  store.put(lease({ id: 'a', paidThrough: T0 + 30_000, bootedAt: T0 }));
+  store.put(lease({ id: 'b', paidThrough: T0 + 30_000, bootedAt: T0 }));
+  const order: string[] = [];
+  const { r, stops } = fakeRunner({
+    exited: async (id) => (id === 'a' ? 0 : 3),
+    output: async () => { order.push('output'); return Buffer.alloc(10); },
+    stop: async (id) => { order.push(`stop ${id}`); stops.push(id); },
+  });
+  await windowTick({ store, runner: r, now: () => T0 + 1000 });
+  for (let i = 0; i < 4; i++) await tick();
+  assert.deepEqual([...stops].sort(), ['a', 'b']);
+  assert.ok(order.indexOf('output') < order.indexOf('stop a'), 'output is read before the container goes');
+  assert.equal(store.get('a')!.outputParts, 1);
+});
+
+test('a home container that exits is not removed by the exit watch', async () => {
+  const store = new LeaseStore();
+  store.put(homeLease({ id: 'h' }));
+  const { r, stops } = fakeRunner({ exited: async () => 0 });
+  await windowTick({ store, runner: r, now: () => T0 + 1000, homes: homeStore({ homeId: HOME_ID }) });
+  for (let i = 0; i < 4; i++) await tick();
+  assert.deepEqual(stops, []);
+});
+
 test('a non-zero exit, or unreadable output, makes the lease done with 0 parts', async () => {
   const store = new LeaseStore();
   store.put(lease({ id: 'a', paidThrough: T0 + 30_000, bootedAt: T0 }));
