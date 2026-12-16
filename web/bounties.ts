@@ -17,7 +17,7 @@ export interface BountyRow {
 const STATUS: Record<BountyRow['status'], string> = { open: 'Open', taken: 'Taken', closed: 'Closed', not_open: 'Not open yet' };
 
 export function renderBounty(b: BountyRow): string {
-  const tx = typeof b.payoutTx === 'string' && /^0x[0-9a-f]{64}$/.test(b.payoutTx)
+  const tx = typeof b.payoutTx === 'string' && /^0x[0-9a-fA-F]{64}$/.test(b.payoutTx)
     ? `<p>Paid: <a href="https://basescan.org/tx/${esc(b.payoutTx)}" rel="noopener noreferrer">${esc(b.payoutTx.slice(0, 10))}…</a></p>`
     : '';
   const waiting = b.status === 'open' && b.pendingClaims > 0 ? `<p>${esc(b.pendingClaims)} claim${b.pendingClaims === 1 ? '' : 's'} waiting for a check.</p>` : '';
