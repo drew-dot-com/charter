@@ -74,6 +74,10 @@ def charter_lease(leaseId: str) -> str:
     record("charter_lease", {"leaseId": leaseId})
     if SCENARIO == "never_ssh":
         return json.dumps(lease_payload(with_ssh=False))
+    if SCENARIO == "wrong_lease":
+        payload = lease_payload(with_ssh=True)
+        payload["lease"]["leaseId"] = "f" * 32
+        return json.dumps(payload)
     if SCENARIO == "invalid_ssh":
         return json.dumps(
             lease_payload(
