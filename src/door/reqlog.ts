@@ -44,8 +44,8 @@ function refererHost(h: string | undefined): string | undefined {
   }
 }
 
-/** A path segment that looks like a bearer id: 32+ lowercase hex chars (lease, grant, allowance ids). */
-const ID_SEGMENT = /^[0-9a-f]{32,}$/;
+/** A path segment that looks like a bearer id: 32+ hex chars in either case: an upper-case spelling lower-cases to the id itself (lease, grant, allowance ids). */
+const ID_SEGMENT = /^[0-9a-f]{32,}$/i;
 
 /** Replace bearer-looking path segments with `:id`, keeping the route shape for the operator. */
 export function redactPath(p: string): string {
