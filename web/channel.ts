@@ -46,11 +46,20 @@ function write(store: Storage, key: string, value: string | undefined): void {
 export function sessionSigner(address: `0x${string}`, store: Storage): ClientEvmSigner {
   const key = `${prefix(address)}.key`;
   let pk = read(store, key);
-  if (!pk || !/^0x[0-9a-f]{64}$/.test(pk)) {
+  if (!pk || !/^0x[0-9a-f]{64}$/i.test(pk)) {
     pk = generatePrivateKey();
     write(store, key, pk);
   }
-  const account = privateKeyToAccount(pk as `0x${string}`);
+  let account: ReturnType<typeof privateKeyToAccount>;
+  try {
+    account = privateKeyToAccount(pk.toLowerCase() as `0x${string}`);
+  } catch {
+    // A stored key can match the shape yet be no key at all (zero, or at/above the curve
+    // order, from a corrupted store): replace it instead of failing every payment.
+    pk = generatePrivateKey();
+    write(store, key, pk);
+    account = privateKeyToAccount(pk);
+  }
   return {
     address: account.address,
     signTypedData: (m) => account.signTypedData(m as unknown as Parameters<typeof account.signTypedData>[0]),
