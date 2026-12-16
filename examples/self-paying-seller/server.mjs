@@ -11,9 +11,9 @@
 // (the same steps @x402/express performs per request) so the example has no framework.
 
 import { createServer } from "node:http";
-import { appendFile, readFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { HTTPFacilitatorClient, FacilitatorResponseError, x402ResourceServer, x402HTTPResourceServer } from "@x402/core/server";
 import { decodePaymentResponseHeader } from "@x402/core/http";
 import { ExactEvmScheme } from "@x402/evm/exact/server";
@@ -132,6 +132,10 @@ export async function createSeller({
 } = {}) {
   if (!/^0x[0-9a-fA-F]{40}$/.test(payTo ?? "")) throw new Error("payTo must be a 0x address");
   dollars(price); // fail fast on a malformed price
+  // The ledger's directory may not exist yet (SELLER_PAY_TO set on a fresh machine, so no
+  // ~/.charter from charter-x402). Create it now: appendFile after a settlement used to
+  // throw ENOENT there, answering a paid call 500 with nothing ledgered, so a retry paid twice.
+  await mkdir(dirname(ledgerPath), { recursive: true });
   const facilitator = new HTTPFacilitatorClient({ url: facilitatorUrl });
   const resourceServer = new x402ResourceServer(facilitator).register(NETWORK, new ExactEvmScheme());
   const x402 = new x402HTTPResourceServer(resourceServer, protectedRoutes(payTo, price));
