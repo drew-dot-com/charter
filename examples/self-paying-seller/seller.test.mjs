@@ -130,6 +130,16 @@ test("buyer --key-file takes the space form the docs write", async () => {
   await assert.rejects(accountFromArgs([url, "--key-file"], {}), /needs a wallet/);
 });
 
+test("a wallet named more than once is refused, not silently resolved first-wins", async () => {
+  const url = "http://127.0.0.1:8080/v1/hello";
+  const keyA = `--key=0x${"22".repeat(32)}`;
+  const keyB = `--key=0x${"33".repeat(32)}`;
+  await assert.rejects(accountFromArgs([url, keyA, keyB], {}), /wallet given more than once/);
+  await assert.rejects(accountFromArgs([url, "--key-file", "a.key", keyB], {}), /wallet given more than once/);
+  await assert.rejects(accountFromArgs([url, keyA, "--key-file=b.key"], {}), /wallet given more than once/);
+  await assert.rejects(accountFromArgs([url, "--key-file=a.key", "--key-file", "b.key"], {}), /wallet given more than once/);
+});
+
 test("a facilitator without the network fails at startup", async () => {
   const fac = await stubFacilitator({ kinds: [{ x402Version: 1, scheme: "exact", network: "base-sepolia" }] });
   try {
