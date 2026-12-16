@@ -33,10 +33,14 @@ export function telegramClient(token: string, chatId: string, fetchFn: typeof fe
   }
   return {
     async send(text) {
-      await call(
+      const body = (await call(
         'sendMessage',
         { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ chat_id: chatId, text }) },
-      );
+      )) as { ok?: unknown } | null;
+      // The Bot API answers { ok: false, ... } for a refused send; resolving here would
+      // mark an alert or report delivered that never arrived. As in updates(), and the
+      // description is never quoted: no part of the answer goes into an error.
+      if (!body || body.ok !== true) throw new Error('telegram sendMessage: not ok');
     },
     async updates(offset, timeoutS = 30) {
       const q = new URLSearchParams({ timeout: String(timeoutS) });
