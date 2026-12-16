@@ -95,6 +95,14 @@ test('a bad GEMINI_CALLS_CAP_DAY is named in missing', () => {
   assert.ok(r.missing.some((m) => m.startsWith('GEMINI_CALLS_CAP_DAY')));
 });
 
+test('a GEMINI_CALLS_CAP_DAY spelled 0x10, 0b101, 1e2 or 2.5 is named in missing, not read as a cap nobody set', () => {
+  for (const cap of ['0x10', '0b101', '1e2', '2.5']) {
+    const r = parseResidentConfig({ ...good, GEMINI_CALLS_CAP_DAY: cap }, read);
+    assert.equal(r.config, undefined, cap);
+    assert.ok(r.missing.some((m) => m.startsWith('GEMINI_CALLS_CAP_DAY')), cap);
+  }
+});
+
 test('moltbookKeyFrom reads api_key at the top level, under agent, and a bare line', () => {
   assert.equal(moltbookKeyFrom(JSON.stringify({ api_key: 'top', agent: { api_key: 'inner' } })), 'top');
   assert.equal(moltbookKeyFrom(JSON.stringify({ agent: { api_key: 'inner', name: 'x' }, ok: true })), 'inner');
@@ -109,3 +117,4 @@ test('a bad RESIDENT_WALLET_ADDRESS is named in missing', () => {
   assert.ok(r.missing.some((m) => m.startsWith('RESIDENT_WALLET_ADDRESS')));
   assert.ok(!r.missing.some((m) => m.includes('0x1234')));
 });
+
