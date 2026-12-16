@@ -30,12 +30,14 @@ export class CapitalBook {
 
   /** A deposit the door signed into this host's channel. */
   deposited(hostId: string, amount: bigint): void {
+    if (amount < 0n) throw new Error('a deposit amount cannot be negative');
     this.hosts.set(hostId, this.locked(hostId) + amount);
     this.save();
   }
 
   /** Funds that came back from this host's channel, or a signed deposit that lapsed without landing. */
   withdrawn(hostId: string, amount: bigint): void {
+    if (amount < 0n) throw new Error('a withdrawal amount cannot be negative');
     const left = this.locked(hostId) - amount;
     this.hosts.set(hostId, left > 0n ? left : 0n);
     this.save();
