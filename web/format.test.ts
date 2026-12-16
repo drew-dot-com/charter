@@ -247,3 +247,9 @@ test('recordLabel says what a renter can check about a host', () => {
   assert.equal(recordLabel({ probesPassed: 4, leasesFinished: 12, successRate: 0.917, new: false }), '12 leases finished, 92% success, 4 probes passed');
   assert.equal(recordLabel({ probesPassed: 2, leasesFinished: 1, successRate: 1, new: false }), '1 lease finished, 100% success, 2 probes passed');
 });
+
+test('formatUsdc keeps the sign on a negative amount', () => {
+  assert.equal(formatUsdc(-1_500_000n), '$-1.50');
+  assert.equal(formatUsdc(-1n), '$-0.000001');
+  assert.equal(formatUsdc(-600_000n), '$-0.60');
+});
