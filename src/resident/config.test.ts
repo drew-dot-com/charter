@@ -109,3 +109,14 @@ test('a bad RESIDENT_WALLET_ADDRESS is named in missing', () => {
   assert.ok(r.missing.some((m) => m.startsWith('RESIDENT_WALLET_ADDRESS')));
   assert.ok(!r.missing.some((m) => m.includes('0x1234')));
 });
+
+test('an impossible RESIDENT_PROACTIVE_UNTIL date is named in missing, not rolled over', () => {
+  for (const bad of ['2026-02-31', '2025-02-29', '2026-04-31']) {
+    const r = parseResidentConfig({ ...good, RESIDENT_PROACTIVE_UNTIL: bad }, read);
+    assert.equal(r.config, undefined, bad);
+    assert.ok(r.missing.some((m) => m.startsWith('RESIDENT_PROACTIVE_UNTIL')), bad);
+  }
+  const ok = parseResidentConfig({ ...good, RESIDENT_PROACTIVE_UNTIL: '2028-02-29' }, read);
+  assert.equal(ok.config?.proactiveUntil?.text, '2028-02-29');
+  assert.equal(ok.config?.proactiveUntil?.at, Date.UTC(2028, 1, 29));
+});
