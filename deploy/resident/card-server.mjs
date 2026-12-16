@@ -13,7 +13,7 @@ const routes = {
   '/about': [join(here, 'config', 'resident-facts.md'), 'text/plain; charset=utf-8'],
 };
 
-createServer((req, res) => {
+const server = createServer((req, res) => {
   const route = req.method === 'GET' ? routes[(req.url ?? '').split('?')[0]] : undefined;
   if (!route) {
     res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('not found\n');
@@ -27,4 +27,10 @@ createServer((req, res) => {
   } catch {
     res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' }).end('unavailable\n');
   }
-}).listen(Number(process.env.PORT ?? 8080), '0.0.0.0');
+});
+const rawPort = process.env.PORT ?? '8080';
+if (!/^\d+$/.test(rawPort) || Number(rawPort) < 1 || Number(rawPort) > 65535) {
+  console.error(`card-server: PORT must be a port number 1-65535, got ${JSON.stringify(rawPort)}`);
+  process.exit(2);
+}
+server.listen(Number(rawPort), '0.0.0.0');
