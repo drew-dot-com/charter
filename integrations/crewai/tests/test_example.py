@@ -74,6 +74,8 @@ def test_fake_fetch_records_one_call_with_the_urls():
         ["example.com"],
         ["https://"],
         ["https://exa mple.com"],
+        ["https://example.com/a,b"],
+        ["https://example.com/" + "a" * 2000],
     ],
 )
 def test_usage_errors_exit_2_and_never_call_the_tool(argv, capsys):
