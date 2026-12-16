@@ -117,3 +117,13 @@ test('balanceTick does not mark the day told when the Telegram send fails; the n
   assert.equal(t.sent.length, 1, 'retried on the next hourly tick');
   assert.equal(t.store.get().lowBalanceDay, '2026-12-12');
 });
+
+test('balanceTick prices a home per hour, not per tick, when its interval is not an hour', async () => {
+  // 6000 a minute is 360000 an hour; 12000 an hour is the cheaper home. At 500000 the
+  // wallet holds about 41 hours there, under the 72-hour line, so Drew is told.
+  const byMinute: OfferLite = { ...home('6000'), intervalSeconds: 60 };
+  const t = setup({ offers: [byMinute, home('12000')] });
+  await balanceTick(t.deps);
+  assert.equal(t.sent.length, 1);
+  assert.match(t.sent[0]!, /41 hours/);
+});
