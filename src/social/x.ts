@@ -95,6 +95,9 @@ export class XClient {
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
+      // No caller passes a signal, so without this a stalled connection holds the loop
+      // behind the call (mentions, leads, a post) for as long as the socket stays open.
+      signal: AbortSignal.timeout(30_000),
     });
     if (!res.ok) {
       const detail = (await res.text().catch(() => '')).slice(0, 200);
