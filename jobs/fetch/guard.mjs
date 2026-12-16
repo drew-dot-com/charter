@@ -84,9 +84,9 @@ export function isBlockedAddress(addr) {
   return true; // not an IP: refuse
 }
 
-/** URL.hostname form: lowercase, no brackets, no trailing dot. */
+/** URL.hostname form: lowercase, no brackets, no trailing dots (a URL keeps every one: localhost..). */
 function cleanHost(h) {
-  return h.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  return h.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
 }
 
 export function isBlockedHostname(host) {
