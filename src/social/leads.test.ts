@@ -233,6 +233,7 @@ test('the gate refuses self, a blocklisted or banned handle, an old post and a m
   assert.equal(leadGate(post({ authorHandle: 'Bad' }), s, ctx), 'blocklisted author');
   assert.equal(leadGate(post({ authorHandle: 'cartoonfan' }), s, ctx), 'banned word in handle');
   assert.equal(leadGate(post({ createdAt: NOW - 25 * HOUR }), s, ctx), 'too old');
+  assert.equal(leadGate(post({ createdAt: NOW + 25 * HOUR }), s, ctx), 'too old');
   assert.equal(leadGate(post({ authorHandle: '' }), s, ctx), 'no author handle');
 });
 
