@@ -67,6 +67,10 @@ test('allows one link to siteHost, a listed basescan tx, or own x.com status', (
   assert.deepEqual(run(`tx https://basescan.org/tx/${HASH}`), []);
   assert.deepEqual(run('https://x.com/charterhq/status/1234567890'), []);
   assert.deepEqual(run('https://twitter.com/CharterHQ/status/1234567890'), []);
+  // A port names the same host: the default port spelled out is still the allowed link.
+  assert.deepEqual(run('see https://charter.example:443/x'), []);
+  assert.deepEqual(run(`tx https://basescan.org:443/tx/${HASH}`), []);
+  assert.deepEqual(run('https://x.com:443/charterhq/status/1234567890'), []);
 });
 
 test('rejects basescan link whose hash is not in txLinks', () => {
@@ -82,6 +86,7 @@ test('rejects x.com links without selfHandle or for another handle', () => {
 
 test('rejects any other host, including bare domains', () => {
   rej('https://evil.com/x', 'host that is not allowed');
+  rej('https://evil.com:443/x', 'host that is not allowed');
   rej('go to evil.com/x', 'host that is not allowed');
   rej('go to charter.example.evil.com', 'host that is not allowed');
   rej('charter.example/a and evil.com', 'more than one link');
