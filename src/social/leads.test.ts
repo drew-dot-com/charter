@@ -110,6 +110,12 @@ test('a lead is sent to Drew with the draft and the reply link, and nothing is p
   assert.equal(s.log.at(-1)!.kind, 'lead');
 });
 
+test('the quoted post is cut by code point, so an emoji at the cap is not split', () => {
+  const msg = leadMessage('q', post({ text: 'x'.repeat(299) + '\u{1F600}tail' }), DRAFT);
+  assert.ok(msg.includes('x'.repeat(299) + '\u{1F600}'));
+  assert.equal(/[\uD800-\uDFFF]/u.test(msg), false);
+});
+
 test('the reply link opens X as a reply with the text filled in', () => {
   assert.equal(intentUrl('123', 'A home & more?'), 'https://x.com/intent/post?in_reply_to=123&text=A%20home%20%26%20more%3F');
 });
