@@ -201,11 +201,14 @@ export async function judge(client: GeminiLike, p: PitchIn, ctx: { live: number;
     promptFeedback?: { blockReason?: string };
     candidates?: Array<{ finishReason?: string; content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
   };
+  if (!msg || typeof msg !== 'object') return decline;
   if (msg.promptFeedback?.blockReason) return decline;
-  const cand = msg.candidates?.[0];
-  if (!cand || (cand.finishReason !== undefined && NO_VERDICT.has(cand.finishReason))) return decline;
-  const text = (cand.content?.parts ?? [])
-    .filter((x) => !x.thought && typeof x.text === 'string')
+  const cand = Array.isArray(msg.candidates) ? msg.candidates[0] : undefined;
+  if (!cand || typeof cand !== 'object' || (cand.finishReason !== undefined && NO_VERDICT.has(cand.finishReason))) return decline;
+  // A malformed answer (parts not a list, a null part) is unreadable, like malformed JSON: decline, never throw.
+  const parts = Array.isArray(cand.content?.parts) ? cand.content.parts : [];
+  const text = parts
+    .filter((x) => !!x && typeof x === 'object' && !x.thought && typeof x.text === 'string')
     .map((x) => x.text)
     .join('');
   if (!text) return decline;
