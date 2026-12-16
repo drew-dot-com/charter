@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OPTIN_CODES_FILE, OptinCodes, optinCodeOf, optinHash, optinKey, parseXHandle, socialView } from './optin-codes.js';
@@ -46,6 +46,13 @@ test('the first serve of a code appends its hash, and only the hash, once, acros
   const b = new OptinCodes(file, KEY);
   assert.equal(b.codeFor('lease', 'L1'), code);
   assert.equal(lines(file).length, 2);
+});
+
+test('the hash file is written owner-only, like the ledger beside it', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'optin-')), 'sub', OPTIN_CODES_FILE);
+  new OptinCodes(file, KEY).codeFor('lease', 'L1');
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  assert.equal(statSync(join(file, '..')).mode & 0o777, 0o700);
 });
 
 test('a hash file that cannot be written never fails the read', () => {
