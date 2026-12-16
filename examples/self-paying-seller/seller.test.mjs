@@ -308,3 +308,21 @@ test("the card is served unpaid, with CORS, naming the paid route and payTo", as
   assert.equal((await fetch(`${base}/.well-known/charter-card.json`, { method: "POST" })).status, 404);
   assert.equal(fac.calls.filter((c) => c.url === "/verify").length, verifiesBefore);
 });
+
+test("a ledger in a directory that does not exist yet is created before any payment settles", async () => {
+  const fresh = await stubFacilitator();
+  const nested = join(await mkdtemp(join(tmpdir(), "seller-fresh-")), ".charter", "seller-ledger.jsonl");
+  const other = await createSeller({ payTo: PAY_TO, price: "$0.002", facilitatorUrl: fresh.url, ledgerPath: nested, log: () => {} });
+  const addr = await other.listen(0, "127.0.0.1");
+  try {
+    const out = await buy(`http://127.0.0.1:${addr.port}/v1/hello`, { account: BUYER });
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    const [line] = (await readFile(nested, "utf8")).trim().split("\n").map(JSON.parse);
+    assert.equal(line.amount, "2000");
+    assert.equal(line.payer, BUYER.address);
+    assert.equal((await other.status()).earned.calls, 1);
+  } finally {
+    await other.close();
+    await fresh.close();
+  }
+});
