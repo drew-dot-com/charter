@@ -100,8 +100,9 @@ export function shouldTick(s: TickState, now: number): boolean {
   return !s.ticking && ready(s, now);
 }
 
+/** A halt with no retry (the door stopped the lease, read while the tick was out) is not replaced by one with a retry. */
 function stop(s: TickState, deps: TickDeps, halt: Halt): void {
-  s.halt = halt;
+  if (!s.halt || s.halt.retry || !halt.retry) s.halt = halt;
   s.holdTicks = true;
   deps.requestPoll();
 }
@@ -153,7 +154,8 @@ export async function runTick(s: TickState, deps: TickDeps): Promise<void> {
             return;
           }
           await deps.sleep(RETRY_LATER_DELAY_MS);
-          if (!deps.alive()) return;
+          // A status read during the wait may have halted the page (the door stopped the lease): look again.
+          if (!deps.alive() || !ready(s, deps.now())) return;
           continue;
         case 'resync':
           if (++s.resyncs > MAX_RESYNCS) {

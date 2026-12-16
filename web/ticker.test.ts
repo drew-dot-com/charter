@@ -272,3 +272,33 @@ test('a page that has left sends nothing and changes nothing after a wait', asyn
   assert.deepEqual(t.posts, [0]);
   assert.equal(s.nextIndex, 0);
 });
+
+test('a stopped status that lands during the retry_later wait sends no second tick', async () => {
+  const running = lease({ state: 'running', paidIntervals: 1, paidThrough: 130_000 });
+  const s = started({ state: 'running', paidIntervals: 1, paidThrough: 130_000 });
+  s.intervalSeconds = 30;
+  const t = rig([err(503, 'retry_later'), ok(2, 160_000)], { sleep: async () => void applyStatus(s, running, true) });
+  t.clock.t = 115_000;
+  await runTick(s, t.deps);
+  assert.deepEqual(t.posts, [1], 'one send only');
+  assert.equal(s.halt?.retry, false);
+});
+
+test('a stopped status that lands while a tick is out is kept when the tick then fails', async () => {
+  const running = lease({ state: 'running', paidIntervals: 1, paidThrough: 130_000 });
+  for (const fail of [err(502, 'host_timeout'), new Error('wallet refused')]) {
+    const s = started({ state: 'running', paidIntervals: 1, paidThrough: 130_000 });
+    s.intervalSeconds = 30;
+    const t = rig([], {
+      post: async () => {
+        applyStatus(s, running, true);
+        if (fail instanceof Error) throw fail;
+        return fail;
+      },
+    });
+    t.clock.t = 115_000;
+    await runTick(s, t.deps);
+    assert.equal(s.halt?.retry, false);
+    assert.equal(s.halt?.message, 'The door stopped this lease. No further payment will be taken.');
+  }
+});
