@@ -215,6 +215,23 @@ test('commentAlive is false when gone, deleted or spam', async () => {
   assert.equal(await new MoltbookClient('k', spam.fn).commentAlive('p', 'c1'), false);
 });
 
+test('commentAlive is undefined when the read is truncated and the reply is past the pages read', async () => {
+  // The page cap runs out while the API still says has_more: absence proves nothing.
+  const capped = fake([{ body: { comments: [rawComment('other')], has_more: true, next_cursor: 'x' } }]);
+  assert.equal(await new MoltbookClient('k', capped.fn).commentAlive('p', 'c1'), undefined);
+  assert.equal(capped.calls.length, 10);
+  // has_more with no cursor to follow is the same truncated read, after one page.
+  for (const next_cursor of [undefined, null, '']) {
+    const stuck = fake([{ body: { comments: [rawComment('other')], has_more: true, next_cursor } }]);
+    assert.equal(await new MoltbookClient('k', stuck.fn).commentAlive('p', 'c1'), undefined);
+    assert.equal(stuck.calls.length, 1);
+  }
+  // A reply found inside a truncated read is still answered from what was read.
+  const found = fake([{ body: { comments: [rawComment('c1')], has_more: true, next_cursor: 'x' } }]);
+  assert.equal(await new MoltbookClient('k', found.fn).commentAlive('p', 'c1'), true);
+  assert.equal(found.calls.length, 10);
+});
+
 test('the key is scrubbed from server error text', async () => {
   const { fn } = fake([{ status: 401, body: { error: 'bad key sekret-123 and sekret-123 again' } }]);
   await assert.rejects(new MoltbookClient('sekret-123', fn).home(), (e: unknown) => {
