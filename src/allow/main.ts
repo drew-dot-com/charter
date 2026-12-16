@@ -138,26 +138,31 @@ function applyResolutions(dir: string, state: AllowState, problem: (key: string,
 
 export interface Problem { key: string; msg: string; at: number }
 /**
- * Merges this cycle's problems into health.json: a problem is replaced when its key reports again and is
- * dropped an hour after it was last reported. `at` is when this cycle ran.
+ * Merges this cycle's problems into health.json: a key's old problems are replaced when it reports again and
+ * dropped an hour after they were last reported. Every problem this cycle reports is kept, even under one
+ * key: the biller reports each allowance's trouble under 'allowance', 'door' or 'pull', so keeping one per
+ * key would hide every allowance but the last. `at` is when this cycle ran.
  */
 export function updateHealth(dir: string, fresh: { key: string; msg: string }[], now: number, balances: { ethWei?: bigint; usdcMicro?: bigint }): void {
   const file = join(dir, 'health.json');
-  const byKey = new Map<string, Problem>();
+  const freshKeys = new Set(fresh.map((p) => p.key));
+  const problems: Problem[] = [];
   try {
     const old: unknown = JSON.parse(readFileSync(file, 'utf8'));
     if (isObj(old) && Array.isArray(old.problems)) {
       for (const p of old.problems) {
-        if (isObj(p) && typeof p.key === 'string' && typeof p.msg === 'string' && typeof p.at === 'number' && now - p.at <= PROBLEM_MS) byKey.set(p.key, { key: p.key, msg: p.msg, at: p.at });
+        if (isObj(p) && typeof p.key === 'string' && typeof p.msg === 'string' && typeof p.at === 'number' && now - p.at <= PROBLEM_MS && !freshKeys.has(p.key)) problems.push({ key: p.key, msg: p.msg, at: p.at });
       }
     }
   } catch {
     // no health yet, or one that does not read: start from this cycle's
   }
-  for (const p of fresh) byKey.set(p.key, { key: p.key, msg: p.msg, at: now });
+  for (const p of fresh) {
+    if (!problems.some((q) => q.key === p.key && q.msg === p.msg && q.at === now)) problems.push({ key: p.key, msg: p.msg, at: now });
+  }
   writeAtomic(file, JSON.stringify({
     at: now,
-    problems: [...byKey.values()],
+    problems,
     ethWei: balances.ethWei?.toString() ?? null,
     usdcMicro: balances.usdcMicro?.toString() ?? null,
   }));
