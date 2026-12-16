@@ -287,7 +287,7 @@ async function removedCheck(deps: ResidentDeps, log: (kind: LogRow['kind'], text
     .sort((a, b) => a.at - b.at)
     .slice(0, REMOVED_CHECKS_PER_TICK);
   for (const row of due) {
-    let alive: boolean;
+    let alive: boolean | undefined;
     try {
       alive = await deps.mb.commentAlive(row.postId, row.replyId);
     } catch (e) {
@@ -299,6 +299,15 @@ async function removedCheck(deps: ResidentDeps, log: (kind: LogRow['kind'], text
       }
       // The reply's post is gone, and the reply with it.
       alive = false;
+    }
+    if (alive === undefined) {
+      // The comment read was truncated before this reply could appear in it: inconclusive, so the
+      // row is checked off without counting it as removed or resetting the streak.
+      store.update((s) => {
+        for (const r of s.sent) if (r.replyId === row.replyId) r.checked = true;
+      });
+      log('skip', `reply ${row.replyId}: removed check inconclusive: the comment read was truncated`);
+      continue;
     }
     let streak = 0;
     store.update((s) => {
