@@ -40,3 +40,8 @@ test('stripContentHeaders drops the body headers and keeps the rest', () => {
   assert.deepEqual(stripContentHeaders(headers), { accept: '*/*' });
   assert.deepEqual(headers, { 'content-length': '11', 'content-type': 'application/json', accept: '*/*' });
 });
+
+test('stripContentHeaders drops the body headers whatever their casing', () => {
+  const headers = { 'Content-Length': '11', 'CONTENT-TYPE': 'application/json', Accept: '*/*' };
+  assert.deepEqual(stripContentHeaders(headers), { Accept: '*/*' });
+});
