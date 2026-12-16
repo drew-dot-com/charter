@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { privateKeyToAccount } from "viem/accounts";
 import { createSeller, NETWORK, protectedRoutes, sellerAddress, keyFile, sellerCard } from "./server.mjs";
-import { accountFromArgs, buy, DEFAULT_MAX_MICRO, maxMicroFromArgs } from "./buyer.mjs";
+import { accountFromArgs, buy, DEFAULT_MAX_MICRO, maxMicroFromArgs, urlFromArgs } from "./buyer.mjs";
 import { breakEvenCallsPerHour, parseRent, rentPerHourFromOffer, units, cheapestHttpHomeOffer, breakEvenTable } from "./breakeven.mjs";
 
 const PAY_TO = privateKeyToAccount(`0x${"11".repeat(32)}`).address;
@@ -128,6 +128,14 @@ test("buyer --key-file takes the space form the docs write", async () => {
   assert.equal((await accountFromArgs([url, `--key=0x${"22".repeat(32)}`], {})).address, BUYER.address);
   await assert.rejects(accountFromArgs([url], {}), /needs a wallet/);
   await assert.rejects(accountFromArgs([url, "--key-file"], {}), /needs a wallet/);
+});
+
+test("buyer finds the URL after a flag value, not the key file's path", () => {
+  const url = "http://127.0.0.1:8080/v1/hello";
+  assert.equal(urlFromArgs(["--key-file", "/tmp/buyer.key", url]), url);
+  assert.equal(urlFromArgs(["--max-micro", "10000", url]), url);
+  assert.equal(urlFromArgs([url, "--key-file", "/tmp/buyer.key"]), url);
+  assert.equal(urlFromArgs(["--key-file", "/tmp/buyer.key"]), undefined);
 });
 
 test("a facilitator without the network fails at startup", async () => {
