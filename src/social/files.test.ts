@@ -60,3 +60,11 @@ test('rules.json banned adds to the defaults and never removes them', () => {
   assert.ok(more.includes('moon'));
   assert.equal(more.filter((w) => w === 'token').length, 1);
 });
+
+test('a wrong-shaped optins.json throws rather than dropping every opt-in', () => {
+  for (const body of ['null', '[]', '"ada"', '{"renters":"ada"}', '{"grants":[]}', '{"hosts":5}']) {
+    const d = tmp();
+    writeFileSync(join(d, 'optins.json'), body);
+    assert.throws(() => loadConfigFiles(d), /optins\.json/, body);
+  }
+});
