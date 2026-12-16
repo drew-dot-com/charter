@@ -555,6 +555,46 @@ test('a Monday missed entirely still delivers the report late on Tuesday', async
   assert.ok(s.log.some((r) => r.text === 'weekly 2026-W48: Monday missed, no summary'));
 });
 
+test('a pending rollover with sources down still delivers the report late, then fills the snapshot', async () => {
+  const t = setup({ leases: [lease({ ticksPaidByRenter: 5 })] });
+  t.state.update((s) => void (s.week = { key: '2026-W47', hoursPaidAtStart: 2, summaryPosted: true, reportSent: true }));
+  const down = { ...t.deps, sources: () => ({ error: 'door-ledger.json is truncated' }) };
+  t.clock.now = Date.UTC(2026, 10, 24, 12); // Tuesday of W48; Monday missed, sources down
+  t.beat();
+  await weeklyTick(down);
+  let s = t.state.get();
+  assert.equal(s.week.key, '2026-W48', 'the rollover is not held hostage by the sources read');
+  assert.equal(t.tg.sent.filter((m) => m.startsWith('Weekly report')).length, 1, 'the report needs no sources and goes out late');
+  assert.equal(s.week.reportSent, true);
+  assert.equal(s.week.summaryPosted, false, 'the hours snapshot is still pending');
+  assert.equal(s.week.hoursPaidAtStart, 2, 'the placeholder is the carried-over snapshot, not a fresh one');
+  assert.equal(t.x.posts.length, 0);
+
+  t.clock.now = Date.UTC(2026, 10, 25, 12); // Wednesday: sources recover
+  t.beat();
+  await weeklyTick(t.deps);
+  s = t.state.get();
+  assert.equal(s.week.summaryPosted, true, 'the close-out fills the pending snapshot');
+  assert.equal(s.week.hoursPaidAtStart, 5, 'the snapshot is the recovered outside-hours total');
+  assert.equal(s.week.reportSent, true, 'filling the snapshot preserves the sent report');
+  assert.equal(t.tg.sent.filter((m) => m.startsWith('Weekly report')).length, 1, 'the report is not sent twice');
+  assert.equal(t.x.posts.length, 0, 'the missed summary stays skipped');
+});
+
+test('a pending rollover past the late window drops the report explicitly even with sources down', async () => {
+  const t = setup({});
+  t.state.update((s) => void (s.week = { key: '2026-W47', hoursPaidAtStart: 2, summaryPosted: true, reportSent: true }));
+  const down = { ...t.deps, sources: () => ({ error: 'door-ledger.json is truncated' }) };
+  t.clock.now = Date.UTC(2026, 10, 26, 12); // Thursday of W48; late window ended, sources still down
+  t.beat();
+  await weeklyTick(down);
+  const s = t.state.get();
+  assert.equal(s.week.key, '2026-W48');
+  assert.equal(t.tg.sent.filter((m) => m.startsWith('Weekly report')).length, 0, 'no stale report past Wednesday');
+  assert.equal(s.week.reportSent, false, 'a dropped report is never stamped sent');
+  assert.ok(s.log.some((r) => r.kind === 'error' && /weekly 2026-W48: report dropped, never sent/.test(r.text)));
+});
+
 // Caps stop both loops for the day (fix round 1, finding 1)
 
 const LINKED = 'A renter came back. https://charter.example';
