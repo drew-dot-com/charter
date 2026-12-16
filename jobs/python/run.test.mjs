@@ -14,7 +14,7 @@ function run(script, extra = {}) {
   const out = mkdtempSync(join(tmpdir(), 'charter-py-'));
   const r = spawnSync(python, [RUN], {
     // RLIMIT_NPROC counts every process of the uid: in the container that is the job alone, here it is the whole machine.
-    env: { PATH: process.env.PATH, CHARTER_OUT: out, SCRIPT: script, CHARTER_SCRIPT_MAX_PROCS: '100000', ...extra },
+    env: { PATH: process.env.PATH, CHARTER_OUT: out, SCRIPT: script.replaceAll('__OUT__', out), CHARTER_SCRIPT_MAX_PROCS: '100000', ...extra },
     encoding: 'utf8',
     timeout: 30_000,
   });
@@ -152,4 +152,15 @@ test('an empty or oversize script is a bad input: error.txt and exit 2, no resul
   const big = run('#' + 'x'.repeat(8 * 1024));
   assert.equal(big.code, 2);
   assert.match(big.error, /max 8192/);
+});
+
+test('a script that plants a directory at result.json.tmp still gets its result reported', opts, () => {
+  // The script shares /out and can leave a directory at the wrapper's fixed
+  // tmp name; unlink cannot clear a directory, so the wrapper used to fail
+  // with error.txt and no result.json for a job that ran fine.
+  const r = run("import os\nos.mkdir('__OUT__/result.json.tmp')\nprint('done')");
+  assert.equal(r.code, 0);
+  assert.equal(r.result.exitCode, 0);
+  assert.equal(r.result.stdout, 'done\n');
+  assert.equal(r.error, undefined);
 });
