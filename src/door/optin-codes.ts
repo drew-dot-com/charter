@@ -68,8 +68,8 @@ export class OptinCodes {
     const k = `${kind}:${id}`;
     if (!this.served.has(k)) {
       try {
-        mkdirSync(dirname(this.file), { recursive: true });
-        appendFileSync(this.file, JSON.stringify({ kind, id, hash: optinHash(code) }) + '\n');
+        mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
+        appendFileSync(this.file, JSON.stringify({ kind, id, hash: optinHash(code) }) + '\n', { mode: 0o600 });
         this.served.add(k);
       } catch (e) {
         console.error(`charter-door opt-in codes: append failed: ${(e as Error).message}`);
