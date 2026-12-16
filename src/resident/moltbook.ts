@@ -201,17 +201,27 @@ export class MoltbookClient {
   }
 
   async comments(postId: string): Promise<MbComment[]> {
+    return (await this.readComments(postId)).comments;
+  }
+
+  /**
+   * Every comment page the API will give, up to MAX_PAGES. `complete` is false when the read stopped
+   * short of the whole list: the page cap ran out while the API still said has_more, or it said
+   * has_more without a cursor to follow. A comment missing from an incomplete read may still exist.
+   */
+  private async readComments(postId: string): Promise<{ comments: MbComment[]; complete: boolean }> {
     const out: MbComment[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < MAX_PAGES; page++) {
       const qs = `sort=new&limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
       const { body } = await this.call('GET', `/posts/${encodeURIComponent(postId)}/comments?${qs}`);
       flatten(body.comments, postId, out);
+      if (body.has_more !== true) return { comments: out, complete: true };
       const next = str(body.next_cursor);
-      if (body.has_more !== true || !next) break;
+      if (!next) return { comments: out, complete: false };
       cursor = next;
     }
-    return out;
+    return { comments: out, complete: false };
   }
 
   /** The newest posts of one submolt, newest first. */
@@ -275,11 +285,16 @@ export class MoltbookClient {
     return body.success === true;
   }
 
-  /** false when the comment is gone, deleted or flagged spam. */
-  async commentAlive(postId: string, commentId: string): Promise<boolean> {
-    const all = await this.comments(postId);
-    const c = all.find((x) => x.id === commentId);
-    return !!c && !c.isDeleted && !c.isSpam;
+  /**
+   * false when the comment is gone, deleted or flagged spam. undefined when the comment was not in
+   * the pages read and the read was truncated (see readComments): on a busy post the reply may sit
+   * past those pages, so its absence there is not proof it was removed.
+   */
+  async commentAlive(postId: string, commentId: string): Promise<boolean | undefined> {
+    const { comments, complete } = await this.readComments(postId);
+    const c = comments.find((x) => x.id === commentId);
+    if (c) return !c.isDeleted && !c.isSpam;
+    return complete ? false : undefined;
   }
 
   async markRead(postId: string): Promise<void> {
