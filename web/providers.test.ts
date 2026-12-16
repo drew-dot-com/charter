@@ -116,7 +116,9 @@ test('onWalletChange: an account or chain change away from the connected wallet 
   onWalletChange(eth, me, '0x2105', () => stale++);
   handlers.get('accountsChanged')!([me.toUpperCase().replace('0X', '0x')]);
   handlers.get('chainChanged')!('0x2105');
-  assert.equal(stale, 0, 'the connected account on Base is still the connected wallet');
+  handlers.get('chainChanged')!('0X2105');
+  handlers.get('chainChanged')!('0x02105');
+  assert.equal(stale, 0, 'the connected account on Base is still the connected wallet, however the chain id is spelled');
   handlers.get('accountsChanged')!(['0x' + 'b'.repeat(40)]);
   assert.equal(stale, 1, 'another account is not the wallet the page connected');
   handlers.get('accountsChanged')!([]);
