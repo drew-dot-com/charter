@@ -8,6 +8,13 @@
 dir=${1:-$HOME/.charter}
 max=${CHARTER_LOG_MAX_BYTES:-10485760}
 every=${CHARTER_LOG_CHECK_S:-60}
+# A mistyped knob must not disable the cap or spin the loop: home.sh runs this with output
+# discarded, so an invalid value falls back to the default instead of exiting. (max=0 emptied
+# every log each pass; a non-numeric every made sleep fail at once and the loop busy-spun.)
+case $max in ''|*[!0-9]*) max=10485760 ;; esac
+[ "$max" -gt 0 ] 2>/dev/null || max=10485760
+case $every in ''|*[!0-9]*) every=60 ;; esac
+[ "$every" -gt 0 ] 2>/dev/null || every=60
 while :; do
   for f in "$dir"/*.log; do
     [ -f "$f" ] || continue
