@@ -51,6 +51,7 @@ const MALFORMED = [
   ['home with no sshKeys field', '{"home":{}}', /home\.sshKeys must hold 1 to 8/],
   ['home whose sshKeys is a string', `{"home":{"sshKeys":"${KEY}"}}`, /home\.sshKeys must hold 1 to 8/],
   ['home with 9 keys', `{"home":{"sshKeys":[${Array(9).fill(`"${KEY}"`).join(',')}]}}`, /home\.sshKeys must hold 1 to 8/],
+  ['home with a second key smuggled in one entry', `{"home":{"sshKeys":["${KEY}\\n${KEY}"]}}`, /home\.sshKeys must hold 1 to 8/],
   ['python with no script', '{"python":{}}', /python\.script must be a string/],
   ['python whose script is a number', '{"python":{"script":123}}', /python\.script must be a string/],
   ['python whose script is a boolean', '{"python":{"script":true}}', /python\.script must be a string/],
