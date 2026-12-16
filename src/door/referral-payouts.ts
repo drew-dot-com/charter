@@ -197,6 +197,15 @@ export function applyReferralOps(d: Pick<PayoutDeps, 'store' | 'log' | 'opsFile'
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
   }
+  // A count past the lines there are (the ops file was truncated or replaced, or the count was
+  // mistyped) would skip every op until the file grew past it. Do not replay the lines there are:
+  // an old release or bind applied again could undo a newer hold or binding. Mark them applied
+  // and let the next appended op run.
+  if (!Number.isInteger(applied) || applied < 0 || applied > done.length) {
+    writeFileSync(`${countFile}.tmp`, String(done.length), { mode: 0o600 });
+    renameSync(`${countFile}.tmp`, countFile);
+    return 0;
+  }
   let n = 0;
   for (let i = applied; i < done.length; i++) {
     applyOp(d, done[i]);
