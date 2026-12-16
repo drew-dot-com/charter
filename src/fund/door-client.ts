@@ -71,6 +71,9 @@ function cleanUrl(u: string): string {
   }
   const loopback = url.protocol === 'http:' && (url.hostname === '127.0.0.1' || url.hostname === 'localhost');
   if (url.protocol !== 'https:' && !loopback) throw new Error('doorUrl must be https://');
+  // Routes are appended to this base, so a query or fragment would swallow the route
+  // (https://door.test?x=1/v1/door) and credentials would ride along on every call.
+  if (url.username || url.password || url.search || url.hash) throw new Error('doorUrl must be a plain origin, with no credentials, query or fragment');
   return u.replace(/\/+$/, '');
 }
 
