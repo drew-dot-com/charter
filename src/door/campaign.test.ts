@@ -29,3 +29,13 @@ test('another visitor, and the same code on another day, are not matched', () =>
   sink(e({ m: 'POST', p: '/v1/rent', s: 201, paid: true, t: '2026-12-17T10:00:00.000Z' }));
   assert.deepEqual(rows.map((r) => r.what), ['visit']);
 });
+
+test('a failed campaign answer is no visit, and attributes no later rent', () => {
+  const { rows, sink } = rig();
+  sink(e({ p: '/moltbook', s: 500 }));
+  sink(e({ m: 'POST', p: '/v1/rent', s: 201, paid: true }));
+  assert.deepEqual(rows, []);
+  sink(e({ p: '/moltbook', s: 302 }));
+  sink(e({ m: 'POST', p: '/v1/rent', s: 201, paid: true }));
+  assert.deepEqual(rows.map((r) => r.what), ['visit', 'rent']);
+});
