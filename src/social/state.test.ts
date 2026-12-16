@@ -162,3 +162,23 @@ test('daily defaults when absent and keeps a stored value', () => {
   st.update((s) => void (s.daily = { day: '2026-11-24', topic: 4 }));
   assert.deepEqual(st.get().daily, { day: '2026-11-24', topic: 4 });
 });
+
+test('a negative or fractional counter in the state file falls back, instead of buying past the day caps', () => {
+  const f = join(dir(), 'state.json');
+  writeFileSync(f, JSON.stringify({
+    day: '2026-11-24', postsToday: -100, repliesToday: 1.5, authorRepliesToday: { a: -2 },
+    spendUsdToday: -2, geminiCallsToday: -5, attempts: { e: -3 },
+    leads: { cursors: {}, authors: [], sentToday: -1, readsToday: 2.5 },
+    daily: { day: '2026-11-24', topic: -1 },
+  }));
+  const s = new StateStore(f, () => D1).get();
+  assert.equal(s.postsToday, 0);
+  assert.equal(s.repliesToday, 0);
+  assert.deepEqual(s.authorRepliesToday, {});
+  assert.equal(s.spendUsdToday, 0);
+  assert.equal(s.geminiCallsToday, 0);
+  assert.deepEqual(s.attempts, {});
+  assert.equal(s.leads.sentToday, 0);
+  assert.equal(s.leads.readsToday, 0);
+  assert.equal(s.daily.topic, 0);
+});
