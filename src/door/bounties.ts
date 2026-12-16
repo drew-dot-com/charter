@@ -162,8 +162,8 @@ export function doorChecks(
   // Only the wallet that paid for the lease is paid for it, so nobody can claim with a lease that is not theirs.
   if (claim.payoutWallet !== payer) return refuse('wallet_not_payer', { hint: 'payoutWallet must be the wallet that paid for this lease' });
   if (bounty.id !== 'paid-inference' && !lease.homeId) return refuse('not_a_home');
-  // A home's hours before the bounties opened do not count, nor does a home that lived here before them.
-  const since = lease.homeId ? all.filter((l) => l.homeId === lease.homeId && l.createdAt >= opensAt) : [];
+  // A home's hours before the bounties opened do not count, nor do hours paid by Charter (grant fund / biller) or another wallet.
+  const since = lease.homeId ? all.filter((l) => l.homeId === lease.homeId && l.createdAt >= opensAt && l.payer?.toLowerCase() === payer) : [];
   if (bounty.id === 'rent-cold' && lease.homeId && all.some((l) => l.homeId === lease.homeId && l.createdAt < opensAt)) return refuse('not_new', { hint: 'this bounty is for a home first opened after the bounties opened' });
   if (bounty.id === 'watch-door' && lease.homeId) {
     const paidHours = homeFacts(since, lease.homeId).paidHours;

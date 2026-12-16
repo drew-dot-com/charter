@@ -181,6 +181,41 @@ test('watch-door needs 168 paid hours since the bounties opened and an https url
   });
 });
 
+test('watch-door counts only hours paid by the claiming wallet, not grant-fund or other-payer leases on the same home', async () => {
+  const fund = '0x' + '5f'.repeat(20);
+  await withDoor({ opensAt: 500_000, fundAddress: fund }, async (d) => {
+    const payHours = async (hours: number, payer: string) => {
+      const r = await d.post('/v1/rent', { home: { sshKeys: [KEY] } }, payer);
+      assert.equal(r.status, 200);
+      const { leaseId } = (await r.json()) as { leaseId: string };
+      for (let i = 1; i < hours; i++) {
+        d.clock.t += HOUR;
+        assert.equal((await d.tick(leaseId, i, payer)).status, 200);
+      }
+      d.clock.t += HOUR;
+      return leaseId;
+    };
+
+    // 167 hours paid by the grant fund on this home, then 1 hour paid by an outside wallet.
+    await payHours(WATCH_HOURS - 1, fund);
+    const mine = await payHours(1, WALLET);
+    const r1 = await d.claim('watch-door', { payoutWallet: ME, leaseId: mine, url: WEB + '/log' });
+    assert.equal(r1.status, 422);
+    assert.deepEqual(await r1.json(), { error: 'not_yet', paidHours: 1, needed: WATCH_HOURS });
+
+    // Another outside wallet paying 167 hours on the same home also does not count for ME.
+    await payHours(WATCH_HOURS - 1, OTHER);
+    const r2 = await d.claim('watch-door', { payoutWallet: ME, leaseId: mine, url: WEB + '/log' });
+    assert.equal(r2.status, 422);
+    assert.deepEqual(await r2.json(), { error: 'not_yet', paidHours: 1, needed: WATCH_HOURS });
+
+    // A second lease paid by the claiming wallet itself brings ME's own paid hours to 168 and passes.
+    const mine2 = await payHours(WATCH_HOURS - 1, WALLET);
+    const r3 = await d.claim('watch-door', { payoutWallet: ME, leaseId: mine2, url: WEB + '/log' });
+    assert.equal(r3.status, 201);
+  });
+});
+
 test('list-and-sell needs the home listed with a wallet that is not first party; a tx counts once', async () => {
   await withDoor({}, async (d) => {
     const id = await d.home();
