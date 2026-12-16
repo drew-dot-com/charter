@@ -111,6 +111,15 @@ test('a running lease is due missed_tick once paidThrough plus grace has passed'
   assert.equal(due(l, paidThrough + 9_999), null);
 });
 
+test('onTick refuses a non-finite time or a non-positive interval instead of writing a paidThrough due() can never pass', () => {
+  for (const [now, interval] of [[Number.NaN, intervalMs], [t0, Number.NaN], [t0, Number.POSITIVE_INFINITY], [t0, 0], [t0, -intervalMs]] as const) {
+    assert.throws(() => onTick(awaiting(), 0, now, interval), /finite/);
+  }
+  const l = awaiting();
+  assert.equal(l.paidIntervals, 0, 'a refused tick applies nothing');
+  assert.equal(l.paidThrough, undefined);
+});
+
 test('onTick on a closed lease throws not_running', () => {
   const closed = onBootFailed(newLease('lease-1', offer, job, t0));
   assert.throws(
