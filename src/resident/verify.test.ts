@@ -46,6 +46,9 @@ test('one answer is not a number, is NaN, or is Infinity: no answer', async () =
   }
   // two Infinity values would be equal; they must still be refused
   assert.ok('noAnswer' in (await solveChallenge(fake({ answer: Infinity }, { answer: Infinity }), 'w', 'c', TEXT)));
+  // The same Infinity spelled as a numeric string too long for a double: Number() of it is Infinity.
+  const huge = '9'.repeat(400);
+  assert.ok('noAnswer' in (await solveChallenge(fake({ answer: huge }, { answer: huge }), 'w', 'c', TEXT)));
 });
 
 test('one model call throws: no answer, and it does not throw', async () => {
