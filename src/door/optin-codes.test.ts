@@ -67,6 +67,8 @@ test('a handle setting drops a leading @, and refuses anything that is not a han
   assert.equal(parseXHandle(undefined, 'X'), undefined);
   assert.equal(parseXHandle('  ', 'X'), undefined);
   assert.equal(parseXHandle('@charterhomedev', 'X'), 'charterhomedev');
+  assert.throws(() => parseXHandle('@', 'X'), /X must be an X handle/);
+  assert.throws(() => parseXHandle('@@@', 'X'), /X must be an X handle/);
   assert.throws(() => parseXHandle('not a handle', 'X'), /X must be an X handle/);
   assert.throws(() => parseXHandle('a'.repeat(16), 'X'), /X must be an X handle/);
 });
