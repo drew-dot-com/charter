@@ -41,6 +41,12 @@ test('refuses an insecure door url, allows loopback http', async () => {
   await mk(fake().f, { doorUrl: 'http://localhost:8080' });
 });
 
+test('refuses a door url with credentials, a query or a fragment', async () => {
+  await assert.rejects(mk(fake().f, { doorUrl: 'https://door.test?x=1' }), /doorUrl/);
+  await assert.rejects(mk(fake().f, { doorUrl: 'https://door.test#frag' }), /doorUrl/);
+  await assert.rejects(mk(fake().f, { doorUrl: 'https://user:pass@door.test' }), /doorUrl/);
+});
+
 test('the policy keeps an exact Base USDC price to the payee', () => {
   assert.equal(kept({}), 1);
   assert.equal(kept({ amount: '10000' }), 1);
