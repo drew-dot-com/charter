@@ -115,11 +115,15 @@ export function sshLine(access: unknown): string | undefined {
   if (!ONION.test(ssh.host)) {
     const port = ssh.port;
     if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) return undefined;
-    const plain = IPV4.test(ssh.host)
-      ? isPublicIPv4(ssh.host)
-      : HOSTNAME.test(ssh.host) && !ssh.host.startsWith('-') && isPublicHostname(ssh.host);
-    if (ssh.host.toLowerCase().endsWith('.anyone') || !plain) return undefined;
-    return `ssh -p ${port} tenant@${ssh.host}`;
+    // A fully-qualified name may carry the root's trailing dot (homes.example.com.): the same
+    // host, so judge and print it without the dot. Every refusal below still sees the stripped
+    // name, so localhost. and router.local. stay refused.
+    const host = ssh.host.endsWith('.') ? ssh.host.slice(0, -1) : ssh.host;
+    const plain = IPV4.test(host)
+      ? isPublicIPv4(host)
+      : HOSTNAME.test(host) && !host.startsWith('-') && isPublicHostname(host);
+    if (host.toLowerCase().endsWith('.anyone') || !plain) return undefined;
+    return `ssh -p ${port} tenant@${host}`;
   }
   if (ssh.port !== 22) return undefined;
   // The SOCKS port is the renter's own Anyone client's; the page says to put it in, as the CLI and docs do.
@@ -137,6 +141,7 @@ export function claudeCodeLink(access: unknown): string | undefined {
   const line = sshLine(access);
   if (!line || line.includes('ProxyCommand')) return undefined;
   const ssh = (access as { ssh: { host: string; port: number } }).ssh;
-  const q = new URLSearchParams({ ssh_host: `tenant@${ssh.host}`, ssh_port: String(ssh.port), ssh_folder: '~' });
+  const host = ssh.host.endsWith('.') ? ssh.host.slice(0, -1) : ssh.host;
+  const q = new URLSearchParams({ ssh_host: `tenant@${host}`, ssh_port: String(ssh.port), ssh_folder: '~' });
   return `claude://code/new?${q.toString().replace(/\+/g, '%20')}`;
 }
