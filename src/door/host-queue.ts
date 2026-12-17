@@ -58,7 +58,8 @@ export class HostQueue {
     const list = this.waiting.get(hostId);
     while (!this.busy.has(hostId) && list && list.length > 0) {
       const w = list.shift()!;
-      if (w.deadline !== undefined && w.deadline - w.now() < MIN_SEND_MS) {
+      // Not `deadline - now < MIN_SEND_MS`: a NaN deadline fails that test and would run unbounded.
+      if (w.deadline !== undefined && !(w.deadline - w.now() >= MIN_SEND_MS)) {
         w.refuse(new DeadlinePassedError());
         continue;
       }
