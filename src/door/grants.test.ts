@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BadMove, GrantStore, ownerView, publicView, validatePitch } from './grants.js';
@@ -236,6 +236,21 @@ test('dropOldPitches removes pitch text older than 30 days and keeps summary and
   assert.equal(again.get(old.grantId)?.pitch, undefined);
   assert.equal(again.get(old.grantId)?.reason, 'why');
   assert.ok(again.get(fresh.grantId)?.pitch);
+});
+
+test('dropOldPitches: a failed rewrite keeps the pitch marked, so the next pass still drops it', () => {
+  const { s, file, now } = store();
+  const old = s.add(pitch(good()), 'a');
+  now.t = 1_000 + 31 * 86_400_000;
+  // The rewrite's temp path blocked by a directory: the write throws.
+  mkdirSync(`${file}.tmp`, { recursive: true });
+  assert.throws(() => s.dropOldPitches());
+  assert.ok(s.get(old.grantId)?.pitch, 'still held, so a later pass retries');
+  assert.ok(readFileSync(file, 'utf8').includes('small agent'));
+  rmSync(`${file}.tmp`, { recursive: true });
+  s.dropOldPitches();
+  assert.equal(s.get(old.grantId)?.pitch, undefined);
+  assert.equal(readFileSync(file, 'utf8').includes('small agent'), false, 'gone from disk on the retry');
 });
 
 test('homeIdOnGrant: true only while the fund has approved or is paying a grant on that home', () => {
