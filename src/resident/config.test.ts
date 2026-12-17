@@ -109,3 +109,14 @@ test('a bad RESIDENT_WALLET_ADDRESS is named in missing', () => {
   assert.ok(r.missing.some((m) => m.startsWith('RESIDENT_WALLET_ADDRESS')));
   assert.ok(!r.missing.some((m) => m.includes('0x1234')));
 });
+
+test('a RESIDENT_PROACTIVE_UNTIL day that does not exist is named in missing, not rolled into the next month', () => {
+  for (const bad of ['2027-02-31', '2027-04-31', '2027-02-29']) {
+    const r = parseResidentConfig({ ...good, RESIDENT_PROACTIVE_UNTIL: bad }, read);
+    assert.equal(r.config, undefined, bad);
+    assert.ok(r.missing.some((m) => m.startsWith('RESIDENT_PROACTIVE_UNTIL')), bad);
+  }
+  const leap = parseResidentConfig({ ...good, RESIDENT_PROACTIVE_UNTIL: '2028-02-29' }, read);
+  assert.equal(leap.config?.proactiveUntil?.text, '2028-02-29');
+  assert.equal(leap.config?.proactiveUntil?.at, Date.parse('2028-02-29T00:00:00Z'));
+});
