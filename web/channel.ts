@@ -46,7 +46,7 @@ function write(store: Storage, key: string, value: string | undefined): void {
 export function sessionSigner(address: `0x${string}`, store: Storage): ClientEvmSigner {
   const key = `${prefix(address)}.key`;
   let pk = read(store, key);
-  if (!pk || !/^0x[0-9a-f]{64}$/.test(pk)) {
+  if (!pk || !/^0x[0-9a-fA-F]{64}$/.test(pk)) {
     pk = generatePrivateKey();
     write(store, key, pk);
   }
