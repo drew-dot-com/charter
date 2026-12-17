@@ -77,6 +77,24 @@ export const BOUNTIES: readonly Bounty[] = [
   },
 ];
 
+
+/**
+ * CHARTER_BOUNTIES_OPEN_AT as epoch ms, or undefined when unset (bounties off). Throws for anything that is
+ * not an ISO time naming a day that exists: Date.parse alone rolls 2026-04-31 into May, which would move
+ * the opening, the close and the lease-eligibility window by a day without a word.
+ */
+export function parseBountiesOpenAt(raw: string | undefined): number | undefined {
+  const s = raw?.trim();
+  if (!s) return undefined;
+  const at = Date.parse(s);
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  const day = new Date(0);
+  if (m) day.setUTCFullYear(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const dayExists = !m || (day.getUTCFullYear() === Number(m[1]) && day.getUTCMonth() === Number(m[2]) - 1 && day.getUTCDate() === Number(m[3]));
+  if (!Number.isFinite(at) || !dayExists) throw new Error(`CHARTER_BOUNTIES_OPEN_AT must be an ISO time: ${JSON.stringify(s)}`);
+  return at;
+}
+
 export const bountyById = (id: string): Bounty | undefined => BOUNTIES.find((b) => b.id === id);
 
 export type ClaimState = 'pending' | 'paid' | 'rejected';
