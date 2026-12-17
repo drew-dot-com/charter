@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { DEFAULT_DOOR, formatUsdc, runCli, sshLine, type CliDeps } from './cli.js';
+import { DEFAULT_DOOR, formatUsdc, idleWaitMs, runCli, sshLine, type CliDeps } from './cli.js';
 import type { Answer, DoorClient } from './fund/door-client.js';
 
 const KEY_HEX = '59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d';
@@ -35,13 +35,13 @@ interface FakeDoor {
  * A door that lists `offers`, opens LEASE on POST /v1/leases, and keeps one lease whose host count starts at
  * `paidIntervals`. Each paid tick at the expected index counts one more and costs 7000.
  */
-function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; referrals?: Record<string, unknown>; open?: unknown; access?: unknown; pitch?: Answer; grants?: Record<string, { token: string; answer: unknown }>; clock: { t: number } }): FakeDoor {
+function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; referrals?: Record<string, unknown>; open?: unknown; access?: unknown; pitch?: Answer; grants?: Record<string, { token: string; answer: unknown }>; paidBy?: () => string | undefined; closed?: () => boolean; clock: { t: number } }): FakeDoor {
   const calls: string[] = [];
   const paid: unknown[] = [];
   let count = o.paidIntervals ?? 0;
   let paidThrough: number | undefined = count > 0 ? o.clock.t : undefined;
   let state = count > 0 ? 'running' : 'awaiting_first_tick';
-  const lease = () => ({ id: LEASE, offerId: `${HOST}:o1`, job: { image: 'charter-job-fetch', args: {} }, state, createdAt: 0, paidIntervals: count, ...(paidThrough ? { paidThrough } : {}), ...(o.access !== undefined ? { access: o.access } : {}) });
+  const lease = () => ({ id: LEASE, offerId: `${HOST}:o1`, job: { image: 'charter-job-fetch', args: {} }, state: o.closed?.() ? 'closed' : state, createdAt: 0, paidIntervals: count, ...(paidThrough ? { paidThrough } : {}), ...(o.access !== undefined ? { access: o.access } : {}) });
   const ok = (body: unknown): Answer => ({ status: 200, body });
   const client: DoorClient = {
     payTo: `0x${'2'.repeat(40)}`,
@@ -57,7 +57,10 @@ function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; referrals?: R
       }
       calls.push(`GET ${path}`);
       if (path === '/v1/offers') return ok(o.offers ?? [offer(`${HOST}:o1`)]);
-      if (path === `/v1/leases/${LEASE}`) return ok({ lease: lease(), stopped: false, offer: offer(`${HOST}:o1`) });
+      if (path === `/v1/leases/${LEASE}`) {
+        const by = o.paidBy?.();
+        return ok({ lease: lease(), stopped: false, offer: offer(`${HOST}:o1`), ...(by ? { paidBy: by } : {}) });
+      }
       if (path.startsWith('/v1/referrals/')) {
         const a = path.slice('/v1/referrals/'.length).toLowerCase();
         const found = o.referrals?.[a];
@@ -146,6 +149,45 @@ test('renew pays from the host\'s paid count', async () => {
   assert.equal(j.spent, '7000');
   // The key file's hex key, with the default door and the default cap.
   assert.deepEqual(door.built, [{ doorUrl: DEFAULT_DOOR, key: `0x${KEY_HEX}`, maxTickMicro: 20000n }]);
+});
+
+test('renew pays nothing while an allowance pays the lease, then pays from the host\'s count once it stops', async () => {
+  const clock = { t: 1_000_000 };
+  let reads = 0;
+  // The allowance pays for the first three reads of the lease, then ends.
+  const door = fakeDoor({ paidIntervals: 3, clock, paidBy: () => (++reads <= 3 ? 'allowance' : undefined) });
+  const r = await cli(['renew', '--lease', LEASE, '--max-intervals', '1', '--json'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /lease a+ is paid by an allowance: renew pays nothing while it is/);
+  assert.match(r.err, /is no longer paid by an allowance or a grant: renew pays it from here/);
+  assert.deepEqual(door.paid, [{ index: 3 }], 'one tick, and only after the allowance ended');
+  const firstPay = door.calls.findIndex((c) => c.startsWith('PAY'));
+  assert.equal(door.calls.slice(0, firstPay).filter((c) => c === `GET /v1/leases/${LEASE}`).length, 5, 'three reads while the allowance paid, the fourth found it gone, the fifth is the pay loop\'s own');
+  assert.equal(JSON.parse(r.out).paidIntervals, 4);
+});
+
+test('renew on a lease a grant pays never pays, and stops when the lease closes', async () => {
+  const clock = { t: 1_000_000 };
+  let reads = 0;
+  const door = fakeDoor({ paidIntervals: 3, clock, paidBy: () => 'grant', closed: () => ++reads > 5 });
+  const r = await cli(['renew', '--lease', LEASE, '--max-intervals', '720'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+  // A closed lease exits 1, as renew on any closed lease does.
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /paid by a grant/);
+  assert.doesNotMatch(r.err, /no longer paid/);
+  assert.deepEqual(door.paid, []);
+  assert.equal(door.calls.filter((c) => c.startsWith('PAY')).length, 0);
+});
+
+test('idleWaitMs reads again when the next tick comes due, at least a minute and at most an interval apart', () => {
+  const now = 10_000_000;
+  // An hourly lease paid 50 minutes ahead is due (30 minutes before its end) in 20 minutes.
+  assert.equal(idleWaitMs(now + 50 * 60_000, 3600, now), 20 * 60_000);
+  // Already due (the biller is ticking now): a minute, not a busy loop.
+  assert.equal(idleWaitMs(now + 10 * 60_000, 3600, now), 60_000);
+  // Paid far ahead or no paid time yet: one interval.
+  assert.equal(idleWaitMs(now + 10 * 3_600_000, 3600, now), 3_600_000);
+  assert.equal(idleWaitMs(undefined, 3600, now), 3_600_000);
 });
 
 test('renew --from that is not the host\'s count pays nothing and exits 2', async () => {

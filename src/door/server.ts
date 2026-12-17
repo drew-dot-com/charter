@@ -524,6 +524,20 @@ export function doorApp(deps: DoorDeps): express.Express {
    * otherwise one paid status call within the lease's budget. A spent budget serves
    * the last answer, however old.
    */
+  /**
+   * 'grant' while a live grant pays this lease or its home, 'allowance' while an approved or active allowance
+   * pays the home this lease runs (the biller pays the home's own lease, whatever its id); else undefined. A second
+   * payer on the same lease would only race the first for the door's per-lease lock (409 busy). An allowance
+   * that is short or spent for its period may stop paying, so it is not named: the home's renew may pay then.
+   */
+  const paidBy = (id: string): 'grant' | 'allowance' | undefined => {
+    const homeId = ledger.get(id)?.homeId;
+    if (deps.grants?.all().some((g) => (g.leaseId === id || g.homeId === homeId) && (g.state === 'active' || g.state === 'approved_waiting'))) return 'grant';
+    if (homeId === undefined || !deps.allowances || !deps.allowAddress || !deps.allowToken) return undefined;
+    const a = deps.allowances.claimedForHome(homeId);
+    return a && (a.state === 'approved' || a.state === 'active') ? 'allowance' : undefined;
+  };
+
   const leaseStatus = (id: string): Promise<Lease> => {
     const last = statuses.get(id);
     if (last && now() - last.at < STATUS_TTL_MS) return Promise.resolve(last.lease);
@@ -1373,9 +1387,12 @@ export function doorApp(deps: DoorDeps): express.Express {
       const lease = await leaseStatus(id);
       const rec = ledger.get(id);
       const offer = rec && offerOfSnapshot(rec.offer);
+      const by = paidBy(id);
       res.json({
         lease,
         stopped: rec?.stopped ?? false,
+        // Who pays this lease's ticks besides its renter: the home's own renew loop stands aside for it.
+        ...(by ? { paidBy: by } : {}),
         ...(offer ? { offer: publicOffer(offer, registry.get(offer.hostId), leaseFee(id), false, shareFor(offer, leaseFee(id))) } : {}),
         // The full lease id is what reads a lease, so whoever reads this may opt in for it.
         ...(deps.social ? { social: socialView(deps.social, 'lease', id) } : {}),

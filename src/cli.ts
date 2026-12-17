@@ -8,6 +8,7 @@ import { parseReferral } from './door/referrals.js';
 import { doorClient, type DoorClient } from './fund/door-client.js';
 import { MAX_SCRIPT_BYTES, fetchJob, homeJob, HOME_IMAGES, isHomeImage, isScript, normalizeSshKeys, pythonJob } from './jobs.js';
 import type { HomeAccess, JobSpec, Lease, Micro } from './types.js';
+import { tickLeadMs } from './lease.js';
 import { DoorOfferMovedError, doorHostApi, leaseOfferOf, type DoorOffer } from './tenant/door-host-api.js';
 import { FromMismatchError, continueLease, runLease, type LeaseEvent, type RunLeaseOpts, type RunLeaseResult } from './tenant/run-lease.js';
 
@@ -30,7 +31,8 @@ rent and renew pay the door over x402 (exact USDC on Base) from the hex key in t
   CHARTER_MAX_TICK micro-USDC a tick (default ${DEFAULT_MAX_TICK} = 0.02 USDC); address prints that key's address
 rent without --offer takes the first offer in the door's ranking that runs the job; a home always opens on the host that holds it
 --home takes one SSH public key per line, --image picks the home image (charter-home by default, or charter-hermes)
-renew pays an open lease from the host's paid count on (--from, when given, must equal that count, or nothing is paid)
+renew pays an open lease from the host's paid count on (--from, when given, must equal that count, or nothing is paid);
+  while the door says an allowance or a grant pays the lease, renew pays nothing and waits, and pays once it no longer does
 grant pitch pitches the grant fund for a home (30 days, paid by the fund) and grant status reads your own grant back;
   both are free and need no key file. pitch prints a grant token: keep it, it is the only way to read your lease id later`;
 
@@ -383,6 +385,19 @@ async function rentCommand(rest: string[], env: Env, d: CliDeps): Promise<number
   return printResult(d, r, values.json);
 }
 
+/** At least this long between reads of a lease someone else pays: the biller ticks within a minute of due. */
+const IDLE_MIN_MS = 60_000;
+
+/**
+ * How long renew waits before reading a lease someone else pays: until the next tick comes due (the same
+ * lead it pays with), at least IDLE_MIN_MS and at most one interval.
+ */
+export function idleWaitMs(paidThrough: number | undefined, intervalSeconds: number, now: number): number {
+  const intervalMs = intervalSeconds * 1000;
+  const until = paidThrough === undefined ? intervalMs : paidThrough - tickLeadMs(intervalSeconds) - now;
+  return Math.min(Math.max(until, IDLE_MIN_MS), Math.max(intervalMs, IDLE_MIN_MS));
+}
+
 async function renewCommand(rest: string[], env: Env, d: CliDeps): Promise<number> {
   const { values } = parseArgs({
     args: rest,
@@ -403,9 +418,26 @@ async function renewCommand(rest: string[], env: Env, d: CliDeps): Promise<numbe
   const c = await d.client({ doorUrl: doorUrl(values.door, env), key, maxTickMicro: cap });
 
   // The lease's offer, as the door snapshotted it at open, sets the price and the interval.
-  const offer = ((await read(c, leasePath(leaseId))) as { offer?: DoorOffer }).offer;
+  type LeaseRead = { lease?: Lease; offer?: DoorOffer; paidBy?: unknown };
+  let body = (await read(c, leasePath(leaseId))) as LeaseRead;
+  const offer = body.offer;
   if (!offer) throw new Error(`the door names no offer for lease ${leaseId}`);
   checkPrice(offer, cap);
+  // While an allowance or a grant pays this lease, renew pays nothing: a second payer would only race the
+  // biller for the door's per-lease lock. It reads the lease again when the next tick comes due, and pays
+  // from then on if nobody else does (an allowance that ended, say).
+  const payer = (b: LeaseRead) => (b.paidBy === 'allowance' ? 'an allowance' : b.paidBy === 'grant' ? 'a grant' : undefined);
+  let idle = payer(body);
+  if (idle !== undefined) {
+    d.err(`lease ${leaseId} is paid by ${idle}: renew pays nothing while it is, and reads the lease again when each tick comes due`);
+    while ((idle = payer(body)) !== undefined) {
+      const l = body.lease;
+      if (l?.state === 'closed' || l?.state === 'done') break;
+      await d.sleep(idleWaitMs(l?.paidThrough, offer.intervalSeconds, d.now()));
+      body = (await read(c, leasePath(leaseId))) as LeaseRead;
+    }
+    if (body.lease?.state !== 'closed' && body.lease?.state !== 'done') d.err(`lease ${leaseId} is no longer paid by an allowance or a grant: renew pays it from here`);
+  }
   // A home never reaches done, so this runs until --max-intervals or the lease closes.
   let r: RunLeaseResult;
   try {

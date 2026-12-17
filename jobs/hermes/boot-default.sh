@@ -136,7 +136,8 @@ else
 fi
 
 # The rent: an unfunded wallet fails at its first due tick, so renew is retried, not given up on. The
-# door names the lease's offer, so the lease id is all renew needs.
+# door names the lease's offer, so the lease id is all renew needs. While an allowance or a grant pays the lease,
+# renew pays nothing and waits (the CLI asks the door), so a box on an allowance never races its biller.
 if [ -n "${CHARTER_LEASE_ID:-}" ]; then
   (
     while :; do
