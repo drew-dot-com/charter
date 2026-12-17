@@ -534,8 +534,8 @@ class One {
     await this.post({ remainingMicro: st.remainingMicro.toString(), periodEndsAt: st.periodEndsAt, creditMicro: this.e.creditMicro });
     const h = await this.home();
     if (!h.hostKnown) return this.finish({ state: 'ended', endReason: 'home_gone' }, st);
-    if (h.grantLive) return; // a grant pays this home; the biller starts at the hour after its last
-    if (h.leaseId === null) return this.problem('lease', `allowance ${short(this.id)}: the door has no lease for home ${this.a.homeId}; nothing paid`);
+    if (h.grantLive) { this.clearBusy(); return; } // a grant pays this home; the biller starts at the hour after its last
+    if (h.leaseId === null) { this.clearBusy(); return this.problem('lease', `allowance ${short(this.id)}: the door has no lease for home ${this.a.homeId}; nothing paid`); }
 
     const lapsedOut = this.e.lapsedSince !== undefined && this.t - this.e.lapsedSince > LAPSE_END_MS;
     if ((this.e.nextReadAt ?? 0) > this.t && !lapsedOut) return;
@@ -554,8 +554,9 @@ class One {
     delete this.e.nextReadAttemptAt;
     const interval = isObj(body.offer) && Number.isSafeInteger(body.offer.intervalSeconds) && body.offer.intervalSeconds > 0 ? (body.offer.intervalSeconds as number) : 3600;
     if (lease.state === 'closed' || lease.state === 'done') {
-      if (this.e.lapsedSince === undefined) {
-        this.e.lapsedSince = this.t;
+      if (this.e.lapsedSince === undefined || this.e.busySince !== undefined) {
+        this.e.lapsedSince ??= this.t;
+        delete this.e.busySince; // the busy run was on the closed lease, not the re-opened one
         this.save();
       }
       if (this.t - this.e.lapsedSince > LAPSE_END_MS) return this.finish({ state: 'ended', endReason: 'home_gone' }, st);
@@ -582,6 +583,7 @@ class One {
       return;
     }
     if (!(await this.haveCredit(tick, st))) {
+      delete this.e.busySince; // no tick was tried this cycle, so the busy run is over
       this.e.nextReadAt = this.t + BACKOFF_MS;
       this.save();
       return;
@@ -589,7 +591,15 @@ class One {
     await this.payTick(leaseId, lease.paidIntervals, tick, interval);
   }
 
+  /** A cycle that tries no tick ends a busy run: the next busy answer starts its own clock. */
+  private clearBusy(): void {
+    if (this.e.busySince === undefined) return;
+    delete this.e.busySince;
+    this.save();
+  }
+
   private backOff(key: string, msg: string): void {
+    delete this.e.busySince;
     this.e.nextReadAt = this.t + BACKOFF_MS;
     this.save();
     this.problem(key, `allowance ${short(this.id)}: ${msg}`);
