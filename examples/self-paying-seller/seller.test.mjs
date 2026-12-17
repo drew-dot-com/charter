@@ -49,6 +49,10 @@ test("break-even maths", () => {
   assert.equal(breakEvenCallsPerHour("$0.012", 0.012), 1);
   assert.equal(breakEvenCallsPerHour("$0.05", 0.012), 1);
   assert.equal(breakEvenCallsPerHour("$0", 0.012), Infinity);
+  assert.equal(breakEvenCallsPerHour("$0", 0), 0, "no rent needs no calls, even at a zero price");
+  assert.equal(breakEvenCallsPerHour("$0.002", 0), 0);
+  assert.throws(() => breakEvenCallsPerHour("$0.002", NaN), /rent must be a finite number/);
+  assert.throws(() => breakEvenCallsPerHour("$0.002", -0.012), /rent must be a finite number/);
   assert.throws(() => breakEvenCallsPerHour("0.002", 0.012), /price must look like/);
   const [row] = breakEvenTable("$0.002", 0.012, [6]);
   assert.deepEqual(row, { callsPerHour: 6, earned: 0.012, rent: 0.012, net: 0 });
