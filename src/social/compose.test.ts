@@ -247,6 +247,9 @@ test('similarity reads numbers as one token, so a post that only bumps a count i
   assert.equal(similarity(a, b), 1);
   assert.ok(repeats(b, ['Something else entirely.', a]));
   assert.equal(repeats('A home keeps its disk for 7 days after the lease closes.', [a]), undefined);
+  assert.equal(similarity('gm', 'gm'), 1);
+  assert.equal(repeats('gm', ['gm']), 'gm');
+  assert.equal(similarity('gm', 'gn'), 0);
 });
 
 test('compose drops a candidate that repeats a recent post and shows the writer the recent posts', async () => {
