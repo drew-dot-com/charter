@@ -24,3 +24,8 @@ test('an open bounty with several slots says how many are left and links every p
   assert.match(h, new RegExp(t2));
   assert.equal(h.includes('javascript'), false);
 });
+
+test('a payout tx hash with upper-case hex still links', () => {
+  const tx = '0x' + 'AB'.repeat(32);
+  assert.match(renderBounty({ ...row, status: 'taken', payoutTx: tx }), new RegExp(`basescan.org/tx/${tx}`));
+});
