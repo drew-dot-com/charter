@@ -41,16 +41,22 @@ export const FRIENDLY_MAX_CHARS = 140;
 /** Word-pair overlap at or above which a candidate repeats a recent post. */
 export const REPEAT_THRESHOLD = 0.5;
 
+function wordsOf(text: string): string[] {
+  return text.toLowerCase().replace(/https?:\/\/\S+/g, ' ').replace(/[0-9][0-9.,]*/g, '#').match(/[a-z#']+/g) ?? [];
+}
+
 /** Lowercase word pairs, every number read as "#", so a post that only bumps a count still matches. */
 function wordPairs(text: string): Set<string> {
-  const words = text.toLowerCase().replace(/https?:\/\/\S+/g, ' ').replace(/[0-9][0-9.,]*/g, '#').match(/[a-z#']+/g) ?? [];
+  const words = wordsOf(text);
   const out = new Set<string>();
   for (let i = 0; i + 1 < words.length; i++) out.add(`${words[i]} ${words[i + 1]}`);
   return out;
 }
 
-/** Jaccard overlap of word pairs, 0 to 1. */
+/** Jaccard overlap of word pairs, 0 to 1. The same words in the same order are 1, even one word, which has no pair. */
 export function similarity(a: string, b: string): number {
+  const wa = wordsOf(a);
+  if (wa.length > 0 && wa.join(' ') === wordsOf(b).join(' ')) return 1;
   const x = wordPairs(a);
   const y = wordPairs(b);
   if (!x.size || !y.size) return 0;
