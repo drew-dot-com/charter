@@ -51,6 +51,19 @@ test('a stale lock is taken over: a gone pid, or our own pid after a restart', (
   assert.equal(b.mine(), false);
 });
 
+test('a lock beaten far in the future is stale, instead of holding the dir until the clock catches up', () => {
+  const d = dir();
+  const file = join(d, LOCK_FILE);
+  // A little clock skew still holds; a beat far ahead (a clock that jumped, then was corrected) does not.
+  writeFileSync(file, JSON.stringify({ pid: 1, host: 'container-a', nonce: 'n', at: T0 + LOCK_STALE_MS - 1000 }));
+  assert.throws(() => takeLock(d, who({ host: 'container-b' })), LockHeld);
+  writeFileSync(file, JSON.stringify({ pid: 1, host: 'container-a', nonce: 'n', at: T0 + 365 * 86_400_000 }));
+  const logs: string[] = [];
+  const b = takeLock(d, who({ host: 'container-b' }), (m) => logs.push(m));
+  assert.equal(b.mine(), true);
+  assert.match(logs[0]!, /in the future/);
+});
+
 test('a torn lock is taken over only once it is old', () => {
   const d = dir();
   const file = join(d, LOCK_FILE);
