@@ -104,6 +104,17 @@ test('a tick index ahead of the next one throws out_of_order', () => {
   );
 });
 
+test('a NaN tick index throws out_of_order instead of applying as the next tick', () => {
+  assert.throws(
+    () => onTick(awaiting(), Number.NaN, t0 + 6000, intervalMs),
+    (e: unknown) => e instanceof LeaseError && e.code === 'out_of_order',
+  );
+  assert.throws(
+    () => onTick(running(), 1.5, t0 + 7000, intervalMs),
+    (e: unknown) => e instanceof LeaseError && e.code === 'out_of_order',
+  );
+});
+
 test('a running lease is due missed_tick once paidThrough plus grace has passed', () => {
   const l = running();
   const paidThrough = l.paidThrough!;
