@@ -489,6 +489,27 @@ test('a tick busy for 10 minutes is a problem', async () => {
   assert.equal(r.credit(id), '14000');
 });
 
+test('a busy run ends when a cycle tries no tick, so a later busy answer starts its own clock', async () => {
+  const r = rig();
+  const { id } = r.door.home();
+  r.state.entries[id] = { allowanceId: id, creditMicro: '14000' };
+  r.door.onPay = (path) => (path.endsWith('/ticks') ? { status: 409, body: { error: 'busy' } } : undefined);
+  await r.run();
+  assert.deepEqual(r.problems, []);
+  // The next cycle cannot even read the lease and backs off: no tick is tried, so the busy run is over.
+  r.clock.t += 60_000;
+  r.door.onGet = (path) => (path.startsWith('/v1/leases/') ? { status: 500, body: { error: 'boom' } } : undefined);
+  await r.run();
+  assert.equal(r.state.entries[id]?.busySince, undefined);
+  // Twenty minutes later the door answers busy once. That is a new run, not 21 minutes of busy.
+  r.door.onGet = undefined;
+  r.clock.t += 20 * 60_000;
+  await r.run();
+  assert.equal(r.door.tickPays().length, 2);
+  assert.ok(!r.problems.some((p) => p.key === 'tick' && /busy/.test(p.msg)), JSON.stringify(r.problems));
+  assert.equal(r.credit(id), '14000');
+});
+
 test('keeps credit on duplicate and on a refused tick', async () => {
   const r = rig();
   const { id } = r.door.home();
