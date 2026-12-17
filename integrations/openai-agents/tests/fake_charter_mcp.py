@@ -31,7 +31,10 @@ def record(name: str, arguments: dict[str, Any]) -> None:
 
 
 def lease_payload(
-    *, with_ssh: bool, ssh_how: str = "Plain SSH: ssh -p 22000 tenant@192.0.2.10"
+    *,
+    with_ssh: bool,
+    ssh_how: str = "Plain SSH: ssh -p 22000 tenant@192.0.2.10",
+    with_onion: bool = False,
 ) -> dict[str, Any]:
     lease: dict[str, Any] = {
         "leaseId": LEASE_ID,
@@ -47,6 +50,17 @@ def lease_payload(
             "port": 22000,
             "user": "tenant",
             "how": ssh_how,
+        }
+    if with_onion:
+        host = "a" * 56 + ".anyone"
+        lease["onion"] = {
+            "host": host,
+            "port": 22,
+            "user": "tenant",
+            "how": (
+                "The host is an onion address on the Anyone network. "
+                f"With an Anyone client running: ssh tenant@{host}."
+            ),
         }
     return {"lease": lease}
 
@@ -81,6 +95,8 @@ def charter_lease(leaseId: str) -> str:
                 ssh_how="The host sent an address that is not a valid ssh login.",
             )
         )
+    if SCENARIO == "onion_only":
+        return json.dumps(lease_payload(with_ssh=False, with_onion=True))
     if SCENARIO == "ssh_after_2":
         return json.dumps(lease_payload(with_ssh=lease_calls >= 3))
     return json.dumps(lease_payload(with_ssh=True))
