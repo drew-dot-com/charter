@@ -2,14 +2,16 @@
 
 /** Micro-USDC (6 decimals) as an exact decimal string, no dollar sign, no trailing zeros. */
 export function formatUsdc(micro: bigint): string {
-  const whole = micro / 1_000_000n;
-  const frac = (micro % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '');
-  return frac === '' ? `${whole}` : `${whole}.${frac}`;
+  const sign = micro < 0n ? '-' : '';
+  const abs = micro < 0n ? -micro : micro;
+  const whole = abs / 1_000_000n;
+  const frac = (abs % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '');
+  return frac === '' ? `${sign}${whole}` : `${sign}${whole}.${frac}`;
 }
 
 /** Whole hours (ticks) an allowance buys at the home's tick price. */
 export function hoursFor(allowanceMicro: bigint, tickMicro: bigint): number {
-  return tickMicro <= 0n ? 0 : Number(allowanceMicro / tickMicro);
+  return tickMicro <= 0n || allowanceMicro <= 0n ? 0 : Number(allowanceMicro / tickMicro);
 }
 
 /** The typed amount as micro-USDC, or a string saying what is wrong. */
