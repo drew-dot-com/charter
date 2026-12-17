@@ -47,7 +47,7 @@ export function onlyDoorExact(payTo, maxTick) {
   return (_version, reqs) =>
     reqs.filter(
       (r) =>
-        r.scheme === 'exact' &&
+        r?.scheme === 'exact' &&
         r.network === BASE &&
         String(r.asset).toLowerCase() === BASE_USDC.toLowerCase() &&
         String(r.payTo).toLowerCase() === String(payTo).toLowerCase() &&
