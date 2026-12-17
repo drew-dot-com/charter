@@ -277,6 +277,16 @@ async function send(deps: ProactiveDeps, what: string, call: () => Promise<MbPos
   return { result: 'live', id: posted.id };
 }
 
+/** An ISO time naming a day that exists: Date.parse alone rolls 2026-02-30 into March, so a mistyped day would wait silently. */
+function isTime(s: string): boolean {
+  if (!Number.isFinite(Date.parse(s))) return false;
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s.trim());
+  if (!m) return true;
+  const d = new Date(0);
+  d.setUTCFullYear(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return d.getUTCFullYear() === Number(m[1]) && d.getUTCMonth() === Number(m[2]) - 1 && d.getUTCDate() === Number(m[3]);
+}
+
 export interface ApprovedPost { topic: string; title: string; text: string; notBefore?: string }
 
 /**
@@ -296,7 +306,7 @@ export function approvedPosts(configDir: string): ApprovedPost[] {
     if (!v || typeof v !== 'object') return false;
     const r = v as Record<string, unknown>;
     if (!(['topic', 'title', 'text'] as const).every((k) => typeof r[k] === 'string')) return false;
-    return r.notBefore === undefined || (typeof r.notBefore === 'string' && Number.isFinite(Date.parse(r.notBefore)));
+    return r.notBefore === undefined || (typeof r.notBefore === 'string' && isTime(r.notBefore));
   };
   if (!Array.isArray(raw) || !raw.every(ok)) throw new Error('approved-posts.json must be a list of {topic, title, text, notBefore?}');
   return raw;
