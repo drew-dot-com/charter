@@ -302,3 +302,41 @@ test('runBot logs one line per failed poll and per failed handler, without the t
   assert.ok(lines.some((l) => l.includes('status broke')));
   assert.ok(lines.every((l) => !l.includes('SECRET')));
 });
+
+test('runBot stops at an abort mid-batch, leaving the rest for the next run', async () => {
+  const state = store();
+  const ac = new AbortController();
+  const deleted: string[] = [];
+  const sent: string[] = [];
+  let polls = 0;
+  const tg: Telegram = {
+    send: async (t) => {
+      sent.push(t);
+      ac.abort(); // shutdown asked for while the first reply goes out
+    },
+    updates: async () => {
+      polls++;
+      if (polls > 1) {
+        ac.abort();
+        return [];
+      }
+      return [
+        { updateId: 10, chatId: '42', text: '/status', date: secs(0) },
+        { updateId: 11, chatId: '42', text: '/delete 9', date: secs(0) },
+      ];
+    },
+  };
+  await runBot({
+    tg,
+    state,
+    x: { delete: async (id: string) => void deleted.push(id) },
+    chatId: '42',
+    now: () => NOW,
+    status: () => 'ok',
+    signal: ac.signal,
+    retryMs: 0,
+  });
+  assert.deepEqual(sent, ['ok']);
+  assert.deepEqual(deleted, [], 'the /delete after the abort does not run');
+  assert.equal(state.get().telegramOffset, 11, 'only the handled update is confirmed');
+});
