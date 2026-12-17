@@ -24,6 +24,12 @@ export function renderBounty(b: BountyRow): string {
   return `<section class="resident" id="${esc(b.id)}"><h3>${esc(b.title)}: ${esc(b.payUsdc)} USDC</h3><p><strong>${esc(STATUS[b.status] ?? b.status)}</strong> · id <code>${esc(b.id)}</code></p><p>${esc(b.summary)}</p><h4>Proof to send</h4><p>${b.proof.map((p) => `<code>${esc(p)}</code>`).join(', ')}</p><h4>What a person checks before paying</h4><p>${esc(b.checks)}</p>${tx}${waiting}</section>`;
 }
 
+/** The closing-date line, or '' when the door sent no usable date: a finite number can still be past what a Date holds. */
+export function closesLine(closesAt: number): string {
+  const d = new Date(closesAt);
+  return Number.isFinite(closesAt) && !Number.isNaN(d.getTime()) ? `<p>These close ${esc(d.toISOString().slice(0, 10))}.</p>` : '';
+}
+
 if (typeof document !== 'undefined') {
   const out = document.getElementById('bounties');
   if (out) {
@@ -31,7 +37,7 @@ if (typeof document !== 'undefined') {
       .then((r) => (r.status === 404 ? null : r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((d: { bounties: BountyRow[]; closesAt: number } | null) => {
         if (!d || !Array.isArray(d.bounties)) return '<p>No bounties are open right now.</p>';
-        const closes = Number.isFinite(d.closesAt) ? `<p>These close ${esc(new Date(d.closesAt).toISOString().slice(0, 10))}.</p>` : '';
+        const closes = closesLine(d.closesAt);
         return closes + d.bounties.map(renderBounty).join('');
       })
       .then((html) => {
