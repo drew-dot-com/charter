@@ -135,6 +135,7 @@ test('bad arguments exit 2 with a usage line and append nothing', () => {
     ['bind', 'h1', A],
     ['bind', 'e'.repeat(64), A],
     ['bind', HOME, 'nope'],
+    ['bind', HOME, '0x' + '0'.repeat(40)],
     ['bind', HOME],
     ['unbind', 'h1'],
     ['unbind', 'e'.repeat(64)],
