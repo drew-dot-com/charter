@@ -42,6 +42,20 @@ test('readSources tolerates a missing tick-txs.jsonl, grants.jsonl or hosts.json
   assert.deepEqual([s.leases, s.grants, s.hosts, s.tickTxs], [[], [], [], []]);
 });
 
+test('readSources tolerates a torn or non-object hosts.json instead of erroring the whole tick', () => {
+  const d = dir();
+  writeFileSync(join(d, 'door-ledger.json'), JSON.stringify([lease]));
+  writeFileSync(join(d, 'hosts.json'), '{"hosts":[{"hostId":"h1"');
+  const s = readSources(d);
+  assert.ok(!('error' in s));
+  assert.equal(s.leases.length, 1);
+  assert.deepEqual(s.hosts, []);
+  writeFileSync(join(d, 'hosts.json'), 'null');
+  const t = readSources(d);
+  assert.ok(!('error' in t));
+  assert.deepEqual(t.hosts, []);
+});
+
 test('readSources skips malformed jsonl lines', () => {
   const d = dir();
   writeFileSync(join(d, 'door-ledger.json'), '[]');
