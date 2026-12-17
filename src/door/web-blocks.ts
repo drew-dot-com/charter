@@ -63,7 +63,8 @@ export function webCommand(args: string[], env: NodeJS.ProcessEnv, now: () => nu
     out('usage: charter-door web block <homeId (16 hex)> | web unblock <homeId> | web list');
     return 2;
   };
-  const [verb, homeId] = args;
+  const [verb, rawHomeId] = args;
+  const homeId = rawHomeId?.trim().toLowerCase();
   const dataDir = env.CHARTER_DATA_DIR?.trim();
   if (verb === 'list' && args.length === 1) {
     if (!dataDir) return (out('CHARTER_DATA_DIR is required'), 2);
