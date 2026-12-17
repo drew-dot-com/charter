@@ -14,6 +14,8 @@ const USAGE = [
 ].join('\n');
 
 const ADDRESS = /^0x[0-9a-f]{40}$/;
+/** The zero address is no referrer: parseReferral refuses it, and a payout to it would burn the share. */
+const ZERO_ADDRESS = '0x' + '0'.repeat(40);
 /** A home's id: the first 16 hex of the SHA-256 of its sorted keys (homeIdOf in src/jobs.ts). */
 const HOME_ID = /^[0-9a-f]{16}$/;
 const TX = /^0x[0-9a-fA-F]{64}$/;
@@ -36,7 +38,7 @@ function parseOp(args: string[]): Op | undefined {
   const address = (verb === 'release' ? a : b)?.toLowerCase();
   const homeId = a?.toLowerCase();
   if (verb === 'release' && args.length === 2 && address && ADDRESS.test(address)) return { op: 'release', address };
-  if (verb === 'bind' && args.length === 3 && homeId && HOME_ID.test(homeId) && address && ADDRESS.test(address)) return { op: 'bind', homeId, address };
+  if (verb === 'bind' && args.length === 3 && homeId && HOME_ID.test(homeId) && address && ADDRESS.test(address) && address !== ZERO_ADDRESS) return { op: 'bind', homeId, address };
   if (verb === 'unbind' && args.length === 2 && homeId && HOME_ID.test(homeId)) return { op: 'unbind', homeId };
   return undefined;
 }
