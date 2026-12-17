@@ -18,7 +18,10 @@ const V4_BLOCKED = [
   ['169.254.0.0', 16], // link-local
   ['172.16.0.0', 12],
   ['192.0.0.0', 24],
+  ['192.0.2.0', 24], // TEST-NET-1 (documentation), as in src/door/safe-fetch.ts
   ['192.168.0.0', 16],
+  ['198.51.100.0', 24], // TEST-NET-2 (documentation)
+  ['203.0.113.0', 24], // TEST-NET-3 (documentation)
   ['198.18.0.0', 15], // benchmarking
   ['224.0.0.0', 4], // multicast
   ['240.0.0.0', 4], // reserved, incl. broadcast
