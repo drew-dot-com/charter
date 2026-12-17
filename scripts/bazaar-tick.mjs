@@ -54,7 +54,18 @@ async function listed(payTo) {
   const res = await fetch(`${CATALOG}${q}`);
   if (!res.ok) return `catalog answered ${res.status}`;
   const { items = [], pagination } = await json(res);
-  const mine = items.filter((i) => typeof i.resource === 'string' && i.resource.startsWith(DOOR));
+  // Origin, not a string prefix: https://charterhome.dev.evil.example and
+  // https://charterhome.dev@evil.example both start with the door's URL as
+  // text, and neither is a route of this door.
+  const doorOrigin = new URL(DOOR).origin;
+  const mine = items.filter((i) => {
+    if (typeof i.resource !== 'string') return false;
+    try {
+      return new URL(i.resource).origin === doorOrigin;
+    } catch {
+      return false;
+    }
+  });
   return mine.length ? `LISTED: ${mine.map((i) => i.resource).join(', ')}` : `not listed: the catalog has ${pagination?.total ?? items.length} entries for payee ${payTo}, none from this door`;
 }
 
