@@ -47,10 +47,13 @@ export async function balanceTick(deps: BalanceDeps): Promise<void> {
   }
   if (balance >= price * LOW_BALANCE_HOURS) return;
 
+  // The reads above can cross UTC midnight: the day this alert counts for is the day it is
+  // sent, not the day the tick started, or the next hourly tick tells Drew a second time.
+  if (deps.store.get().lowBalanceDay === utcDay(deps.now())) return;
   try {
     await deps.tg.send(`charterresident wallet is low: about ${balance / price} hours of rent left at the cheapest home price. Fund ${address} with USDC on Base.`);
   } catch {
     return; // Not marked told: the next hourly tick retries, so a Telegram outage cannot burn the day.
   }
-  deps.store.update((s) => void (s.lowBalanceDay = today));
+  deps.store.update((s) => void (s.lowBalanceDay = utcDay(deps.now())));
 }
