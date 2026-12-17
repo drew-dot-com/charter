@@ -14,7 +14,9 @@ export const POLL_MS = 5_000;
  * (one a paid minute) last the whole interval instead of the first four minutes.
  */
 export function pollMs(intervalSeconds?: number): number {
-  return Math.max(POLL_MS, ((intervalSeconds ?? 0) * 1000) / 60);
+  return typeof intervalSeconds === 'number' && Number.isFinite(intervalSeconds) && intervalSeconds > 0
+    ? Math.max(POLL_MS, (intervalSeconds * 1000) / 60)
+    : POLL_MS;
 }
 
 /**
