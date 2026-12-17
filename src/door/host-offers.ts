@@ -67,11 +67,13 @@ export function listedOffers(d: {
   return async () => {
     const offers = await Promise.all(
       d.registry.listed().map(async (r): Promise<Offer | undefined> => {
-        const age = r.offer && r.offerFetchedAt !== undefined ? d.now() - r.offerFetchedAt : Infinity;
+        // A fetch stamp ahead of the clock (a restored registry, a clock stepped back) is no age at all:
+        // a negative age would read as fresh, and keep the stale offer listed, until real time caught up.
+        const age = r.offer && r.offerFetchedAt !== undefined && r.offerFetchedAt <= d.now() ? d.now() - r.offerFetchedAt : Infinity;
         const kept = age < OFFER_KEEP_MS ? r.offer : undefined;
         if (age < OFFER_REFRESH_MS) return r.offer;
         const failed = failedAt.get(r.hostId);
-        if (failed !== undefined && d.now() - failed < OFFER_REFRESH_MS) return kept;
+        if (failed !== undefined && failed <= d.now() && d.now() - failed < OFFER_REFRESH_MS) return kept;
         let o: Offer | 'bad_offer';
         try {
           o = await d.fetchOffer(r.url);
