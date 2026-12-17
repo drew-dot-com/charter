@@ -78,6 +78,25 @@ test('listedOffers: listed hosts only, refetched at most every 60 s; a failing h
   assert.equal((await offers()).length, 1, 'back once it answers');
 });
 
+test('listedOffers: an offer stamped in the future is refetched, not served as fresh until the clock catches up', async () => {
+  const reg = new HostRegistry(join(mkdtempSync(join(tmpdir(), 'hostoffers-')), 'hosts.json'));
+  const clock = { t: 1_000_000 };
+  const a = (reg.register(URL_A, clock.t) as { hostId: string }).hostId;
+  reg.probeResult(a, true, clock.t);
+  reg.setOffer(a, offerOf(URL_A, { tickPrice: 1n }), clock.t + 365 * 86_400_000);
+  let fetches = 0;
+  const offers = listedOffers({
+    registry: reg,
+    now: () => clock.t,
+    fetchOffer: async (url) => {
+      fetches++;
+      return offerOf(url, { tickPrice: 2n });
+    },
+  });
+  assert.equal((await offers())[0]!.tickPrice, 2n, 'the future-stamped offer is not the one served');
+  assert.equal(fetches, 1, 'it was fetched again at once');
+});
+
 test('listedOffers: a down host is fetched once per refresh window, not on every call', async () => {
   const reg = new HostRegistry(join(mkdtempSync(join(tmpdir(), 'hostoffers-')), 'hosts.json'));
   const clock = { t: 1_000_000 };
