@@ -69,3 +69,10 @@ test('leaseSettled: a done home has no output to load; a done job settles once i
   assert.equal(leaseSettled(lease({ state: 'running', paidIntervals: 3, landing }), 'done'), false);
   assert.equal(leaseSettled(undefined, 'idle'), false);
 });
+
+test('pollMs: a non-finite or non-positive interval polls at the short period, not NaN or never', () => {
+  assert.equal(pollMs(Number.NaN), 5_000);
+  assert.equal(pollMs(Number.POSITIVE_INFINITY), 5_000);
+  assert.equal(pollMs(0), 5_000);
+  assert.equal(pollMs(-60), 5_000);
+});
