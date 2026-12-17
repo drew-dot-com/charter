@@ -2,7 +2,13 @@
 import { isIP } from 'node:net';
 import { lookup as dnsLookup } from 'node:dns/promises';
 
-const BLOCKED_HOSTS = new Set(['localhost', 'host.docker.internal', 'gateway.docker.internal']);
+// Cloud metadata names too: with a proxy resolving names itself (lookupFailure 'allow'), a local
+// DNS miss is allowed through, so the name is the only thing between a page and the metadata
+// service the proxy's resolver can reach (GCP's metadata.google.internal, EC2's instance-data).
+const BLOCKED_HOSTS = new Set([
+  'localhost', 'host.docker.internal', 'gateway.docker.internal',
+  'metadata.google.internal', 'instance-data', 'instance-data.ec2.internal',
+]);
 
 function v4ToInt(a) {
   const p = a.split('.').map(Number);
