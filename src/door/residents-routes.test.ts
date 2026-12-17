@@ -272,6 +272,21 @@ test('DELETE unlists, and answers 200 whether or not it was listed', async () =>
   });
 });
 
+test('DELETE from another lease of the same home answers {listed:false} and leaves the listing in place; only the listing lease unlists it', async () => {
+  await withDoor({}, async (d) => {
+    const listingLease = await d.home();
+    assert.equal((await d.list(listingLease)).status, 201);
+    d.clock.t += HOUR; // a fresh rate window for the second lease
+    const otherLease = await d.home(24, OTHER);
+    const r = await fetch(d.base + `/v1/leases/${otherLease}/listing`, { method: 'DELETE' });
+    assert.equal(r.status, 200);
+    assert.deepEqual(await r.json(), { listed: false });
+    assert.notEqual(d.store.get(HOME), undefined, 'another lease of the same home must not unlist it');
+    assert.equal((await fetch(d.base + `/v1/leases/${listingLease}/listing`, { method: 'DELETE' })).status, 200);
+    assert.equal(d.store.all().length, 0);
+  });
+});
+
 test('a store whose countTick throws still lets a paid tick answer 200', async () => {
   class Broken extends ResidentStore {
     override countTick(_leaseId: string, _payer: string | undefined): void {
