@@ -25,7 +25,12 @@ export function parseXHandle(v: string | undefined, name: string): string | unde
 
 /** The key codes are derived from: an HMAC of the door's payer key, so there is no second secret to keep. */
 export function optinKey(payerKey: string): Buffer {
-  return createHmac('sha256', Buffer.from(payerKey.replace(/^0x/, ''), 'hex')).update('charter social opt-in v1').digest();
+  const hex = payerKey.trim().replace(/^0[xX]/, '');
+  // Buffer.from(hex, 'hex') silently truncates at the first non-hex pair, so a
+  // '0X'-prefixed or mistyped payer key used to derive codes from an empty or
+  // shortened HMAC key that anyone could recompute. Refuse it instead.
+  if (!/^[0-9a-fA-F]{64}$/.test(hex)) throw new Error('payer key must be 32 bytes of hex for the opt-in codes');
+  return createHmac('sha256', Buffer.from(hex, 'hex')).update('charter social opt-in v1').digest();
 }
 
 /** The subject's code: the prefix and 32 hex characters (128 bits). The same on every call. */
