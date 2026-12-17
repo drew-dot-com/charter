@@ -180,7 +180,7 @@ export function decodeOutput(parts: string[]): JobOutput {
     pages: pages.map((p): OutputPage => {
       const o = p as { url?: unknown; text?: unknown; jpegBase64?: unknown; error?: unknown } | null;
       if (!o || typeof o.url !== 'string' || typeof o.text !== 'string') throw new Error('the output has a malformed page');
-      const jpeg = typeof o.jpegBase64 === 'string' && BASE64.test(o.jpegBase64) ? o.jpegBase64 : undefined;
+      const jpeg = typeof o.jpegBase64 === 'string' && BASE64.test(o.jpegBase64) && o.jpegBase64.length % 4 !== 1 ? o.jpegBase64 : undefined;
       return { url: o.url, text: o.text, jpegBase64: jpeg, ...(typeof o.error === 'string' && o.error ? { error: o.error.slice(0, 500) } : {}) };
     }),
   };
