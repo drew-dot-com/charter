@@ -213,18 +213,17 @@ export class GrantStore {
   /** Remove the pitch text from grants made more than 30 days ago, and rewrite the file so the text is gone from disk. */
   dropOldPitches(): void {
     const cutoff = this.now() - PITCH_KEEP_MS;
-    let changed = false;
-    for (const g of this.grants.values()) {
-      if (g.pitch !== undefined && g.createdAt < cutoff) {
-        delete g.pitch;
-        changed = true;
-      }
-    }
-    if (!changed) return;
+    const old = [...this.grants.values()].filter((g) => g.pitch !== undefined && g.createdAt < cutoff);
+    if (old.length === 0) return;
+    // Rewrite first, drop in memory only once the text is gone from disk: a failed rewrite that
+    // had already deleted in memory left the pitch in the file with nothing marking it for the
+    // next pass, so every later pass saw no change and never rewrote.
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
     const tmp = `${this.file}.tmp`;
-    writeFileSync(tmp, [...this.grants.values()].map((g) => JSON.stringify(g)).join('\n') + '\n', { mode: 0o600 });
+    const rows = [...this.grants.values()].map((g) => (old.includes(g) ? { ...g, pitch: undefined } : g));
+    writeFileSync(tmp, rows.map((g) => JSON.stringify(g)).join('\n') + '\n', { mode: 0o600 });
     renameSync(tmp, this.file);
+    for (const g of old) delete g.pitch;
   }
 }
 
