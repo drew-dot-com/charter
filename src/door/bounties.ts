@@ -218,8 +218,10 @@ export class BountyStore {
     this.load();
     const t = this.now();
     const claim: BountyClaim = { claimId: randomBytes(16).toString('hex'), bountyId, state: 'pending', ...c, tokenHash: sha256(token), createdAt: t, updatedAt: t };
-    this.claims.set(claim.claimId, claim);
+    // Append before remembering: a failed append (a full disk) must not leave a claim in memory
+    // that no record on disk backs, counted as pending here and gone after a restart.
     this.append(claim);
+    this.claims.set(claim.claimId, claim);
     return { ...claim };
   }
 
@@ -274,8 +276,10 @@ export class BountyStore {
 
   private set(c: BountyClaim): BountyClaim {
     const next = { ...c, updatedAt: this.now() };
-    this.claims.set(next.claimId, next);
+    // Append before remembering, as in add(): a paid mark whose append fails is not paid here
+    // while the file still says pending, so a restart cannot pay the bounty a second time.
     this.append(next);
+    this.claims.set(next.claimId, next);
     return { ...next };
   }
 }
