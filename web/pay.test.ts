@@ -246,3 +246,14 @@ function storeKeys(store: Storage): Record<string, true> {
   for (let i = 0; i < store.length; i++) keys[store.key(i)!] = true;
   return keys;
 }
+
+test('a lease id with path characters stays one path segment, instead of moving the tick to another route', async () => {
+  const seen: string[] = [];
+  const f = (async (input: RequestInfo | URL) => {
+    seen.push(new URL(String(input)).pathname);
+    return Response.json({ paidIntervals: 1 });
+  }) as typeof fetch;
+  const post = makePost({ leaseId: '../../v1/rent', origin: 'http://door.test', dev: true, wallet: undefined, fetch: f, door: async () => undefined, offer: () => undefined });
+  await post(0);
+  assert.deepEqual(seen, ['/v1/leases/..%2F..%2Fv1%2Frent/ticks']);
+});
