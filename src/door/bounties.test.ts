@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BOUNTIES, BountyStore, bountiesCommand, bountyById, bountyStatus, publicBounty, slotsOf, validateClaim } from './bounties.js';
+import { BOUNTIES, BountyStore, bountiesCommand, bountyById, bountyStatus, doorChecks, publicBounty, slotsOf, validateClaim } from './bounties.js';
 
 const dir = () => mkdtempSync(join(tmpdir(), 'bounties-'));
 const PAYOUT = '0x' + '77'.repeat(20);
@@ -66,4 +66,17 @@ test('rent-cold pays 4 different wallets, then is taken; a wallet is paid once',
   assert.equal(bountyStatus(s, b, 0, 10), 'taken');
   assert.deepEqual(publicBounty(s, b, 0, 10).payoutTxs, [1, 2, 3, 4].map(tx));
   assert.throws(() => s.markPaid(claims[4]!.claimId, tx(5)), /already paid to claim/);
+});
+
+test('watch-door refuses a log url that is not on the home\'s own web address', () => {
+  const homeId = '0123456789abcdef';
+  const lease = {
+    leaseId: LEASE, offerId: 'host:offer', payer: PAYOUT, ticksPaidByRenter: 168, ticksPaidToHost: 168,
+    losses: 0n, stopped: false, createdAt: 10, nextIndex: 168, homeId,
+  } as unknown as Parameters<typeof doorChecks>[2];
+  const check = (url: string) => doorChecks(bountyById('watch-door')!, { payoutWallet: PAYOUT, url }, lease, [lease], 0, new Set(), undefined);
+  const wrong = check('https://example.test/log');
+  assert.equal(wrong.ok, false);
+  if (!wrong.ok) assert.equal(wrong.body.error, 'url_not_home');
+  assert.equal(check(`https://h${homeId}.example.test/log`).ok, true);
 });
