@@ -231,7 +231,15 @@ export async function renewLoop({ leaseId, maxIntervals = 720, once = false }, d
       log(`renew: the lease is over (${lease.closedReason ?? lease.state}${st.body.stopped ? ', stopped by the door' : ''}). Open again with the same keys to get the same disk back.`);
       return 'over';
     }
-    const interval = (st.body.offer?.intervalSeconds ?? 3600) * 1000;
+    const intervalSeconds = st.body.offer?.intervalSeconds ?? 3600;
+    if (typeof intervalSeconds !== 'number' || !Number.isFinite(intervalSeconds) || intervalSeconds <= 0) {
+      // A malformed interval makes the due time NaN or a time after the lease ends: the loop would
+      // pay a running lease at once, or sleep past its end and never pay. Sign nothing and re-read.
+      log(`renew: the lease read names no usable interval, ${soon()}`);
+      await retry();
+      continue;
+    }
+    const interval = intervalSeconds * 1000;
     // The box's own file is rewritten by the host on every tick, so it is never behind the door's cached read.
     const through = Math.max(lease.paidThrough ?? 0, paidThroughFile() ?? 0);
     const due = through - interval / 2;
