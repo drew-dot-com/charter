@@ -29,3 +29,13 @@ test('another visitor, and the same code on another day, are not matched', () =>
   sink(e({ m: 'POST', p: '/v1/rent', s: 201, paid: true, t: '2026-12-17T10:00:00.000Z' }));
   assert.deepEqual(rows.map((r) => r.what), ['visit']);
 });
+
+test('a visitor who rents or is granted twice that day still gets one row each', () => {
+  const { rows, sink } = rig();
+  sink(e({ p: '/moltbook', s: 302 }));
+  sink(e({ m: 'POST', p: '/v1/rent', s: 201, paid: true }));
+  sink(e({ m: 'POST', p: '/v1/rent', s: 201, paid: true }));
+  sink(e({ m: 'POST', p: '/v1/grants', s: 201 }));
+  sink(e({ m: 'POST', p: '/v1/grants', s: 201 }));
+  assert.deepEqual(rows.map((r) => r.what), ['visit', 'rent', 'grant']);
+});
