@@ -94,7 +94,10 @@ export function parseResidentConfig(env: NodeJS.ProcessEnv, readFile: (p: string
   if (wallet && !ADDRESS.test(wallet)) missing.push('RESIDENT_WALLET_ADDRESS must be a 0x address (40 hex characters)');
 
   const untilText = get('RESIDENT_PROACTIVE_UNTIL');
-  const untilAt = /^\d{4}-\d{2}-\d{2}$/.test(untilText) ? Date.parse(`${untilText}T00:00:00Z`) : NaN;
+  // Date.parse rolls a day that does not exist into the next month (2027-02-31 reads as 3 March),
+  // so the parsed day must spell the setting back: a typo is reported, not silently moved.
+  const untilMs = /^\d{4}-\d{2}-\d{2}$/.test(untilText) ? Date.parse(`${untilText}T00:00:00Z`) : NaN;
+  const untilAt = Number.isFinite(untilMs) && new Date(untilMs).toISOString().slice(0, 10) === untilText ? untilMs : NaN;
   if (untilText && !Number.isFinite(untilAt)) missing.push('RESIDENT_PROACTIVE_UNTIL must be a date like 2027-01-15');
 
   const operatorWallets = get('RESIDENT_OPERATOR_WALLETS').toLowerCase().split(',').map((s) => s.trim()).filter(Boolean);
