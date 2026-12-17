@@ -520,11 +520,6 @@ export function doorApp(deps: DoorDeps): express.Express {
   };
 
   /**
-   * The host's lease, from memory while fresh (for good once done or closed) and
-   * otherwise one paid status call within the lease's budget. A spent budget serves
-   * the last answer, however old.
-   */
-  /**
    * 'grant' while a live grant pays this lease or its home, 'allowance' while an approved or active allowance
    * pays the home this lease runs (the biller pays the home's own lease, whatever its id); else undefined. A second
    * payer on the same lease would only race the first for the door's per-lease lock (409 busy). An allowance
@@ -538,6 +533,11 @@ export function doorApp(deps: DoorDeps): express.Express {
     return a && (a.state === 'approved' || a.state === 'active') ? 'allowance' : undefined;
   };
 
+  /**
+   * The host's lease, from memory while fresh (for good once done or closed) and
+   * otherwise one paid status call within the lease's budget. A spent budget serves
+   * the last answer, however old.
+   */
   const leaseStatus = (id: string): Promise<Lease> => {
     const last = statuses.get(id);
     if (last && now() - last.at < STATUS_TTL_MS) return Promise.resolve(last.lease);
