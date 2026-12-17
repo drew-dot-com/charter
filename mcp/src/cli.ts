@@ -58,6 +58,7 @@ function parse(args: string[], known: string[]): { rest: string[]; flags: Record
       const name = a.slice(2);
       const value = args[i + 1];
       if (!known.includes(name) || value === undefined) throw new UsageError(`unknown or incomplete option ${a}`);
+      if (name in flags) throw new UsageError(`option ${a} given more than once`);
       flags[name] = value;
       i++;
     } else {
