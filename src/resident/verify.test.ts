@@ -110,3 +110,23 @@ test('a thrown model call is tried again, but only SOLVE_TRIES times', async () 
   assert.deepEqual(await solveChallenge(model(99), 'w', 'c', 'x', none), { noAnswer: 'a model call failed' });
   assert.equal(calls, 3);
 });
+
+test('no new model call starts past the solve window', async () => {
+  const realNow = Date.now;
+  let now = 1_000_000;
+  Date.now = () => now;
+  try {
+    let calls = 0;
+    const slow: Model = {
+      async json<T>(): Promise<T> {
+        calls++;
+        now += 151_000; // the first model answers only after the 150 s window
+        return { answer: 15 } as T;
+      },
+    };
+    assert.deepEqual(await solveChallenge(slow, 'w', 'c', TEXT, async () => undefined), { noAnswer: 'a model call failed' });
+    assert.equal(calls, 1, 'the check model is never started');
+  } finally {
+    Date.now = realNow;
+  }
+});
