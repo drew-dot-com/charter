@@ -16,6 +16,14 @@ test('a taken bounty links its payout and only a real tx hash', () => {
   assert.equal(renderBounty({ ...row, status: 'taken', payoutTx: 'javascript:x' }).includes('basescan'), false);
 });
 
+test('a bounty whose proof is not a list of strings still renders, instead of throwing the whole list away', () => {
+  for (const proof of ['leaseId', null, undefined, 3, [42, 'leaseId']]) {
+    const html = renderBounty({ ...row, proof } as never);
+    assert.match(html, /Rent &lt;from&gt; cold/);
+  }
+  assert.match(renderBounty({ ...row, proof: [42, 'leaseId'] } as never), /<code>leaseId<\/code>/);
+});
+
 test('an open bounty with several slots says how many are left and links every payout', () => {
   const t1 = '0x' + 'ab'.repeat(32), t2 = '0x' + 'cd'.repeat(32);
   const h = renderBounty({ ...row, status: 'open', slots: 4, slotsLeft: 2, payoutTxs: [t1, t2, 'javascript:x'] });
