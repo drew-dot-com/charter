@@ -83,6 +83,7 @@ function staleWhy(file: string, b: Body | undefined, w: LockWho): string | undef
     if (b.pid === w.pid) return 'left by an earlier run with this pid';
     return w.alive(b.pid) ? undefined : `pid ${b.pid} is gone`;
   }
+  if (b.at - w.now() > LOCK_STALE_MS) return `its holder on ${b.host} beat over ${LOCK_STALE_MS / 60_000} minutes in the future`;
   return w.now() - b.at > LOCK_STALE_MS ? `its holder on ${b.host} has not beaten for over ${LOCK_STALE_MS / 60_000} minutes` : undefined;
 }
 
