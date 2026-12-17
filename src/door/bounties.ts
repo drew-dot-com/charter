@@ -104,7 +104,7 @@ type NewClaim = Pick<BountyClaim, 'payoutWallet' | 'leaseId' | 'report' | 'url' 
 
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 const TX = /^0x[0-9a-fA-F]{64}$/;
-const LEASE = /^[0-9a-f]{32}$/;
+const LEASE = /^[0-9a-fA-F]{32}$/;
 
 /** False for a string holding a lone UTF-16 surrogate. */
 const wellFormed = (s: string): boolean => !/[\uD800-\uDFFF]/u.test(s);
@@ -114,7 +114,7 @@ export function validateClaim(bounty: Bounty, body: unknown): { ok: true; claim:
   const b = body as Record<string, unknown>;
   if (typeof b.payoutWallet !== 'string' || !ADDRESS.test(b.payoutWallet)) return { ok: false, error: 'payoutWallet must be a 0x address on Base' };
   if (typeof b.leaseId !== 'string' || !LEASE.test(b.leaseId)) return { ok: false, error: 'leaseId must be the 32 hex character lease id the door gave you' };
-  const claim: NewClaim = { payoutWallet: b.payoutWallet.toLowerCase(), leaseId: b.leaseId };
+  const claim: NewClaim = { payoutWallet: b.payoutWallet.toLowerCase(), leaseId: b.leaseId.toLowerCase() };
   if (bounty.proof.includes('report')) {
     if (typeof b.report !== 'string' || !wellFormed(b.report) || b.report.trim().length < MIN_REPORT || b.report.length > MAX_REPORT) {
       return { ok: false, error: `report must be ${MIN_REPORT} to ${MAX_REPORT} characters` };
