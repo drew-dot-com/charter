@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BOUNTIES, BountyStore, bountiesCommand, bountyById, validateClaim } from './bounties.js';
+import { BOUNTIES, BountyStore, bountiesCommand, bountyById, parseBountiesOpenAt, validateClaim } from './bounties.js';
 
 const dir = () => mkdtempSync(join(tmpdir(), 'bounties-'));
 const PAYOUT = '0x' + '77'.repeat(20);
@@ -47,4 +47,13 @@ test('the store survives a reload, pays once per bounty, and the command marks p
   assert.equal(bountiesCommand(['show', a.claimId], env, () => 9, (m) => out.push(m)), 0);
   assert.equal(out.at(-1)!.includes('tokenHash'), false);
   assert.equal(readFileSync(file, 'utf8').trim().split('\n').length, 4);
+});
+
+test('parseBountiesOpenAt: unset is off, a real ISO time opens, a day that does not exist is refused', () => {
+  assert.equal(parseBountiesOpenAt(undefined), undefined);
+  assert.equal(parseBountiesOpenAt('  '), undefined);
+  assert.equal(parseBountiesOpenAt('2026-12-15T00:00:00Z'), Date.UTC(2026, 11, 15));
+  assert.throws(() => parseBountiesOpenAt('soon'), /CHARTER_BOUNTIES_OPEN_AT/);
+  assert.throws(() => parseBountiesOpenAt('2026-04-31T00:00:00Z'), /CHARTER_BOUNTIES_OPEN_AT/);
+  assert.equal(parseBountiesOpenAt('2028-02-29T00:00:00Z'), Date.UTC(2028, 1, 29));
 });
