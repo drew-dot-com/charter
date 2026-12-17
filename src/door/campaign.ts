@@ -24,11 +24,13 @@ export function campaignSink(next: RequestSink, write: (r: CampaignRow) => void)
       seen = new Set();
     }
     if (e.p === CAMPAIGN_PATH && e.m === 'GET') {
-      if (e.v !== undefined) {
-        if (seen.has(e.v)) return;
-        seen.add(e.v);
-      }
-      return write({ t: e.t, what: 'visit' });
+      if (e.v !== undefined && seen.has(e.v)) return;
+      // Marked seen only once the row is written: a failed append (a full disk) must not
+      // swallow the visit for the rest of the day while still attributing a later rent
+      // to it, which would leave a rent row with no visit row.
+      write({ t: e.t, what: 'visit' });
+      if (e.v !== undefined) seen.add(e.v);
+      return;
     }
     if (e.v === undefined || !seen.has(e.v) || e.m !== 'POST' || e.s < 200 || e.s >= 300) return;
     if (e.p === '/v1/rent' && e.paid) write({ t: e.t, what: 'rent' });
