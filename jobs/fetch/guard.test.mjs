@@ -46,7 +46,7 @@ test('a non-IP string is refused', () => {
 });
 
 test('blocks localhost names', () => {
-  for (const h of ['localhost', 'LOCALHOST', 'localhost.', 'a.localhost', 'host.docker.internal', 'host.docker.internal.']) {
+  for (const h of ['localhost', 'LOCALHOST', 'localhost.', 'a.localhost', 'host.docker.internal', 'host.docker.internal.', 'metadata.google.internal', 'metadata.google.internal.', 'instance-data', 'instance-data.ec2.internal']) {
     assert.equal(isBlockedHostname(h), true, h);
   }
   assert.equal(isBlockedHostname('example.com'), false);
@@ -85,6 +85,13 @@ test('checkUrl: lookup failure blocks by default and allows when the proxy resol
   const lookup = resolver({});
   assert.equal((await checkUrl('http://abc.onion/', { lookup })).ok, false);
   assert.equal((await checkUrl('http://abc.onion/', { lookup, lookupFailure: 'allow' })).ok, true);
+});
+
+test('checkUrl blocks cloud metadata names even when the proxy resolves', async () => {
+  const lookup = resolver({});
+  for (const u of ['http://metadata.google.internal/computeMetadata/v1/', 'http://instance-data/latest/meta-data/', 'http://instance-data.ec2.internal/latest/meta-data/']) {
+    assert.equal((await checkUrl(u, { lookup, lookupFailure: 'allow' })).ok, false, u);
+  }
 });
 
 test('checkUrl refuses other schemes but lets data and about through', async () => {
