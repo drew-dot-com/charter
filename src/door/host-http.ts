@@ -719,7 +719,7 @@ export function httpHostApi(
   const budget = (deadline: number | undefined): number => {
     if (deadline === undefined) return timeoutMs;
     const left = deadline - now();
-    if (left < MIN_SEND_MS) throw new DeadlinePassedError();
+    if (!(left >= MIN_SEND_MS)) throw new DeadlinePassedError(); // a NaN deadline is passed, not unbounded
     return Math.min(timeoutMs, left);
   };
 
