@@ -70,3 +70,10 @@ test('a handle setting drops a leading @, and refuses anything that is not a han
   assert.throws(() => parseXHandle('not a handle', 'X'), /X must be an X handle/);
   assert.throws(() => parseXHandle('a'.repeat(16), 'X'), /X must be an X handle/);
 });
+
+test('a payer key that is not 32 bytes of hex is refused, not truncated into a guessable opt-in key', () => {
+  assert.deepEqual(optinKey('0X' + '11'.repeat(32)), KEY);
+  assert.throws(() => optinKey('0x' + '11'.repeat(31)), /32 bytes of hex/);
+  assert.throws(() => optinKey('0xzz' + '11'.repeat(31)), /32 bytes of hex/);
+  assert.throws(() => optinKey(''), /32 bytes of hex/);
+});
