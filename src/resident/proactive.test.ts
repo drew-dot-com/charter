@@ -132,6 +132,11 @@ test('approved-posts.json with a notBefore that is not a time is refused', () =>
   const dir = mkdtempSync(join(tmpdir(), 'appr-'));
   writeFileSync(join(dir, 'approved-posts.json'), JSON.stringify([{ topic: 'x', title: 'T', text: 'B', notBefore: 'soon' }]));
   assert.throws(() => approvedPosts(dir), /notBefore/);
+  // A day that does not exist is refused too, not rolled into the next month.
+  writeFileSync(join(dir, 'approved-posts.json'), JSON.stringify([{ topic: 'x', title: 'T', text: 'B', notBefore: '2026-02-30T15:00:00Z' }]));
+  assert.throws(() => approvedPosts(dir), /notBefore/);
+  writeFileSync(join(dir, 'approved-posts.json'), JSON.stringify([{ topic: 'x', title: 'T', text: 'B', notBefore: '2028-02-29T15:00:00Z' }]));
+  assert.equal(approvedPosts(dir)[0]!.notBefore, '2028-02-29T15:00:00Z');
 });
 
 test('a failed send is never repeated; a 429 is', async () => {
