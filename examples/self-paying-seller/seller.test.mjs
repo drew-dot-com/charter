@@ -308,3 +308,19 @@ test("the card is served unpaid, with CORS, naming the paid route and payTo", as
   assert.equal((await fetch(`${base}/.well-known/charter-card.json`, { method: "POST" })).status, 404);
   assert.equal(fac.calls.filter((c) => c.url === "/verify").length, verifiesBefore);
 });
+
+test("a torn or malformed ledger line does not take the status down; the valid entries still count", async () => {
+  const fac2 = await stubFacilitator();
+  try {
+    const dir = await mkdtemp(join(tmpdir(), "seller-ledger-torn-"));
+    const path = join(dir, "seller-ledger.jsonl");
+    await writeFile(path, ['{"at":"t","amount":"2000","tx":"0xaa"}', '{"amount":"2', '{"amount":"x"}', "null", '{"amount":"3000","tx":"0xbb"}', ""].join("\n"));
+    const s2 = await createSeller({ payTo: PAY_TO, facilitatorUrl: fac2.url, ledgerPath: path, log: () => {} });
+    const st = await s2.status();
+    assert.equal(st.earned.calls, 2);
+    assert.equal(st.earned.usdc, 0.005);
+    assert.equal(st.earned.last.tx, "0xbb");
+  } finally {
+    await fac2.close();
+  }
+});
