@@ -17,9 +17,10 @@ test('bounty copy ships no em dashes and pays 14 USDC in all', () => {
 });
 
 test('validateClaim lowercases the wallet and tx and keeps the checked url', () => {
-  const v = validateClaim(bountyById('paid-inference')!, { payoutWallet: PAYOUT.toUpperCase().replace('0X', '0x'), leaseId: LEASE, txHash: TX.toUpperCase().replace('0X', '0x') });
+  const v = validateClaim(bountyById('paid-inference')!, { payoutWallet: PAYOUT.toUpperCase().replace('0X', '0x'), leaseId: LEASE.toUpperCase(), txHash: TX.toUpperCase().replace('0X', '0x') });
   assert.ok(v.ok);
   assert.equal(v.claim.payoutWallet, PAYOUT);
+  assert.equal(v.claim.leaseId, LEASE);
   assert.equal(v.claim.txHash, TX);
   const w = validateClaim(bountyById('watch-door')!, { payoutWallet: PAYOUT, leaseId: LEASE, url: 'https://user:pw@example.test/' });
   assert.equal(w.ok, false);
