@@ -152,7 +152,7 @@ export function validateClaim(bounty: Bounty, body: unknown): { ok: true; claim:
  */
 export function doorChecks(
   bounty: Bounty,
-  claim: Pick<BountyClaim, 'payoutWallet'>,
+  claim: Pick<BountyClaim, 'payoutWallet' | 'url'>,
   lease: DoorLease,
   all: DoorLease[],
   opensAt: number,
@@ -172,6 +172,14 @@ export function doorChecks(
   const since = lease.homeId ? all.filter((l) => l.homeId === lease.homeId && l.createdAt >= opensAt) : [];
   if (bounty.id === 'rent-cold' && lease.homeId && all.some((l) => l.homeId === lease.homeId && l.createdAt < opensAt)) return refuse('not_new', { hint: 'this bounty is for a home first opened after the bounties opened' });
   if (bounty.id === 'watch-door' && lease.homeId) {
+    // The log must be published at the home's own web address (h<homeId>.<domain>). Refuse another
+    // host here, before the claim is stored: a stored claim blocks the lease and wallet as
+    // already_claimed until a person rejects it, so a wrong url would lock the claimer out.
+    let host = '';
+    try { host = claim.url ? new URL(claim.url).hostname : ''; } catch { host = ''; }
+    if (!host.startsWith(`h${lease.homeId}.`)) {
+      return refuse('url_not_home', { hint: `publish the log at the home's own web address (https://h${lease.homeId}.<domain>/...) and claim with that url` });
+    }
     const paidHours = homeFacts(since, lease.homeId).paidHours;
     if (paidHours < WATCH_HOURS) return refuse('not_yet', { paidHours, needed: WATCH_HOURS });
   }
