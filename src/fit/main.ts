@@ -48,6 +48,16 @@ export function priceMicro(price: string): number {
   return micro;
 }
 
+/** The port to listen on: PORT when set, else 8080. A blank PORT is unset, like the other fit env vars; anything else must be a decimal port, so a mistyped PORT is refused instead of listening on a random port (Number('') and Number('0') are 0) or dying in listen() with ERR_SOCKET_BAD_PORT. */
+export function parsePort(value: string | undefined): number {
+  const s = value?.trim();
+  if (!s) return 8080;
+  if (!/^\d+$/.test(s)) throw new Error('PORT must be a port number');
+  const port = Number(s);
+  if (port < 1 || port > 65535) throw new Error('PORT must be a port number');
+  return port;
+}
+
 /** True when some home offer has two or more free homes, so a run never takes the last one. */
 export async function homeFree(door: string, fetcher: typeof fetch = fetch): Promise<boolean> {
   try {
@@ -65,6 +75,7 @@ export async function homeFree(door: string, fetcher: typeof fetch = fetch): Pro
 }
 
 async function serve(env: NodeJS.ProcessEnv): Promise<void> {
+  const port = parsePort(env.PORT);
   const log = (m: string): void => console.log(`${new Date().toISOString()} ${m}`);
   const charter = join(homedir(), '.charter');
   const dir = env.FIT_DIR?.trim() || join(charter, 'fit');
@@ -106,7 +117,6 @@ async function serve(env: NodeJS.ProcessEnv): Promise<void> {
     aboutFile: env.FIT_ABOUT_FILE?.trim() || join(charter, 'resident', 'config', 'resident-facts.md'),
     priceMicro: priceMicro(price), now: Date.now, log,
   });
-  const port = Number(env.PORT ?? 8080);
   createServer((req, res) => void handler(req, res)).listen(port, '0.0.0.0', () => log(`charter-fit on :${port}, ${price} a run, paid to ${payTo}`));
 }
 
