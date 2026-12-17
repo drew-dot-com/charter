@@ -48,7 +48,12 @@ export interface CliResult {
 
 class UsageError extends Error {}
 
-/** Splits `--name value` flags from the rest. Only the flags named in `known` are accepted. */
+/**
+ * Splits `--name value` flags from the rest. Only the flags named in `known` are accepted, and a
+ * repeated flag is refused: `--referral A --referral B` silently paid the referral to B, and
+ * `pitch --keys mine.pub --keys theirs.pub` pitched a home for their keys, not the caller's.
+ * The same rule charter-x402's flags keep (jobs/home/x402-rent.mjs).
+ */
 function parse(args: string[], known: string[]): { rest: string[]; flags: Record<string, string> } {
   const rest: string[] = [];
   const flags: Record<string, string> = {};
@@ -58,6 +63,7 @@ function parse(args: string[], known: string[]): { rest: string[]; flags: Record
       const name = a.slice(2);
       const value = args[i + 1];
       if (!known.includes(name) || value === undefined) throw new UsageError(`unknown or incomplete option ${a}`);
+      if (Object.hasOwn(flags, name)) throw new UsageError(`--${name} given more than once`);
       flags[name] = value;
       i++;
     } else {
