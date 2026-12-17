@@ -98,6 +98,9 @@ export function onWalletChange(eth: Eip1193 & WalletEvents, address: string, cha
     if (typeof first !== 'string' || first.toLowerCase() !== address.toLowerCase()) onStale();
   });
   eth.on?.('chainChanged', (chainId) => {
-    if (chainId !== chainIdHex) onStale();
+    // A chain id is a hex number: '0X2105' and '0x02105' are the same chain as '0x2105',
+    // as the account compare above already reads its address case-insensitively.
+    const same = typeof chainId === 'string' && /^0x[0-9a-f]+$/i.test(chainId) && /^0x[0-9a-f]+$/i.test(chainIdHex) && BigInt(chainId) === BigInt(chainIdHex);
+    if (!same) onStale();
   });
 }
