@@ -1,11 +1,13 @@
 // Bundles the storefront into web/dist: app.js, grants.js, allow.js, residents.js and bounties.js (esbuild); index.html, home.html, home.css, agents.html, grants.html, residents.html, bounties.html, allow.html, privacy.html, llms.txt, style.css, fonts/, openhuman/SKILL.md, well-known/x402list.txt, well-known/sealkeeper-claim.txt and well-known/agent-registration.json (copied).
-import { copyFileSync, mkdirSync, readdirSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const out = join(root, 'web', 'dist');
+// Clean first: a page or font removed from web/ must not survive in dist and keep being served.
+rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 
 await build({
