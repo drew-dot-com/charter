@@ -35,6 +35,14 @@ test('sessionSigner: one key per wallet address, kept in the store, so a reload 
   assert.match(sig, /^0x[0-9a-f]{130}$/);
 });
 
+test('sessionSigner: a stored key in uppercase hex is the same key, not a fresh one', () => {
+  const store = memoryStore();
+  const first = sessionSigner(A, store);
+  const key = `charter.x402.${A}.key`;
+  store.setItem(key, store.getItem(key)!.toUpperCase().replace('0X', '0x'));
+  assert.equal(sessionSigner(A, store).address, first.address, 'the channel keeps its signer');
+});
+
 test('sessionSigner: a store that throws (private mode) still yields a signer, just not a lasting one', () => {
   const broken = { ...memoryStore(), getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); } } as Storage;
   assert.match(sessionSigner(A, broken).address, /^0x[0-9a-fA-F]{40}$/);
