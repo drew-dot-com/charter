@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cutCard, renderResident, type ResidentRow } from './residents.js';
+import { cutCard, fetchCard, renderResident, type ResidentRow } from './residents.js';
 
 const ROW: ResidentRow = {
   web: 'https://abc.sslip.io',
@@ -89,4 +89,38 @@ test('a row with paidThrough says when the rent is paid through; one without say
   const html = renderResident({ ...ROW, paidThrough: Date.UTC(2026, 11, 14, 9, 55) }, undefined);
   assert.ok(html.includes('rent paid through 2026-12-14 09:55 UTC'));
   assert.equal(renderResident(ROW, undefined).includes('rent paid through'), false);
+});
+
+test('fetchCard stops reading a card body at the cap instead of downloading it whole', async () => {
+  const realFetch = globalThis.fetch;
+  let pulls = 0;
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(c) {
+      pulls++;
+      c.enqueue(new TextEncoder().encode('x'.repeat(20_000)));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  globalThis.fetch = (async () => new Response(body, { status: 200 })) as typeof fetch;
+  try {
+    assert.equal(await fetchCard('https://card.example/card.json'), undefined);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.ok(pulls <= 2, `pulled ${pulls} chunks`);
+  assert.equal(cancelled, true);
+});
+
+test('fetchCard still reads a card under the cap', async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ name: 'N', about: 'A', services: [] }), { status: 200 })) as typeof fetch;
+  try {
+    assert.deepEqual(await fetchCard('https://card.example/card.json'), { name: 'N', about: 'A', services: [] });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
