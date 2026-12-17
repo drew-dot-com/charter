@@ -98,8 +98,15 @@ export function readSources(dataDir: string, opts: { allowAddress?: string } = {
     let hosts: HostRecord[] = [];
     const hostsText = read(dataDir, HOSTS_FILE);
     if (hostsText !== undefined) {
-      const parsed = JSON.parse(hostsText) as { hosts?: unknown };
-      if (Array.isArray(parsed.hosts)) hosts = parsed.hosts.filter((h) => isObj(h) && typeof h.hostId === 'string') as unknown as HostRecord[];
+      // Like the jsonl files: a hosts file caught mid-write (or not an object) reads as no hosts,
+      // not as an error that skips the whole tick; only the ledger is load-bearing.
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(hostsText);
+      } catch {
+        parsed = undefined;
+      }
+      if (isObj(parsed) && Array.isArray(parsed.hosts)) hosts = parsed.hosts.filter((h) => isObj(h) && typeof h.hostId === 'string') as unknown as HostRecord[];
     }
     const optinCodes = jsonl(read(dataDir, OPTIN_CODES_FILE)).filter(
       (c): c is OptinCodeRow => isObj(c) && (c.kind === 'lease' || c.kind === 'grant') && typeof c.id === 'string' && typeof c.hash === 'string',
