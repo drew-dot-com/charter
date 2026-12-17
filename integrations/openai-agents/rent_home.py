@@ -294,15 +294,19 @@ def _tool_outputs(items: str | list[TResponseInputItem]) -> list[_ToolOutput]:
 
 
 def _usable_ssh(lease: Mapping[str, Any]) -> dict[str, Any] | None:
-    ssh = lease.get("ssh")
-    if not isinstance(ssh, Mapping):
-        return None
-    how = ssh.get("how")
-    if not isinstance(how, str):
-        return None
-    if not (how.startswith("Plain SSH:") or how.startswith("The host is an onion address")):
-        return None
-    return dict(ssh)
+    # charter_lease puts a public login in "ssh" and an Anyone login beside it
+    # in "onion" (mcp/src/core.ts lease view); a home that publishes only the
+    # onion login has no "ssh" field at all, and is still a usable login.
+    for field in ("ssh", "onion"):
+        ssh = lease.get(field)
+        if not isinstance(ssh, Mapping):
+            continue
+        how = ssh.get("how")
+        if not isinstance(how, str):
+            continue
+        if how.startswith("Plain SSH:") or how.startswith("The host is an onion address"):
+            return dict(ssh)
+    return None
 
 
 class CharterScriptedModel(Model):
@@ -457,7 +461,7 @@ class CharterScriptedModel(Model):
             return self._error(f"the lease ended before extension: {reason}", lease_id)
 
         ssh = _usable_ssh(lease)
-        if ssh is None and lease.get("ssh") is not None:
+        if ssh is None and (lease.get("ssh") is not None or lease.get("onion") is not None):
             return self._error(
                 "the lease returned an SSH address that is not a usable "
                 "login; no extension was paid",
