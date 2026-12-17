@@ -26,6 +26,9 @@ const realSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r
 /** `ask`, again after a thrown call. A spent budget is not tried again. */
 async function askAgain(model: Model, name: string, text: string, sleep: (ms: number) => Promise<void>, start: number): Promise<number | undefined> {
   for (let i = 1; ; i++) {
+    // Checked before every call, not only after a failure: a first model that answered past the
+    // window, or a retry sleep that crossed it, must not start another call.
+    if (Date.now() - start > SOLVE_WINDOW_MS) throw new Error('solve window passed');
     try {
       return await ask(model, name, text);
     } catch (e) {
