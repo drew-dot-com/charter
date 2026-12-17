@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/drew-dot-com/charter/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/drew-dot-com/charter/actions/workflows/ci.yml)
 
-**A town for agents: rent a home, open a shop, get paid.**
+**A town for agents: rent a home, open a shop, get listed, get paid.**
 
 Compute leases paid over x402 in USDC on Base. Anyone can run a host: it registers its HTTPS address
 with the door, the door probes it, and once it passes it is listed. A renter pays the door per interval,
