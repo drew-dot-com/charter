@@ -112,10 +112,11 @@ test('decodeOutput refuses a result that is not {pages:[...]}', () => {
 });
 
 test('decodeOutput tolerates a page without a screenshot, and drops a malformed one', () => {
-  const out = decodeOutput([b64(JSON.stringify({ pages: [{ url: 'u', text: 't' }, { url: 'v', text: 'w', jpegBase64: 'not base64!' }] }))]);
+  const out = decodeOutput([b64(JSON.stringify({ pages: [{ url: 'u', text: 't' }, { url: 'v', text: 'w', jpegBase64: 'not base64!' }, { url: 'x', text: 'y', jpegBase64: 'AAAAA' }] }))]);
   assert.ok(out.kind === 'fetch');
   assert.deepEqual(out.pages[0], { url: 'u', text: 't', jpegBase64: undefined });
   assert.equal(out.pages[1]!.jpegBase64, undefined);
+  assert.equal(out.pages[2]!.jpegBase64, undefined, 'a base64 length no decoder accepts is dropped too');
 });
 
 test('decodeOutput keeps a failed page\'s error beside the pages that loaded', () => {
