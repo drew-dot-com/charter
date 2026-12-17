@@ -124,6 +124,8 @@ test('the payment policy signs only exact USDC on Base to the door payee, at or 
   const ok = { scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAYEE, amount: '7000' };
   const policy = onlyDoorExact(PAYEE.toLowerCase(), 10000n);
   const kept = policy(2, [
+    null,
+    undefined,
     { ...ok, scheme: 'batch-settlement' },
     ok,
     { ...ok, amount: '10001' },
