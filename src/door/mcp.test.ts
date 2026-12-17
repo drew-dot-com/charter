@@ -159,6 +159,30 @@ test('charter_lease reads a lease the door knows, with a finished job\'s output 
   }
 });
 
+test('charter_lease never cuts a long job output inside a surrogate pair', async () => {
+  const MAX_TEXT = 20_000;
+  // '😀' straddles the cap: its high surrogate is the MAX_TEXT-th code unit.
+  const stdout = 'y'.repeat(MAX_TEXT - 1) + '😀' + 'y'.repeat(50);
+  const done: Lease = { leaseId: LEASE, state: 'done', createdAt: 1_000, paidIntervals: 1, paidThrough: 31_000, outputParts: 1 } as Lease;
+  const d = await start({}, host({
+    status: async () => done,
+    outputPart: async (_id, part) => ({ part, parts: 1, data: Buffer.from(JSON.stringify({ stdout, stderr: '', exitCode: 0 })).toString('base64') }),
+  }));
+  try {
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
+    const c = await d.client();
+    const r = await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } });
+    assert.equal(isError(r), false, textOf(r));
+    const body = JSON.parse(textOf(r));
+    const text = body.output.stdout as string;
+    // The emoji is dropped whole and counted among the cut characters, so the kept text is well-formed Unicode.
+    assert.equal(text, 'y'.repeat(MAX_TEXT - 1) + '\n[cut: 52 more characters; the whole output is at /v1/leases/<leaseId>/output/<part>]');
+    assert.ok(text.isWellFormed(), 'the cut output must be well-formed Unicode');
+  } finally {
+    await d.close();
+  }
+});
+
 test('charter_grant_pitch and charter_grant_status go through the grant routes', async () => {
   const d = await start();
   try {

@@ -86,8 +86,17 @@ function doorOf(req: express.Request): Door {
 
 const errorOf = (r: Answer): string => (typeof r.body?.error === 'string' ? r.body.error.slice(0, 60) : `status ${r.status}`);
 const cut = (s: unknown): string => {
-  const t = typeof s === 'string' ? s : s === undefined || s === null ? '' : String(s);
-  return t.length > MAX_TEXT ? `${t.slice(0, MAX_TEXT)}\n[cut: ${t.length - MAX_TEXT} more characters; the whole output is at /v1/leases/<leaseId>/output/<part>]` : t;
+  const t = typeof s === 'string' ? s : (s === undefined || s === null ? '' : String(s));
+  if (t.length <= MAX_TEXT) return t;
+  let out = t.slice(0, MAX_TEXT);
+  let kept = MAX_TEXT;
+  // Never cut inside a surrogate pair: a straddling astral character is dropped whole and counted as cut.
+  const code = out.charCodeAt(out.length - 1);
+  if (code >= 0xd800 && code <= 0xdbff) {
+    out = out.slice(0, -1);
+    kept--;
+  }
+  return `${out}\n[cut: ${t.length - kept} more characters; the whole output is at /v1/leases/<leaseId>/output/<part>]`;
 };
 
 /** A finished job's output, decoded: a python job's streams and exit code, or a fetch job's pages without the screenshots. */

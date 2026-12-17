@@ -494,6 +494,18 @@ test('fetch output drops the screenshots and long text is cut', async () => {
   assert.equal(d.gets.length, 5);
 });
 
+test('a cut at an astral character never leaves a lone surrogate in the text', async () => {
+  // '😀' straddles the cap: its high surrogate is the MAX_TEXT-th code unit.
+  const straddling = 'y'.repeat(MAX_TEXT - 1) + '😀' + 'y'.repeat(50);
+  const one = Buffer.from(JSON.stringify({ pages: [{ url: 'https://a.example', text: straddling, jpegBase64: 'AAAA' }] }));
+  const d = fake({ [`/v1/leases/${ID}/output/0`]: { status: 200, body: { part: 0, parts: 1, data: one.toString('base64') } } });
+  const out = (await output(d, ID, 1)) as { pages: Array<{ text: string }> };
+  const text = out.pages[0].text!;
+  // The emoji is dropped whole and counted among the cut characters, so the kept text is well-formed Unicode.
+  assert.equal(text, 'y'.repeat(MAX_TEXT - 1) + '\n[cut: 52 more characters]');
+  assert.ok(text.isWellFormed(), 'the cut text must be well-formed Unicode');
+});
+
 test('an output the host may store whole, past 3 MiB, is read in every part the door serves', async () => {
   // The host keeps result.json up to 8 MiB in 48 KiB parts, and the door serves up to 171 of them.
   const PART = 48 * 1024;
