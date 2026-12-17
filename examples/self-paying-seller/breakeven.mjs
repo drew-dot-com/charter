@@ -41,8 +41,12 @@ export function parseRent(value) {
 /** Calls per hour at which earnings first cover rent: ceil(rent / price). */
 export function breakEvenCallsPerHour(price, rentPerHourDollars) {
   const perCall = dollars(price);
+  if (!Number.isFinite(rentPerHourDollars) || rentPerHourDollars < 0) {
+    throw new Error(`rent must be a finite number >= 0, got ${rentPerHourDollars}`);
+  }
+  if (rentPerHourDollars === 0) return 0;
   if (perCall === 0) return Infinity;
-  return Math.max(0, Math.ceil(rentPerHourDollars / perCall - 1e-9));
+  return Math.ceil(rentPerHourDollars / perCall - 1e-9);
 }
 
 /** Dollars earned per hour at a given call rate. */
