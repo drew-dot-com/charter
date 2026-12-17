@@ -2,9 +2,9 @@
 // out, and no nc; this is the one way its ssh client reaches another home.
 import { connect } from 'node:net';
 
-/** `socks5h://host:port` or `socks5://host:port`, as ALL_PROXY holds it in a home. */
+/** `socks5h://host:port` or `socks5://host:port`, as ALL_PROXY holds it in a home. A URL scheme is case-insensitive, so `SOCKS5H://…` is the same proxy. */
 export function parseSocks(url: string | undefined): { host: string; port: number } | undefined {
-  const m = /^socks5h?:\/\/([A-Za-z0-9.-]+):(\d{1,5})\/?$/.exec(url?.trim() ?? '');
+  const m = /^socks5h?:\/\/([A-Za-z0-9.-]+):(\d{1,5})\/?$/i.exec(url?.trim() ?? '');
   if (!m) return undefined;
   const port = Number(m[2]);
   return port >= 1 && port <= 65535 ? { host: m[1]!, port } : undefined;
