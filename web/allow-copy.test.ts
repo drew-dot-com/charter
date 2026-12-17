@@ -100,3 +100,9 @@ test('the cancel status strings carry no em dash', () => {
   assert.match(src, /Nothing to cancel from this page/);
   assert.match(src, /Nothing to cancel yet/);
 });
+
+test('a state or error named constructor reads as unknown, not Object.prototype', () => {
+  assert.equal(stateWords('constructor'), 'Charter reported a state this page does not know.');
+  assert.match(errorWords('constructor'), /Charter did not accept the approval \(constructor\)/);
+  assert.equal(stateWords('waiting'), 'Waiting for your approval.');
+});
