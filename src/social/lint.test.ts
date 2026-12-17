@@ -240,3 +240,10 @@ test('maxChars raises the length limit', () => {
   assert.ok(lint(text, ctx).some((p) => p.startsWith('over 280 characters')));
   assert.deepEqual(lint(text, { ...ctx, maxChars: 600 }), []);
 });
+
+test('a listed link with its default port spelled out is the same link', () => {
+  assert.deepEqual(run(`tx https://basescan.org:443/tx/${HASH}`), []);
+  assert.deepEqual(run('https://x.com:443/charterhq/status/1234567890'), []);
+  assert.deepEqual(run('see https://charter.example:443/x'), []);
+  rej('https://evil.com:443/x', 'host that is not allowed');
+});
