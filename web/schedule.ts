@@ -14,7 +14,10 @@ export const POLL_MS = 5_000;
  * (one a paid minute) last the whole interval instead of the first four minutes.
  */
 export function pollMs(intervalSeconds?: number): number {
-  return Math.max(POLL_MS, ((intervalSeconds ?? 0) * 1000) / 60);
+  // A non-finite interval (a door answer carrying 1e999 parses to Infinity) is an unknown one: NaN or
+  // Infinity here would make every `now - lastPoll >= pollMs(...)` comparison false and stop polling for good.
+  if (intervalSeconds === undefined || !Number.isFinite(intervalSeconds)) return POLL_MS;
+  return Math.max(POLL_MS, (intervalSeconds * 1000) / 60);
 }
 
 /**
