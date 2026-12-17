@@ -73,6 +73,8 @@ def test_fake_fetch_records_one_call_with_the_urls():
         ["ftp://example.com"],
         ["example.com"],
         ["https://"],
+        ["https://:443/path"],
+        ["https://@/path"],
         ["https://exa mple.com"],
     ],
 )
