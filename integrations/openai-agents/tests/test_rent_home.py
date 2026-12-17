@@ -94,6 +94,27 @@ class CharterOpenAIAgentsExampleTests(unittest.IsolatedAsyncioTestCase):
                 ],
             )
 
+    async def test_onion_only_lease_extends(self) -> None:
+        # charter_lease puts an Anyone login in "onion", with no "ssh" field:
+        # that home is reachable, so the example extends it instead of
+        # polling to the limit and refusing.
+        with tempfile.TemporaryDirectory() as tmp:
+            server, call_log = self.fake_server(Path(tmp), "onion_only")
+            result = await rent_home.run_example(
+                PUBLIC_KEY,
+                server,
+                poll_interval_seconds=0,
+                max_lease_polls=3,
+            )
+
+            self.assertTrue(result["ssh"]["host"].endswith(".anyone"))
+            self.assertIn("onion address", result["ssh"]["how"])
+            self.assertEqual(result["extension"]["hoursPaid"], 1)
+            self.assertEqual(
+                [call["name"] for call in self.calls(call_log)],
+                ["charter_rent_home", "charter_lease", "charter_extend"],
+            )
+
     async def test_lease_polling_limit_stops_before_extend(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             server, call_log = self.fake_server(Path(tmp), "never_ssh")
