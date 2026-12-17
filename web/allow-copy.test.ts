@@ -8,12 +8,16 @@ test('formatUsdc is exact decimal, no dollar sign', () => {
   assert.equal(formatUsdc(168000n), '0.168');
   assert.equal(formatUsdc(5000000n), '5');
   assert.equal(formatUsdc(1n), '0.000001');
+  assert.equal(formatUsdc(-1n), '-0.000001');
+  assert.equal(formatUsdc(-1500000n), '-1.5');
+  assert.equal(formatUsdc(-5000000n), '-5');
 });
 
 test('hoursFor counts whole hours the allowance buys', () => {
   assert.equal(hoursFor(5208000n, 7000n), 744);
   assert.equal(hoursFor(5000000n, 7000n), 714);
   assert.equal(hoursFor(1n, 0n), 0);
+  assert.equal(hoursFor(-7000n, 7000n), 0);
 });
 
 test('clampAllowance refuses outside the range and names the bound', () => {
