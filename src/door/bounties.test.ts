@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BOUNTIES, BountyStore, bountiesCommand, bountyById, validateClaim } from './bounties.js';
@@ -47,4 +47,14 @@ test('the store survives a reload, pays once per bounty, and the command marks p
   assert.equal(bountiesCommand(['show', a.claimId], env, () => 9, (m) => out.push(m)), 0);
   assert.equal(out.at(-1)!.includes('tokenHash'), false);
   assert.equal(readFileSync(file, 'utf8').trim().split('\n').length, 4);
+});
+
+test('a claim whose append fails is not remembered: no phantom pending claim', () => {
+  const d = dir();
+  const file = join(d, 'bounty-claims.jsonl');
+  const s = new BountyStore(file, () => 1);
+  // /dev/full takes no bytes: every append fails with ENOSPC, as on a full disk.
+  symlinkSync('/dev/full', file);
+  assert.throws(() => s.add('paid-inference', { payoutWallet: PAYOUT, leaseId: LEASE, txHash: TX }, 'tok'));
+  assert.deepEqual(s.all(), []);
 });
