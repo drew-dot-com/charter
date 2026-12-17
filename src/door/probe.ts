@@ -51,7 +51,10 @@ export async function probeHost(
     const opened = await api.open(job);
     if (opened.state === 'closed') return fail(opened.closedReason ?? 'boot_failed');
     await api.tick(opened.leaseId, 0);
-    const until = o.now() + Math.min(offer.intervalSeconds * 1000, PROBE_MAX_WAIT_MS);
+    // A NaN interval makes `until` NaN and `now >= until` never true, so a stuck lease would be polled
+    // forever; a non-finite interval waits the same cap an hourly offer does.
+    const waitMs = Number.isFinite(offer.intervalSeconds) ? Math.min(offer.intervalSeconds * 1000, PROBE_MAX_WAIT_MS) : PROBE_MAX_WAIT_MS;
+    const until = o.now() + waitMs;
     for (;;) {
       const lease = await api.status(opened.leaseId);
       if (lease.state === 'done') {
