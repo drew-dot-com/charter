@@ -117,3 +117,20 @@ test('balanceTick does not mark the day told when the Telegram send fails; the n
   assert.equal(t.sent.length, 1, 'retried on the next hourly tick');
   assert.equal(t.store.get().lowBalanceDay, '2026-12-12');
 });
+
+test('balanceTick counts an alert sent after UTC midnight for the new day, not the tick start', async () => {
+  const t = setup();
+  const deps = {
+    ...t.deps,
+    offers: async () => {
+      t.advance(14 * 3_600_000); // 10:00 -> midnight: the reads cross into 2026-12-13
+      return [home('12000')];
+    },
+  };
+  await balanceTick(deps);
+  assert.equal(t.sent.length, 1);
+  assert.equal(t.store.get().lowBalanceDay, '2026-12-13');
+  t.advance(3_600_000);
+  await balanceTick(t.deps);
+  assert.equal(t.sent.length, 1, 'the next hourly tick does not tell Drew a second time that day');
+});
