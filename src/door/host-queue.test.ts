@@ -88,4 +88,8 @@ test('a call whose deadline passed in the queue rejects DeadlinePassedError and 
   assert.equal(await after, 'after');
   // Already too close on arrival, with nothing ahead of it: refused the same way.
   await assert.rejects(q.run('h', t + MIN_SEND_MS - 1, async () => 'x', now), (e: unknown) => e instanceof DeadlinePassedError);
+  // A NaN deadline is passed too, not a call with no time bound.
+  let nanRan = false;
+  await assert.rejects(q.run('h', Number.NaN, async () => void (nanRan = true), now), (e: unknown) => e instanceof DeadlinePassedError);
+  assert.equal(nanRan, false);
 });
