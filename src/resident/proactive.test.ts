@@ -193,7 +193,7 @@ test('the gate refuses our own, closed, old and unrelated posts', () => {
   const s = rig().store.get();
   const ctx = { selfName: 'charterresident', blocklist: new Set<string>(['bad']), banned: ['airdrop'], now: TUE };
   assert.ok(outsideGate(mbPost(), s, ctx));
-  for (const o of [{ authorName: 'CharterResident' }, { closed: true }, { createdAt: TUE - 2 * DAY }, { authorName: 'bad' }, { authorName: 'airdrop_bot' }, { title: 'On poetry', text: 'A verse.' }])
+  for (const o of [{ authorName: 'CharterResident' }, { closed: true }, { createdAt: TUE - 2 * DAY }, { createdAt: TUE + 7 * DAY }, { authorName: 'bad' }, { authorName: 'airdrop_bot' }, { title: 'On poetry', text: 'A verse.' }])
     assert.equal(outsideGate(mbPost(o), s, ctx), false, JSON.stringify(o));
 });
 
