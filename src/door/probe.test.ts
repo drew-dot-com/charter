@@ -116,6 +116,13 @@ test('an hourly offer still times out after PROBE_MAX_WAIT_MS, 5 minutes', async
   assert.equal(c.sleeps.length, 150);
 });
 
+test('a NaN offer interval still times out after PROBE_MAX_WAIT_MS, instead of polling a stuck lease forever', async () => {
+  const f = fakeHost({ never: true });
+  const c = clock();
+  assert.deepEqual(await probeHost(f.api, { ...OFFER, intervalSeconds: Number.NaN }, { nonce: NONCE, probeMaxTick: DEFAULT_PROBE_MAX_TICK, ...c }), { passed: false, reason: 'timeout' });
+  assert.equal(c.sleeps.length, 150);
+});
+
 test('a full host answering the open closed busy is no result: reason busy, nothing paid', async () => {
   const f = fakeHost({ openBusy: true });
   assert.deepEqual(await probeHost(f.api, OFFER, { nonce: NONCE, probeMaxTick: DEFAULT_PROBE_MAX_TICK, ...clock() }), { passed: false, reason: 'busy' });
