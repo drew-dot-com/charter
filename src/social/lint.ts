@@ -27,12 +27,12 @@ const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 /** Lowercase host without scheme, path or a leading "www.". */
 function hostOf(raw: string): string {
-  return raw.toLowerCase().replace(/^https?:\/\//, '').split(/[/?#]/)[0]!.replace(/^www\./, '');
+  return canonical(raw).split(/[/?#]/)[0]!;
 }
 
-/** Scheme-less, lowercased, no trailing slash: "basescan.org/tx/0x..". */
+/** Scheme-less, lowercased, no port or trailing slash: "basescan.org/tx/0x..". A default port spelled out (basescan.org:443) is the same host. */
 function canonical(raw: string): string {
-  return raw.toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/+$/, '');
+  return raw.toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/^([^/?#:]+):\d+/, '$1').replace(/\/+$/, '');
 }
 
 /** Every link in the text (with or without scheme), the text with each replaced by a placeholder, and token-level problems. */
