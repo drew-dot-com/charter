@@ -110,12 +110,25 @@ function fail(res, error) {
 }
 
 async function readLedger(path) {
+  let text;
   try {
-    return (await readFile(path, "utf8")).split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    text = await readFile(path, "utf8");
   } catch (err) {
     if (err.code === "ENOENT") return [];
     throw err;
   }
+  // A torn final append (the process died mid-write) or a hand-edited line must not take the
+  // status route down with it: count the entries that read as settled calls, skip the rest.
+  const entries = [];
+  for (const line of text.split("\n").filter(Boolean)) {
+    try {
+      const entry = JSON.parse(line);
+      if (entry && typeof entry === "object" && /^\d+$/.test(String(entry.amount))) entries.push(entry);
+    } catch {
+      // not a ledger entry; the valid lines around it still count
+    }
+  }
+  return entries;
 }
 
 /**
