@@ -33,6 +33,8 @@ test('webCommand: block, list and unblock a home id in the data dir', () => {
   assert.equal(new WebBlocks(join(dir, WEB_BLOCKS_FILE)).blocked(A), true);
   assert.equal(run('list'), 0);
   assert.match(out.at(-1)!, new RegExp(A));
+  assert.equal(run('block', ' ' + A.toUpperCase() + ' '), 0, 'a home id pasted in uppercase blocks the same home');
+  assert.equal(new WebBlocks(join(dir, WEB_BLOCKS_FILE)).blocked(A), true);
   assert.equal(run('unblock', A), 0);
   assert.equal(new WebBlocks(join(dir, WEB_BLOCKS_FILE)).blocked(A), false);
   for (const bad of [[], ['block'], ['block', 'xyz'], ['block', A.toUpperCase() + 'z'], ['drop', A]]) assert.equal(run(...bad), 2, bad.join(' '));
