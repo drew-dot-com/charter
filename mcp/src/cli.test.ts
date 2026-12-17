@@ -227,3 +227,17 @@ test('receipt takes one leaseId and asks for that lease\'s receipt', async () =>
   assert.equal((await cli(['receipt', ID, 'extra'], io().i)).code, 2);
   assert.match(USAGE, /charter-mcp receipt <leaseId>/);
 });
+
+test('a flag given twice is a usage error, instead of the last value silently winning', async () => {
+  const t = io({ 'job.py': 'print(1)', 'keys.pub': 'ssh-ed25519 AAAA one\n' });
+  for (const argv of [
+    ['run-python', 'job.py', '--wait', '10', '--wait', '240'],
+    ['fetch', 'https://a.example', '--referral', '0x' + '1'.repeat(40), '--referral', '0x' + '2'.repeat(40)],
+    ['rent-home', 'keys.pub', '--image', 'charter-home', '--image', 'charter-hermes'],
+  ]) {
+    const r = await cli(argv, t.i);
+    assert.equal(r.code, 2, argv.join(' '));
+    assert.match(JSON.parse(r.out).error, /given more than once/);
+  }
+  assert.deepEqual(t.calls, []);
+});
