@@ -94,6 +94,10 @@ export function onTick(
   if (l.state !== 'awaiting_first_tick' && l.state !== 'running') {
     throw new LeaseError('not_running');
   }
+  // A non-integer index (NaN from a parsed tick count) is neither behind nor ahead:
+  // both comparisons below are false for NaN, so without this it would apply as the
+  // next tick and extend the paid time for a tick nobody numbered.
+  if (!Number.isSafeInteger(index)) throw new LeaseError('out_of_order');
   if (index < l.paidIntervals) return { lease: l, duplicate: true };
   if (index > l.paidIntervals) throw new LeaseError('out_of_order');
   const from = l.paidThrough ?? now;
