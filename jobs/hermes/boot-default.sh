@@ -110,9 +110,12 @@ if [ -f "$c/payer.env" ]; then set -a; . "$c/payer.env"; set +a; fi
 # What the TOON payer took. A box made before renewals paid the door still carries them, and the CLI refuses them.
 unset CHARTER_OFFER_JSON CHARTER_CONNECTOR_URL CHARTER_PAYER
 export HERMES_HOME CHARTER_KEY_FILE CHARTER_DOOR_URL
-renew_sleep=${CHARTER_BOOT_RENEW_SLEEP_S:-300}
-gateway_sleep=${CHARTER_BOOT_GATEWAY_SLEEP_S:-30}
-env_poll=${CHARTER_BOOT_ENV_POLL_S:-10}
+# A mistyped sleep knob (0, negative, non-numeric) would make its loop spin: renew retried with
+# no pause, the gateway restarted in a tight loop. Fall back to the default instead.
+positive_or() { case $1 in '' | *[!0-9]* | 0*) echo "$2" ;; *) echo "$1" ;; esac; }
+renew_sleep=$(positive_or "${CHARTER_BOOT_RENEW_SLEEP_S:-}" 300)
+gateway_sleep=$(positive_or "${CHARTER_BOOT_GATEWAY_SLEEP_S:-}" 30)
+env_poll=$(positive_or "${CHARTER_BOOT_ENV_POLL_S:-}" 10)
 
 # The box's own wallet, made on its own disk; it leaves only if the tenant copies it out.
 if [ ! -f "$CHARTER_KEY_FILE" ]; then
