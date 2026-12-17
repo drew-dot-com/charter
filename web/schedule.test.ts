@@ -47,6 +47,12 @@ test('pollMs: every 5 s on a short or unknown interval, a sixtieth of the interv
   assert.equal(pollMs(30), 5_000);
   assert.equal(pollMs(300), 5_000);
   assert.equal(pollMs(3600), 60_000);
+  // A non-finite or non-positive interval is unknown: the 5 s floor, never NaN or Infinity.
+  assert.equal(pollMs(Number.NaN), 5_000);
+  assert.equal(pollMs(Number.POSITIVE_INFINITY), 5_000);
+  assert.equal(pollMs(Number.NEGATIVE_INFINITY), 5_000);
+  assert.equal(pollMs(0), 5_000);
+  assert.equal(pollMs(-3600), 5_000);
 });
 
 test('leaseSettled: a closed lease with its landing known has nothing left to poll for, output or not', () => {
