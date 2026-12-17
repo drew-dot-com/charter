@@ -14,7 +14,10 @@ export const POLL_MS = 5_000;
  * (one a paid minute) last the whole interval instead of the first four minutes.
  */
 export function pollMs(intervalSeconds?: number): number {
-  return Math.max(POLL_MS, ((intervalSeconds ?? 0) * 1000) / 60);
+  // A non-finite interval is unknown, not a period: Math.max would return NaN or Infinity, and
+  // the lease page's poll gate (`now - lastPoll >= pollMs(...)`) would never open again.
+  if (intervalSeconds === undefined || !Number.isFinite(intervalSeconds) || intervalSeconds <= 0) return POLL_MS;
+  return Math.max(POLL_MS, (intervalSeconds * 1000) / 60);
 }
 
 /**
