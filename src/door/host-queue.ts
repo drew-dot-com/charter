@@ -58,7 +58,9 @@ export class HostQueue {
     const list = this.waiting.get(hostId);
     while (!this.busy.has(hostId) && list && list.length > 0) {
       const w = list.shift()!;
-      if (w.deadline !== undefined && w.deadline - w.now() < MIN_SEND_MS) {
+      // A NaN deadline is not a deadline that can be met: every comparison with it is false, so
+      // without this it would run the paid call instead of refusing it like a passed deadline.
+      if (w.deadline !== undefined && (Number.isNaN(w.deadline) || w.deadline - w.now() < MIN_SEND_MS)) {
         w.refuse(new DeadlinePassedError());
         continue;
       }
