@@ -14,7 +14,7 @@ export function shouldFollowRedirect(status) {
  * 307/308 replay the request unchanged.
  */
 export function downgradeForRedirect(status, method) {
-  const m = String(method ?? 'GET').toUpperCase();
+  const m = String(method ?? 'GET').trim().toUpperCase();
   if (status === 303) return m !== 'GET' && m !== 'HEAD';
   if (status === 301 || status === 302) return m === 'POST';
   return false;
