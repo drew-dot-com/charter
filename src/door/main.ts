@@ -150,7 +150,15 @@ async function main(): Promise<void> {
   }
   const fetchCard = doorFetchCard();
   grants.dropOldPitches();
-  setInterval(() => grants.dropOldPitches(), 3_600_000).unref();
+  // A failed hourly rewrite is logged and retried next hour; thrown out of the timer it would
+  // take the door down with it.
+  setInterval(() => {
+    try {
+      grants.dropOldPitches();
+    } catch (e) {
+      console.error(`charter-door: dropping old grant pitches failed, retrying next hour: ${errorReason(e)}`);
+    }
+  }, 3_600_000).unref();
   // Intake is open only while the fund says so and its last report is under 10 minutes old; a fund that
   // has not reported (no file) or has stopped reporting means closed.
   const fundOpen = (): boolean => readFundPublic(join(dataDir, 'fund-public.json'), Date.now())?.open === true;
