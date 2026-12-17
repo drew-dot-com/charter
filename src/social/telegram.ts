@@ -171,6 +171,9 @@ export async function runBot(deps: BotDeps): Promise<void> {
       log(`heartbeat write failed: ${msg(e)}`);
     }
     for (const u of batch) {
+      // Aborted mid-batch: leave the rest unhandled and unconfirmed, so Telegram redelivers
+      // them to the next run instead of commands running after shutdown was asked for.
+      if (signal.aborted) return;
       // Move past this update first, so a bad one is never re-processed.
       offset = Math.max(offset ?? 0, u.updateId + 1);
       try {
