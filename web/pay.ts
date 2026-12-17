@@ -61,7 +61,7 @@ export function makePost(d: PayDeps): (index: number) => Promise<Answer> {
       const batch = d.store !== undefined && !batchState.disabled;
       const expected = { network: BASE_NETWORK, asset: BASE_USDC, amount: BigInt(offer.tickPrice), payTo: door.payTo };
       const channel = d.store === undefined ? undefined : { session: sessionSigner(d.wallet.address, d.store), storage: channelStorage(d.wallet.address, d.store), batch };
-      const url = new URL(`/v1/leases/${d.leaseId}/ticks`, d.origin).href;
+      const url = new URL(`/v1/leases/${encodeURIComponent(d.leaseId)}/ticks`, d.origin).href;
       const init = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ index }) };
       let answer = await call(payFetchFor(d.wallet.address, d.wallet.eth, expected, d.fetch, channel), url, init);
       if (batch && answer.status === 402 && d.store !== undefined) {
@@ -74,7 +74,7 @@ export function makePost(d: PayDeps): (index: number) => Promise<Answer> {
       }
       return answer;
     }
-    return call(pay, new URL(`/v1/leases/${d.leaseId}/ticks`, d.origin).href, {
+    return call(pay, new URL(`/v1/leases/${encodeURIComponent(d.leaseId)}/ticks`, d.origin).href, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ index }),
