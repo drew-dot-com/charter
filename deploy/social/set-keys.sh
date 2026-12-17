@@ -16,7 +16,10 @@ DIR=/root/charter-social
 ask() { # ask NAME -> sets $value, exits on empty
   read -rs -p "Paste $1, then Enter (nothing will show): " value
   echo
-  value="${value//[[:space:]]/}"
+  if [[ "$value" == *[[:space:]]* ]]; then
+    echo "$1 contains whitespace. Nothing was changed." >&2
+    exit 1
+  fi
   if [ -z "$value" ]; then
     echo "$1 was empty. Nothing was changed." >&2
     exit 1
