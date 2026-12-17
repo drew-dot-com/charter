@@ -22,6 +22,25 @@ test('a visit, then a paid rent and a grant by the same visitor that day', () =>
   assert.equal(passed.length, 5);
 });
 
+test('a visit whose row fails to write is not marked seen, so the next visit still writes it', () => {
+  const rows: CampaignRow[] = [];
+  let fail = true;
+  const sink = campaignSink(
+    () => undefined,
+    (r) => {
+      if (fail) {
+        fail = false;
+        throw new Error('ENOSPC');
+      }
+      rows.push(r);
+    },
+  );
+  assert.throws(() => sink(e({ p: '/moltbook', s: 302 })), /ENOSPC/);
+  sink(e({ p: '/moltbook', s: 302 }));
+  sink(e({ m: 'POST', p: '/v1/rent', s: 201, paid: true }));
+  assert.deepEqual(rows.map((r) => r.what), ['visit', 'rent']);
+});
+
 test('another visitor, and the same code on another day, are not matched', () => {
   const { rows, sink } = rig();
   sink(e({ p: '/moltbook' }));
