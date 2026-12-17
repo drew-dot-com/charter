@@ -218,7 +218,7 @@ export async function draftOutside(deps: ProactiveDeps, p: MbPost, verdict: 'fac
 export function outsideGate(p: MbPost, s: ResidentState, ctx: { selfName: string; blocklist: Set<string>; banned: readonly string[]; now: number }): boolean {
   const name = p.authorName.trim().toLowerCase();
   if (!p.id || !p.authorId || !name || name === ctx.selfName.trim().toLowerCase() || p.closed) return false;
-  if (!(p.createdAt > 0) || ctx.now - p.createdAt > OUTSIDE_MAX_AGE_MS) return false;
+  if (!(p.createdAt > 0) || p.createdAt > ctx.now || ctx.now - p.createdAt > OUTSIDE_MAX_AGE_MS) return false;
   if (s.outsideSeen.includes(p.id) || s.outside.some((r) => r.postId === p.id)) return false;
   if (s.outside.some((r) => r.authorId === p.authorId && ctx.now - r.at < OUTSIDE_AUTHOR_REST_MS)) return false;
   if (ctx.blocklist.has(name) || ctx.banned.some((w) => w.trim() && name.includes(w.trim().toLowerCase()))) return false;
