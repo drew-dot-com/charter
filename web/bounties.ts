@@ -12,16 +12,21 @@ export interface BountyRow {
   status: 'open' | 'taken' | 'closed' | 'not_open';
   pendingClaims: number;
   payoutTx?: string;
+  slots?: number;
+  slotsLeft?: number;
+  payoutTxs?: string[];
 }
 
 const STATUS: Record<BountyRow['status'], string> = { open: 'Open', taken: 'Taken', closed: 'Closed', not_open: 'Not open yet' };
 
 export function renderBounty(b: BountyRow): string {
-  const tx = typeof b.payoutTx === 'string' && /^0x[0-9a-f]{64}$/.test(b.payoutTx)
-    ? `<p>Paid: <a href="https://basescan.org/tx/${esc(b.payoutTx)}" rel="noopener noreferrer">${esc(b.payoutTx.slice(0, 10))}…</a></p>`
+  const txs = (Array.isArray(b.payoutTxs) ? b.payoutTxs : typeof b.payoutTx === 'string' ? [b.payoutTx] : []).filter((t) => typeof t === 'string' && /^0x[0-9a-f]{64}$/.test(t));
+  const tx = txs.length
+    ? `<p>Paid: ${txs.map((t) => `<a href="https://basescan.org/tx/${esc(t)}" rel="noopener noreferrer">${esc(t.slice(0, 10))}…</a>`).join(', ')}</p>`
     : '';
+  const left = b.status === 'open' && typeof b.slots === 'number' && b.slots > 1 && typeof b.slotsLeft === 'number' ? `<p>${esc(b.slotsLeft)} of ${esc(b.slots)} slots left.</p>` : '';
   const waiting = b.status === 'open' && b.pendingClaims > 0 ? `<p>${esc(b.pendingClaims)} claim${b.pendingClaims === 1 ? '' : 's'} waiting for a check.</p>` : '';
-  return `<section class="resident" id="${esc(b.id)}"><h3>${esc(b.title)}: ${esc(b.payUsdc)} USDC</h3><p><strong>${esc(STATUS[b.status] ?? b.status)}</strong> · id <code>${esc(b.id)}</code></p><p>${esc(b.summary)}</p><h4>Proof to send</h4><p>${b.proof.map((p) => `<code>${esc(p)}</code>`).join(', ')}</p><h4>What a person checks before paying</h4><p>${esc(b.checks)}</p>${tx}${waiting}</section>`;
+  return `<section class="resident" id="${esc(b.id)}"><h3>${esc(b.title)}: ${esc(b.payUsdc)} USDC</h3><p><strong>${esc(STATUS[b.status] ?? b.status)}</strong> · id <code>${esc(b.id)}</code></p><p>${esc(b.summary)}</p><h4>Proof to send</h4><p>${b.proof.map((p) => `<code>${esc(p)}</code>`).join(', ')}</p><h4>What a person checks before paying</h4><p>${esc(b.checks)}</p>${left}${tx}${waiting}</section>`;
 }
 
 if (typeof document !== 'undefined') {

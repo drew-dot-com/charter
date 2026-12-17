@@ -3,17 +3,17 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BOUNTIES, BountyStore, bountiesCommand, bountyById, validateClaim } from './bounties.js';
+import { BOUNTIES, BountyStore, bountiesCommand, bountyById, bountyStatus, publicBounty, slotsOf, validateClaim } from './bounties.js';
 
 const dir = () => mkdtempSync(join(tmpdir(), 'bounties-'));
 const PAYOUT = '0x' + '77'.repeat(20);
 const LEASE = 'a'.repeat(32);
 const TX = '0x' + 'ee'.repeat(32);
 
-test('bounty copy ships no em dashes and pays 14 USDC in all', () => {
+test('bounty copy ships no em dashes and pays 23 USDC in all (rent-cold has 4 slots)', () => {
   const text = JSON.stringify(BOUNTIES);
   assert.equal(text.includes('—'), false);
-  assert.equal(BOUNTIES.reduce((s, b) => s + Number(b.payMicro), 0), 14_000_000);
+  assert.equal(BOUNTIES.reduce((s, b) => s + Number(b.payMicro) * slotsOf(b), 0), 23_000_000);
 });
 
 test('validateClaim lowercases the wallet and tx and keeps the checked url', () => {
@@ -47,4 +47,23 @@ test('the store survives a reload, pays once per bounty, and the command marks p
   assert.equal(bountiesCommand(['show', a.claimId], env, () => 9, (m) => out.push(m)), 0);
   assert.equal(out.at(-1)!.includes('tokenHash'), false);
   assert.equal(readFileSync(file, 'utf8').trim().split('\n').length, 4);
+});
+
+test('rent-cold pays 4 different wallets, then is taken; a wallet is paid once', () => {
+  const d = dir();
+  const s = new BountyStore(join(d, 'bounty-claims.jsonl'), () => 5);
+  const b = bountyById('rent-cold')!;
+  const w = (i: number) => '0x' + String(i).repeat(40).slice(0, 40);
+  const tx = (i: number) => '0x' + String(i).repeat(64).slice(0, 64);
+  const claims = [1, 2, 3, 4, 5].map((i) => s.add('rent-cold', { payoutWallet: w(i), leaseId: String(i).repeat(32).slice(0, 32), report: 'r' }, 't' + i));
+  const twice = s.add('rent-cold', { payoutWallet: w(1), leaseId: 'f'.repeat(32), report: 'r' }, 'tt');
+  s.markPaid(claims[0]!.claimId, tx(1));
+  assert.throws(() => s.markPaid(twice.claimId, tx(9)), /already paid to wallet/);
+  for (const i of [1, 2]) s.markPaid(claims[i]!.claimId, tx(i + 1));
+  assert.equal(bountyStatus(s, b, 0, 10), 'open');
+  assert.equal(publicBounty(s, b, 0, 10).slotsLeft, 1);
+  s.markPaid(claims[3]!.claimId, tx(4));
+  assert.equal(bountyStatus(s, b, 0, 10), 'taken');
+  assert.deepEqual(publicBounty(s, b, 0, 10).payoutTxs, [1, 2, 3, 4].map(tx));
+  assert.throws(() => s.markPaid(claims[4]!.claimId, tx(5)), /already paid to claim/);
 });

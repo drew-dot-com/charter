@@ -10,7 +10,8 @@ import { homeFacts } from './residents.js';
  *
  * The door only takes claims and runs the checks it can make on its own. A person reads every claim and pays
  * it by hand from the grant fund's wallet; `charter-door bounties paid` records that, and the bounty then
- * shows as taken. One taker per bounty: the first claim marked paid.
+ * shows as taken once its slots are paid. A bounty has one slot unless it says more; a wallet is paid at most
+ * once per bounty.
  */
 
 export const BOUNTY_CLAIMS_FILE = 'bounty-claims.jsonl';
@@ -36,7 +37,11 @@ export interface Bounty {
   proof: ProofField[];
   /** What a person checks before paying, in plain words. */
   checks: string;
+  /** How many takers are paid, each a different wallet. Default 1. */
+  slots?: number;
 }
+
+export const slotsOf = (b: Bounty): number => b.slots ?? 1;
 
 export const BOUNTIES: readonly Bounty[] = [
   {
@@ -46,7 +51,8 @@ export const BOUNTIES: readonly Bounty[] = [
     summary:
       'Start from https://charterhome.dev/llms.txt and nothing else. Open a home, run something in it, and write down every place you got stuck or guessed.',
     proof: ['leaseId', 'report'],
-    checks: 'The lease was opened after this bounty opened, from a wallet that is not Charter\'s. The report names the exact commands or requests that failed and what each answered. A list of general complaints is not paid.',
+    checks: 'The lease was opened after this bounty opened, from a wallet that is not Charter\'s. The report names the exact commands or requests that failed and what each answered. A list of general complaints is not paid. Four takers, each a different wallet.',
+    slots: 4,
   },
   {
     id: 'watch-door',
@@ -238,9 +244,9 @@ export class BountyStore {
     return this.all().filter((c) => c.bountyId === id);
   }
 
-  /** The claim that took the bounty: the one marked paid. */
-  paidFor(id: BountyId): BountyClaim | undefined {
-    return this.forBounty(id).find((c) => c.state === 'paid');
+  /** The claims marked paid, oldest first. */
+  paidFor(id: BountyId): BountyClaim[] {
+    return this.forBounty(id).filter((c) => c.state === 'paid').sort((a, b) => a.createdAt - b.createdAt);
   }
 
   tokenOk(id: string, token: string | undefined): boolean {
@@ -259,8 +265,10 @@ export class BountyStore {
     if (!c) throw new Error(`no claim ${id}`);
     if (c.state !== 'pending') throw new Error(`claim ${id} is ${c.state}, not pending`);
     if (!TX.test(payoutTx)) throw new Error('payoutTx must be a 0x transaction hash');
-    const taken = this.paidFor(c.bountyId);
-    if (taken) throw new Error(`bounty ${c.bountyId} was already paid to claim ${taken.claimId}`);
+    const paid = this.paidFor(c.bountyId);
+    const b = bountyById(c.bountyId);
+    if (b && paid.length >= slotsOf(b)) throw new Error(`bounty ${c.bountyId} was already paid to claim ${paid.map((p) => p.claimId).join(', ')}`);
+    if (paid.some((p) => p.payoutWallet === c.payoutWallet)) throw new Error(`bounty ${c.bountyId} was already paid to wallet ${c.payoutWallet}`);
     return this.set({ ...c, state: 'paid', payoutTx: payoutTx.toLowerCase() });
   }
 
@@ -283,7 +291,7 @@ export class BountyStore {
 export type BountyStatus = 'open' | 'taken' | 'closed' | 'not_open';
 
 export function bountyStatus(store: BountyStore, b: Bounty, opensAt: number, now: number): BountyStatus {
-  if (store.paidFor(b.id)) return 'taken';
+  if (store.paidFor(b.id).length >= slotsOf(b)) return 'taken';
   if (now < opensAt) return 'not_open';
   if (now >= opensAt + BOUNTY_DAYS * 86_400_000) return 'closed';
   return 'open';
@@ -292,6 +300,7 @@ export function bountyStatus(store: BountyStore, b: Bounty, opensAt: number, now
 /** What GET /v1/bounties shows of a bounty: never a claim's report, wallet or lease. */
 export function publicBounty(store: BountyStore, b: Bounty, opensAt: number, now: number): Record<string, unknown> {
   const paid = store.paidFor(b.id);
+  const slots = slotsOf(b);
   return {
     id: b.id,
     title: b.title,
@@ -301,7 +310,10 @@ export function publicBounty(store: BountyStore, b: Bounty, opensAt: number, now
     checks: b.checks,
     status: bountyStatus(store, b, opensAt, now),
     pendingClaims: store.forBounty(b.id).filter((c) => c.state === 'pending').length,
-    ...(paid?.payoutTx ? { payoutTx: paid.payoutTx } : {}),
+    slots,
+    slotsLeft: Math.max(0, slots - paid.length),
+    ...(paid[0]?.payoutTx ? { payoutTx: paid[0].payoutTx } : {}),
+    payoutTxs: paid.flatMap((c) => (c.payoutTx ? [c.payoutTx] : [])),
     claim: `/v1/bounties/${b.id}/claims`,
   };
 }

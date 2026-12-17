@@ -1653,7 +1653,7 @@ export function doorApp(deps: DoorDeps): express.Express {
         opensAt: bounties.opensAt,
         closesAt: bounties.opensAt + BOUNTY_DAYS * 86_400_000,
         paidFrom: 'the Charter grant fund wallet, in USDC on Base, by hand after a person checks the claim',
-        rules: 'One taker per bounty: the first claim a person checks and pays. Each claim needs a lease opened after the bounty opened, from a wallet that is not Charter\'s, and is paid to that wallet.',
+        rules: 'Each bounty pays as many takers as its slots (one unless it says more), the first claims a person checks and pays, and a wallet at most once per bounty. Each claim needs a lease opened after the bounty opened, from a wallet that is not Charter\'s, and is paid to that wallet.',
         bounties: BOUNTIES.map((b) => publicBounty(bounties.store, b, bounties.opensAt, t)),
       });
     });
