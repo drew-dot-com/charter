@@ -47,14 +47,7 @@ test('pollMs: every 5 s on a short or unknown interval, a sixtieth of the interv
   assert.equal(pollMs(30), 5_000);
   assert.equal(pollMs(300), 5_000);
   assert.equal(pollMs(3600), 60_000);
-});
-
-test('pollMs: a non-finite interval is unknown, so it polls every 5 s instead of busy-polling', () => {
-  // 1e999 in a host-relayed offer is read by JSON.parse as Infinity; NaN and Infinity handed
-  // to setTimeout both fire at once, so the page would hammer the door with no pause at all.
-  assert.equal(pollMs(Number.NaN), 5_000);
-  assert.equal(pollMs(Number.POSITIVE_INFINITY), 5_000);
-  assert.equal(pollMs(Number.NEGATIVE_INFINITY), 5_000);
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, 0, -3600]) assert.equal(pollMs(bad), 5_000, String(bad));
 });
 
 test('leaseSettled: a closed lease with its landing known has nothing left to poll for, output or not', () => {
