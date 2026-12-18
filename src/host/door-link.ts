@@ -48,7 +48,10 @@ export function doorWatch(o: { doorUrl: string; fetch?: typeof fetch; timeoutMs?
       timer ??= setInterval(() => void refresh(), DOOR_READ_EVERY_MS);
       timer.unref();
     },
-    stop: () => clearInterval(timer),
+    stop: () => {
+      clearInterval(timer);
+      timer = undefined;
+    },
   };
 }
 
