@@ -37,6 +37,16 @@ test('happy path: the job exits after the 3rd tick, output equals the runner byt
   }
 });
 
+test('an offer interval that is not a whole count of seconds is refused before anything is opened or paid', async () => {
+  let opens = 0;
+  const api = { open: async () => { opens++; throw new Error('must not open'); }, spent: () => 0n } as unknown as HostApi;
+  for (const intervalSeconds of [Number.NaN, 0, -30, 1.5, Number.POSITIVE_INFINITY, 86_401]) {
+    await assert.rejects(runLease(api, { id: 'offer-1', intervalSeconds }, JOB, { maxIntervals: 1 }), /intervalSeconds must be a whole number/);
+    await assert.rejects(continueLease(api, { id: 'offer-1', intervalSeconds }, 'a'.repeat(32), { maxIntervals: 1 }), /intervalSeconds must be a whole number/);
+  }
+  assert.equal(opens, 0);
+});
+
 test('boot failure: boot_failed, no tick paid, nothing spent', async () => {
   const h = await testHost({ runner: { create: async () => { throw new Error('no docker'); } } });
   try {
