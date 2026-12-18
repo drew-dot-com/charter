@@ -134,6 +134,17 @@ test('approved-posts.json with a notBefore that is not a time is refused', () =>
   assert.throws(() => approvedPosts(dir), /notBefore/);
 });
 
+test('approved-posts.json with a zone-less notBefore time is refused, a zoned one is kept', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'appr-'));
+  const write = (notBefore: string) => writeFileSync(join(dir, 'approved-posts.json'), JSON.stringify([{ topic: 'x', title: 'T', text: 'B', notBefore }]));
+  write('2027-01-01T09:00:00');
+  assert.throws(() => approvedPosts(dir), /notBefore/);
+  write('2027-01-01T09:00:00Z');
+  assert.equal(approvedPosts(dir)[0]!.notBefore, '2027-01-01T09:00:00Z');
+  write('2027-01-01');
+  assert.equal(approvedPosts(dir)[0]!.notBefore, '2027-01-01');
+});
+
 test('a failed send is never repeated; a 429 is', async () => {
   const lost = rig({ createFail: new MoltbookError(500, 'x') });
   await lost.tick();
