@@ -14,7 +14,9 @@ export const POLL_MS = 5_000;
  * (one a paid minute) last the whole interval instead of the first four minutes.
  */
 export function pollMs(intervalSeconds?: number): number {
-  return Math.max(POLL_MS, ((intervalSeconds ?? 0) * 1000) / 60);
+  // A non-finite interval is no interval: NaN would poll with no delay at all, Infinity never.
+  if (intervalSeconds === undefined || !Number.isFinite(intervalSeconds)) return POLL_MS;
+  return Math.max(POLL_MS, (intervalSeconds * 1000) / 60);
 }
 
 /**
@@ -25,7 +27,7 @@ export function pollMs(intervalSeconds?: number): number {
  * Pure: no clock, no wallet, no DOM.
  */
 export function nextTickAt(lease: Lease, now: number, intervalSeconds?: number): number | null {
-  const lead = intervalSeconds === undefined ? TICK_LEAD_MS : tickLeadMs(intervalSeconds);
+  const lead = intervalSeconds === undefined || !Number.isFinite(intervalSeconds) ? TICK_LEAD_MS : tickLeadMs(intervalSeconds);
   switch (lease.state) {
     case 'awaiting_first_tick':
       return now;
