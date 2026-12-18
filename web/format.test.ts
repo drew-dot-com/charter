@@ -247,3 +247,12 @@ test('recordLabel says what a renter can check about a host', () => {
   assert.equal(recordLabel({ probesPassed: 4, leasesFinished: 12, successRate: 0.917, new: false }), '12 leases finished, 92% success, 4 probes passed');
   assert.equal(recordLabel({ probesPassed: 2, leasesFinished: 1, successRate: 1, new: false }), '1 lease finished, 100% success, 2 probes passed');
 });
+
+
+test('decodeOutput cuts a failed page error by code point, so an emoji at the cap is not split', () => {
+  const error = `${'x'.repeat(499)}\u{1F600}tail`;
+  const out = decodeOutput([b64(JSON.stringify({ pages: [{ url: 'u', error, text: '' }] }))]);
+  assert.ok(out.kind === 'fetch');
+  assert.equal(out.pages[0]!.error?.isWellFormed(), true);
+  assert.ok(out.pages[0]!.error?.endsWith('\u{1F600}'));
+});
