@@ -219,6 +219,14 @@ export async function checkResidents(d: {
 }): Promise<void> {
   for (const l of d.store.all()) {
     try {
+      // The pass works from a snapshot and a card fetch awaits: a home relisted meanwhile (a new
+      // lease or wallet) is a different listing, and this pass must not mark, fail or remove it on
+      // the old listing's lease or card. The next pass checks the new listing as itself.
+      const same = (): boolean => {
+        const c = d.store.get(l.homeId);
+        return c !== undefined && c.leaseId === l.leaseId && c.wallet === l.wallet && c.listedAt === l.listedAt;
+      };
+      if (!same()) continue;
       const now = d.now();
       const lease = d.lease(l.leaseId);
       if (!lease || lease.stopped || (!d.skipLiveness && !leaseLive(lease, now)) || d.webOff(l.homeId) || homeWebOrigin(l.web, l.homeId) !== l.web) {
@@ -232,6 +240,7 @@ export async function checkResidents(d: {
       } catch {
         ok = false;
       }
+      if (!same()) continue;
       if (ok) {
         d.store.cardOk(l.homeId, now);
         continue;
