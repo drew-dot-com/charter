@@ -83,8 +83,10 @@ export function usdcToMicro(s: string): bigint {
 
 export function microToUsdc(micro: bigint | number | string): string {
   const n = BigInt(micro);
-  const frac = (n % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '');
-  return `${n / 1_000_000n}${frac ? `.${frac}` : ''}`;
+  const sign = n < 0n ? '-' : '';
+  const abs = n < 0n ? -n : n;
+  const frac = (abs % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '');
+  return `${sign}${abs / 1_000_000n}${frac ? `.${frac}` : ''}`;
 }
 
 export interface Requirement {
