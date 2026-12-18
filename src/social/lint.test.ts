@@ -240,3 +240,11 @@ test('maxChars raises the length limit', () => {
   assert.ok(lint(text, ctx).some((p) => p.startsWith('over 280 characters')));
   assert.deepEqual(lint(text, { ...ctx, maxChars: 600 }), []);
 });
+
+test('numbers: a leading-dot decimal is one number, not its digits', () => {
+  const sheet: FactSheet = { ...facts, facts: [{ id: 'f', text: 'Outside renters opened 5 leases yesterday.' }] };
+  const r = lint('A home costs .5 USDC an hour.', { ...ctx, facts: sheet });
+  assert.ok(r.some((x) => x.includes('number not in the facts: .5')), JSON.stringify(r));
+  const sheetDot: FactSheet = { ...facts, facts: [{ id: 'f', text: 'A home costs .5 USDC an hour.' }] };
+  assert.deepEqual(lint('A home costs .5 USDC an hour.', { ...ctx, facts: sheetDot }), []);
+});
