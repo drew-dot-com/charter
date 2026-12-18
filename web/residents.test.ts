@@ -90,3 +90,10 @@ test('a row with paidThrough says when the rent is paid through; one without say
   assert.ok(html.includes('rent paid through 2026-12-14 09:55 UTC'));
   assert.equal(renderResident(ROW, undefined).includes('rent paid through'), false);
 });
+
+test('a finite time outside the Date range renders no date instead of throwing', () => {
+  const html = renderResident({ ...ROW, residentSince: 1e20, cardSeenAt: -1e20, paidThrough: 1e20 }, undefined);
+  assert.ok(html.includes('resident since </li>'));
+  assert.equal(html.includes('card last answered'), false);
+  assert.equal(html.includes('rent paid through'), false);
+});
