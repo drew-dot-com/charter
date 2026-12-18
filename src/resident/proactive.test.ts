@@ -25,7 +25,7 @@ const mbPost = (o: Partial<MbPost> = {}): MbPost => ({
 
 interface Opts {
   verdict?: string; draft?: string; feed?: MbPost[]; dryRun?: boolean; until?: number; alive?: boolean;
-  verify?: boolean; createFail?: Error; comments?: MbComment[]; approved?: unknown; calls?: number;
+  verify?: boolean; createFail?: Error; comments?: MbComment[]; approved?: unknown; calls?: number; countCalls?: boolean; checkerBad?: boolean; draftCandidates?: string[];
 }
 function rig(o: Opts = {}) {
   let clock = TUE;
@@ -43,11 +43,12 @@ function rig(o: Opts = {}) {
   let judged = 0;
   const model: Model = {
     async json<T>(_m: string, _p: string, system?: string): Promise<T> {
+      if (o.countCalls) kill.update((s) => void (s.geminiCallsToday += 1));
       if (system === OUTSIDE_JUDGE) { judged++; return { verdict: o.verdict ?? 'none' } as T; }
       if (system?.startsWith('You label')) return { label: 'question' } as T;
       if (system?.startsWith('You write posts')) return { candidates: [o.draft ?? POST] } as T;
-      if (system?.startsWith('You write')) return { candidates: [o.draft ?? FACT] } as T;
-      if (system?.startsWith('You check')) return { claims: [{ claim: 'paid by the hour', factId: 'facts.md:1' }] } as T;
+      if (system?.startsWith('You write')) return { candidates: o.draftCandidates ?? [o.draft ?? FACT] } as T;
+      if (system?.startsWith('You check')) return { claims: [{ claim: 'paid by the hour', factId: o.checkerBad ? null : 'facts.md:1' }] } as T;
       if (system?.startsWith('You solve')) return { answer: 15 } as T;
       throw new Error('unexpected system');
     },
@@ -166,6 +167,18 @@ test('an outside comment: one a pass, one per author, at most two a day', async 
   assert.equal(r.commented.length, OUTSIDE_MAX_DAY);
   assert.deepEqual(r.commented.map((c) => c.postId), ['x1', 'x3']);
   assert.ok(r.commented.every((c) => c.parentId === undefined && !/charter/i.test(c.text)));
+});
+
+test('an outside pass re-checks the Gemini reserve per post, so dropped drafts cannot spend it', async () => {
+  const feed = Array.from({ length: 8 }, (_, i) => mbPost({ id: `x${i + 1}`, authorId: `a${i + 1}`, authorName: `n${i + 1}` }));
+  // 112 + one job (18) + the reserve (70) is exactly the cap, so the pass may start; every draft
+  // then drops at the checker, spending judge + writer + three checks a post.
+  const r = rig({ verdict: 'fact', feed, calls: 112, countCalls: true, checkerBad: true, draftCandidates: [FACT, FACT, FACT] });
+  quiet(r);
+  await r.tick();
+  assert.equal(r.commented.length, 0);
+  assert.equal(r.judged(), 1, 'the second post is not judged once the first spent into the reserve');
+  assert.ok(r.kill.get().geminiCallsToday <= 130, `the reserve stands: ${r.kill.get().geminiCallsToday} of 200 used, 70 left for replies`);
 });
 
 test('Charter is named only where the author asked, and then with who is speaking', async () => {
