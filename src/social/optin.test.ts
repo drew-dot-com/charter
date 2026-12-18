@@ -103,6 +103,8 @@ test('parseOptin reads one code, in any case, and the stop word only as a whole 
   assert.deepEqual(parseOptin(`@charterbox ${CODE_A.toUpperCase()}`), { kind: 'code', code: CODE_A, stop: false });
   assert.deepEqual(parseOptin(`@charterbox ${CODE_A} STOP.`), { kind: 'code', code: CODE_A, stop: true });
   assert.deepEqual(parseOptin(`@charterbox unstoppable ${CODE_A}`), { kind: 'code', code: CODE_A, stop: false });
+  assert.deepEqual(parseOptin(`@charterbox non-stop ${CODE_A}`), { kind: 'code', code: CODE_A, stop: false });
+  assert.deepEqual(parseOptin(`@charterbox stop-word ${CODE_A}`), { kind: 'code', code: CODE_A, stop: false });
 });
 
 test('parseOptin reads one host id', () => {
