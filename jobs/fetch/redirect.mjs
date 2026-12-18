@@ -27,3 +27,14 @@ export function stripContentHeaders(headers) {
   delete out['content-type'];
   return out;
 }
+
+/** The next hop's URL, or undefined when the Location cannot be read as one: a host can answer a
+ * redirect with a Location no URL parser takes (`http://[::1`), and that hop fails like a failed
+ * fetch instead of throwing out of the route handler. */
+export function resolveRedirect(location, url) {
+  try {
+    return new URL(location, url).href;
+  } catch {
+    return undefined;
+  }
+}
