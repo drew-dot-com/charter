@@ -39,9 +39,10 @@ async function askAgain(model: Model, name: string, text: string, sleep: (ms: nu
 async function ask(model: Model, name: string, challengeText: string): Promise<number | undefined> {
   const res = await model.json<{ answer?: unknown } | null>(name, prompt(challengeText), SYSTEM);
   const a = res?.answer;
-  if (typeof a === 'number') return Number.isFinite(a) ? a : undefined;
-  if (typeof a === 'string' && NUMERIC.test(a.trim())) return Number(a.trim());
-  return undefined;
+  const n = typeof a === 'number' ? a : typeof a === 'string' && NUMERIC.test(a.trim()) ? Number(a.trim()) : undefined;
+  // A long digit string parses to Infinity, and at 1e21 toFixed switches to exponent form:
+  // neither is the two-decimal answer solveChallenge promises, so both read as no number.
+  return n !== undefined && Number.isFinite(n) && Math.abs(n) < 1e21 ? n : undefined;
 }
 
 /**
