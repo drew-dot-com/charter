@@ -60,3 +60,11 @@ test('rules.json banned adds to the defaults and never removes them', () => {
   assert.ok(more.includes('moon'));
   assert.equal(more.filter((w) => w === 'token').length, 1);
 });
+
+test('a leads.json key that is a typo throws instead of silently taking the default', () => {
+  const d = tmp();
+  writeFileSync(join(d, 'leads.json'), JSON.stringify({ queries: ['x'], maxPerDayy: 1 }));
+  assert.throws(() => loadConfigFiles(d), /unknown key maxPerDayy/);
+  writeFileSync(join(d, 'leads.json'), JSON.stringify({ queries: ['x'], maxPerDay: 1 }));
+  assert.equal(loadConfigFiles(d).leads?.maxPerDay, 1);
+});
