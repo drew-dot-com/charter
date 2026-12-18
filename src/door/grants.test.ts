@@ -275,6 +275,10 @@ test('grantWeb: off while a grant is live and unpaid by the grantee, on once the
   assert.equal(s.grantWeb(g.homeId), 'on');
   s.update(g.grantId, { state: 'completed' });
   assert.equal(s.grantWeb(g.homeId), 'on', 'the grantee paid: their lease keeps its address after the grant');
+  const second = s.add(pitch(good()), 'tok-second');
+  assert.equal(second.homeId, g.homeId);
+  s.update(second.grantId, { state: 'approved_waiting' });
+  assert.equal(s.grantWeb(g.homeId), 'on', 'a second live grant does not turn it back off: the grantee already paid an hour');
   const h = s.add(pitch({ ...good(), sshKeys: [KEY2] }), 'tok2');
   s.update(h.grantId, { state: 'approved_waiting' });
   s.update(h.grantId, { state: 'active' });
