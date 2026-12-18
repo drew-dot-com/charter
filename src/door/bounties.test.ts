@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BOUNTIES, BountyStore, bountiesCommand, bountyById, bountyStatus, publicBounty, slotsOf, validateClaim } from './bounties.js';
@@ -66,4 +66,22 @@ test('rent-cold pays 4 different wallets, then is taken; a wallet is paid once',
   assert.equal(bountyStatus(s, b, 0, 10), 'taken');
   assert.deepEqual(publicBounty(s, b, 0, 10).payoutTxs, [1, 2, 3, 4].map(tx));
   assert.throws(() => s.markPaid(claims[4]!.claimId, tx(5)), /already paid to claim/);
+});
+
+test('a paid record the other process appends during add() is seen on the next read, not counted as read', () => {
+  const d = dir();
+  const file = join(d, 'bounty-claims.jsonl');
+  let t = 1;
+  let race: (() => void) | undefined;
+  // now() runs inside add(), after its load() and before its append(): the window in which the
+  // bounties command can append from the other process.
+  const s = new BountyStore(file, () => {
+    race?.();
+    race = undefined;
+    return t++;
+  });
+  const a = s.add('paid-inference', { payoutWallet: PAYOUT, leaseId: LEASE, txHash: TX }, 'tok');
+  race = () => appendFileSync(file, JSON.stringify({ ...a, state: 'paid', payoutTx: TX }) + '\n');
+  s.add('watch-door', { payoutWallet: '0x' + '88'.repeat(20), leaseId: 'b'.repeat(32), url: 'https://example.test/' }, 'tok2');
+  assert.equal(s.get(a.claimId)!.state, 'paid');
 });
