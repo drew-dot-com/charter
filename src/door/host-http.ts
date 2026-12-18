@@ -10,7 +10,7 @@ import type { LocalAccount } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { signDoorRequest } from '../door-auth.js';
 import { DeadlinePassedError, MIN_SEND_MS, SendTimeoutError } from '../errors.js';
-import { HostError, type HostApi, type OpenResult, type OutputPart, type TickResult } from '../tenant/host-api.js';
+import { asOutputPart, collectOutput, HostError, type HostApi, type OpenResult, type OutputPart, type TickResult } from '../tenant/host-api.js';
 import type { JobSpec, Lease, Micro, Offer } from '../types.js';
 import { BASE_USDC } from '../x402/seller.js';
 import type { DoorChannel } from './channel-chain.js';
@@ -754,7 +754,9 @@ export function httpHostApi(
   const part = async (leaseId: string, n: number): Promise<OutputPart> => {
     // Past MAX_OUTPUT_PARTS a lease's output is not read: no host makes the door fetch without end.
     if (n >= MAX_OUTPUT_PARTS) throw new HostError(404, 'not_found');
-    return (await call('GET', `/v1/leases/${leaseId}/output/${n}`)) as OutputPart;
+    const p = asOutputPart(await call('GET', `/v1/leases/${leaseId}/output/${n}`), n, MAX_OUTPUT_PARTS);
+    if (!p) throw new HostError(502, 'bad_host_answer');
+    return p;
   };
 
   return {
@@ -806,13 +808,7 @@ export function httpHostApi(
     status: async (leaseId, opts) => ((await call('GET', `/v1/leases/${leaseId}`, undefined, opts?.deadline)) as { lease: Lease }).lease,
     web: async (leaseId, on) => void (await call('POST', `/v1/leases/${leaseId}/web`, { web: on })),
     outputPart: part,
-    output: async (leaseId) => {
-      const first = await part(leaseId, 0);
-      if (!Number.isSafeInteger(first.parts) || first.parts > MAX_OUTPUT_PARTS) throw new HostError(502, 'too_many_parts');
-      const chunks = [Buffer.from(first.data, 'base64')];
-      for (let n = 1; n < first.parts; n++) chunks.push(Buffer.from((await part(leaseId, n)).data, 'base64'));
-      return Buffer.concat(chunks);
-    },
+    output: (leaseId) => collectOutput((n) => part(leaseId, n), MAX_OUTPUT_PARTS),
     spent: () => spent,
   };
 }
