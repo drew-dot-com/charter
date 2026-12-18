@@ -12,8 +12,11 @@ export const USDC_DECIMALS = 6;
 
 /** "$0.002" -> 0.002 (x402 price syntax for USDC dollars). */
 export function dollars(price) {
-  const m = /^\$([0-9]+(?:\.[0-9]+)?)$/.exec(String(price).trim());
+  const m = /^\$([0-9]+(?:\.([0-9]+))?)$/.exec(String(price).trim());
   if (!m) throw new Error(`price must look like "$0.002", got ${price}`);
+  // USDC has 6 decimals: a finer price cannot be paid in base units, and rounding
+  // it here would silently turn "$0.0000001" into 0 units (a free call).
+  if ((m[2] ?? "").length > USDC_DECIMALS) throw new Error(`price must have at most ${USDC_DECIMALS} decimal places, got ${price}`);
   const d = Number(m[1]);
   if (!Number.isFinite(d) || d < 0) throw new Error(`bad price ${price}`);
   return d;
