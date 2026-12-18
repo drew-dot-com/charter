@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { renderBounty } from './bounties.js';
+import { closesLine, renderBounty } from './bounties.js';
 
 const row = { id: 'rent-cold', title: 'Rent <from> cold', payUsdc: '3.00', summary: 's', proof: ['payoutWallet', 'leaseId'], checks: 'c', status: 'open' as const, pendingClaims: 2 };
 
@@ -23,4 +23,11 @@ test('an open bounty with several slots says how many are left and links every p
   assert.match(h, new RegExp(t1));
   assert.match(h, new RegExp(t2));
   assert.equal(h.includes('javascript'), false);
+});
+
+test('a closesAt outside the range a Date holds leaves the line out instead of throwing', () => {
+  assert.equal(closesLine(1e20), '');
+  assert.equal(closesLine(-1e20), '');
+  assert.equal(closesLine(Number.NaN), '');
+  assert.match(closesLine(Date.UTC(2027, 0, 2)), /These close 2027-01-02\./);
 });
