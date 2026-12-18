@@ -1,5 +1,6 @@
 import type { HomeAccess, JobSpec, Lease, Micro, Offer } from '../types.js';
 import { GRACE_MS, tickLeadMs } from '../lease.js';
+import { MAX_INTERVAL_SECONDS } from '../offer.js';
 import { HostError, type HostApi } from './host-api.js';
 
 /** What the loop needs of an offer: its id for the record, and its interval for the timing. */
@@ -36,6 +37,7 @@ export interface RunLeaseResult {
  */
 export async function runLease(api: HostApi, o: LeaseOffer, job: JobSpec, opts: RunLeaseOpts): Promise<RunLeaseResult> {
   checkMaxIntervals(opts.maxIntervals);
+  checkInterval(o);
   const now = opts.now ?? Date.now;
   const emit = opts.onEvent ?? (() => undefined);
   const spent0 = api.spent();
@@ -54,6 +56,18 @@ export async function runLease(api: HostApi, o: LeaseOffer, job: JobSpec, opts: 
   // This tenant just opened the lease, so tick 0 is next and no read is needed first.
   const r = await payLease(api, o, opened.leaseId, opts, false);
   return { ...r, spent: api.spent() - spent0 };
+}
+
+/**
+ * The offer's interval sets every wait in the loop. One that is not a whole count of seconds
+ * within the bound an offer may carry (a door answer with the field missing or respelled, say)
+ * makes those waits NaN or unbounded: watchUntil then reads the lease forever at sleep(NaN)
+ * pace, after ticks have been paid. Refuse it before anything is opened or paid.
+ */
+function checkInterval(o: LeaseOffer): void {
+  if (!Number.isSafeInteger(o.intervalSeconds) || o.intervalSeconds < 1 || o.intervalSeconds > MAX_INTERVAL_SECONDS) {
+    throw new Error(`intervalSeconds must be a whole number of seconds from 1 to ${MAX_INTERVAL_SECONDS}`);
+  }
 }
 
 function checkMaxIntervals(n: number): void {
@@ -83,6 +97,7 @@ export async function continueLease(api: HostApi, o: LeaseOffer, leaseId: string
 
 async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunLeaseOpts & { from?: number }, attach: boolean): Promise<RunLeaseResult> {
   checkMaxIntervals(opts.maxIntervals);
+  checkInterval(o);
   if (opts.from !== undefined && (!Number.isSafeInteger(opts.from) || opts.from < 0)) throw new Error('from must be a non-negative integer');
   const now = opts.now ?? Date.now;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
