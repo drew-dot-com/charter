@@ -198,8 +198,10 @@ export class GrantStore {
   grantWeb(homeId: string): 'on' | 'off' | undefined {
     const mine = this.all().filter((g) => g.homeId === homeId);
     const live = mine.filter((g) => g.state === 'approved_waiting' || g.state === 'active');
-    if (live.length > 0) return live.every((g) => g.renewedByGrantee) ? 'on' : 'off';
-    return mine.some((g) => g.renewedByGrantee) ? 'on' : undefined;
+    // Any grant the grantee renewed with an hour of their own turns the address on, even while a
+    // second, unrenewed grant on the same home is live: the bar was paid, whoever paid it under.
+    if (mine.some((g) => g.renewedByGrantee)) return 'on';
+    return live.length > 0 ? 'off' : undefined;
   }
 
   tokenOk(id: string, token: string): boolean {
