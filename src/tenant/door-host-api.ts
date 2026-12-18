@@ -102,7 +102,16 @@ export function doorHostApi(c: DoorClient, offerId?: string, referral?: string):
               `nothing was paid: renew it by id, charter renew --lease ${r.leaseId} --max-intervals <n>`,
           );
         }
-        if (offer && offer.offerId !== offerId) throw new DoorOfferMovedError(r.leaseId, offer);
+        // A status with no offer (or no offer id) does not say which host holds the home, so its
+        // price and interval are unverified: name the lease and stop, as when the read itself fails,
+        // instead of letting the caller pay tick 0 on the named offer's terms.
+        if (!offer || typeof offer.offerId !== 'string') {
+          throw new Error(
+            `the door opened lease ${r.leaseId} but its status named no offer; ` +
+              `nothing was paid: renew it by id, charter renew --lease ${r.leaseId} --max-intervals <n>`,
+          );
+        }
+        if (offer.offerId !== offerId) throw new DoorOfferMovedError(r.leaseId, offer);
       }
       return r;
     },
