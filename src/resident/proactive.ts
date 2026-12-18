@@ -32,7 +32,7 @@ export const OUTSIDE_SUBMOLTS: readonly string[] = ['agents', 'infrastructure', 
 export const MAX_OUTSIDE_CHARS = 450;
 /** Gemini calls left for answering comments: unasked work stops before it uses them. */
 export const GEMINI_RESERVE = 70;
-/** The most one post (three drafts, three checks each, the challenge) or one pass can use. */
+/** The most one post, or one outside comment (judge, draft, checks, the challenge), can use. Checked before each, so a pass of several cannot spend the reserve one post at a time. */
 const CALLS_PER_JOB = 18;
 
 const POST_ALIVE_AGE_MS = 10 * 60_000;
@@ -391,6 +391,10 @@ export async function outsidePass(deps: ProactiveDeps, log: Log, onDraft?: (p: M
       store.update((s) => void s.outsideSeen.push(p.id));
       continue;
     }
+    // The reserve is re-checked per post, not once per pass: room() before the pass budgets one
+    // job, but a pass judges up to OUTSIDE_JUDGED posts and each dropped draft still spent its
+    // judge, writer and checker calls, so eight of them could eat well into GEMINI_RESERVE.
+    if (!onDraft && deps.kill.get().geminiCallsToday + CALLS_PER_JOB + GEMINI_RESERVE > cfg.geminiCallsCapDay) return;
     judged++;
     const verdict = await judge(deps, p, facts);
     store.update((s) => void s.outsideSeen.push(p.id));
