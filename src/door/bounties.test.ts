@@ -67,3 +67,13 @@ test('rent-cold pays 4 different wallets, then is taken; a wallet is paid once',
   assert.deepEqual(publicBounty(s, b, 0, 10).payoutTxs, [1, 2, 3, 4].map(tx));
   assert.throws(() => s.markPaid(claims[4]!.claimId, tx(5)), /already paid to claim/);
 });
+
+test('one payout tx pays one claim, even across slots and spellings', () => {
+  const d = dir();
+  const s = new BountyStore(join(d, 'bounty-claims.jsonl'), () => 5);
+  const a = s.add('rent-cold', { payoutWallet: PAYOUT, leaseId: LEASE, report: 'r' }, 't1');
+  const b = s.add('rent-cold', { payoutWallet: '0x' + '88'.repeat(20), leaseId: 'b'.repeat(32), report: 'r' }, 't2');
+  s.markPaid(a.claimId, TX);
+  assert.throws(() => s.markPaid(b.claimId, TX.toUpperCase().replace('0X', '0x')), /already recorded/);
+  assert.equal(s.get(b.claimId)!.state, 'pending');
+});
