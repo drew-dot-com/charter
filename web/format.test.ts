@@ -16,6 +16,8 @@ test('formatUsdc keeps two decimals and trims the rest', () => {
   assert.equal(formatUsdc(15_000n), '$0.015');
   assert.equal(formatUsdc(1n), '$0.000001');
   assert.equal(formatUsdc(2_500_000n), '$2.50');
+  assert.equal(formatUsdc(-1n), '-$0.000001');
+  assert.equal(formatUsdc(-1_500_000n), '-$1.50');
 });
 
 test('pricePerHour is the tick price times the intervals in an hour', () => {
