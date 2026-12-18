@@ -25,7 +25,7 @@ const mbPost = (o: Partial<MbPost> = {}): MbPost => ({
 
 interface Opts {
   verdict?: string; draft?: string; feed?: MbPost[]; dryRun?: boolean; until?: number; alive?: boolean;
-  verify?: boolean; createFail?: Error; comments?: MbComment[]; approved?: unknown; calls?: number;
+  verify?: boolean; createFail?: Error; comments?: MbComment[]; approved?: unknown; calls?: number; aliveFail?: Error;
 }
 function rig(o: Opts = {}) {
   let clock = TUE;
@@ -70,7 +70,7 @@ function rig(o: Opts = {}) {
       newPosts: async (sub) => (sub === 'agents' ? (o.feed ?? []) : []),
       post: async (id) => (o.feed ?? []).find((p) => p.id === id)!,
       createPost: async (submolt, title, text) => { if (o.createFail) throw o.createFail; made.push({ submolt, title, text }); return { id: `p${made.length}`, challenge }; },
-      postAlive: async () => o.alive ?? true,
+      postAlive: async () => { if (o.aliveFail) throw o.aliveFail; return o.alive ?? true; },
     },
     model, kill, store, now,
     tg: { send: async (t) => void told.push(t), updates: async () => [] },
@@ -236,4 +236,14 @@ test('live facts count seven days and leave the operator out', () => {
     'In the last 7 days I sold 1 fit run to customers who are not my operator.',
   ]);
   assert.deepEqual(liveFacts(undefined, 'broken', [], TUE), []);
+});
+
+test('a failed removed-post check leaves the post unchecked and does not stop the day\'s post', async () => {
+  const r = rig({ aliveFail: new MoltbookError(500, 'boom') });
+  r.store.update((s) => void s.posts.push({ topic: 'old', postId: 'old1', at: TUE - DAY, checked: false }));
+  await r.tick();
+  assert.equal(r.made.length, 1, 'the scheduled post still goes out');
+  const old = r.store.get().posts.find((p) => p.postId === 'old1')!;
+  assert.equal(old.checked, false, 'a 500 is no answer about the post, so it is checked again later');
+  assert.equal(r.store.get().removedStreak, 0);
 });
