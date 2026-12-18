@@ -44,7 +44,7 @@ function jsonl(text: string | undefined): unknown[] {
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
 
-interface AllowanceLite { homeId: string; account: string; createdAt: number }
+interface AllowanceLite { homeId: string; account: string; createdAt: number; line: number }
 
 /**
  * The door's biller pays every hour of an allowance home, so the ledger's `payer` is the same wallet for every
@@ -54,13 +54,17 @@ interface AllowanceLite { homeId: string; account: string; createdAt: number }
  */
 function payerBehindBiller(leases: DoorLease[], allowancesText: string | undefined, biller: string): DoorLease[] {
   const byId = new Map<string, AllowanceLite>();
+  let line = 0;
   for (const a of jsonl(allowancesText)) {
+    line++;
     if (!isObj(a) || typeof a.allowanceId !== 'string' || typeof a.homeId !== 'string' || typeof a.createdAt !== 'number') continue;
     // The file is a log: the last line of an allowance is its state now.
-    if (typeof a.account === 'string' && a.account) byId.set(a.allowanceId, { homeId: a.homeId, account: a.account.toLowerCase(), createdAt: a.createdAt });
+    if (typeof a.account === 'string' && a.account) byId.set(a.allowanceId, { homeId: a.homeId, account: a.account.toLowerCase(), createdAt: a.createdAt, line });
     else byId.delete(a.allowanceId);
   }
-  const allowances = [...byId.values()].sort((x, y) => y.createdAt - x.createdAt);
+  // Newest first; allowances made in the same millisecond are ordered by the log, later line first,
+  // so the account the door recorded last wins the tie instead of the first one read.
+  const allowances = [...byId.values()].sort((x, y) => y.createdAt - x.createdAt || y.line - x.line);
   return leases.map((l) => {
     if (l.payer?.toLowerCase() !== biller) return l;
     const at = l.lastTickAt ?? l.createdAt;
