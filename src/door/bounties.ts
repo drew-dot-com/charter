@@ -206,18 +206,42 @@ export class BountyStore {
         if (typeof c !== 'object' || c === null || typeof c.claimId !== 'string') continue;
         this.claims.set(c.claimId, c); // the log appends; the last line for an id is its state
       } catch {
-        // a torn line: skip it
+        // A torn line: skip it. But a record the other process appended while a load was ending a torn
+        // line can be glued onto that partial, with no newline between: recover the whole trailing
+        // record, or a paid claim stays pending here and can be paid twice.
+        for (let i = line.indexOf('{', 1); i !== -1; i = line.indexOf('{', i + 1)) {
+          try {
+            const c = JSON.parse(line.slice(i)) as BountyClaim;
+            if (typeof c === 'object' && c !== null && typeof c.claimId === 'string') {
+              this.claims.set(c.claimId, c);
+              break;
+            }
+          } catch {
+            // not the start of the trailing record; keep looking
+          }
+        }
       }
     }
     // A crash mid-write leaves a last line with no newline: end it, so the next record gets a line of its own.
-    if (text.length > 0 && !text.endsWith('\n')) appendFileSync(this.file, '\n');
-    this.readBytes = statSync(this.file).size;
+    const torn = text.length > 0 && !text.endsWith('\n');
+    // End the torn line only if the file is still exactly what was read: if the other process appended
+    // while this load ran, it has already ended the line (or its record is glued on, recovered above),
+    // and a blind newline here would land after its record.
+    const read = Buffer.byteLength(text);
+    const ended = torn && statSync(this.file).size === read;
+    if (ended) appendFileSync(this.file, '\n');
+    // Count only the bytes actually read (plus that newline): a record the other process appended while
+    // this load ran is then not counted as read, so the next load sees the size differ and reads it.
+    this.readBytes = read + (ended ? 1 : 0);
   }
 
   private append(c: BountyClaim): void {
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
-    appendFileSync(this.file, JSON.stringify(c) + '\n', { mode: 0o600 });
-    this.readBytes = statSync(this.file).size;
+    const line = JSON.stringify(c) + '\n';
+    appendFileSync(this.file, line, { mode: 0o600 });
+    // Advance only by the bytes written here: a record the other process appended after the load that
+    // preceded this append stays uncounted, so the next load reads it instead of skipping it forever.
+    this.readBytes += Buffer.byteLength(line);
   }
 
   add(bountyId: BountyId, c: NewClaim, token: string): BountyClaim {
