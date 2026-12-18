@@ -248,6 +248,19 @@ test('telegramClient parses updates and keeps non-text ones as empty text', asyn
   assert.match(url, /timeout=30/);
 });
 
+test('telegramClient gives every call a timeout signal, the long poll longer than its wait', async () => {
+  const signals: unknown[] = [];
+  const f = (async (_u: string, init?: RequestInit) => {
+    signals.push(init?.signal);
+    return new Response(JSON.stringify({ ok: true, result: [] }));
+  }) as unknown as typeof fetch;
+  const tg = telegramClient('T', '42', f);
+  await tg.send('hi');
+  await tg.updates(5, 30);
+  assert.equal(signals.length, 2);
+  for (const s of signals) assert.ok(s instanceof AbortSignal && !s.aborted);
+});
+
 test('telegramClient.send posts the right chat_id and text; empty token or chatId throws', async () => {
   let body = '';
   const f = (async (_u: string, init?: RequestInit) => {
