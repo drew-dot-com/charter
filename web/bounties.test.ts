@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { renderBounty } from './bounties.js';
+import { bountiesHtml, renderBounty } from './bounties.js';
 
 const row = { id: 'rent-cold', title: 'Rent <from> cold', payUsdc: '3.00', summary: 's', proof: ['payoutWallet', 'leaseId'], checks: 'c', status: 'open' as const, pendingClaims: 2 };
 
@@ -14,6 +14,14 @@ test('a taken bounty links its payout and only a real tx hash', () => {
   const tx = '0x' + 'ab'.repeat(32);
   assert.match(renderBounty({ ...row, status: 'taken', payoutTx: tx }), new RegExp(`basescan.org/tx/${tx}`));
   assert.equal(renderBounty({ ...row, status: 'taken', payoutTx: 'javascript:x' }).includes('basescan'), false);
+});
+
+test('a closesAt outside the Date range still lists the bounties, with no closing date', () => {
+  const html = bountiesHtml({ bounties: [row], closesAt: 1e20 });
+  assert.match(html, /Rent &lt;from&gt; cold/);
+  assert.equal(html.includes('These close'), false);
+  assert.match(bountiesHtml({ bounties: [row], closesAt: Date.parse('2027-01-15T00:00:00Z') }), /These close 2027-01-15\./);
+  assert.equal(bountiesHtml(null), '<p>No bounties are open right now.</p>');
 });
 
 test('an open bounty with several slots says how many are left and links every payout', () => {
