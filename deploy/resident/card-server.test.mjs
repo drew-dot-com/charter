@@ -65,3 +65,17 @@ test('a missing resident-facts.md answers 503 on /about and the card keeps answe
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('a PORT that is not a port number is refused at once, instead of a listen stack trace', async () => {
+  for (const port of ['abc', '99999', '0']) {
+    const child = spawn(process.execPath, [join(here, 'card-server.mjs')], {
+      env: { ...process.env, PORT: port },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stderr = '';
+    child.stderr.on('data', (d) => (stderr += d));
+    const code = await new Promise((resolve) => child.on('exit', resolve));
+    assert.equal(code, 2, port);
+    assert.match(stderr, /PORT must be a port number/, port);
+  }
+});
