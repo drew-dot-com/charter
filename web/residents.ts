@@ -45,20 +45,17 @@ function usdc(micro: number): string {
   return frac ? `${whole}.${frac}` : String(whole);
 }
 
-/** The ISO string for a timestamp the Date range can hold, or nothing: a finite ms past that range makes toISOString throw. */
-function iso(ms: number): string {
-  const d = new Date(ms);
-  return Number.isFinite(d.getTime()) ? d.toISOString() : '';
-}
-
 function day(ms: number): string {
-  return iso(ms).slice(0, 10);
+  // Finite is not enough: past the Date range (8.64e15) toISOString throws, and one bad
+  // timestamp would take the whole residents list to the could-not-load page.
+  const d = new Date(ms);
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
 }
 
 /** YYYY-MM-DD HH:MM UTC. */
 function minute(ms: number): string {
-  const s = iso(ms);
-  return s ? `${s.slice(0, 16).replace('T', ' ')} UTC` : '';
+  const d = new Date(ms);
+  return Number.isNaN(d.getTime()) ? '' : `${d.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 }
 
 export function renderResident(row: ResidentRow, card: Card | undefined): string {
