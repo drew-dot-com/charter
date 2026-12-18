@@ -296,7 +296,10 @@ export function approvedPosts(configDir: string): ApprovedPost[] {
     if (!v || typeof v !== 'object') return false;
     const r = v as Record<string, unknown>;
     if (!(['topic', 'title', 'text'] as const).every((k) => typeof r[k] === 'string')) return false;
-    return r.notBefore === undefined || (typeof r.notBefore === 'string' && Number.isFinite(Date.parse(r.notBefore)));
+    // A date alone is UTC, but a date-time with no zone parses in the server's local time, so the same file
+    // would release the draft hours apart on different hosts: a time must name its zone.
+    const zoned = typeof r.notBefore === 'string' && /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}))?$/.test(r.notBefore);
+    return r.notBefore === undefined || (zoned && Number.isFinite(Date.parse(r.notBefore as string)));
   };
   if (!Array.isArray(raw) || !raw.every(ok)) throw new Error('approved-posts.json must be a list of {topic, title, text, notBefore?}');
   return raw;
