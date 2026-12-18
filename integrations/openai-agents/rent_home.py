@@ -256,11 +256,20 @@ def _parse_tool_output(name: str, output: Any) -> _ToolOutput:
 
     if isinstance(data, dict):
         error = data.get("error")
+        # A refusal is a refusal whatever shape its error field takes: an
+        # object or a bare true must not read as success and let the run go
+        # on to the next paid call (or report an extension as confirmed).
+        if isinstance(error, str):
+            error_text = error or None
+        elif error is None:
+            error_text = None
+        else:
+            error_text = json.dumps(error, sort_keys=True)
         return _ToolOutput(
             name=name,
             text=text,
             data=data,
-            error=str(error) if isinstance(error, str) and error else None,
+            error=error_text,
         )
     return _ToolOutput(
         name=name,
