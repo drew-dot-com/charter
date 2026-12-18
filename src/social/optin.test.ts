@@ -114,6 +114,9 @@ test('parseOptin: anything with an opt-in word that is not exactly one well-form
   for (const t of [
     'charter-optin-abc',
     `${CODE_A}0`,
+    `${CODE_A}-extra`,
+    `${CODE_A}_extra`,
+    `charter-host-${HOST_ID}-extra`,
     `x${CODE_A}`,
     `${CODE_A} charter-optin-${'b'.repeat(32)}`,
     `${CODE_A} charter-host-${HOST_ID}`,
