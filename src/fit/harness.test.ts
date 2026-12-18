@@ -47,6 +47,13 @@ test('the output tail is cut to its limit', () => {
   assert.equal(Buffer.byteLength(r.outputTail!), OUTPUT_TAIL_BYTES);
 });
 
+test('the output tail cut does not split a multi-byte character', () => {
+  const r = parseReport(`FITREPORT base=1 peak=2 after=1 disk0=1 disk1=1 code=0 secs=3\nFITOUTPUT\n${'\u20ac'.repeat(2000)}`);
+  assert.equal(r.outputTail!.includes('\uFFFD'), false);
+  assert.ok(Buffer.byteLength(r.outputTail!) <= OUTPUT_TAIL_BYTES);
+  assert.ok(r.outputTail!.endsWith('\u20ac'));
+});
+
 test('the harness is valid sh', () => {
   const dir = mkdtempSync(join(tmpdir(), 'fit-harness-'));
   const file = join(dir, 'h.sh');
