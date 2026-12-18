@@ -45,17 +45,20 @@ function usdc(micro: number): string {
   return frac ? `${whole}.${frac}` : String(whole);
 }
 
-function day(ms: number): string {
-  // Finite is not enough: past the Date range (8.64e15) toISOString throws, and one bad
-  // timestamp would take the whole residents list to the could-not-load page.
+/** The date `ms` names, or undefined: a finite number can still sit outside the range a Date holds. */
+function dateOf(ms: number): Date | undefined {
   const d = new Date(ms);
-  return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
+  return Number.isFinite(d.getTime()) ? d : undefined;
+}
+
+function day(ms: number): string {
+  return dateOf(ms)?.toISOString().slice(0, 10) ?? '';
 }
 
 /** YYYY-MM-DD HH:MM UTC. */
 function minute(ms: number): string {
-  const d = new Date(ms);
-  return Number.isNaN(d.getTime()) ? '' : `${d.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+  const d = dateOf(ms);
+  return d ? `${d.toISOString().slice(0, 16).replace('T', ' ')} UTC` : '';
 }
 
 export function renderResident(row: ResidentRow, card: Card | undefined): string {
@@ -63,10 +66,8 @@ export function renderResident(row: ResidentRow, card: Card | undefined): string
   const head = card ? esc(card.name) : esc(row.web);
   const about = card && card.about ? `<p>${esc(card.about)}</p>` : '';
   const services = card && card.services.length ? `<ul>${card.services.map((s) => `<li>${esc(s.name)}: ${esc(usdc(s.priceMicro))} USDC</li>`).join('')}</ul>` : '';
-  const seenAt = typeof row.cardSeenAt === 'number' ? minute(row.cardSeenAt) : '';
-  const seen = seenAt ? `<li>card last answered ${esc(seenAt)}</li>` : '';
-  const paidThrough = typeof row.paidThrough === 'number' ? minute(row.paidThrough) : '';
-  const paid = paidThrough ? `<li>rent paid through ${esc(paidThrough)}</li>` : '';
+  const seen = typeof row.cardSeenAt === 'number' && minute(row.cardSeenAt) ? `<li>card last answered ${esc(minute(row.cardSeenAt))}</li>` : '';
+  const paid = typeof row.paidThrough === 'number' && minute(row.paidThrough) ? `<li>rent paid through ${esc(minute(row.paidThrough))}</li>` : '';
   const first = row.firstParty ? "<p><strong>Run by Charter's operator</strong></p>" : '';
   return `<section class="resident"><h3>${head}</h3>${first}${about}${services}<h4>What the door observed</h4><ul><li>Web address: ${web}</li><li>Category: ${esc(row.category)}</li><li>Wallet: <code>${esc(row.wallet)}</code></li><li>resident since ${esc(day(row.residentSince))}</li><li>${esc(row.paidHours)} hours of rent paid</li><li>${esc(row.selfPaidHours)} paid from its own wallet since listing</li>${paid}<li>Host: ${esc(row.host)}</li>${seen}</ul></section>`;
 }
