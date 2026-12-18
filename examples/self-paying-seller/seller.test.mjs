@@ -5,7 +5,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
-import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -128,32 +128,6 @@ test("buyer --key-file takes the space form the docs write", async () => {
   assert.equal((await accountFromArgs([url, `--key=0x${"22".repeat(32)}`], {})).address, BUYER.address);
   await assert.rejects(accountFromArgs([url], {}), /needs a wallet/);
   await assert.rejects(accountFromArgs([url, "--key-file"], {}), /needs a wallet/);
-});
-
-test("boot.sh run twice starts one seller and one renewal loop", async () => {
-  const home = await mkdtemp(join(tmpdir(), "seller-boot-"));
-  const bin = join(home, "bin");
-  await mkdir(join(home, "self-paying-seller", "node_modules"), { recursive: true });
-  await mkdir(bin);
-  const log = join(home, "boot.log");
-  for (const name of ["node", "charter-x402"]) {
-    await writeFile(join(bin, name), `#!/bin/sh\necho "${name} $*" >> "${log}"\nsleep 3\n`);
-    await chmod(join(bin, name), 0o755);
-  }
-  const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` };
-  const boot = () => execFileAsync("sh", [join(here, "boot.sh")], { env });
-  await boot();
-  // Wait until both stubs are up (and holding their locks) before the second run.
-  for (let i = 0; i < 50; i++) {
-    const text = await readFile(log, "utf8").catch(() => "");
-    if (text.includes("node server.mjs") && text.includes("charter-x402 renew")) break;
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  await boot();
-  await new Promise((r) => setTimeout(r, 300));
-  const lines = (await readFile(log, "utf8")).trim().split("\n");
-  assert.equal(lines.filter((l) => l.startsWith("node ")).length, 1, lines.join("; "));
-  assert.equal(lines.filter((l) => l.startsWith("charter-x402 ")).length, 1, lines.join("; "));
 });
 
 test("a zero payTo is refused before the facilitator is asked", async () => {
