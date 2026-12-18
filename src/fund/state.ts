@@ -102,6 +102,12 @@ function check(s: unknown): string | undefined {
     if (f !== undefined && !(isObj(f) && typeof f.leaseId === 'string' && isCount(f.index) && typeof f.price === 'string' && /^\d+$/.test(f.price))) return `grant ${id} inflight`;
     const h = g.hostPaid;
     if (h !== undefined && !(isObj(h) && typeof h.leaseId === 'string' && isCount(h.index))) return `grant ${id} hostPaid`;
+    if (g.renewedByGrantee !== undefined && typeof g.renewedByGrantee !== 'boolean') return `grant ${id} renewedByGrantee`;
+    const home = g.home;
+    if (home !== undefined && !(isObj(home) && Array.isArray(home.sshKeys) && home.sshKeys.length > 0 && home.sshKeys.every((k) => typeof k === 'string' && k.length > 0) && typeof home.image === 'string' && home.image.length > 0)) return `grant ${id} home`;
+    const pending = g.pending;
+    const grantStates = ['queued', 'declined', 'approved_waiting', 'active', 'completed', 'ended_early', 'stopped', 'expired'];
+    if (pending !== undefined && !(isObj(pending) && (pending.state === undefined || grantStates.includes(pending.state as string)) && (pending.leaseId === undefined || typeof pending.leaseId === 'string') && (pending.paidHours === undefined || isCount(pending.paidHours)) && (pending.renewedByGrantee === undefined || typeof pending.renewedByGrantee === 'boolean'))) return `grant ${id} pending`;
     const d = g.daySpend;
     if (d !== undefined && !(isObj(d) && typeof d.day === 'string' && typeof d.micro === 'string' && /^\d+$/.test(d.micro))) return `grant ${id} daySpend`;
   }
