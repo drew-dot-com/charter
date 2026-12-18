@@ -210,14 +210,20 @@ export class BountyStore {
       }
     }
     // A crash mid-write leaves a last line with no newline: end it, so the next record gets a line of its own.
-    if (text.length > 0 && !text.endsWith('\n')) appendFileSync(this.file, '\n');
-    this.readBytes = statSync(this.file).size;
+    const torn = text.length > 0 && !text.endsWith('\n');
+    if (torn) appendFileSync(this.file, '\n');
+    // Count only what was read (plus that newline): a record the other process appended while this
+    // read ran is not in memory, so the size must stay different and the next load() must see it.
+    this.readBytes = Buffer.byteLength(text, 'utf8') + (torn ? 1 : 0);
   }
 
   private append(c: BountyClaim): void {
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
-    appendFileSync(this.file, JSON.stringify(c) + '\n', { mode: 0o600 });
-    this.readBytes = statSync(this.file).size;
+    const line = JSON.stringify(c) + '\n';
+    appendFileSync(this.file, line, { mode: 0o600 });
+    // Advance only by what this process wrote: a record the other process appended since the last
+    // load() stays unread, so the size differs from readBytes and the next load() picks it up.
+    this.readBytes += Buffer.byteLength(line, 'utf8');
   }
 
   add(bountyId: BountyId, c: NewClaim, token: string): BountyClaim {
