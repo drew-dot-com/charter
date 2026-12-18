@@ -203,12 +203,16 @@ export class MoltbookClient {
   async comments(postId: string): Promise<MbComment[]> {
     const out: MbComment[] = [];
     let cursor: string | undefined;
+    const seen = new Set<string>();
     for (let page = 0; page < MAX_PAGES; page++) {
       const qs = `sort=new&limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
       const { body } = await this.call('GET', `/posts/${encodeURIComponent(postId)}/comments?${qs}`);
       flatten(body.comments, postId, out);
       const next = str(body.next_cursor);
-      if (body.has_more !== true || !next) break;
+      // A cursor that comes back again would re-read the same pages (and their comments) until
+      // the page cap: stop instead of spending the remaining pages on duplicates.
+      if (body.has_more !== true || !next || seen.has(next)) break;
+      seen.add(next);
       cursor = next;
     }
     return out;
