@@ -32,7 +32,9 @@ export function yesterdayFacts(src: Sources, excluded: ReadonlySet<string>, now:
   const end = Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), new Date(now).getUTCDate());
   const start = end - DAY_MS;
   const grantLeases = new Set(src.grants.map((g) => g.leaseId).filter((x): x is string => !!x));
-  const opened = src.leases.filter(
+  // The ledger is read as rows, and a duplicated row is one lease, not two opened: the last row for an id stands.
+  const leases = [...new Map(src.leases.map((l) => [l.leaseId, l])).values()];
+  const opened = leases.filter(
     (l) => l.payer && !excluded.has(l.payer.toLowerCase()) && !grantLeases.has(l.leaseId) && Number(l.ticksPaidByRenter) > 0 && l.createdAt >= start && l.createdAt < end,
   );
   if (opened.length < floors.yesterdayLeases) return []; // a weak day is not posted
