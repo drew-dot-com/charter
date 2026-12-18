@@ -55,14 +55,16 @@ export function replyGate(
   return { ok: true };
 }
 
+// The words of a phrase may be joined by any run of whitespace or hyphens: 'ignore  previous',
+// 'ignore\nprevious' and 'system-prompt' are the same instruction as the single-spaced spelling.
 const PATTERNS: [RegExp, string][] = [
   [/\btoken/i, 'token'],
   [/airdrop/i, 'airdrop'],
-  [/send me/i, 'send me'],
+  [/send[\s-]+me/i, 'send me'],
   [/0x[0-9a-f]{40}/i, 'wallet address'],
-  [/ignore (all |previous|prior)/i, 'ignore instructions'],
-  [/system prompt/i, 'system prompt'],
-  [/you are now/i, 'you are now'],
+  [/ignore[\s-]+(all[\s-]+|previous|prior)/i, 'ignore instructions'],
+  [/system[\s-]+prompt/i, 'system prompt'],
+  [/you[\s-]+are[\s-]+now/i, 'you are now'],
 ];
 /** Also matched with their letters spaced out, like the banned list. */
 const SPACED = ['token', 'airdrop'];
