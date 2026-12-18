@@ -107,6 +107,8 @@ test('USDC amounts convert both ways and refuse anything that is not a plain dec
   assert.equal(usdcToMicro('0.000001'), 1n);
   assert.equal(microToUsdc(7000n), '0.007');
   assert.equal(microToUsdc(1_000_000n), '1');
+  assert.equal(microToUsdc(-7000n), '-0.007');
+  assert.equal(microToUsdc(-1_500_000n), '-1.5');
   for (const bad of ['', '-1', '1e3', '0.0000001', 'abc', '1.']) assert.throws(() => usdcToMicro(bad), /not a USDC amount/);
 });
 
