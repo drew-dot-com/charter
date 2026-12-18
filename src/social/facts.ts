@@ -177,7 +177,8 @@ export async function fetchOffers(doorUrl: string, fetchFn: typeof fetch = fetch
   if (!Array.isArray(body)) throw new Error('/v1/offers is not a list');
   const out: OfferLite[] = [];
   for (const o of body as Record<string, unknown>[]) {
-    if (!o || typeof o.offerId !== 'string' || typeof o.tickPrice !== 'string' || typeof o.intervalSeconds !== 'number') continue;
+    // Offers are host-written: a tick price or interval BigInt cannot take (priceText) would throw the whole fact sheet, so such a listing is skipped like any other malformed one.
+    if (!o || typeof o.offerId !== 'string' || typeof o.tickPrice !== 'string' || !/^\d+$/.test(o.tickPrice) || typeof o.intervalSeconds !== 'number' || !Number.isInteger(o.intervalSeconds) || o.intervalSeconds <= 0) continue;
     const lite: OfferLite = { offerId: o.offerId, tickPrice: o.tickPrice, intervalSeconds: o.intervalSeconds, images: Array.isArray(o.images) ? o.images.filter((i): i is string => typeof i === 'string') : [] };
     const h = o.home as Record<string, unknown> | undefined;
     if (h && typeof h.diskGiB === 'number' && typeof h.slots === 'number') {
