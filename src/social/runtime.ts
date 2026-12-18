@@ -4,7 +4,8 @@ import type { StateStore } from './state.js';
 export function timedFetch(ms: number, base: typeof fetch = fetch): typeof fetch {
   return (input, init) => {
     const limit = AbortSignal.timeout(ms);
-    return base(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, limit]) : limit });
+    const caller = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    return base(input, { ...init, signal: caller ? AbortSignal.any([caller, limit]) : limit });
   };
 }
 
