@@ -86,6 +86,7 @@ export interface WebLease {
   stopped: boolean;
   /** Its host gives homes a web address (the offer's home.http at open). */
   http: boolean;
+  openedAt?: number;
 }
 
 /**
@@ -102,6 +103,7 @@ export async function enforceWeb(d: {
   applied: Map<string, boolean>;
   /** A home's web address under a live grant ('off' until the grantee pays an hour), undefined with none. */
   grantWeb: (homeId: string) => 'on' | 'off' | undefined;
+  grantEndedAfter?: (homeId: string, openedAt: number) => boolean;
   log?: (m: string) => void;
 }): Promise<void> {
   const blocks = new Map(d.blocks.all().map((b) => [b.homeId, b.blocked]));
@@ -109,8 +111,8 @@ export async function enforceWeb(d: {
     if (l.stopped || !l.http || !l.homeId) continue;
     const blocked = blocks.get(l.homeId);
     const grant = d.grantWeb(l.homeId);
-    // A home neither blocked nor on a grant is left as it opened.
-    if (blocked === undefined && grant === undefined) continue;
+    const openedUnderGrant = l.openedAt !== undefined && (d.grantEndedAfter?.(l.homeId, l.openedAt) ?? false);
+    if (blocked === undefined && grant === undefined && d.applied.get(l.leaseId) !== false && !openedUnderGrant) continue;
     const on = blocked !== true && grant !== 'off';
     // Never told anything: the host's state is unknown — a lease opened on a blocked home starts
     // WEB=0, and a restart wipes `applied` before the first pass — so send the desired state once

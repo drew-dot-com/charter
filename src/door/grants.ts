@@ -202,6 +202,11 @@ export class GrantStore {
     return mine.some((g) => g.renewedByGrantee) ? 'on' : undefined;
   }
 
+  grantEndedAfter(homeId: string, at: number): boolean {
+    return this.all().some((g) => g.homeId === homeId && g.updatedAt >= at
+      && (g.state === 'completed' || g.state === 'ended_early' || g.state === 'stopped' || g.state === 'expired'));
+  }
+
   tokenOk(id: string, token: string): boolean {
     const g = this.grants.get(id);
     if (!g) return false;

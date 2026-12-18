@@ -3232,6 +3232,35 @@ test('a home is opened with WEB=0 when the door says it gets no web address, on 
   assert.deepEqual(await run(terms, true), { SSH_KEYS: key }, 'a host with no web names is sent nothing new');
 });
 
+test('a WEB=0 lease records when the web decision was made, not when the host answered', async () => {
+  const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl';
+  const home = { diskGiB: 10, retentionDays: 7, slots: 6, http: true };
+  for (const path of ['/v1/leases', '/v1/rent']) {
+    let advance = () => {};
+    const host = fakeHost({
+      open: async (job) => {
+        advance();
+        return { leaseId: LEASE, state: 'awaiting_first_tick' as const };
+      },
+    });
+    const d = await start(host, { offers: async () => [{ ...OFFER, images: ['charter-home'], home }], webOff: () => true });
+    try {
+      advance = () => {
+        d.clock.t += 2_000;
+      };
+      const body = path === '/v1/leases' ? { offerId: OFFER_ID, home: { sshKeys: [key] } } : { home: { sshKeys: [key] } };
+      assert.equal((await d.post(path, body)).status, 200, path);
+      const l = d.ledger.get(LEASE)!;
+      assert.equal(l.createdAt, 1_002_000, `${path}: the accounting time is the host answer`);
+      assert.equal(l.webDecidedAt, 1_000_000, `${path}: the web decision predates a grant expiring while the host opens`);
+      assert.equal(new DoorLedger(join(d.dir, 'ledger.json')).get(LEASE)!.webDecidedAt, 1_000_000, `${path}: it survives a restart`);
+    } finally {
+      await d.close();
+    }
+  }
+});
+
+
 test('output and receipt: a malformed host 200 part answers 502 bad_host_answer without poisoning disk or signing wrong bytes', async () => {
   const badAnswers: unknown[] = [
     '<html>maintenance</html>',

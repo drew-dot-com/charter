@@ -60,6 +60,7 @@ export interface DoorLease {
   stopped: boolean;
   /** Epoch ms. */
   createdAt: number;
+  webDecidedAt?: number;
   /** The tick index the door will accept next: one past the last tick the host accepted. */
   nextIndex: number;
   /** Paid host status and output calls made for this lease's free reads. */
@@ -203,7 +204,7 @@ export class DoorLedger {
     return [...this.leases.values()].map((l) => ({ ...l }));
   }
 
-  open(o: { leaseId: string; offerId: string; createdAt: number; offer: OfferSnapshot; fee?: string; homeId?: string; image?: string; referral?: string }): void {
+  open(o: { leaseId: string; offerId: string; createdAt: number; webDecidedAt?: number; offer: OfferSnapshot; fee?: string; homeId?: string; image?: string; referral?: string }): void {
     const { referral, ...rest } = o;
     this.leases.set(o.leaseId, {
       ...rest,

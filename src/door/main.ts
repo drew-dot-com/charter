@@ -348,7 +348,7 @@ async function main(): Promise<void> {
   const webPass = guardedPass(() =>
     enforceWeb({
       blocks: webBlocks,
-      leases: () => ledger.all().map((l) => ({ leaseId: l.leaseId, stopped: l.stopped, http: l.offer.home?.http === true, ...(l.homeId ? { homeId: l.homeId } : {}) })),
+      leases: () => ledger.all().map((l) => ({ leaseId: l.leaseId, stopped: l.stopped, http: l.offer.home?.http === true, openedAt: l.webDecidedAt ?? l.createdAt, ...(l.homeId ? { homeId: l.homeId } : {}) })),
       web: async (leaseId, on) => {
         const api = apiOf(offerOfSnapshot(ledger.get(leaseId)!.offer));
         if (!api.web) throw new Error('this host client cannot turn a web address off');
@@ -356,6 +356,7 @@ async function main(): Promise<void> {
       },
       applied: webApplied,
       grantWeb: (homeId) => grants.grantWeb(homeId),
+      grantEndedAfter: (homeId, openedAt) => grants.grantEndedAfter(homeId, openedAt),
       log: (m) => console.log(`charter-door: ${m}`),
     }).catch((e: unknown) => console.error(`charter-door web blocks: ${e instanceof Error ? e.message : String(e)}`)),
   );

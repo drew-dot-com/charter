@@ -280,4 +280,7 @@ test('grantWeb: off while a grant is live and unpaid by the grantee, on once the
   s.update(h.grantId, { state: 'active' });
   s.update(h.grantId, { state: 'completed' });
   assert.equal(s.grantWeb(h.homeId), undefined, 'ended unpaid: no say over a later renter');
+  assert.equal(s.grantEndedAfter(h.homeId, 1_000), true, 'but a lease opened before it ended may have opened WEB=0');
+  assert.equal(s.grantEndedAfter(h.homeId, 1_001), false, 'a lease opened after it ended opened ordinary');
+  assert.equal(s.grantEndedAfter(g.homeId, 1_001), false);
 });

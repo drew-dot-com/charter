@@ -948,10 +948,12 @@ export function doorApp(deps: DoorDeps): express.Express {
 
     try {
       const api = deps.api(offer);
-      const r = await unpaid(api, () => api.open(jobFor(job, offer)));
+      const decidedAt = now();
+      const sent = jobFor(job, offer);
+      const r = await unpaid(api, () => api.open(sent));
       if (!LEASE_ID.test(r.leaseId) || ledger.get(r.leaseId)) return void res.status(502).json({ error: 'bad_host_answer' });
       const homeId = homeOf(job);
-      ledger.open({ leaseId: r.leaseId, offerId: offerIdOf(offer), createdAt: now(), offer: snapshotOffer(offer), fee: fee.toString(), ...(homeId ? { homeId } : {}), image: job.image, ...(named ? { referral: named } : {}) });
+      ledger.open({ leaseId: r.leaseId, offerId: offerIdOf(offer), createdAt: now(), ...(sent.args.WEB === '0' ? { webDecidedAt: decidedAt } : {}), offer: snapshotOffer(offer), fee: fee.toString(), ...(homeId ? { homeId } : {}), image: job.image, ...(named ? { referral: named } : {}) });
       opened(r, offer);
       const earner = earnerAtOpen(homeId, named);
       res.json({
@@ -1289,9 +1291,11 @@ export function doorApp(deps: DoorDeps): express.Express {
     if (!verified(res)) return;
     if (await batchWithdrawing(req)) return void res.status(409).json({ error: 'channel_withdrawing' });
     const api = deps.api(offer);
+    const decidedAt = now();
+    const sent = jobFor(job, offer);
     let r: OpenResult;
     try {
-      r = await unpaid(api, () => api.open(jobFor(job, offer)));
+      r = await unpaid(api, () => api.open(sent));
     } catch (e) {
       return void res.status(502).json({ error: hostMessage(e) });
     }
@@ -1299,7 +1303,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     const leaseId = r.leaseId;
     const homeId = homeOf(job);
     const named = res.locals.referral as string | undefined;
-    ledger.open({ leaseId, offerId: offerIdOf(offer), createdAt: now(), offer: snapshotOffer(offer), fee: fee.toString(), ...(homeId ? { homeId } : {}), image: job.image, ...(named ? { referral: named } : {}) });
+    ledger.open({ leaseId, offerId: offerIdOf(offer), createdAt: now(), ...(sent.args.WEB === '0' ? { webDecidedAt: decidedAt } : {}), offer: snapshotOffer(offer), fee: fee.toString(), ...(homeId ? { homeId } : {}), image: job.image, ...(named ? { referral: named } : {}) });
     const earner = earnerAtOpen(homeId, named);
     opened(r, offer);
     res.locals.leaseId = leaseId;
