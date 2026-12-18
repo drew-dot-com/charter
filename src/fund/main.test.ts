@@ -320,3 +320,30 @@ test('CHARTER_GRANT_HOMES_PER_HOST: default 2, 0 is allowed, junk is refused', a
   assert.throws(() => grantHomesPerHost({ CHARTER_GRANT_HOMES_PER_HOST: '-1' }));
   assert.throws(() => grantHomesPerHost({ CHARTER_GRANT_HOMES_PER_HOST: '1.5' }));
 });
+
+test('loadState refuses a grant whose pending patch, home or renewed flag is not the shape the fund writes', () => {
+  const id = hex();
+  const base = () => ({ grants: { [id]: { grantId: id, fundTicks: 1, reopened: false } }, spend: { day: '', micro: '0' }, stopAll: false, stopped: [], judgeAttempts: {} }) as any;
+  for (const bad of [
+    { pending: { state: 'bogus' } },
+    { pending: { paidHours: -1 } },
+    { pending: { paidHours: 1.5 } },
+    { pending: { leaseId: 7 } },
+    { pending: 'active' },
+    { home: { sshKeys: 'ssh-ed25519 AAAA', image: 'charter-home' } },
+    { home: { sshKeys: [], image: 'charter-home' } },
+    { home: { sshKeys: ['ssh-ed25519 AAAA'] } },
+    { renewedByGrantee: 'yes' },
+  ]) {
+    const d = dir();
+    const s = base();
+    Object.assign(s.grants[id], bad);
+    writeFileSync(join(d, 'state.json'), JSON.stringify(s));
+    assert.throws(() => loadState(join(d, 'state.json')), /not valid/, JSON.stringify(bad));
+  }
+  const d = dir();
+  const s = base();
+  Object.assign(s.grants[id], { pending: { state: 'active', paidHours: 1, renewedByGrantee: false }, home: { sshKeys: ['ssh-ed25519 AAAA'], image: 'charter-home' }, renewedByGrantee: true });
+  writeFileSync(join(d, 'state.json'), JSON.stringify(s));
+  assert.equal(loadState(join(d, 'state.json')).grants[id]?.pending?.state, 'active');
+});
