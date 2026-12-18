@@ -46,6 +46,12 @@ test('one answer is not a number, is NaN, or is Infinity: no answer', async () =
   }
   // two Infinity values would be equal; they must still be refused
   assert.ok('noAnswer' in (await solveChallenge(fake({ answer: Infinity }, { answer: Infinity }), 'w', 'c', TEXT)));
+  // a digit string long enough to parse to Infinity is the same refusal, not an "Infinity" answer
+  const overflow = '9'.repeat(400);
+  assert.ok('noAnswer' in (await solveChallenge(fake({ answer: overflow }, { answer: overflow }), 'w', 'c', TEXT)));
+  assert.ok('noAnswer' in (await solveChallenge(fake({ answer: 15 }, { answer: overflow }), 'w', 'c', TEXT)));
+  // at 1e21 toFixed(2) is exponent form ("1e+21"), not the two decimals promised
+  assert.ok('noAnswer' in (await solveChallenge(fake({ answer: 1e21 }, { answer: '1' + '0'.repeat(21) }), 'w', 'c', TEXT)));
 });
 
 test('one model call throws: no answer, and it does not throw', async () => {
