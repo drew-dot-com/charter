@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type Socket } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -167,4 +167,21 @@ test('doorWatch and hostRegistrar time out a door that accepts but never finishe
   assert.deepEqual(retries, [60_000], 'timed-out registration still schedules the 1-minute retry');
   assert.ok(regLogs.some((m) => m.includes(`register with ${doorUrl} failed:`)));
   r.stop();
+});
+
+test('doorWatch start after stop reads the door again on the interval', async () => {
+  const asked: string[] = [];
+  const w = doorWatch({ doorUrl: DOOR_URL, log: () => undefined, fetch: (async (u: string) => (asked.push(String(u)), Response.json({ payer: PAYER }))) as typeof fetch });
+  mock.timers.enable({ apis: ['setInterval'] });
+  try {
+    w.start();
+    w.stop();
+    w.start();
+    mock.timers.tick(10 * 60_000);
+    await new Promise((res) => setImmediate(res));
+    assert.deepEqual(asked, [`${DOOR_URL}/v1/door`]);
+  } finally {
+    w.stop();
+    mock.timers.reset();
+  }
 });
