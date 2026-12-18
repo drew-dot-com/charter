@@ -67,3 +67,15 @@ test('rent-cold pays 4 different wallets, then is taken; a wallet is paid once',
   assert.deepEqual(publicBounty(s, b, 0, 10).payoutTxs, [1, 2, 3, 4].map(tx));
   assert.throws(() => s.markPaid(claims[4]!.claimId, tx(5)), /already paid to claim/);
 });
+
+test('a blank reject reason is refused and the claim stays pending; a padded reason is stored trimmed', () => {
+  const d = dir();
+  const s = new BountyStore(join(d, 'bounty-claims.jsonl'), () => 5);
+  const c = s.add('paid-inference', { payoutWallet: PAYOUT, leaseId: LEASE, txHash: TX }, 'tok');
+  assert.throws(() => s.reject(c.claimId, '   '), /reject needs a reason/);
+  assert.equal(s.get(c.claimId)!.state, 'pending');
+  const out: string[] = [];
+  assert.equal(bountiesCommand(['reject', c.claimId, '  '], { CHARTER_DATA_DIR: d }, () => 9, (m) => out.push(m)), 1);
+  assert.equal(new BountyStore(join(d, 'bounty-claims.jsonl'), () => 9).get(c.claimId)!.state, 'pending');
+  assert.equal(s.reject(c.claimId, '  proof does not show a sale  ').reason, 'proof does not show a sale');
+});
