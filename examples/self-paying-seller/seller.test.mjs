@@ -50,6 +50,9 @@ test("break-even maths", () => {
   assert.equal(breakEvenCallsPerHour("$0.05", 0.012), 1);
   assert.equal(breakEvenCallsPerHour("$0", 0.012), Infinity);
   assert.throws(() => breakEvenCallsPerHour("0.002", 0.012), /price must look like/);
+  assert.equal(units("$0.000001"), "1");
+  assert.throws(() => units("$0.0000001"), /at most 6 decimal places/);
+  assert.throws(() => breakEvenCallsPerHour("$0.0000009", 0.012), /at most 6 decimal places/);
   const [row] = breakEvenTable("$0.002", 0.012, [6]);
   assert.deepEqual(row, { callsPerHour: 6, earned: 0.012, rent: 0.012, net: 0 });
   const offers = [{ offerId: "a", tickPrice: "9000", intervalSeconds: 3600, home: {} }, { offerId: "b", tickPrice: "12000", intervalSeconds: 3600, home: { http: true } }];
