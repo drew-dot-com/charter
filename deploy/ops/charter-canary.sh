@@ -48,9 +48,17 @@ if [ -z "$reason" ]; then
     reason="no machines listed (offers empty). Hosts: $hosts"
   else
     now_ms=$(( $(date +%s) * 1000 ))
-    exp=$(jq -r '[.[] | .expiresAt] | max' "$body")
-    left=$(( (exp - now_ms) / 60000 ))
-    if [ "$left" -lt "$OFFER_MIN_MINUTES" ]; then reason="the only offer expires in $left min (host republishes every 20 min, so it has stopped)"; fi
+    # Only a numeric expiresAt can be compared: a missing or string one made
+    # exp "null"/the string, and the arithmetic below died on an unbound
+    # variable under set -u — no FAIL line, and with --alert no alert either,
+    # from the very check whose job is to report a bad answer.
+    exp=$(jq -r '[.[] | .expiresAt | select(type == "number")] | max // empty' "$body")
+    if [ -z "$exp" ]; then
+      reason="GET /v1/offers lists $n offer(s) but none carries a numeric expiresAt"
+    else
+      left=$(( (exp - now_ms) / 60000 ))
+      if [ "$left" -lt "$OFFER_MIN_MINUTES" ]; then reason="the only offer expires in $left min (host republishes every 20 min, so it has stopped)"; fi
+    fi
   fi
 fi
 
