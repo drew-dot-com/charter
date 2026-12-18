@@ -80,6 +80,6 @@ export function observe(t: Timeline, lease: Lease, now: number, tickPrice?: stri
 
 /** The output was loaded. */
 export function noteOutput(t: Timeline, now: number, bytes: number): void {
-  const size = bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  const size = !Number.isFinite(bytes) || bytes < 0 ? 'unknown size' : bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   add(t, now, `Output received, ${size}.`);
 }
