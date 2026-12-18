@@ -418,7 +418,13 @@ export async function outsidePass(deps: ProactiveDeps, log: Log, onDraft?: (p: M
     const r = await send(deps, `comment on ${p.id}`, () => mb.comment(p.id, undefined, draft.text), log);
     store.update((s) => {
       const row = s.outside.find((x) => x.postId === p.id);
-      if (r.result === 'later') s.outside = s.outside.filter((x) => x.postId !== p.id);
+      if (r.result === 'later') {
+        // Not sent (a 429): the allowance row goes, and so does the seen mark the judge left, or the
+        // gate would refuse this post on every later pass and the retry the row removal promises
+        // could never happen. A duplicate send is still barred by the row written before the call.
+        s.outside = s.outside.filter((x) => x.postId !== p.id);
+        s.outsideSeen = s.outsideSeen.filter((id) => id !== p.id);
+      }
       else if (r.result === 'live' && row) {
         row.commentId = r.id;
         // The reply loop's removal check covers it: two removed in a row stop everything.
