@@ -54,3 +54,12 @@ test('a close that throws does not mask the navigation error', async () => {
     /Timeout 30000ms/,
   );
 });
+
+test('the error cap cuts by code point, so an emoji at the cap is not split into a lone surrogate', async () => {
+  const pages = await collectPages(['https://a.example/'], async () => {
+    throw new Error(`${'x'.repeat(499)}\u{1F600}tail`);
+  });
+  assert.equal(pages[0].error.isWellFormed(), true);
+  assert.equal([...pages[0].error].length, 500);
+  assert.ok(pages[0].error.endsWith('\u{1F600}'));
+});
