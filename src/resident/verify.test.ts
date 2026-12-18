@@ -87,6 +87,12 @@ test('a numeric string answer is parsed as that number', async () => {
   assert.deepEqual(await solveChallenge(fake({ answer: '-3.456' }, { answer: -3.456 }), 'w', 'c', TEXT), { answer: '-3.46' });
 });
 
+test('a numeric string too large to be finite is not a number, even when both models agree on it', async () => {
+  const huge = '9'.repeat(400);
+  assert.ok('noAnswer' in (await solveChallenge(fake({ answer: huge }, { answer: huge }), 'w', 'c', TEXT)));
+  assert.ok('noAnswer' in (await solveChallenge(fake({ answer: huge }, { answer: 15 }), 'w', 'c', TEXT)));
+});
+
 test('noAnswer reasons are fixed strings and never carry a thrown message', async () => {
   const secret = 'sk-SECRET-123';
   const thrown = new Error(secret);
