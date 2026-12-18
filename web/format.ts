@@ -320,6 +320,7 @@ export function shortHex(s: string, head = 8, tail = 4): string {
 
 /** "45 s ago", "4 min ago", "3 h ago", "6 days ago". */
 export function ago(at: number, now: number): string {
+  if (!Number.isFinite(at) || !Number.isFinite(now)) return '';
   const s = Math.max(0, Math.round((now - at) / 1000));
   if (s < 10) return 'just now';
   if (s < 60) return `${s} s ago`;
@@ -345,6 +346,8 @@ export function duration(seconds: number): string {
 /** Local time of day, hh:mm:ss. */
 export function clock(at: number): string {
   const d = new Date(at);
+  // Past the Date range (or not a number) there is no time of day to show: blank, not NaN:NaN:NaN.
+  if (Number.isNaN(d.getTime())) return '';
   const two = (n: number) => String(n).padStart(2, '0');
   return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
 }
