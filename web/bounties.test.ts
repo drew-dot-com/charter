@@ -16,6 +16,15 @@ test('a taken bounty links its payout and only a real tx hash', () => {
   assert.equal(renderBounty({ ...row, status: 'taken', payoutTx: 'javascript:x' }).includes('basescan'), false);
 });
 
+test('a status that names an Object.prototype member renders as itself, not the inherited value', () => {
+  for (const status of ['constructor', 'toString', '__proto__']) {
+    const h = renderBounty({ ...row, status: status as never });
+    assert.match(h, new RegExp(`<strong>${status}</strong>`));
+    assert.equal(h.includes('function'), false);
+    assert.equal(h.includes('[object Object]'), false);
+  }
+});
+
 test('an open bounty with several slots says how many are left and links every payout', () => {
   const t1 = '0x' + 'ab'.repeat(32), t2 = '0x' + 'cd'.repeat(32);
   const h = renderBounty({ ...row, status: 'open', slots: 4, slotsLeft: 2, payoutTxs: [t1, t2, 'javascript:x'] });
