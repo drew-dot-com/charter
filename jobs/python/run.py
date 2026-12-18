@@ -27,8 +27,22 @@ OUT_DIR = os.environ.get('CHARTER_OUT', '/out')
 
 
 def fail(message):
-    with open(os.path.join(OUT_DIR, 'error.txt'), 'w', encoding='utf-8') as f:
-        f.write(str(message)[:4096])
+    # The script shares this dir and may have planted a symlink here; never
+    # follow it (the same rule the result.json.tmp write below follows).
+    path = os.path.join(OUT_DIR, 'error.txt')
+    blocked = False
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        blocked = True  # e.g. a directory planted there: still exit 2, write nothing through it
+    if not blocked:
+        try:
+            with open(path, 'x', encoding='utf-8') as f:
+                f.write(str(message)[:4096])
+        except OSError:
+            pass
     sys.exit(2)
 
 
