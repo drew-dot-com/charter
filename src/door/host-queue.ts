@@ -29,7 +29,9 @@ export class HostQueue {
   run<T>(hostId: string, deadline: number | undefined, fn: () => Promise<T>, now: () => number = Date.now): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const w: Waiting = {
-        deadline,
+        // A deadline that is not finite is no deadline: NaN compares false against every other
+        // deadline, so it would sort arbitrarily and never be refused as passed in the queue.
+        deadline: deadline !== undefined && Number.isFinite(deadline) ? deadline : undefined,
         seq: this.seq++,
         now,
         start: () => {
