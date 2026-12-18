@@ -246,3 +246,14 @@ function storeKeys(store: Storage): Record<string, true> {
   for (let i = 0; i < store.length; i++) keys[store.key(i)!] = true;
   return keys;
 }
+
+test('a tick price that is not a whole count of micro-USDC is the retryable price halt, and nothing is signed or sent', async () => {
+  for (const tickPrice of ['12.5', '0', '-5000', '']) {
+    const t = setup({ offer: () => ({ ...OFFER, tickPrice }) });
+    await runTick(t.s, t.deps);
+    assert.match(t.s.halt?.message ?? '', /Could not confirm the price/, tickPrice);
+    assert.equal(t.s.halt?.retry, true, tickPrice);
+    assert.deepEqual(t.signed, [], tickPrice);
+    assert.deepEqual(t.door.requests, [], tickPrice);
+  }
+});
