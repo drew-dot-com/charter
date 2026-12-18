@@ -67,3 +67,13 @@ test('readChannels and channelSummary: deposited, owed (charged minus claimed) a
   assert.equal(channelSummary([]), undefined);
   assert.deepEqual(channelSummary([{ chargedCumulativeAmount: '50', balance: '10' }]), { channels: 1, balance: 10n, owed: 50n, back: 0n }, 'never negative');
 });
+
+test('sessionSigner: a stored key of the right shape but no key at all is replaced, not thrown on every load', () => {
+  const store = memoryStore();
+  store.setItem(`charter.x402.${A}.key`, '0x' + '0'.repeat(64));
+  const signer = sessionSigner(A, store);
+  assert.match(signer.address, /^0x[0-9a-fA-F]{40}$/);
+  assert.equal(sessionSigner(A, store).address, signer.address, 'the replacement is kept');
+  store.setItem(`charter.x402.${A}.key`, '0x' + 'f'.repeat(64));
+  assert.match(sessionSigner(A, store).address, /^0x[0-9a-fA-F]{40}$/, 'past the curve order too');
+});
