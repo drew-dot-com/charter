@@ -47,6 +47,18 @@ test('a dropped job gives its counts back', () => {
   assert.deepEqual(s.left(T0), { runsLeftToday: MAX_RUNS_DAY, busy: false });
 });
 
+test('dropping a job started yesterday does not give back today\'s counts', () => {
+  const s = new FitStore();
+  const yesterday = s.start(REQ, T0);
+  s.done(yesterday.id, { report: REPORT }, T0);
+  const today = s.start(REQ, T0 + 24 * 3_600_000);
+  s.done(today.id, { report: REPORT }, T0 + 24 * 3_600_000);
+  s.drop(yesterday.id, T0 + 24 * 3_600_000);
+  // Today's run and home are still counted: only MAX_RUNS_DAY - 1 paid runs are left.
+  assert.equal(s.get(yesterday.id, T0 + 24 * 3_600_000), undefined);
+  assert.deepEqual(s.left(T0 + 24 * 3_600_000), { runsLeftToday: MAX_RUNS_DAY - 1, busy: false });
+});
+
 test('a job whose home never came up can be retried free, MAX_RETRIES times, and keeps its script until then', () => {
   const s = new FitStore();
   const j = s.start(REQ, T0);
