@@ -46,11 +46,18 @@ function write(store: Storage, key: string, value: string | undefined): void {
 export function sessionSigner(address: `0x${string}`, store: Storage): ClientEvmSigner {
   const key = `${prefix(address)}.key`;
   let pk = read(store, key);
-  if (!pk || !/^0x[0-9a-f]{64}$/.test(pk)) {
+  let account: ReturnType<typeof privateKeyToAccount> | undefined;
+  if (pk && /^0x[0-9a-fA-F]{64}$/.test(pk)) {
+    // A stored key can still be no key at all: the zero scalar, or one past the curve order, passes
+    // the shape check and privateKeyToAccount throws on it. That is a corrupt record, not a signer
+    // to keep, so it is replaced below like any other unreadable one.
+    try { account = privateKeyToAccount(pk as `0x${string}`); } catch { account = undefined; }
+  }
+  if (!account) {
     pk = generatePrivateKey();
     write(store, key, pk);
+    account = privateKeyToAccount(pk as `0x${string}`);
   }
-  const account = privateKeyToAccount(pk as `0x${string}`);
   return {
     address: account.address,
     signTypedData: (m) => account.signTypedData(m as unknown as Parameters<typeof account.signTypedData>[0]),
