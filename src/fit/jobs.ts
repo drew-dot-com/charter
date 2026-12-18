@@ -128,11 +128,15 @@ export class FitStore {
   /** The payment for a started job did not settle: the job is gone and its counts are given back. */
   drop(id: string, now: number): void {
     const s = this.load(now);
-    const before = s.jobs.length;
+    const job = s.jobs.find((j) => j.id === id);
+    if (!job) return;
     s.jobs = s.jobs.filter((j) => j.id !== id);
-    if (s.jobs.length === before) return;
-    s.runs = Math.max(0, s.runs - 1);
-    s.homes = Math.max(0, s.homes - 1);
+    // The counts are today's: a job started yesterday was counted against yesterday, so
+    // dropping it after midnight must not give back a run or a home counted today.
+    if (utcDay(job.createdAt) === s.day) {
+      s.runs = Math.max(0, s.runs - 1);
+      s.homes = Math.max(0, s.homes - 1);
+    }
     this.save(s);
   }
 
