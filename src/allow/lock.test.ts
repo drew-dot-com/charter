@@ -38,6 +38,19 @@ test('a loop in another container refuses while the holder beats, and takes over
   assert.equal(first.beat(), false);
 });
 
+test('a same-host lock whose holder stopped beating is taken over, even while its pid is alive', () => {
+  const d = dir();
+  const clock = { t: T0 };
+  const first = takeLock(d, who({ pid: 100, now: () => clock.t }));
+  // Pid 100 is still alive (reused, or the loop hung), but it has not beaten past the stale age.
+  clock.t += LOCK_STALE_MS + 1000;
+  const logs: string[] = [];
+  const b = takeLock(d, who({ pid: 200, now: () => clock.t, alive: (p) => p === 100 }), (m) => logs.push(m));
+  assert.equal(b.mine(), true);
+  assert.match(logs[0]!, /not beaten/);
+  assert.equal(first.mine(), false);
+});
+
 test('a stale lock is taken over: a gone pid, or our own pid after a restart', () => {
   const d = dir();
   takeLock(d, who({ pid: 100 }));
