@@ -72,4 +72,10 @@ test('formatBalance is exact', () => {
   assert.equal(formatBalance('12345678'), '12.345678');
   assert.equal(formatBalance('9007199254740993'), '9007199254.740993');
   assert.equal(formatBalance('junk'), 'unknown');
+  assert.equal(formatBalance(''), 'unknown', 'an empty balance is not zero');
+  assert.equal(formatBalance('0x10'), 'unknown', 'a hex balance is not decimal micro-USDC');
+  assert.equal(formatBalance(' 7000 '), 'unknown');
+  assert.equal(formatBalance(7000), '0.007');
+  assert.equal(formatBalance(1.5), 'unknown');
+  assert.equal(formatBalance(-1), 'unknown');
 });
