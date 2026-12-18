@@ -23,7 +23,7 @@ function fake(door: { payTo?: string; network?: string } = {}, extra?: (url: str
 const mk = (f: typeof fetch, over: Record<string, unknown> = {}) =>
   doorClient({ doorUrl: 'https://door.test/', key: KEY, fundToken: 'tok', maxTickMicro: 10000n, fetch: f, ...over } as never);
 
-const req = (o: Record<string, unknown> = {}) => ({ scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAYTO, amount: '7000', ...o });
+const req = (o: Record<string, unknown> = {}) => ({ scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAYTO, amount: '7000', maxTimeoutSeconds: 300, ...o });
 const policy = onlyDoorExact(PAYTO, 10000n);
 const kept = (o: Record<string, unknown>) => (policy(2, [req(o)] as never) as unknown[]).length;
 
@@ -43,7 +43,11 @@ test('refuses an insecure door url, allows loopback http', async () => {
 
 test('the policy keeps an exact Base USDC price to the payee', () => {
   assert.equal(kept({}), 1);
+  assert.equal(kept({ amount: '1' }), 1);
   assert.equal(kept({ amount: '10000' }), 1);
+  assert.equal(kept({ maxTimeoutSeconds: 1 }), 1);
+  assert.equal(kept({ maxTimeoutSeconds: 300 }), 1);
+  assert.equal(kept({ extra: { assetTransferMethod: 'eip3009' } }), 1);
   assert.equal(kept({ payTo: PAYTO.toUpperCase().replace('0X', '0x') }), 1);
 });
 
@@ -53,8 +57,19 @@ test('the policy drops batch, other payees, other networks, other assets and a p
   assert.equal(kept({ network: 'eip155:1' }), 0, 'network');
   assert.equal(kept({ asset: '0x2222222222222222222222222222222222222222' }), 0, 'asset');
   assert.equal(kept({ amount: '10001' }), 0, 'cap');
+  assert.equal(kept({ amount: '0' }), 0, 'zero');
   assert.equal(kept({ amount: '1e3' }), 0, 'not decimal');
   assert.equal(kept({ amount: '-5' }), 0, 'negative');
+});
+
+test('the policy drops unbounded or non-EIP-3009 signing terms', () => {
+  assert.equal(kept({ maxTimeoutSeconds: 0 }), 0, 'zero timeout');
+  assert.equal(kept({ maxTimeoutSeconds: 301 }), 0, 'timeout over 300 s');
+  assert.equal(kept({ maxTimeoutSeconds: 300.5 }), 0, 'fractional timeout');
+  assert.equal(kept({ maxTimeoutSeconds: '300' }), 0, 'timeout as a string');
+  assert.equal(kept({ maxTimeoutSeconds: undefined }), 0, 'missing timeout');
+  assert.equal(kept({ extra: { assetTransferMethod: 'permit2' } }), 0, 'Permit2');
+  assert.equal(kept({ extra: { assetTransferMethod: 'EIP3009' } }), 0, 'not the exact EIP-3009 tag');
 });
 
 test('get() reads without a bearer, never follows redirects, parses JSON or null', async () => {

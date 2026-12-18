@@ -93,23 +93,38 @@ export interface Requirement {
   asset?: unknown;
   payTo?: unknown;
   amount?: unknown;
+  maxTimeoutSeconds?: unknown;
+  extra?: unknown;
 }
 
+/** The door's own seller asks for at most this long; a buyer's policy must not sign a longer authorization. */
+const MAX_TIMEOUT_SECONDS = 300;
+
 /**
- * The payment policy: of what a 402 offers, only `exact` in USDC on Base, to the door's own payee, at
- * no more than `maxHour`. Nothing left means nothing is signed.
+ * The payment policy: of what a 402 offers, only `exact` in USDC on Base, to the door's own payee, for
+ * more than zero and no more than `maxHour`, with an EIP-3009 authorization lasting a safe whole number
+ * of seconds from 1 to 300. Permit2 is refused. Nothing left means nothing is signed.
  */
 export function onlyDoorExact(payTo: string, maxHour: bigint) {
   return <T extends Requirement>(_version: number, reqs: T[]): T[] =>
-    reqs.filter(
-      (r) =>
+    reqs.filter((r) => {
+      const extra = (r.extra ?? {}) as Record<string, unknown>;
+      const method = extra.assetTransferMethod;
+      const amount = typeof r.amount === 'string' && /^\d+$/.test(r.amount) ? BigInt(r.amount) : 0n;
+      return (
         r.scheme === 'exact' &&
         r.network === BASE &&
         String(r.asset).toLowerCase() === BASE_USDC.toLowerCase() &&
         String(r.payTo).toLowerCase() === payTo.toLowerCase() &&
-        /^\d+$/.test(String(r.amount)) &&
-        BigInt(String(r.amount)) <= maxHour,
-    );
+        amount > 0n &&
+        amount <= maxHour &&
+        (method === undefined || method === 'eip3009') &&
+        typeof r.maxTimeoutSeconds === 'number' &&
+        Number.isSafeInteger(r.maxTimeoutSeconds) &&
+        r.maxTimeoutSeconds > 0 &&
+        r.maxTimeoutSeconds <= MAX_TIMEOUT_SECONDS
+      );
+    });
 }
 
 /** What the server has spent today (UTC), kept on disk so a restart does not reset the day's cap. */
