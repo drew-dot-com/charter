@@ -14,6 +14,7 @@ export function parseSocks(url: string | undefined): { host: string; port: numbe
 export function connectRequest(host: string, port: number): Buffer {
   const h = Buffer.from(host, 'utf8');
   if (h.length < 1 || h.length > 255) throw new Error('host name length');
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('port');
   return Buffer.concat([Buffer.from([5, 1, 0, 3, h.length]), h, Buffer.from([port >> 8, port & 255])]);
 }
 
