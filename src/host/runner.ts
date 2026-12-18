@@ -290,7 +290,9 @@ export function dockerRunner(opts: {
     checkHomeId(homeId);
     const existing = h.homes.get(homeId);
     // Root in a box is only as contained as the sandbox: never without gVisor, whatever the config said.
-    if (h.root && runtime !== 'runsc') throw new RunnerError('boot_failed', 'root homes need gVisor (runtime runsc)');
+    // The stored record decides root, not today's config: a layout-2 home made while root homes were
+    // on stays a root home after they are turned off, so it needs runsc either way.
+    if ((h.root || existing?.layout === 2) && runtime !== 'runsc') throw new RunnerError('boot_failed', 'root homes need gVisor (runtime runsc)');
     // Stored only once its disk and volume exist, so a refused or failed call leaves nothing behind.
     const rec: HomeRecord = existing ?? {
       homeId,
@@ -381,6 +383,9 @@ export function dockerRunner(opts: {
         if (!keys) throw new RunnerError('bad_input', 'SSH_KEYS');
         const homeId = homeIdOf(keys);
         home = { rec: record(h, homeId), homeId };
+        // Same guard as makeHome, for a create that did not pass through it (a restart): a stored
+        // layout-2 home is root in the box and must not start under the plain runtime.
+        if (home.rec.layout === 2 && runtime !== 'runsc') throw new RunnerError('boot_failed', 'root homes need gVisor (runtime runsc)');
         // A root home's box starts on its own copy of this image's /usr, /etc and /var: made here,
         // once for each image, by the image itself. Until it exists there is nothing to mount.
         // Docker's own runtime, not gVisor: the copy is 15,000 files, 3 s this way and 17 s through
