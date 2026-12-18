@@ -39,6 +39,9 @@ test('cutCard keeps 8 services, valid ones only, with names cut to 60', () => {
   assert.deepEqual(Object.keys(c.services[0]).sort(), ['name', 'priceMicro']);
   const d = cutCard({ name: 'n', services: [{ name: 'a', priceMicro: -1 }, { name: 'b', priceMicro: 1.5 }, { name: 3, priceMicro: 1 }, { name: 'ok', priceMicro: 0 }] });
   assert.deepEqual(d?.services, [{ name: 'ok', priceMicro: 0 }]);
+  // Past the safe-integer range the page's decimal math would print a price the card did not name.
+  const e = cutCard({ name: 'n', services: [{ name: 'huge', priceMicro: 2 ** 53 }, { name: 'max', priceMicro: Number.MAX_SAFE_INTEGER }] });
+  assert.deepEqual(e?.services, [{ name: 'max', priceMicro: Number.MAX_SAFE_INTEGER }]);
   assert.equal(d?.about, '');
 });
 
