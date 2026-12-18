@@ -53,8 +53,13 @@ elif jq -e 'has("home")' "$body" >/dev/null; then
   jq -e '.home.sshKeys | type == "array" and length > 0 and length <= 8 and all(type == "string")' "$body" >/dev/null || { echo "body.json: home.sshKeys must hold 1 to 8 SSH public keys" >&2; exit 2; }
   jq -er '.home.sshKeys[]' "$body" > "$tmp/keys.pub"
   args+=(--home "$tmp/keys.pub")
-  image=$(jq -r '.home.image // empty' "$body")
-  [[ -n $image ]] && args+=(--image "$image")
+  # A present image that is not a non-empty string (false, a number) must not be
+  # dropped by `// empty`: the lease would rent the default image, paid, instead
+  # of the one the body named.
+  if jq -e '.home | has("image")' "$body" >/dev/null; then
+    jq -e '.home.image | type == "string" and length > 0' "$body" >/dev/null || { echo "body.json: home.image must be a non-empty string" >&2; exit 2; }
+    args+=(--image "$(jq -er '.home.image' "$body")")
+  fi
 else
   echo "body.json must hold one of python, urls, home" >&2
   exit 2
@@ -64,8 +69,10 @@ fi
 # lease pays with no referrer — and a home cannot be given one after its first paid hour.
 # The CLI validates the checksum and refuses the zero address; the shape is checked here so a
 # malformed one fails like the other body errors (exit 2, before anything is paid).
-referral=$(jq -r '.referral // empty' "$body")
-if [[ -n $referral ]]; then
+# Same for a present referral: `false` read through `// empty` vanished, and the
+# lease paid with no referrer instead of failing like a malformed address does.
+if jq -e 'has("referral")' "$body" >/dev/null; then
+  referral=$(jq -r '.referral | if type == "string" then . else "" end' "$body")
   [[ $referral =~ ^0x[0-9a-fA-F]{40}$ ]] || { echo "body.json: referral must be a 0x address" >&2; exit 2; }
   args+=(--referral "$referral")
 fi
