@@ -91,11 +91,13 @@ def summarize(result_text: str) -> str:
         return _excerpt(result_text, limit=500)
     if not isinstance(data, dict):
         return _excerpt(result_text, limit=500)
-    pages = (data.get("output") or {}).get("pages")
-    if isinstance(pages, list) and pages:
+    output = data.get("output")
+    pages = output.get("pages") if isinstance(output, dict) else None
+    if isinstance(pages, list) and pages and all(isinstance(page, dict) for page in pages):
         lines = []
-        rented = data.get("rented") or {}
-        lease_id = rented.get("leaseId") or (data.get("lease") or {}).get("leaseId")
+        rented = data.get("rented") if isinstance(data.get("rented"), dict) else {}
+        lease = data.get("lease") if isinstance(data.get("lease"), dict) else {}
+        lease_id = rented.get("leaseId") or lease.get("leaseId")
         if lease_id:
             header = f"Lease {lease_id}"
             if rented.get("tx"):
@@ -108,8 +110,9 @@ def summarize(result_text: str) -> str:
             else:
                 lines.append(f"- {url}: {_excerpt(page.get('text', ''))}")
         return "\n".join(lines)
-    lease = data.get("lease") or {}
-    lease_id = lease.get("leaseId") or (data.get("rented") or {}).get("leaseId", "?")
+    lease = data.get("lease") if isinstance(data.get("lease"), dict) else {}
+    rented = data.get("rented") if isinstance(data.get("rented"), dict) else {}
+    lease_id = lease.get("leaseId") or rented.get("leaseId", "?")
     note = data.get("next") or "the fetch job returned no page text"
     return f"Lease {lease_id}: {_excerpt(note, limit=500)}"
 
