@@ -565,6 +565,8 @@ test('address prints the key file\'s address', async () => {
 test('formatUsdc prints micro-USDC as a decimal', () => {
   assert.equal(formatUsdc(1_000_000n), '1');
   assert.equal(formatUsdc(5000n), '0.005');
+  assert.equal(formatUsdc(-5000n), '-0.005');
+  assert.equal(formatUsdc(-1_500_000n), '-1.5');
 });
 
 test('public access prints ssh -p', () => {
