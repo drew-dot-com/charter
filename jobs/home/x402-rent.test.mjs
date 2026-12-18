@@ -120,19 +120,34 @@ test('renew stops after a paid tick whose answer names no paid time, instead of 
   }
 });
 
-test('the payment policy signs only exact USDC on Base to the door payee, at or under the cap', () => {
-  const ok = { scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAYEE, amount: '7000' };
+test('the payment policy signs only exact USDC on Base to the door payee, at or under the cap, with bounded signing terms', () => {
+  const ok = { scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAYEE, amount: '7000', maxTimeoutSeconds: 300 };
   const policy = onlyDoorExact(PAYEE.toLowerCase(), 10000n);
+  const alsoOk = [
+    { ...ok, amount: '1' },
+    { ...ok, maxTimeoutSeconds: 1 },
+    { ...ok, maxTimeoutSeconds: 300, extra: { assetTransferMethod: 'eip3009' } },
+  ];
   const kept = policy(2, [
     { ...ok, scheme: 'batch-settlement' },
     ok,
+    ...alsoOk,
     { ...ok, amount: '10001' },
+    { ...ok, amount: '0' },
+    { ...ok, amount: '-1' },
     { ...ok, payTo: '0x0000000000000000000000000000000000000bad' },
     { ...ok, network: 'eip155:1' },
     { ...ok, asset: '0x0000000000000000000000000000000000000001' },
     { ...ok, amount: '7e3' },
+    { ...ok, maxTimeoutSeconds: 0 },
+    { ...ok, maxTimeoutSeconds: 301 },
+    { ...ok, maxTimeoutSeconds: 300.5 },
+    { ...ok, maxTimeoutSeconds: '300' },
+    { ...ok, maxTimeoutSeconds: undefined },
+    { ...ok, extra: { assetTransferMethod: 'permit2' } },
+    { ...ok, extra: { assetTransferMethod: 'EIP3009' } },
   ]);
-  assert.deepEqual(kept, [ok]);
+  assert.deepEqual(kept, [ok, ...alsoOk]);
 });
 
 // ---- receipt and pin ----
@@ -278,9 +293,10 @@ test('pin and receipt check the lease before any money moves', async () => {
 test('the default hour cap is 0.02 USDC: 20000 is signed, 20001 is not', () => {
   assert.equal(DEFAULT_MAX_TICK, 20000n);
   const policy = onlyDoorExact(PAYEE.toLowerCase(), DEFAULT_MAX_TICK);
-  const req = (amount) => ({ scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAYEE, amount });
+  const req = (amount) => ({ scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAYEE, amount, maxTimeoutSeconds: 300 });
   assert.equal(policy(2, [req('20000')]).length, 1);
   assert.equal(policy(2, [req('20001')]).length, 0);
+  assert.equal(policy(2, [req('0')]).length, 0);
 });
 
 test('main refuses an unknown or valueless flag instead of silently using a default', async () => {

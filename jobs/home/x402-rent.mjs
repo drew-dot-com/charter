@@ -38,22 +38,34 @@ const RETRY_MS = 60_000;
 const RETRY_MAX_MS = 10 * 60_000;
 /** The longest one sleep: the paid time is read again after it, so a tick paid by someone else is seen. */
 const NAP_MS = 10 * 60_000;
+/** The door's own seller asks for at most this long; a buyer's policy must not sign a longer authorization. */
+const MAX_TIMEOUT_SECONDS = 300;
 
 /**
- * The payment policy: of what a 402 offers, only `exact` in USDC on Base, to the door's own payee, at no
- * more than `maxTick`. Nothing left means nothing is signed.
+ * The payment policy: of what a 402 offers, only `exact` in USDC on Base, to the door's own payee, for
+ * more than zero and no more than `maxTick`, with an EIP-3009 authorization lasting a safe whole number
+ * of seconds from 1 to 300. Permit2 is refused. Nothing left means nothing is signed.
  */
 export function onlyDoorExact(payTo, maxTick) {
   return (_version, reqs) =>
-    reqs.filter(
-      (r) =>
+    reqs.filter((r) => {
+      const extra = r.extra ?? {};
+      const method = extra.assetTransferMethod;
+      const amount = typeof r.amount === 'string' && /^\d+$/.test(r.amount) ? BigInt(r.amount) : 0n;
+      return (
         r.scheme === 'exact' &&
         r.network === BASE &&
         String(r.asset).toLowerCase() === BASE_USDC.toLowerCase() &&
         String(r.payTo).toLowerCase() === String(payTo).toLowerCase() &&
-        /^\d+$/.test(String(r.amount)) &&
-        BigInt(r.amount) <= maxTick,
-    );
+        amount > 0n &&
+        amount <= maxTick &&
+        (method === undefined || method === 'eip3009') &&
+        typeof r.maxTimeoutSeconds === 'number' &&
+        Number.isSafeInteger(r.maxTimeoutSeconds) &&
+        r.maxTimeoutSeconds > 0 &&
+        r.maxTimeoutSeconds <= MAX_TIMEOUT_SECONDS
+      );
+    });
 }
 
 export const PINATA_402 = 'https://402.pinata.cloud';
