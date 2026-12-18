@@ -19,6 +19,9 @@ const LEADS_MAX_QUERY_CHARS = 200;
 function leadsOf(raw: unknown): LeadsConfig {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('leads.json must be an object');
   const o = raw as Record<string, unknown>;
+  for (const k of Object.keys(o)) {
+    if (k !== 'queries' && !(k in LEADS_DEFAULTS)) throw new Error(`leads.json: unknown key ${k}`);
+  }
   if (!Array.isArray(o.queries) || o.queries.some((q) => typeof q !== 'string')) throw new Error('leads.json: queries must be an array of strings');
   const queries = [...new Set((o.queries as string[]).map((q) => q.trim()).filter(Boolean))];
   if (queries.length > LEADS_MAX_QUERIES) throw new Error(`leads.json: at most ${LEADS_MAX_QUERIES} queries`);
