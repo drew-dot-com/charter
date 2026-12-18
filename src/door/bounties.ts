@@ -277,7 +277,11 @@ export class BountyStore {
     const c = this.claims.get(id);
     if (!c) throw new Error(`no claim ${id}`);
     if (c.state !== 'pending') throw new Error(`claim ${id} is ${c.state}, not pending`);
-    return this.set({ ...c, state: 'rejected', reason: reason.slice(0, 500) });
+    // The reason is all the claimer is told, and a rejection cannot be undone: a blank one is
+    // refused while the claim is still pending, instead of storing spaces as the explanation.
+    const why = reason.trim();
+    if (!why) throw new Error('reject needs a reason: it is what the claimer reads');
+    return this.set({ ...c, state: 'rejected', reason: why.slice(0, 500) });
   }
 
   private set(c: BountyClaim): BountyClaim {
