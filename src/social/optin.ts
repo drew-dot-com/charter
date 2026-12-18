@@ -97,8 +97,10 @@ export function withSelfOptins(files: ConfigFiles, self: SelfOptins): ConfigFile
 export type ParsedOptin = { kind: 'code'; code: string; stop: boolean } | { kind: 'host'; hostId: string; stop: boolean } | { kind: 'malformed' };
 
 const MARK = new RegExp(`${OPTIN_PREFIX}|${HOST_PREFIX}`, 'i');
-const CODE = new RegExp(`(?<![a-z0-9-])${OPTIN_PREFIX}[0-9a-f]{32}(?![a-z0-9])`, 'g');
-const HOST = new RegExp(`(?<![a-z0-9-])${HOST_PREFIX}([0-9a-f]{64})(?![a-z0-9])`, 'g');
+// The token must end where the code or id ends: a trailing '-extra' or '_extra' makes a longer token
+// that is not the code the door served, so it reads malformed like a trailing digit already does.
+const CODE = new RegExp(`(?<![a-z0-9-])${OPTIN_PREFIX}[0-9a-f]{32}(?![a-z0-9_-])`, 'g');
+const HOST = new RegExp(`(?<![a-z0-9-])${HOST_PREFIX}([0-9a-f]{64})(?![a-z0-9_-])`, 'g');
 
 /**
  * Null for a mention that is not about opting in. Anything carrying an opt-in word is one, so it is handled here and
