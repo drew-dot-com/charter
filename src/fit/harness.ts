@@ -79,7 +79,11 @@ export function parseReport(raw: string): FitReport {
   }
   const mark = raw.indexOf(`\n${OUTPUT_MARK}\n`, at);
   const tail = mark < 0 ? '' : raw.slice(mark + OUTPUT_MARK.length + 2);
-  const outputTail = Buffer.from(tail, 'utf8').subarray(-OUTPUT_TAIL_BYTES).toString('utf8');
+  // Cut by bytes, then drop a character the cut split: its remaining bytes would decode
+  // to a replacement character and push the tail back over OUTPUT_TAIL_BYTES.
+  let tailBytes = Buffer.from(tail, 'utf8').subarray(-OUTPUT_TAIL_BYTES);
+  while (tailBytes.length > 0 && (tailBytes[0]! & 0xc0) === 0x80) tailBytes = tailBytes.subarray(1);
+  const outputTail = tailBytes.toString('utf8');
   // A script that ignores the timeout's TERM is KILLed after the 5 s grace and `timeout` reports 137,
   // the same code as an OOM kill; only that path runs to SCRIPT_SECONDS + 5, so the seconds tell them apart.
   const verdict: Verdict =
