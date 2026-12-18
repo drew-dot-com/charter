@@ -224,15 +224,18 @@ def load_script(path_text: str) -> str:
     if not path.is_file():
         raise UsageError(f"script file not found: {path_text}")
     try:
-        data = path.read_bytes()
+        # Read one byte past the cap only: a huge file is refused without
+        # loading it whole into memory first.
+        with path.open("rb") as f:
+            data = f.read(MAX_SCRIPT_BYTES + 1)
     except OSError as e:
         raise UsageError(f"cannot read script file {path_text}: {e}") from e
     if len(data) == 0:
         raise UsageError(f"script file is empty: {path_text}")
     if len(data) > MAX_SCRIPT_BYTES:
         raise UsageError(
-            f"script is {len(data)} bytes; charter_run_python takes at most "
-            f"{MAX_SCRIPT_BYTES} bytes"
+            f"script is more than {MAX_SCRIPT_BYTES} bytes; "
+            f"charter_run_python takes at most {MAX_SCRIPT_BYTES} bytes"
         )
     try:
         return data.decode("utf-8")
