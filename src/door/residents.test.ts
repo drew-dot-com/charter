@@ -356,3 +356,26 @@ test('residents remove <homeId> removes it and says so; a bad id prints the usag
   assert.equal(residentsCommand(['list'], {}, (m) => out.push(m)), 2);
   assert.equal(out.at(-1), 'CHARTER_DATA_DIR is required');
 });
+
+test('checkResidents does not mark or remove a listing that replaced the checked one during the card fetch', async () => {
+  const store = new ResidentStore();
+  store.put(entry(1));
+  const replaced = entry(1, { leaseId: 'lease-new', wallet: '0x' + 'cd'.repeat(20), listedAt: 2 });
+  // The old card fails, but by then the home was relisted from a new lease and wallet.
+  await pass(store, { fetchCard: async () => { store.put(replaced); throw new Error('down'); } }).run();
+  assert.deepEqual(store.get(entry(1).homeId), replaced, 'the new listing takes no failure from the old card');
+  // A good old card likewise does not stamp the new listing as seen.
+  store.put(entry(1));
+  await pass(store, { fetchCard: async () => { store.put(replaced); return card({ payTo: WALLET }); } }).run();
+  assert.deepEqual(store.get(entry(1).homeId), replaced);
+});
+
+test('checkResidents does not remove a listing replaced while an earlier listing was checked', async () => {
+  const store = new ResidentStore();
+  store.put(entry(1));
+  store.put(entry(2));
+  const replaced = entry(2, { leaseId: 'lease-new', listedAt: 2 });
+  const leases = { 'lease-1': liveLease('lease-1'), 'lease-2': { ...liveLease('lease-2'), stopped: true } as DoorLease, 'lease-new': liveLease('lease-new') };
+  await pass(store, { leases, fetchCard: async () => { store.put(replaced); return card({ payTo: WALLET }); } }).run();
+  assert.deepEqual(store.get(entry(2).homeId), replaced, 'the stopped old lease does not unlist its replacement');
+});
