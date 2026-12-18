@@ -32,7 +32,8 @@ function hostOf(raw: string): string {
 
 /** Scheme-less, lowercased, no trailing slash: "basescan.org/tx/0x..". */
 function canonical(raw: string): string {
-  return raw.toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/+$/, '');
+  // A share link's query or fragment (?s=20 on an x.com status) names the same page, so it is not part of the identity checked here.
+  return raw.toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').split(/[?#]/)[0]!.replace(/\/+$/, '');
 }
 
 /** Every link in the text (with or without scheme), the text with each replaced by a placeholder, and token-level problems. */
