@@ -27,4 +27,14 @@ createServer((req, res) => {
   } catch {
     res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' }).end('unavailable\n');
   }
-}).listen(Number(process.env.PORT ?? 8080), '0.0.0.0');
+}).listen(port(), '0.0.0.0');
+
+function port() {
+  const raw = process.env.PORT ?? '8080';
+  const n = Number(raw);
+  if (!/^\d+$/.test(raw) || n < 1 || n > 65535) {
+    console.error(`card-server: PORT must be a port number, got ${JSON.stringify(raw)}`);
+    process.exit(2);
+  }
+  return n;
+}
