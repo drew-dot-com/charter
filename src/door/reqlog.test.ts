@@ -74,6 +74,11 @@ test('redactPath only redacts 32+ hex segments, leaving short ids and words alon
   assert.equal(redactPath('/v1/leases/%61bcdef0123456789abcdef0123456789/ticks'), '/v1/leases/:id/ticks');
   assert.equal(redactPath('/v1/grants/abcdef0123456789abcdef012345678%39'), '/v1/grants/:id');
   assert.equal(redactPath('/v1/leases/%zz'), '/v1/leases/%zz');
+  // An id embedded in a segment is still the id verbatim in the log, affix or not, either case.
+  assert.equal(redactPath('/v1/leases/a1b2c3d4e5f60718293a4b5c6d7e8f90.json'), '/v1/leases/:id');
+  assert.equal(redactPath('/v1/leases/x-a1b2c3d4e5f60718293a4b5c6d7e8f90'), '/v1/leases/:id');
+  assert.equal(redactPath('/v1/leases/A1B2C3D4E5F60718293A4B5C6D7E8F90.json'), '/v1/leases/:id');
+  assert.equal(redactPath('/v1/leases/%611b2c3d4e5f60718293a4b5c6d7e8f90.json'), '/v1/leases/:id');
 });
 
 test('long paths and agents are cut, a bare request has no agent or referrer, and a bad referrer is dropped', async () => {
