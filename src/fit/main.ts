@@ -64,6 +64,15 @@ export async function homeFree(door: string, fetcher: typeof fetch = fetch): Pro
   }
 }
 
+/** What the command line asks for: no argument serves, `socks <host> <port>` is the ProxyCommand, anything else is a usage error. */
+export function fitCommand(argv: string[]): { kind: 'serve' } | { kind: 'socks'; host: string; port: number } | { kind: 'usage' } {
+  if (argv.length === 0) return { kind: 'serve' };
+  const [cmd, host, port] = argv;
+  const p = Number(port);
+  if (cmd === 'socks' && argv.length === 3 && host && /^\d+$/.test(port ?? '') && p >= 1 && p <= 65535) return { kind: 'socks', host, port: p };
+  return { kind: 'usage' };
+}
+
 async function serve(env: NodeJS.ProcessEnv): Promise<void> {
   const log = (m: string): void => console.log(`${new Date().toISOString()} ${m}`);
   const charter = join(homedir(), '.charter');
@@ -111,15 +120,18 @@ async function serve(env: NodeJS.ProcessEnv): Promise<void> {
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [cmd, host, port] = process.argv.slice(2);
-  if (cmd === 'socks') {
+  const command = fitCommand(process.argv.slice(2));
+  if (command.kind === 'usage') {
+    // A mistyped command must not fall through to serving the paid fit service.
+    process.stderr.write('usage: charter-fit [socks <host> <port>]\n');
+    process.exit(2);
+  } else if (command.kind === 'socks') {
     const proxy = parseSocks(process.env.ALL_PROXY);
-    const p = Number(port);
-    if (!proxy || !host || !Number.isInteger(p) || p < 1 || p > 65535) {
+    if (!proxy) {
       process.stderr.write('usage: charter-fit socks <host> <port>, with ALL_PROXY=socks5h://host:port\n');
       process.exit(2);
     }
-    socksPipe(proxy, host, p).then((code) => process.exit(code));
+    socksPipe(proxy, command.host, command.port).then((code) => process.exit(code));
   } else {
     serve(process.env).catch((e: unknown) => {
       console.error(`charter-fit: ${e instanceof Error ? e.message : String(e)}`);
