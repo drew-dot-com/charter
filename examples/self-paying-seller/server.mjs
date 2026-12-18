@@ -130,7 +130,9 @@ export async function createSeller({
   rentPerHour = DEFAULT_RENT_PER_HOUR,
   log = console.log,
 } = {}) {
-  if (!/^0x[0-9a-fA-F]{40}$/.test(payTo ?? "")) throw new Error("payTo must be a 0x address");
+  // The zero address passes the shape check and burns every paid call: a
+  // SELLER_PAY_TO pasted as all zeros must fail here, not earn into nobody.
+  if (!/^0x[0-9a-fA-F]{40}$/.test(payTo ?? "") || /^0x0{40}$/i.test(payTo)) throw new Error("payTo must be a 0x address, and not the zero address");
   dollars(price); // fail fast on a malformed price
   const facilitator = new HTTPFacilitatorClient({ url: facilitatorUrl });
   const resourceServer = new x402ResourceServer(facilitator).register(NETWORK, new ExactEvmScheme());
