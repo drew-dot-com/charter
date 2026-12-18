@@ -215,6 +215,19 @@ test('fetchOffers maps the live shape', async () => {
   assert.deepEqual(out, [{ offerId: 'o1', tickPrice: '7000', intervalSeconds: 3600, images: ['charter-home'], home: { diskGiB: 10, slots: 2, free: 1, root: false } }]);
 });
 
+test('fetchOffers skips an offer whose price or interval is not a whole count', async () => {
+  const rows = [
+    { offerId: 'bad-price', tickPrice: '1.5', intervalSeconds: 3600, images: [] },
+    { offerId: 'empty-price', tickPrice: '', intervalSeconds: 3600, images: [] },
+    { offerId: 'bad-interval', tickPrice: '7000', intervalSeconds: 1.5, images: [] },
+    { offerId: 'zero-interval', tickPrice: '7000', intervalSeconds: 0, images: [] },
+    { offerId: 'good', tickPrice: '7000', intervalSeconds: 3600, images: [], home: { diskGiB: 1.5, slots: 2 } },
+  ];
+  const fetchFn = (async () => new Response(JSON.stringify(rows), { status: 200 })) as unknown as typeof fetch;
+  const out = await fetchOffers('https://door.example', fetchFn);
+  assert.deepEqual(out, [{ offerId: 'good', tickPrice: '7000', intervalSeconds: 3600, images: [] }]);
+});
+
 test('fetchOffers throws on a non-ok response', async () => {
   const fetchFn = (async () => new Response('no', { status: 500 })) as unknown as typeof fetch;
   await assert.rejects(fetchOffers('https://door.example', fetchFn));
