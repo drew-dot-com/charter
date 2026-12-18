@@ -93,6 +93,14 @@ test('an offer carries its home terms; home.root only as true; home.free within 
   ]) assert.equal(offerFromJson(json({ home: bad })), null, JSON.stringify(bad));
 });
 
+test('an offer carries home.shortRetentionDays, only as a whole number of days no longer than retentionDays', () => {
+  const o = offer({ home: { diskGiB: 10, retentionDays: 7, shortRetentionDays: 1, slots: 6 } });
+  assert.deepEqual(offerFromJson(offerToJson(o)), o);
+  for (const bad of [0, -1, 1.5, 8, '1']) {
+    assert.equal(offerFromJson(json({ home: { diskGiB: 10, retentionDays: 7, shortRetentionDays: bad, slots: 6 } })), null, String(bad));
+  }
+});
+
 test('xHandle is optional: a valid handle is kept, a malformed one is not an offer', () => {
   assert.equal(offerFromJson(offerToJson(offer()))!.xHandle, undefined);
   assert.equal(offerFromJson(offerToJson(offer({ xHandle: 'host_op1' })))!.xHandle, 'host_op1');

@@ -24,7 +24,8 @@ export interface Offer {
   expiresAt: number;
   /** Present when the host offers a durable home (the `charter-home` image). */
   /** `root: true`: a new home is also reached as `root@` with the same keys, and `apt` works in it. */
-  home?: { diskGiB: number; retentionDays: number; slots: number; free?: number; root?: true; http?: true };
+  /** `retentionDays`: how long a closed home's disk is kept. `shortRetentionDays`: the same for a home that has paid under 24 hours in all; absent, every paid home gets `retentionDays`. */
+  home?: { diskGiB: number; retentionDays: number; shortRetentionDays?: number; slots: number; free?: number; root?: true; http?: true };
   /** The operator's X handle, no '@' (CHARTER_HOST_X_HANDLE): the host agrees to be named by Charter's X account once that handle posts the host's id. */
   xHandle?: string;
 }

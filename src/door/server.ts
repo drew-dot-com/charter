@@ -7,6 +7,7 @@ import { HostError, type HostApi, type OpenResult, type OutputPart, type TickRes
 import { JOB_IMAGES, homeIdOf, isHomeImage, jobFromBody } from '../jobs.js';
 import { ALLOWED_MOVES as ALLOWANCE_MOVES, KEEP_HOME_FROM_HOURS, BadMove as AllowanceBadMove, LIVE_STATES as ALLOWANCE_LIVE, billerView, personMessage, ownerView as allowanceOwnerView, pageView as allowancePageView, validatePermission, validateRequest as validateAllowanceRequest, type AllowanceState, type AllowanceStore, type EndReason } from './allowances.js';
 import { mountMcp } from './mcp.js';
+import { BOUNTY_DAYS, bountyById, doorChecks, ownerClaim, PENDING_CAP, publicBounty, validateClaim, BOUNTIES, type BountyStore } from './bounties.js';
 import { ALLOWED_MOVES, BadMove, ownerView, publicView, readFundPublic, validatePitch, type Grant, type GrantState, type GrantStore } from './grants.js';
 import type { JobSpec, Lease, Micro, Offer } from '../types.js';
 import { DeadlinePassedError, SendTimeoutError } from '../errors.js';
@@ -18,6 +19,7 @@ import { hostRoutes } from './hosts-routes.js';
 import { slidingLimit } from './limit.js';
 import { buildReceipt, declaredBody, leaseRefOf, signReceipt, type ReceiptSigner, type SignedReceipt } from './receipts.js';
 import { safeFetch } from './safe-fetch.js';
+import { CAMPAIGN_PATH, CAMPAIGN_TARGET } from './campaign.js';
 import { logRequests, type RequestSink } from './reqlog.js';
 import { MAX_TIMEOUT_SECONDS, MIN_WINDOW_SECONDS, SETTLE_MARGIN_SECONDS, isPayerFault, microToUsdc, paymentIdOf, settleReasonOf, settleTxOf, type Gate, type PaymentId, type Schemes, type TestHooks, type X402Config } from '../x402/seller.js';
 import { MAX_INTERVAL_SECONDS } from '../offer.js';
@@ -83,6 +85,11 @@ export interface DoorDeps {
   residents?: { store: ResidentStore; fetchCard: (url: string) => Promise<string>; firstParty: ReadonlySet<string>; alert?: (m: string) => void };
   /** The grant fund's pitch log. Left out: the /v1/grants routes are not mounted. */
   grants?: GrantStore;
+  /**
+   * Bounties (bounties.ts). Left out: the /v1/bounties routes are not mounted. `opensAt` is epoch ms; a lease
+   * opened before it cannot claim. `firstParty` holds lower case payer addresses, as for residents.
+   */
+  bounties?: { store: BountyStore; opensAt: number; firstParty: ReadonlySet<string> };
   /** False answers a pitch `503 fund_closed`. Default: open. */
   fundOpen?: () => boolean;
   /** The grant fund's bearer token. Left out (or no `grants`): the /v1/fund routes do not exist. */
@@ -108,6 +115,7 @@ export interface DoorDeps {
 }
 
 const PITCHES_PER_HOUR = 5;
+const CLAIMS_PER_HOUR = 20;
 const QUEUE_CAP = 50;
 const LIST_CAP = 200;
 
@@ -195,13 +203,13 @@ function publicOffer(o: Offer, r: HostRecord | undefined, fee: Micro, fundingWai
 export const RENTER_TERMS = {
   uptimePromise: 'none',
   onRestart: { disk: 'kept', processes: 'stopped', runs: '~/.charter/boot.sh' },
-  onUnpaid: { lease: 'ends when paidThrough passes', disk: 'kept for the offer\'s home.retentionDays, then removed', reopen: 'the same SSH keys' },
+  onUnpaid: { lease: 'ends when paidThrough passes', disk: 'kept for the offer\'s home.retentionDays (home.shortRetentionDays, when the offer has it, for a home that has paid under 24 hours in all), then removed', reopen: 'the same SSH keys' },
   hostOperatorCanReadDisk: true,
   rentWallet: 'the renter\'s own key; Charter never holds it or its balance',
   price: 'a lease keeps the tickPrice it opened at',
   refund: 'none',
   exitFee: '0',
-  perHost: 'GET /v1/offers: cpu, memoryMiB, tickPrice, home.diskGiB, home.retentionDays, home.slots, home.free, home.root, home.http',
+  perHost: 'GET /v1/offers: cpu, memoryMiB, tickPrice, home.diskGiB, home.retentionDays, home.shortRetentionDays, home.slots, home.free, home.root, home.http',
 } as const;
 
 /** How `GET /v1/door` tells an agent to name a referral. */
@@ -509,6 +517,20 @@ export function doorApp(deps: DoorDeps): express.Express {
     const rec = ledger.get(id)!;
     if (rec.hostReads >= readBudget(rec.ticksPaidByRenter, offerOfSnapshot(rec.offer).intervalSeconds)) throw new BudgetError();
     ledger.read(id);
+  };
+
+  /**
+   * 'grant' while a live grant pays this lease or its home, 'allowance' while an approved or active allowance
+   * pays the home this lease runs (the biller pays the home's own lease, whatever its id); else undefined. A second
+   * payer on the same lease would only race the first for the door's per-lease lock (409 busy). An allowance
+   * that is short or spent for its period may stop paying, so it is not named: the home's renew may pay then.
+   */
+  const paidBy = (id: string): 'grant' | 'allowance' | undefined => {
+    const homeId = ledger.get(id)?.homeId;
+    if (deps.grants?.all().some((g) => (g.leaseId === id || g.homeId === homeId) && (g.state === 'active' || g.state === 'approved_waiting'))) return 'grant';
+    if (homeId === undefined || !deps.allowances || !deps.allowAddress || !deps.allowToken) return undefined;
+    const a = deps.allowances.claimedForHome(homeId);
+    return a && (a.state === 'approved' || a.state === 'active') ? 'allowance' : undefined;
   };
 
   /**
@@ -1365,9 +1387,12 @@ export function doorApp(deps: DoorDeps): express.Express {
       const lease = await leaseStatus(id);
       const rec = ledger.get(id);
       const offer = rec && offerOfSnapshot(rec.offer);
+      const by = paidBy(id);
       res.json({
         lease,
         stopped: rec?.stopped ?? false,
+        // Who pays this lease's ticks besides its renter: the home's own renew loop stands aside for it.
+        ...(by ? { paidBy: by } : {}),
         ...(offer ? { offer: publicOffer(offer, registry.get(offer.hostId), leaseFee(id), false, shareFor(offer, leaseFee(id))) } : {}),
         // The full lease id is what reads a lease, so whoever reads this may opt in for it.
         ...(deps.social ? { social: socialView(deps.social, 'lease', id) } : {}),
@@ -1632,6 +1657,64 @@ export function doorApp(deps: DoorDeps): express.Express {
     });
   }
 
+  if (deps.bounties) {
+    const bounties = deps.bounties;
+    const allowClaim = slidingLimit(now, CLAIMS_PER_HOUR, HOUR_MS);
+    // The grant fund and the allowance biller pay leases on others' behalf: neither is an outside payer.
+    const bountyFirstParty = new Set([...bounties.firstParty, ...[deps.fundAddress, deps.allowAddress].filter((a): a is string => typeof a === 'string').map((a) => a.toLowerCase())]);
+
+    app.get('/v1/bounties', (req, res) => {
+      if (!allowGet(req.ip ?? 'unknown')) return void res.status(429).json({ error: 'rate_limited' });
+      const t = now();
+      res.json({
+        opensAt: bounties.opensAt,
+        closesAt: bounties.opensAt + BOUNTY_DAYS * 86_400_000,
+        paidFrom: 'the Charter grant fund wallet, in USDC on Base, by hand after a person checks the claim',
+        rules: 'Each bounty pays as many takers as its slots (one unless it says more), the first claims a person checks and pays, and a wallet at most once per bounty. Each claim needs a lease opened after the bounty opened, from a wallet that is not Charter\'s, and is paid to that wallet.',
+        bounties: BOUNTIES.map((b) => publicBounty(bounties.store, b, bounties.opensAt, t)),
+      });
+    });
+
+    app.post('/v1/bounties/:id/claims', (req, res) => {
+      if (!allowClaim(req.ip ?? 'unknown')) return void res.status(429).json({ error: 'rate_limited' });
+      const bounty = bountyById(req.params.id as string);
+      if (!bounty) return void res.status(404).json({ error: 'not_found' });
+      const status = publicBounty(bounties.store, bounty, bounties.opensAt, now()).status;
+      if (status !== 'open') return void res.status(409).json({ error: status });
+      const v = validateClaim(bounty, req.body);
+      if (!v.ok) return void res.status(400).json({ error: 'bad_request', detail: v.error });
+      const lease = ledger.get(v.claim.leaseId);
+      if (!lease) return void res.status(422).json({ error: 'unknown_lease' });
+      const listed = lease.homeId ? deps.residents?.store.get(lease.homeId)?.wallet : undefined;
+      const check = doorChecks(bounty, v.claim, lease, ledger.all(), bounties.opensAt, bountyFirstParty, listed);
+      if (!check.ok) return void res.status(check.status).json(check.body);
+      // Checked after the lease: payoutWallet is now the lease's own payer, so nobody can block another's wallet.
+      const live = bounties.store.all().filter((c) => c.state !== 'rejected');
+      const mine = live.filter((c) => c.bountyId === bounty.id);
+      if (mine.some((c) => c.leaseId === v.claim.leaseId || c.payoutWallet === v.claim.payoutWallet)) return void res.status(409).json({ error: 'already_claimed' });
+      if (v.claim.txHash !== undefined && live.some((c) => c.txHash === v.claim.txHash)) return void res.status(409).json({ error: 'tx_already_used' });
+      if (mine.filter((c) => c.state === 'pending').length >= PENDING_CAP) return void res.status(503).json({ error: 'full' });
+      const token = randomBytes(24).toString('hex');
+      const c = bounties.store.add(bounty.id, v.claim, token);
+      res.status(201).json({
+        claimId: c.claimId,
+        claimToken: token,
+        state: c.state,
+        next: `/v1/bounty-claims/${c.claimId}`,
+        message: 'A person checks every claim by hand. Read the next URL with the header x-claim-token to see when it is paid or why it was not.',
+      });
+    });
+
+    app.get('/v1/bounty-claims/:id', (req, res) => {
+      if (!allowGet(req.ip ?? 'unknown')) return void res.status(429).json({ error: 'rate_limited' });
+      const id = req.params.id as string;
+      const c = bounties.store.get(id);
+      if (!c) return void res.status(404).json({ error: 'not_found' });
+      if (!bounties.store.tokenOk(id, req.get('x-claim-token'))) return void res.status(403).json({ error: 'bad_token' });
+      res.json(ownerClaim(c));
+    });
+  }
+
   app.get('/v1/leases/:id/output/:part', async (req, res) => {
     const raw = req.params.part as string;
     if (!NON_NEG_INT.test(raw) || !Number.isSafeInteger(Number(raw)) || Number(raw) >= MAX_OUTPUT_PARTS) {
@@ -1672,6 +1755,9 @@ export function doorApp(deps: DoorDeps): express.Express {
     if (!existsSync(file)) return void res.status(404).json({ error: 'not_found' });
     res.type('application/json').send(readFileSync(file, 'utf8'));
   });
+
+  // The link in charterresident's Moltbook posts: its own path, so the log can tell its visitors from the rest.
+  app.get(CAMPAIGN_PATH, (_req, res) => void res.redirect(302, CAMPAIGN_TARGET));
 
   if (existsSync(webDir)) {
     // `extensions` lets /agents serve agents.html: the address an agent is handed has no file suffix.

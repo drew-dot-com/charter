@@ -13,7 +13,7 @@
 #       tick is at least 10 minutes late: a dry wallet, a dead renew, a box that
 #       cannot reach its payer.
 #   closed missed_tick, disk still kept                                      -> fail
-#       The home lapsed. Its disk and onion stay 7 days; an open with the same
+#       The home lapsed. Its disk and onion stay 1 or 7 days; an open with the same
 #       keys brings it back. Said once, with no daily reminder: a tenant who
 #       stopped paying on purpose is not an outage.
 #   running with time to spare                                               -> ok

@@ -6,7 +6,7 @@ const AGENTS = 'https://charterhome.dev/agents';
 /** What an agent reads first: the procedure in a few sentences, including the tick route the index does not probe. */
 const GUIDANCE = [
   'Rent a sandboxed machine by the hour with a wallet and no account. Read GET /v1/offers (free) for prices and images.',
-  'POST /v1/rent with a job (python: { script } with NumPy and no network; urls: up to five pages fetched in a headless browser) or a home ({ home: { sshKeys } }: a box with its own disk (home.diskGiB) kept 7 days, plain SSH in with ssh -p <port> tenant@<host> from access.ssh (also root on a host whose offer says home.root); image charter-hermes for Hermes Agent preinstalled). offerId is optional: left out, the door picks by host record, then price. Homes are limited (home.slots in the offer); a full host answers busy.',
+  'POST /v1/rent with a job (python: { script } with NumPy and no network; urls: up to five pages fetched in a headless browser) or a home ({ home: { sshKeys } }: a box with its own disk (home.diskGiB) kept up to 7 days after it lapses (home.retentionDays, home.shortRetentionDays), plain SSH in with ssh -p <port> tenant@<host> from access.ssh (also root on a host whose offer says home.root); image charter-hermes for Hermes Agent preinstalled). offerId is optional: left out, the door picks by host record, then price. Homes are limited (home.slots in the offer); a full host answers busy.',
   'Hosts are run by independent operators, not vetted by Charter; an operator can see what runs on its machine. Each offer carries the host\'s record (probes passed, leases finished, success rate).',
   'It answers 402 with the price of one interval (hosts set their own; one interval is an hour), exact first (no deposit) or batch-settlement, USDC on Base. Pay it and the lease opens with its first interval paid.',
   'Keep it running: POST /v1/leases/{leaseId}/ticks with { "index": n } from 1, in order, paid the same way, before paidThrough runs out. Stop by not paying.',
@@ -171,7 +171,7 @@ export function openApiDoc(prices: Micro[], max: Micro, usd: (m: Micro) => strin
                 homeTerms: {
                   type: 'object',
                   description:
-                    'What a home\'s renter gets and does not get on every host: uptimePromise (none), onRestart (disk kept, processes stopped, ~/.charter/boot.sh runs), onUnpaid (the lease ends, the disk is kept for the offer\'s retentionDays), hostOperatorCanReadDisk, rentWallet, price (fixed for a lease at open), refund (none), exitFee (0), and perHost (where the per-host numbers are).',
+                    'What a home\'s renter gets and does not get on every host: uptimePromise (none), onRestart (disk kept, processes stopped, ~/.charter/boot.sh runs), onUnpaid (the lease ends, the disk is kept for the offer\'s retentionDays, or shortRetentionDays under 24 paid hours), hostOperatorCanReadDisk, rentWallet, price (fixed for a lease at open), refund (none), exitFee (0), and perHost (where the per-host numbers are).',
                 },
               },
               required: ['payTo', 'network'],

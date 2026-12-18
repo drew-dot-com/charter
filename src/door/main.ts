@@ -21,11 +21,13 @@ import { capitalAllocator, hostFundingWaiting, HOSTS_FILE, HostRegistry, leasesT
 import { DoorLedger, LEDGER_FILE, offerOfSnapshot } from './ledger.js';
 import { guardedPass } from './pass-guard.js';
 import { startProbes } from './probe.js';
+import { campaignFile, campaignSink } from './campaign.js';
 import { fileRequestSink } from './reqlog.js';
 import { blockAddresses, safeFetch } from './safe-fetch.js';
 import { errorReason } from './redact.js';
 import { doorApp } from './server.js';
 import { AllowanceStore } from './allowances.js';
+import { BOUNTY_CLAIMS_FILE, BountyStore, bountiesCommand } from './bounties.js';
 import { GrantStore, readFundPublic } from './grants.js';
 import { BASE_USDC, buildSchemes, facilitatorOffersBatch, facilitatorSupportedKinds, parseClaimKey, type Schemes, type X402Config } from '../x402/seller.js';
 import { baseUsdcWallet, startSweep } from './sweep.js';
@@ -38,6 +40,8 @@ import { referralsCommand } from './referrals-command.js';
 import { checkResidents, doorFetchCard, residentsCommand, RESIDENTS_FILE, ResidentStore } from './residents.js';
 
 const REQUEST_LOG_FILE = 'requests.jsonl';
+/** Visits to the link in Moltbook text, and what those visitors did the same day (campaign.ts). */
+const CAMPAIGN_FILE = 'moltbook.jsonl';
 /** The body a host may answer the door with: an output part (48 KiB as base64) and its JSON wrapper fit. */
 const HOST_MAX_BYTES = 128 * 1024;
 
@@ -132,6 +136,10 @@ async function main(): Promise<void> {
   blockAddresses(funding.selfAddrs);
 
   const grants = new GrantStore(join(dataDir, 'grants.jsonl'), Date.now);
+  // Bounties are off until CHARTER_BOUNTIES_OPEN_AT names when they open (an ISO time): no routes, no page data.
+  const bountiesRaw = env.CHARTER_BOUNTIES_OPEN_AT?.trim();
+  const bountiesOpenAt = bountiesRaw ? Date.parse(bountiesRaw) : undefined;
+  if (bountiesOpenAt !== undefined && !Number.isFinite(bountiesOpenAt)) throw new Error(`CHARTER_BOUNTIES_OPEN_AT must be an ISO time: ${JSON.stringify(bountiesRaw)}`);
   const webBlocks = new WebBlocks(join(dataDir, WEB_BLOCKS_FILE));
   const residentStore = new ResidentStore(join(dataDir, RESIDENTS_FILE));
   const firstParty = new Set(
@@ -254,6 +262,7 @@ async function main(): Promise<void> {
     grants,
     webOff: (homeId) => webBlocks.blocked(homeId) || grants.grantWeb(homeId) === 'off',
     residents: { store: residentStore, fetchCard, firstParty, alert: (m) => console.error(`charter-door ${m}`) },
+    ...(bountiesOpenAt !== undefined ? { bounties: { store: new BountyStore(join(dataDir, BOUNTY_CLAIMS_FILE), Date.now), opensAt: bountiesOpenAt, firstParty } } : {}),
     fundOpen,
     ...(fundToken ? { fundToken } : {}),
     ...(fundAddressRaw ? { fundAddress: fundAddressRaw.toLowerCase() } : {}),
@@ -268,7 +277,7 @@ async function main(): Promise<void> {
     offerBatch,
     ...(trustProxy === undefined ? {} : { trustProxy }),
     ...(env.CHARTER_CONTACT_EMAIL?.trim() ? { contactEmail: env.CHARTER_CONTACT_EMAIL.trim() } : {}),
-    ...(env.CHARTER_REQUEST_LOG?.trim() === 'off' ? {} : { requestSink: fileRequestSink(join(dataDir, REQUEST_LOG_FILE)) }),
+    ...(env.CHARTER_REQUEST_LOG?.trim() === 'off' ? {} : { requestSink: campaignSink(fileRequestSink(join(dataDir, REQUEST_LOG_FILE)), campaignFile(join(dataDir, CAMPAIGN_FILE))) }),
   });
   const host = env.CHARTER_DOOR_HOST?.trim() || '127.0.0.1';
   const server = app.listen(port, host);
@@ -400,6 +409,10 @@ if (process.argv[2] === 'web') {
 
 if (process.argv[2] === 'residents') {
   process.exit(residentsCommand(process.argv.slice(3), process.env, (m) => console.log(m)));
+}
+
+if (process.argv[2] === 'bounties') {
+  process.exit(bountiesCommand(process.argv.slice(3), process.env, Date.now, (m) => console.log(m)));
 }
 
 if (process.argv[2] === 'hosts') {

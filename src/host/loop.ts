@@ -32,6 +32,8 @@ export interface LoopDeps {
   watched?: Set<string>;
   /** Required once any home lease exists. */
   homes?: HomeStore;
+  /** The length of one paid interval, for a home's total paid time. Default: an hour. */
+  intervalMs?: number;
   /** Home ids whose onion conf this process has written. Created on first use. */
   published?: Set<string>;
   /** When a failed onion publish was last tried, per home. Created on first use. */
@@ -46,9 +48,9 @@ export interface LoopDeps {
   sleep?: (ms: number) => Promise<void>;
 }
 
-/** Home slots not held by a live home lease, never below 0. */
-export function homesFree(store: LeaseStore, maxHomes: number): number {
-  return Math.max(0, maxHomes - store.all().filter((l) => isLive(l) && isHome(l)).length);
+/** Home slots not held by a live home lease, and no more than the new disks that fit (`disksFit`); never below 0. */
+export function homesFree(store: LeaseStore, maxHomes: number, disksFit = Infinity): number {
+  return Math.max(0, Math.min(disksFit, maxHomes - store.all().filter((l) => isLive(l) && isHome(l)).length));
 }
 
 function liveHomeIds(deps: LoopDeps): Set<string> {
@@ -64,13 +66,16 @@ function heldByOther(deps: LoopDeps, leaseId: string, homeId: string): boolean {
 /**
  * Marks a paid home retained before its lease becomes non-live (or before retiring its onion), so
  * a concurrent homeSweep — or a sweep after a crash mid-stop — never sees a closed paid home with
- * `paidOnce: false` and deletes its disk instead of keeping it for HOME_RETENTION_MS.
+ * `paidOnce: false` and deletes its disk instead of keeping it for its hold.
+ * The paid time is summed from the leases, which are never pruned, so marking one close twice counts it once.
  */
 function markPaidClosed(deps: LoopDeps, homeId: string, now: number): boolean {
   const rec = deps.homes?.get(homeId);
   if (!rec) return false;
   if (!rec.paidOnce || rec.lastClosedAt !== now) {
-    deps.homes!.put({ ...rec, paidOnce: true, lastClosedAt: now });
+    const intervals = deps.store.all().reduce((n, l) => (l.homeId === homeId ? n + l.paidIntervals : n), 0);
+    const paidMs = intervals * (deps.intervalMs ?? 3_600_000);
+    deps.homes!.put({ ...rec, paidOnce: true, lastClosedAt: now, paidMs });
   }
   return true;
 }
@@ -212,6 +217,9 @@ function watchExit(deps: LoopDeps, id: string): void {
     if (!cur) return;
     const next = onJobExit(cur, parts);
     if (next !== cur) deps.store.put(next);
+    // The output lives in the host's own out dir, not the container: an exited job's container holds
+    // nothing anyone reads, so remove it (and the old image it pins) instead of keeping it forever.
+    await stop(deps, id);
   })();
 }
 

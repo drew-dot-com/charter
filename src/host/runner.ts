@@ -19,7 +19,7 @@ import {
   freeBytes as statFreeBytes,
   pendingGrowthBytes as statPendingGrowthBytes,
   HOME_DISK_GIB,
-  HOME_FREE_FLOOR_BYTES,
+  homeDisksFit,
   HomeError,
   loopDevice,
   removeVolume,
@@ -34,6 +34,8 @@ export type RunnerErrorCode =
   | 'bad_input'
   | 'bad_output'
   | 'boot_failed'
+  /** No room for a new home's disk: the host is full, not broken. */
+  | 'no_disk'
   /** docker did not answer: nothing can be said about any container. */
   | 'docker_unavailable';
 
@@ -295,6 +297,7 @@ export function dockerRunner(opts: {
       port: allocatePort(h.homes.all().map((r) => r.port)),
       createdAt: (h.now ?? Date.now)(),
       paidOnce: false,
+      shortHold: true,
       ...(h.root ? { layout: 2 as const } : {}),
     };
     const dir = join(h.homesDir, homeId);
@@ -310,7 +313,7 @@ export function dockerRunner(opts: {
         const free = await (h.freeBytes ?? statFreeBytes)(h.homesDir);
         const pending = await (h.pendingGrowthBytes ?? statPendingGrowthBytes)(h.homesDir);
         // Every sparse disk can grow to its full size, this one and the ones already here: keep the floor even then.
-        if (free - pending - gib * 1024 ** 3 < HOME_FREE_FLOOR_BYTES) throw new RunnerError('boot_failed', 'no disk');
+        if (homeDisksFit(free, pending, gib) < 1) throw new RunnerError('no_disk');
         madeDir = (await mkdir(dir, { recursive: true })) !== undefined;
         madeDisk = true;
         await createDisk(h.tools, disk, gib, rec.layout === 2 ? '0:0' : undefined);

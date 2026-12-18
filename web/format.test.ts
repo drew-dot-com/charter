@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ago, clock, decodeOutput, duration, formatUsdc, landingLink, offerFreshness, parseOffer, perHourNote, pricePerHour, recordLabel, shortHex, sizeLabel, tickOutcome } from './format.js';
+import { ago, clock, decodeOutput, duration, formatUsdc, homeKeptDays, landingLink, offerFreshness, parseOffer, perHourNote, pricePerHour, recordLabel, shortHex, sizeLabel, tickOutcome } from './format.js';
 
 const b64 = (s: string | Uint8Array) => Buffer.from(s).toString('base64');
 
@@ -202,6 +202,19 @@ test('parseOffer drops a fractional interval, a negative cpu and a fractional me
   assert.equal(parseOffer({ ...base, intervalSeconds: 30.5 }), undefined);
   assert.equal(parseOffer({ ...base, cpu: -1 }), undefined);
   assert.equal(parseOffer({ ...base, memoryMiB: 0.5 }), undefined);
+});
+
+test('homeKeptDays: the short hold under 24 paid hours on a host that has one, the long hold otherwise', () => {
+  const at = (home: object | undefined, paid: number, intervalSeconds = 3600) =>
+    homeKeptDays(parseOffer({ offerId: 'a:b', cpu: 1, memoryMiB: 1024, intervalSeconds, tickPrice: '7000', hiddenHost: true, images: ['charter-home'], home }), paid);
+  const short = { diskGiB: 2, retentionDays: 7, shortRetentionDays: 1, slots: 1 };
+  assert.equal(at(short, 1), 1);
+  assert.equal(at(short, 23), 1);
+  assert.equal(at(short, 24), 7);
+  assert.equal(at(short, 24, 1800), 1);
+  assert.equal(at({ diskGiB: 2, retentionDays: 7, slots: 1 }, 1), 7, 'an older host keeps every paid home the long time');
+  assert.equal(at(undefined, 1), 7);
+  assert.equal(homeKeptDays(undefined, 1), 7);
 });
 
 test('parseOffer keeps a well-formed home and drops a malformed one', () => {

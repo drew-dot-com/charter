@@ -11,7 +11,7 @@ import { BASE_USDC, buildSchemes, facilitatorOffersBatch, parseClaimKey, type X4
 import { loadConfig } from './config.js';
 import { doorWatch, hostRegistrar } from './door-link.js';
 import { HOME_SWEEP_MS, homesFree, OFFER_LIFETIME_MS, homeSweep, reconcile, windowTick } from './loop.js';
-import { HomeStore } from './homes.js';
+import { freeBytes, homeDisksFit, HomeStore, pendingGrowthBytes } from './homes.js';
 import { hostHttpApp } from './http.js';
 import { dockerRunner } from './runner.js';
 import { fixTickPrices, LeaseStore, leasePrices } from './store.js';
@@ -116,7 +116,7 @@ async function main(argv: string[]): Promise<number> {
         : undefined,
   });
   // One object for reconcile, windowTick and homeSweep, so watched and published persist across ticks.
-  const deps = { store, runner, now, homes, log, published: new Set<string>(), onionBeside: !!(h?.publicHost && h.onion) };
+  const deps = { store, runner, now, homes, intervalMs: cfg.offer.intervalSeconds * 1000, log, published: new Set<string>(), onionBeside: !!(h?.publicHost && h.onion) };
   await reconcile(deps);
 
   // Ticks are paid to CHARTER_HOST_PAY_TO by the door's batch-settlement vouchers, claimed here through the facilitator.
@@ -129,8 +129,23 @@ async function main(argv: string[]): Promise<number> {
   await watch.refresh();
   watch.start();
 
+  // New home disks that fit, as last read: the offer is built without waiting for the disk.
+  let disksFit: number | undefined;
+  const readDisks = async () => {
+    const home = h;
+    if (!home) return;
+    try {
+      // A host's first run has no homes yet.
+      mkdirSync(home.dir, { recursive: true });
+      disksFit = homeDisksFit(await freeBytes(home.dir), await pendingGrowthBytes(home.dir), home.diskGib);
+    } catch (e) {
+      log(`home disk space not read: ${String(e)}`);
+    }
+  };
+  await readDisks();
+
   const offerNow = (): Offer => {
-    const free = cfg.offer.home ? homesFree(store, cfg.maxHomes) : undefined;
+    const free = cfg.offer.home ? homesFree(store, cfg.maxHomes, disksFit) : undefined;
     const base = { ...cfg.offer, expiresAt: now() + OFFER_LIFETIME_MS };
     return cfg.offer.home && free !== undefined ? { ...base, home: { ...cfg.offer.home, free } } : base;
   };
@@ -156,11 +171,12 @@ async function main(argv: string[]): Promise<number> {
   startClaims(claims, { log: (m) => console.log(m), idleMs: () => idleMsFor([cfg.offer.intervalSeconds]), refundIdleMs: () => REFUND_IDLE_HOST_MS });
 
   const registrar = hostRegistrar({ doorUrl: cfg.doorUrl, hostUrl: cfg.hostUrl, log });
-  let lastFree = cfg.offer.home ? homesFree(store, cfg.maxHomes) : undefined;
-  // Free home slots change when a home opens or closes: the door is told at once, not at its next refresh.
+  let lastFree = cfg.offer.home ? homesFree(store, cfg.maxHomes, disksFit) : undefined;
+  // Free home slots change when a home opens or closes, or a kept disk is removed: the door is told at once, not at its next refresh.
   const registerIfFreeChanged = async () => {
     if (!cfg.offer.home) return;
-    const free = homesFree(store, cfg.maxHomes);
+    await readDisks();
+    const free = homesFree(store, cfg.maxHomes, disksFit);
     if (free === lastFree) return;
     lastFree = free;
     await registrar.register();

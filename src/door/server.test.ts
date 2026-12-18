@@ -2526,6 +2526,17 @@ test('a door given a request sink reports each request', async () => {
   }
 });
 
+test('GET /moltbook sends a reader on to the agents page', async () => {
+  const d = await start(fakeHost());
+  try {
+    const r = await d.get('/moltbook');
+    assert.equal(r.redirected, true);
+    assert.equal(new URL(r.url).pathname, '/agents');
+  } finally {
+    d.close();
+  }
+});
+
 test('the door opens and ticks a host over httpHostApi', async () => {
   // The host: its real HTTPS app (here plain HTTP on loopback) with a tick gate that asks no payment.
   const store = new LeaseStore();

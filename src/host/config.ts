@@ -4,7 +4,7 @@ import { HOME_IMAGES } from '../jobs.js';
 import { hostIdOf, normalizeHostUrl } from '../door/hosts.js';
 import { parseXHandle } from '../door/optin-codes.js';
 import type { Micro, Offer } from '../types.js';
-import { HOME_DISK_GIB, HOME_DISK_GIB_MAX, HOME_RETENTION_MS } from './homes.js';
+import { HOME_DISK_GIB, HOME_DISK_GIB_MAX, HOME_RETENTION_MS, HOME_SHORT_RETENTION_MS } from './homes.js';
 
 export interface HostConfig {
   /** CHARTER_HOST_URL, normalized: the public HTTPS address the door reaches this host at, and its identity. */
@@ -236,7 +236,7 @@ export function loadConfig(env: Record<string, string | undefined>): HostConfig 
       hiddenEgress: proxy !== undefined,
       expiresAt: 0,
       ...(maxHomes > 0
-        ? { home: { diskGiB: home?.diskGib ?? HOME_DISK_GIB, retentionDays: HOME_RETENTION_MS / 86_400_000, slots: maxHomes, ...(home?.root ? { root: true as const } : {}), ...(home?.webDomain ? { http: true as const } : {}) } }
+        ? { home: { diskGiB: home?.diskGib ?? HOME_DISK_GIB, retentionDays: HOME_RETENTION_MS / 86_400_000, shortRetentionDays: HOME_SHORT_RETENTION_MS / 86_400_000, slots: maxHomes, ...(home?.root ? { root: true as const } : {}), ...(home?.webDomain ? { http: true as const } : {}) } }
         : {}),
       ...(xHandle !== undefined ? { xHandle } : {}),
     },

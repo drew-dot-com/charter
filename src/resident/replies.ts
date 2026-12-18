@@ -58,7 +58,7 @@ export const RESIDENT_BRIEF =
 
 export interface ResidentDeps {
   cfg: ResidentConfig;
-  mb: Pick<MoltbookClient, 'home' | 'ownPosts' | 'comments' | 'comment' | 'verify' | 'commentAlive' | 'markRead'>;
+  mb: Pick<MoltbookClient, 'home' | 'ownPosts' | 'comments' | 'comment' | 'verify' | 'commentAlive' | 'markRead' | 'newPosts' | 'post' | 'createPost' | 'postAlive'>;
   model: Model;
   tg: Telegram;
   /** The kill switch: paused, heartbeat, attempts, alerts and the log. */

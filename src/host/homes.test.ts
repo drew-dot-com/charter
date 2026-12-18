@@ -7,7 +7,9 @@ import type { Exec } from '../exec.js';
 import {
   HomeError,
   HomeStore,
+  HOME_LONG_STAY_MS,
   HOME_RETENTION_MS,
+  HOME_SHORT_RETENTION_MS,
   allocatePort,
   attachDisk,
   createDisk,
@@ -15,6 +17,7 @@ import {
   diskPath,
   ensureVolume,
   freeBytes,
+  homeDisksFit,
   homeIdOfWebName,
   pendingGrowthBytes,
   removeVolume,
@@ -238,6 +241,22 @@ test('sweepDue: an unpaid home with no live lease is due at once, a paid one exa
   assert.deepEqual(sweepDue(s, new Set(['live', 'unpaid', 'paid', 'orphan']), T + 10 * HOME_RETENTION_MS), []);
 });
 
+test('sweepDue: a new home that paid under 24 hours in all is kept 1 day, any other paid home 7 days', () => {
+  const T = 1_000_000;
+  const s = new HomeStore();
+  const put = (homeId: string, over: object) => s.put({ homeId, port: 22000, createdAt: 0, paidOnce: true, lastClosedAt: T, ...over });
+  put('short', { shortHold: true, paidMs: HOME_LONG_STAY_MS - 1 });
+  put('long', { shortHold: true, paidMs: HOME_LONG_STAY_MS });
+  put('old', { paidMs: 3_600_000 }); // made before the rule: promised 7 days
+  put('unknown', { shortHold: true });
+  const ids = (now: number, live: string[] = []) => sweepDue(s, new Set(live), now).map((r) => r.homeId).sort();
+  assert.deepEqual(ids(T + HOME_SHORT_RETENTION_MS - 1), []);
+  assert.deepEqual(ids(T + HOME_SHORT_RETENTION_MS), ['short']);
+  assert.deepEqual(ids(T + HOME_SHORT_RETENTION_MS, ['short']), []);
+  assert.deepEqual(ids(T + HOME_RETENTION_MS - 1), ['short']);
+  assert.deepEqual(ids(T + HOME_RETENTION_MS), ['long', 'old', 'short', 'unknown']);
+});
+
 test('webPortOf: the loopback port of a home\'s web server is its SSH port plus 1000', () => {
   assert.equal(webPortOf({ homeId: 'a'.repeat(16), port: 22000, createdAt: 0, paidOnce: false }), 23000);
   assert.equal(webPortOf({ homeId: 'a'.repeat(16), port: 22099, createdAt: 0, paidOnce: false }), 23099);
@@ -266,4 +285,13 @@ test('homeIdOfWebName: any other name is no home', () => {
   ]) {
     assert.equal(homeIdOfWebName(host, 'homes.example.net'), undefined, String(host));
   }
+});
+
+test('homeDisksFit counts the new disks that fit above the floor once the existing ones are full', () => {
+  const GIB = 1024 ** 3;
+  // hel1 on 2026-12-15: 77 GiB free, 65 GiB of it promised to seven part-empty disks.
+  assert.equal(homeDisksFit(77 * GIB, 65 * GIB, 10), 0);
+  assert.equal(homeDisksFit(78 * GIB, 65 * GIB, 10), 1, 'exactly the floor is left');
+  assert.equal(homeDisksFit(98 * GIB, 65 * GIB, 10), 3);
+  assert.equal(homeDisksFit(1 * GIB, 65 * GIB, 10), 0, 'never below 0');
 });

@@ -1,5 +1,5 @@
 import type { Lease } from '../src/types.js';
-import { ago, clock, decodeOutput, duration, formatUsdc, landingLink, offerFreshness, parseOffer, perHourNote, recordLabel, shortHex, sizeLabel, type JobOutput, type PublicOffer, type PythonOutput } from './format.js';
+import { ago, clock, decodeOutput, duration, formatUsdc, homeKeptDays, landingLink, offerFreshness, parseOffer, perHourNote, recordLabel, shortHex, sizeLabel, type JobOutput, type PublicOffer, type PythonOutput } from './format.js';
 import { call, makePost, type Answer, type DoorInfo } from './pay.js';
 import { leaseSettled, nextTickAt, pollMs } from './schedule.js';
 import { applyStatus, clearHalt, newTickState, runTick, shouldTick, type TickState } from './ticker.js';
@@ -905,7 +905,7 @@ function render(p: LeasePage): void {
   const home = isHomeImage(lease?.job.image);
   const ssh = home && lease?.state === 'running' ? sshLine(lease.access) : undefined;
   const restarts = home ? lease?.restarts ?? 0 : 0;
-  const keptDays = p.offer?.home?.retentionDays ?? 7;
+  const keptDays = homeKeptDays(p.offer, lease?.paidIntervals ?? 0);
   setRegion(ui.access, `${home}|${lease?.state}|${ssh}|${restarts}|${lease?.paidIntervals}|${keptDays}`, () => {
     if (!home || !lease) return [];
     const out: Child[] = [];
@@ -923,7 +923,7 @@ function render(p: LeasePage): void {
     } else if (lease.state === 'done' || (lease.state === 'closed' && lease.paidIntervals > 0)) {
       // A home that paid keeps its disk for the host's retention time (the host never marks a home done;
       // if one arrives, say what is true rather than wait for output). One that never paid keeps nothing.
-      out.push(el('p', 'muted', `This home is closed. Its disk is kept for ${keptDays} ${keptDays === 1 ? 'day' : 'days'}; open again with the same keys to get it back.`));
+      out.push(el('p', 'muted', `This home is closed. Its disk is kept for at least ${keptDays} ${keptDays === 1 ? 'day' : 'days'}; open again with the same keys to get it back.`));
     }
     if (restarts > 0) out.push(el('p', 'muted', `The host restarted this home ${restarts} ${restarts === 1 ? 'time' : 'times'}.`));
     return out;

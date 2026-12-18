@@ -104,6 +104,13 @@ export function openHandler(deps: HostDeps): express.RequestHandler {
       // Created, not started: nothing of the job runs until tick 0 is paid.
       await runner.create(leaseId, job);
     } catch (e) {
+      if (e instanceof RunnerError && e.code === 'no_disk') {
+        // Full, like a host out of slots: `boot_failed` would count against the host and hide it at the door.
+        deps.log?.(`open ${leaseId} refused: no_disk`);
+        const cur = store.get(leaseId)!;
+        if (cur.state === 'booting') store.put({ ...cur, state: 'closed', closedReason: 'busy' });
+        return void res.json({ leaseId, state: 'closed', closedReason: 'busy', error: 'no_disk' });
+      }
       const refused =
         e instanceof RunnerError && (e.code === 'image_not_allowed' || e.code === 'arg_not_allowed' || e.code === 'bad_input');
       // A full port range is the host's state, not a secret: say so instead of the bare code.

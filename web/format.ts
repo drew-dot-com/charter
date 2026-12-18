@@ -214,7 +214,7 @@ export interface PublicOffer {
   /** Epoch ms the newest of those opened. */
   lastLeaseAt?: number;
   /** Set when the host runs homes. `tested`: a paid home on this host has reached running. */
-  home?: { diskGiB: number; retentionDays: number; slots: number; tested?: boolean };
+  home?: { diskGiB: number; retentionDays: number; shortRetentionDays?: number; slots: number; tested?: boolean };
   /** Who runs the host: always an independent operator, when the door said. */
   operator?: 'independent';
   /** The host's track record at this door, when the door said. */
@@ -278,7 +278,7 @@ export function parseOffer(o: unknown): PublicOffer | undefined {
     const lastLeaseAt = num(x.lastLeaseAt);
     const h = x.home as Partial<NonNullable<PublicOffer['home']>> | undefined;
     const home = h && pos(h.diskGiB) && pos(h.retentionDays) && pos(h.slots)
-      ? { diskGiB: h.diskGiB, retentionDays: h.retentionDays, slots: h.slots, ...(typeof h.tested === 'boolean' ? { tested: h.tested } : {}) }
+      ? { diskGiB: h.diskGiB, retentionDays: h.retentionDays, ...(pos(h.shortRetentionDays) ? { shortRetentionDays: h.shortRetentionDays } : {}), slots: h.slots, ...(typeof h.tested === 'boolean' ? { tested: h.tested } : {}) }
       : undefined;
     const record = parseRecord((x as { record?: unknown }).record);
     return {
@@ -292,6 +292,17 @@ export function parseOffer(o: unknown): PublicOffer | undefined {
     };
   }
   return undefined;
+}
+
+/**
+ * How many days this closed home's disk is kept, from what the page knows: this lease's own paid time. A home that
+ * also paid on earlier leases may be kept longer, never shorter.
+ */
+export function homeKeptDays(offer: Pick<PublicOffer, 'home' | 'intervalSeconds'> | undefined, paidIntervals: number): number {
+  const home = offer?.home;
+  if (!offer || !home) return 7;
+  const short = home.shortRetentionDays !== undefined && paidIntervals * offer.intervalSeconds < 86_400;
+  return short ? home.shortRetentionDays! : home.retentionDays;
 }
 
 /** The price could not be checked (a failed lookup), as opposed to a payment request that does not match it. */

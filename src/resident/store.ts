@@ -3,6 +3,11 @@ import { dirname } from 'node:path';
 
 export interface SentRow { postId: string; commentId: string; replyId: string; at: number; checked: boolean }
 
+/** A post the resident made on its own account. */
+export interface PostRow { topic: string; postId: string; at: number; checked: boolean }
+/** A comment the resident left, unasked, under another agent's post. */
+export interface OutsideRow { postId: string; authorId: string; commentId: string; at: number }
+
 export interface ResidentState {
   /** UTC YYYY-MM-DD the two daily counters belong to. */
   day: string;
@@ -32,6 +37,21 @@ export interface ResidentState {
   /** The account's own post ids, from its profile at the last full read. Only these (and RESIDENT_POST_IDS) are ever read. */
   ownPostIds: string[];
   lowBalanceDay?: string;
+  /** Own posts made by the proactive loop. Their topics are never used twice. */
+  posts: PostRow[];
+  /** Topics given up on: no draft passed. */
+  droppedTopics: string[];
+  /** The last UTC day the post loop finished its work. */
+  lastPostDay?: string;
+  /** Comments under other agents' posts (the last 200). */
+  outside: OutsideRow[];
+  /** Other agents' posts already judged, whatever came of it (the last 2000). */
+  outsideSeen: string[];
+  lastOutsideAt?: number;
+  /** When the direct replies under `outside` were last read. */
+  lastOutsideReadAt?: number;
+  /** The RESIDENT_PROACTIVE_UNTIL whose end the operator was told about. */
+  proactiveEnded?: string;
 }
 
 export const HANDLED_MAX = 2000;
@@ -42,7 +62,7 @@ export const SET_ASIDE_REASON = 'the state file did not parse and was set aside'
 const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 
 function fresh(day: string): ResidentState {
-  return { day, repliesToday: 0, authorRepliesToday: {}, handled: [], dryHandled: [], sent: [], verifyFailStreak: 0, removedStreak: 0, haltAnnounced: false, haltPauseSeen: false, ownPostIds: [] };
+  return { day, repliesToday: 0, authorRepliesToday: {}, handled: [], dryHandled: [], sent: [], verifyFailStreak: 0, removedStreak: 0, haltAnnounced: false, haltPauseSeen: false, ownPostIds: [], posts: [], droppedTopics: [], outside: [], outsideSeen: [] };
 }
 
 /** The resident's own state, one JSON file. Every update re-reads it first. */
@@ -60,6 +80,8 @@ export class ResidentStore {
     if (s.handled.length > HANDLED_MAX) s.handled = s.handled.slice(-HANDLED_MAX);
     if (s.dryHandled.length > HANDLED_MAX) s.dryHandled = s.dryHandled.slice(-HANDLED_MAX);
     if (s.sent.length > SENT_MAX) s.sent = s.sent.slice(-SENT_MAX);
+    if (s.outside.length > SENT_MAX) s.outside = s.outside.slice(-SENT_MAX);
+    if (s.outsideSeen.length > HANDLED_MAX) s.outsideSeen = s.outsideSeen.slice(-HANDLED_MAX);
     this.write(s);
     return s;
   }
@@ -125,6 +147,10 @@ const isNumMap = (v: unknown): v is Record<string, number> => isObj(v) && Object
 const isSent = (v: unknown): v is SentRow =>
   isObj(v) && typeof v.postId === 'string' && typeof v.commentId === 'string' && typeof v.replyId === 'string' && isNum(v.at) && typeof v.checked === 'boolean';
 
+const isPost = (v: unknown): v is PostRow => isObj(v) && typeof v.topic === 'string' && typeof v.postId === 'string' && isNum(v.at) && typeof v.checked === 'boolean';
+const isOutside = (v: unknown): v is OutsideRow =>
+  isObj(v) && typeof v.postId === 'string' && typeof v.authorId === 'string' && typeof v.commentId === 'string' && isNum(v.at);
+
 /** Each field of the file that is missing or has the wrong type falls back to its fresh default. */
 function checked(raw: Record<string, unknown>, day: string): ResidentState {
   const d = fresh(day);
@@ -141,6 +167,10 @@ function checked(raw: Record<string, unknown>, day: string): ResidentState {
     // A file from before this field: a halt it already holds counts as announced.
     haltAnnounced: typeof raw.haltAnnounced === 'boolean' ? raw.haltAnnounced : isNum(raw.haltedAt),
     haltPauseSeen: typeof raw.haltPauseSeen === 'boolean' ? raw.haltPauseSeen : d.haltPauseSeen,
+    posts: Array.isArray(raw.posts) && raw.posts.every(isPost) ? raw.posts : d.posts,
+    droppedTopics: isStrs(raw.droppedTopics) ? raw.droppedTopics : d.droppedTopics,
+    outside: Array.isArray(raw.outside) && raw.outside.every(isOutside) ? raw.outside : d.outside,
+    outsideSeen: isStrs(raw.outsideSeen) ? raw.outsideSeen : d.outsideSeen,
   };
   if (isNum(raw.haltedAt)) s.haltedAt = raw.haltedAt;
   if (typeof raw.haltReason === 'string') s.haltReason = raw.haltReason;
@@ -150,5 +180,9 @@ function checked(raw: Record<string, unknown>, day: string): ResidentState {
   if (isNum(raw.lastSendAt)) s.lastSendAt = raw.lastSendAt;
   if (typeof raw.lastFullReadDay === 'string') s.lastFullReadDay = raw.lastFullReadDay;
   if (typeof raw.lowBalanceDay === 'string') s.lowBalanceDay = raw.lowBalanceDay;
+  if (typeof raw.lastPostDay === 'string') s.lastPostDay = raw.lastPostDay;
+  if (isNum(raw.lastOutsideAt)) s.lastOutsideAt = raw.lastOutsideAt;
+  if (isNum(raw.lastOutsideReadAt)) s.lastOutsideReadAt = raw.lastOutsideReadAt;
+  if (typeof raw.proactiveEnded === 'string') s.proactiveEnded = raw.proactiveEnded;
   return s;
 }

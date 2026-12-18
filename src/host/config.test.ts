@@ -94,7 +94,7 @@ const HOME_ENV = {
 test('a host with homes needs the anon paths and advertises its terms', () => {
   const c = loadConfig(HOME_ENV);
   assert.equal(c.maxHomes, 1);
-  assert.deepEqual(c.offer.home, { diskGiB: 2, retentionDays: 7, slots: 1 });
+  assert.deepEqual(c.offer.home, { diskGiB: 2, retentionDays: 7, shortRetentionDays: 1, slots: 1 });
   assert.deepEqual(c.home, {
     dir: '/var/charter/homes',
     network: 'charter-home',

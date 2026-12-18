@@ -33,7 +33,7 @@ steps: README.md, "Run a host".
 | `CHARTER_CPU` | no | `1` | Advertised CPUs. The v1 container limit is fixed at 1 CPU. |
 | `CHARTER_MEMORY_MIB` | no | `1024` | Advertised memory. The v1 container limit is fixed at 1 GiB. |
 | `CHARTER_MAX_HOMES` | no | `0` | Homes live at once, counted inside `CHARTER_MAX_LEASES` (so at most that). `0` offers no homes. The rows below are read only when it is above 0. |
-| `CHARTER_HOME_DISK_GIB` | no | `2` | GiB of each new home's disk, 1 to 64; the offer advertises it as `home.diskGiB`. A new home is refused (`no disk`) unless the free space, less what every existing disk may still grow by, less this size, leaves 3 GiB. A disk that exists keeps its size. |
+| `CHARTER_HOME_DISK_GIB` | no | `2` | GiB of each new home's disk, 1 to 64; the offer advertises it as `home.diskGiB`. A new home is refused (`busy`, `no_disk`), and `home.free` counts no slot for it, unless the free space, less what every existing disk may still grow by, less this size, leaves 3 GiB. A disk that exists keeps its size. |
 | `CHARTER_HOME_ROOT` | no | off | `1`: every new home is also reached as `root`, apt works, and its system lives on its own disk. Refused unless `CHARTER_RUNTIME=runsc`. The offer says `home.root`. |
 | `CHARTER_HOME_PUBLIC_HOST` | no | | A public dotted IPv4 address (no scheme, no port) homes are reached on. A hostname is refused: docker binds this address, and `docker run -p` takes only an IP. Set, it turns the onion off unless `CHARTER_HOME_ONION` is on. Homes take ports 22000-22099. |
 | `CHARTER_HOME_ONION` | no | on without a public host, off with one | `1` publishes each home as an onion service even with a public host set. |
