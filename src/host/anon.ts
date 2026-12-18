@@ -33,8 +33,19 @@ export class AnonError extends Error {
   }
 }
 
+/** A home id as one path segment and one torrc word: no separator, dot or newline can reach a path or the conf. */
+function checkHomeId(homeId: string): void {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(homeId)) throw new AnonError('bad_hostname', `bad home id: ${homeId}`);
+}
+
+function checkPort(port: number): void {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new AnonError('bad_hostname', `bad ssh port: ${port}`);
+}
+
 /** The three torrc lines that expose a home's sshd (127.0.0.1:port) on :22 of its onion. */
 export function hiddenServiceConf(homesDir: string, homeId: string, port: number): string {
+  checkHomeId(homeId);
+  checkPort(port);
   return [
     `HiddenServiceDir ${homesDir}/${homeId}/hs`,
     'HiddenServiceVersion 3',
@@ -62,6 +73,8 @@ export async function reloadAnon(d: AnonDeps): Promise<void> {
 
 /** Idempotent: an unchanged conf is left alone and sends no HUP. */
 export async function publishHiddenService(d: AnonDeps, homeId: string, port: number): Promise<void> {
+  checkHomeId(homeId);
+  checkPort(port);
   const dir = join(d.homesDir, homeId, 'hs');
   await mkdir(dir, { recursive: true, mode: 0o700 });
   // mkdir's mode is masked by umask and skipped on an existing dir; anon refuses a looser one.
@@ -93,12 +106,14 @@ export async function publishHiddenService(d: AnonDeps, homeId: string, port: nu
 
 /** Drops the service from anon but keeps the keys, so the onion address survives a re-publish. */
 export async function retireHiddenService(d: AnonDeps, homeId: string): Promise<void> {
+  checkHomeId(homeId);
   await rm(join(d.hsDir, `${homeId}.conf`), { force: true });
   await reloadAnon(d);
 }
 
 /** The home's onion address once anon has published it; undefined before then. */
 export async function onionHostname(d: AnonDeps, homeId: string): Promise<string | undefined> {
+  checkHomeId(homeId);
   let raw: string;
   try {
     raw = await readFile(join(d.homesDir, homeId, 'hs', 'hostname'), 'utf8');
