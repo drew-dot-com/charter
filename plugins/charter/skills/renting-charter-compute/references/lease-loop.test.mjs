@@ -67,6 +67,12 @@ const MALFORMED = [
     /referral must be a 0x address/],
   ['referral that is a number', '{"python":{"script":"print(1)"},"referral":42}',
     /referral must be a 0x address/],
+  ['a typo\'d referral field', '{"python":{"script":"print(1)"},"referal":"0x0000000000000000000000000000000000000001"}',
+    /unknown field\(s\): referal/],
+  ['a typo\'d home image field', `{"home":{"sshKeys":["${KEY}"],"imag":"charter-hermes"}}`,
+    /unknown field\(s\) in home: imag/],
+  ['an unknown python field', '{"python":{"script":"print(1)","timeout":5}}',
+    /unknown field\(s\) in python: timeout/],
 ];
 
 test('lease-loop: malformed bodies fail with exit 2 and never reach the CLI', async (t) => {
