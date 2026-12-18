@@ -188,6 +188,11 @@ test('idleWaitMs reads again when the next tick comes due, at least a minute and
   // Paid far ahead or no paid time yet: one interval.
   assert.equal(idleWaitMs(now + 10 * 3_600_000, 3600, now), 3_600_000);
   assert.equal(idleWaitMs(undefined, 3600, now), 3_600_000);
+  // No usable interval or paid time in the door's answer: the one-minute floor, never NaN
+  // (sleep(NaN) fires at once and renew would re-read the lease in a busy loop).
+  assert.equal(idleWaitMs(undefined, Number.NaN, now), 60_000);
+  assert.equal(idleWaitMs(now + 3_600_000, 0, now), 60_000);
+  assert.equal(idleWaitMs(Number.NaN, 3600, now), 3_600_000);
 });
 
 test('renew --from that is not the host\'s count pays nothing and exits 2', async () => {
