@@ -198,3 +198,23 @@ test('a home opened but not read back is named by lease id, so it can still be r
     );
   }
 });
+
+test('a home whose status names no offer is named by lease id, instead of paying tick 0 unverified', async () => {
+  const LEASE = 'd'.repeat(32);
+  // The read-back succeeds but carries no offer (or an offer with no id): which host holds the
+  // home, and at what price and interval, is unknown, so open must stop before any tick is paid.
+  for (const body of [
+    { lease: { id: LEASE, state: 'awaiting_first_tick', paidIntervals: 0 } },
+    { lease: { id: LEASE, state: 'awaiting_first_tick', paidIntervals: 0 }, offer: { intervalSeconds: 600 } },
+  ]) {
+    const c = {
+      post: async () => ({ status: 200, body: { leaseId: LEASE, state: 'awaiting_first_tick' } }),
+      get: async () => ({ status: 200, body }),
+      pay: async () => assert.fail('nothing is paid'),
+    } as unknown as DoorClient;
+    await assert.rejects(
+      doorHostApi(c, OFFER_ID).open(homeJob(['ssh-ed25519 AAAA'])),
+      (e: unknown) => e instanceof Error && e.message.includes(LEASE) && /named no offer/.test(e.message) && /nothing was paid/.test(e.message),
+    );
+  }
+});
