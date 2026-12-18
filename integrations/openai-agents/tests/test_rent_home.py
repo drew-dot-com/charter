@@ -170,6 +170,39 @@ class CharterOpenAIAgentsExampleTests(unittest.IsolatedAsyncioTestCase):
                 [call["name"] for call in self.calls(call_log)], ["charter_rent_home"]
             )
 
+    def test_a_non_string_error_field_is_still_a_refusal(self) -> None:
+        # An error object or a bare true is a refusal, not a success the
+        # run may build the next paid call on.
+        for payload in (
+            '{"leaseId": "abc", "hoursPaid": 1, "error": {"code": "busy"}}',
+            '{"leaseId": "abc", "hoursPaid": 1, "error": true}',
+        ):
+            parsed = rent_home._parse_tool_output("charter_extend", payload)
+            self.assertIsNotNone(parsed.error, payload)
+        self.assertIn(
+            "busy",
+            rent_home._parse_tool_output(
+                "charter_extend", '{"error": {"code": "busy"}}'
+            ).error
+            or "",
+        )
+        self.assertEqual(
+            rent_home._parse_tool_output(
+                "charter_extend", '{"error": "busy"}'
+            ).error,
+            "busy",
+        )
+        self.assertIsNone(
+            rent_home._parse_tool_output(
+                "charter_extend", '{"leaseId": "abc", "hoursPaid": 1}'
+            ).error
+        )
+        self.assertIsNone(
+            rent_home._parse_tool_output(
+                "charter_extend", '{"leaseId": "abc", "error": null}'
+            ).error
+        )
+
     def test_bad_key_arguments_exit_2_without_starting_mcp(self) -> None:
         factory_calls: list[tuple[str | None, str | None]] = []
 
