@@ -45,13 +45,16 @@ function usdc(micro: number): string {
   return frac ? `${whole}.${frac}` : String(whole);
 }
 
+/** A finite ms a Date can hold: past 8.64e15 either way `toISOString` throws RangeError. */
+const inDateRange = (ms: number): boolean => Number.isFinite(ms) && Math.abs(ms) <= 8.64e15;
+
 function day(ms: number): string {
-  return Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 10) : '';
+  return inDateRange(ms) ? new Date(ms).toISOString().slice(0, 10) : '';
 }
 
 /** YYYY-MM-DD HH:MM UTC. */
 function minute(ms: number): string {
-  return Number.isFinite(ms) ? `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC` : '';
+  return inDateRange(ms) ? `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC` : '';
 }
 
 export function renderResident(row: ResidentRow, card: Card | undefined): string {
