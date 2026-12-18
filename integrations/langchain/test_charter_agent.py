@@ -171,6 +171,34 @@ class CharterAgentTest(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertEqual(paid_calls(calls), [])
 
+    def test_oversized_script_is_not_read_whole(self):
+        big = Path(self.tmp.name) / "big.py"
+        big.write_bytes(b"#" * (charter_agent.MAX_SCRIPT_BYTES * 4))
+        reads = []
+        real_open = Path.open
+
+        class Tracking:
+            def __init__(self, raw):
+                self.raw = raw
+
+            def read(self, n=-1):
+                reads.append(n)
+                return self.raw.read(n)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return self.raw.__exit__(*exc)
+
+        def tracking_open(self_path, mode="r", *args, **kwargs):
+            return Tracking(real_open(self_path, mode, *args, **kwargs))
+
+        with mock.patch.object(Path, "open", tracking_open):
+            with self.assertRaises(charter_agent.UsageError):
+                charter_agent.load_script(str(big))
+        self.assertEqual(reads, [charter_agent.MAX_SCRIPT_BYTES + 1])
+
     def test_empty_script_exits_2_with_no_calls(self):
         empty = Path(self.tmp.name) / "empty.py"
         empty.write_bytes(b"")
