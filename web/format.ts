@@ -12,9 +12,11 @@ export function sizeLabel(cpu: number, memoryMiB: number): string {
 
 /** USDC micro-units as dollars: two decimals at least, up to six. */
 export function formatUsdc(micro: bigint): string {
-  const whole = micro / 1_000_000n;
-  const frac = (micro % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '').padEnd(2, '0');
-  return `$${whole}.${frac}`;
+  const sign = micro < 0n ? '-' : '';
+  const abs = micro < 0n ? -micro : micro;
+  const whole = abs / 1_000_000n;
+  const frac = (abs % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '').padEnd(2, '0');
+  return `${sign}$${whole}.${frac}`;
 }
 
 /** Micro-units per hour for a tick price (a decimal string) and an interval. */
