@@ -198,3 +198,44 @@ test('a home opened but not read back is named by lease id, so it can still be r
     );
   }
 });
+
+test('output refuses a malformed part answer, instead of joining a truncated or duplicated output', async () => {
+  const LEASE = 'd'.repeat(32);
+  const b64 = (t: string) => Buffer.from(t).toString('base64');
+  const apiOf = (parts: unknown[]) =>
+    doorHostApi(
+      {
+        get: async (p: string) => ({ status: 200, body: parts[Number(p.split('/').at(-1))] }),
+      } as unknown as DoorClient,
+      OFFER_ID,
+    );
+  // Well-formed parts still join in order, and a single part reads back as itself.
+  const good = apiOf([
+    { part: 0, parts: 2, data: b64('ab') },
+    { part: 1, parts: 2, data: b64('cd') },
+  ]);
+  assert.deepEqual(await good.output(LEASE), Buffer.from('abcd'));
+  assert.deepEqual(await good.outputPart(LEASE, 1), { part: 1, parts: 2, data: b64('cd') });
+  const bad: unknown[][] = [
+    [{ part: 0, parts: 0, data: b64('ghost') }], // no parts, yet data: the host's own handler 404s part 0 of 0
+    [{ part: 0, parts: -2, data: b64('ghost') }],
+    [
+      { part: 0, parts: 2, data: b64('ab') },
+      { part: 1, parts: 99, data: b64('ab') }, // the total changes mid-output
+    ],
+    [{ part: 0, parts: 1, data: 42 }],
+    [{ part: 0, parts: 1, data: '!!!not-base64!!!' }],
+    [{ part: 0, parts: 1, data: Buffer.alloc(48 * 1024 + 1).toString('base64') }], // over one slice
+  ];
+  for (const parts of bad) {
+    await assert.rejects(
+      apiOf(parts).output(LEASE),
+      (e: unknown) => e instanceof HostError && e.status === 502 && e.error === 'bad_host_answer',
+    );
+  }
+  // A lone part read (the prober's) is refused the same way, not handed on as bytes.
+  await assert.rejects(
+    apiOf([{ part: 0, parts: 0, data: b64('ghost') }]).outputPart(LEASE, 0),
+    (e: unknown) => e instanceof HostError && e.status === 502 && e.error === 'bad_host_answer',
+  );
+});
