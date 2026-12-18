@@ -643,7 +643,8 @@ async function grantPitchCommand(rest: string[], env: Env, d: CliDeps): Promise<
   });
   if (a.status !== 201 || typeof a.body?.grantId !== 'string' || typeof a.body?.grantToken !== 'string') {
     const code = doorCode(a.status, a.body);
-    throw new Error(`${GRANT_ERRORS[code] ?? 'the door refused the pitch'} (${code}). Pitching is free; nothing was paid.`);
+    const known = Object.hasOwn(GRANT_ERRORS, code) ? GRANT_ERRORS[code] : undefined;
+    throw new Error(`${known ?? 'the door refused the pitch'} (${code}). Pitching is free; nothing was paid.`);
   }
   const grantId = a.body.grantId as string;
   const grantToken = a.body.grantToken as string;
