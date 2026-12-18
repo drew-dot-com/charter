@@ -511,6 +511,20 @@ test('on a root host a new home is recorded as layout 2 and its disk is formatte
   assert.deepEqual(t.tools, [`truncate -s 2G ${disk}`, `mkfs -F -q -m 0 -E root_owner=0:0 ${disk}`]);
 });
 
+test('a stored root home is refused without gVisor after root homes are turned off, not run as root on the plain runtime', async () => {
+  const t = await homeSetup();
+  t.home.root = true;
+  const rec = await t.r.ensureHome(HOME_ID);
+  assert.equal(rec.layout, 2);
+  // The operator turns root homes off and drops runsc; the tenant's stored home is still layout 2.
+  t.home.root = false;
+  const { exec, calls } = fake();
+  const r = dockerRunner({ exec, outRoot: join(t.root, 'out'), allow: ['charter-home'], home: t.home });
+  await assert.rejects(r.ensureHome(HOME_ID), (e: unknown) => e instanceof RunnerError && e.code === 'boot_failed');
+  await assert.rejects(r.create('l1', HOME), (e: unknown) => e instanceof RunnerError && e.code === 'boot_failed');
+  assert.deepEqual(calls, [], 'no docker call: the root box is never created');
+});
+
 test('create for a root home seeds the image\'s system onto the disk once, then runs the box as root on five folders of it', async () => {
   const t = await homeSetup();
   t.home.root = true;
