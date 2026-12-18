@@ -138,6 +138,9 @@ class CharterOpenAIAgentsExampleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rent_home._max_lease_polls(700, 600), 2)
         self.assertEqual(rent_home._max_lease_polls(60, 600), 11)
         self.assertEqual(rent_home._max_lease_polls(0, 600), 100)
+        # A tiny interval is stretched across the timeout, not honoured
+        # literally: 600 s at 1 ms is 101 polls, not 600001.
+        self.assertEqual(rent_home._max_lease_polls(0.001, 600), 101)
 
     async def test_unusable_ssh_address_stops_before_extend(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
