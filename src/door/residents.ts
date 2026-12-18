@@ -157,13 +157,17 @@ export function parseCard(raw: string): { payTo: string } | undefined {
 /** Earliest start and paid hours over every lease of one home. */
 export function homeFacts(leases: DoorLease[], homeId: string): { residentSince: number; paidHours: number } {
   let residentSince = 0;
-  let paidHours = 0;
+  let paidSeconds = 0;
   for (const l of leases) {
     if (l.homeId !== homeId) continue;
     if (residentSince === 0 || l.createdAt < residentSince) residentSince = l.createdAt;
-    paidHours += l.ticksPaidByRenter;
+    // A tick buys one interval, which is an hour only at a 3600 s interval.
+    const interval = l.offer?.intervalSeconds;
+    if (Number.isFinite(interval) && interval > 0 && Number.isFinite(l.ticksPaidByRenter) && l.ticksPaidByRenter > 0) {
+      paidSeconds += l.ticksPaidByRenter * interval;
+    }
   }
-  return { residentSince, paidHours };
+  return { residentSince, paidHours: Math.floor(paidSeconds / 3600) };
 }
 
 /**
