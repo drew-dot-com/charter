@@ -15,7 +15,7 @@ export async function collectPages(urls, fetchOne) {
     try {
       pages.push(await fetchOne(url));
     } catch (err) {
-      pages.push({ url, error: String(err instanceof Error ? err.message : err).slice(0, 500), text: '' });
+      pages.push({ url, error: [...String(err instanceof Error ? err.message : err)].slice(0, 500).join(''), text: '' });
     }
   }
   return pages;
