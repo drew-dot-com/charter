@@ -39,7 +39,10 @@ export function formatBalance(micro: string | number): string {
 }
 
 function day(ms: number): string {
-  return Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 10) : '';
+  // Finite is not enough: past the Date range (8.64e15) toISOString throws, and one bad
+  // createdAt would take the whole grants list to the could-not-load page.
+  const d = new Date(ms);
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
 }
 
 function row(g: GrantRow): string {
