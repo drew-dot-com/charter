@@ -450,7 +450,13 @@ async function checkPosts(deps: ProactiveDeps, log: Log): Promise<void> {
   try {
     alive = await deps.mb.postAlive(row.postId);
   } catch (e) {
-    if (!(e instanceof MoltbookError) || e.status !== 404) throw e;
+    if (!(e instanceof MoltbookError)) throw e;
+    if (e.status !== 404) {
+      // Not an answer about this post: leave it unchecked for a later tick, but do not let one
+      // failing read stop today's post and outside comment, which the tick runs after this check.
+      log('error', `post ${row.postId} check failed: Moltbook ${e.message}`);
+      return;
+    }
     alive = false;
   }
   const streak = deps.store.update((s) => {
