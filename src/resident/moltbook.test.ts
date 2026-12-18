@@ -59,10 +59,18 @@ test('comments flattens the tree and follows the cursor', async () => {
 });
 
 test('comments stops after 10 pages', async () => {
-  const { fn, calls } = fake([{ body: { comments: [rawComment('c')], has_more: true, next_cursor: 'x' } }]);
+  const replies = Array.from({ length: 10 }, (_, i) => ({ body: { comments: [rawComment('c')], has_more: true, next_cursor: `x${i}` } }));
+  const { fn, calls } = fake(replies);
   const all = await new MoltbookClient('k', fn).comments('p1');
   assert.equal(calls.length, 10);
   assert.equal(all.length, 10);
+});
+
+test('comments stops when the cursor comes back again, instead of re-reading the same page', async () => {
+  const { fn, calls } = fake([{ body: { comments: [rawComment('c')], has_more: true, next_cursor: 'x' } }]);
+  const all = await new MoltbookClient('k', fn).comments('p1');
+  assert.equal(calls.length, 2);
+  assert.equal(all.length, 2);
 });
 
 test('a comment with no author is kept with empty authorId and authorName', async () => {
