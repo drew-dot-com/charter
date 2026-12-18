@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { enforceWeb, WEB_BLOCKS_FILE, WebBlocks, webCommand, type WebLease } from './web-blocks.js';
@@ -131,4 +131,28 @@ test('enforceWeb: a grant home is off until the grantee pays an hour, then on; a
   blocks.set(A, true, T0);
   await pass();
   assert.deepEqual(h.calls.at(-1), ['g1', false], 'a block still takes it down');
+});
+
+test('WebBlocks: a file that is not the entries set() writes throws, instead of reading a takedown as lifted', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'webblocks-'));
+  const file = join(dir, WEB_BLOCKS_FILE);
+  const blocks = new WebBlocks(file);
+  // `blocked` as a string or a number read as not blocked, and enforceWeb turned the address back on.
+  for (const body of [
+    JSON.stringify([{ homeId: A, blocked: 'true', at: T0 }]),
+    JSON.stringify([{ homeId: A, blocked: 1, at: T0 }]),
+    JSON.stringify({ homeId: A, blocked: true, at: T0 }),
+    JSON.stringify([null]),
+    JSON.stringify([{ homeId: A, blocked: true, at: 'now' }]),
+    JSON.stringify([
+      { homeId: A, blocked: true, at: T0 },
+      { homeId: A, blocked: false, at: T0 + 1 },
+    ]),
+  ]) {
+    writeFileSync(file, body);
+    assert.throws(() => blocks.blocked(A), /web-blocks\.json/, body);
+    assert.throws(() => blocks.all(), /web-blocks\.json/, body);
+  }
+  writeFileSync(file, JSON.stringify([{ homeId: A, blocked: true, at: T0 }]));
+  assert.equal(blocks.blocked(A), true, 'an entry set() writes still loads');
 });
