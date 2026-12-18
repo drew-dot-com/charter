@@ -50,9 +50,14 @@ elif jq -e 'has("urls")' "$body" >/dev/null; then
   if jq -e '.urls | any(contains(","))' "$body" >/dev/null; then echo "a URL contains a comma" >&2; exit 2; fi
   args+=(--urls "$(jq -er '.urls | join(",")' "$body")")
 elif jq -e 'has("home")' "$body" >/dev/null; then
-  jq -e '.home.sshKeys | type == "array" and length > 0 and length <= 8 and all(type == "string")' "$body" >/dev/null || { echo "body.json: home.sshKeys must hold 1 to 8 SSH public keys" >&2; exit 2; }
+  # One key per line in the file the CLI reads, so a key holding a newline would smuggle in
+  # extra keys past the count above.
+  jq -e '.home.sshKeys | type == "array" and length > 0 and length <= 8 and all(type == "string" and (contains("\n") | not) and (contains("\r") | not))' "$body" >/dev/null || { echo "body.json: home.sshKeys must hold 1 to 8 SSH public keys" >&2; exit 2; }
   jq -er '.home.sshKeys[]' "$body" > "$tmp/keys.pub"
   args+=(--home "$tmp/keys.pub")
+  if jq -e '.home | has("image") and .image != null' "$body" >/dev/null; then
+    jq -e '.home.image | type == "string"' "$body" >/dev/null || { echo "body.json: home.image must be a string" >&2; exit 2; }
+  fi
   image=$(jq -r '.home.image // empty' "$body")
   [[ -n $image ]] && args+=(--image "$image")
 else
