@@ -49,6 +49,9 @@ PUBLIC_KEY_RE = re.compile(
     r"[A-Za-z0-9+/=]{20,}(?: .*)?$"
 )
 USDC_RE = re.compile(r"^(?:0|[1-9]\d*)(?:\.\d{1,6})?$")
+# The most waits between lease polls: a smaller interval is stretched so
+# this many waits span the timeout (see CharterScriptedModel.get_response).
+MAX_POLL_WAITS = 100
 
 
 class UsageError(Exception):
@@ -480,7 +483,17 @@ class CharterScriptedModel(Model):
                         "the polling limit; no extension was paid",
                         lease_id,
                     )
-                nap = min(self.poll_interval_seconds, remaining)
+                # At most 100 waits span the timeout, however small the interval:
+                # a millisecond interval would otherwise poll the lease
+                # hundreds of thousands of times, each call's own latency
+                # uncounted, long past the timeout it was meant to bound.
+                nap = min(
+                    max(
+                        self.poll_interval_seconds,
+                        self.poll_timeout_seconds / MAX_POLL_WAITS,
+                    ),
+                    remaining,
+                )
                 self._waited_seconds += nap
                 await self._sleep(nap)
             return self._tool_call("charter_lease", {"leaseId": lease_id})
@@ -530,8 +543,13 @@ def _max_lease_polls(poll_interval_seconds: float, poll_timeout_seconds: float) 
     if poll_interval_seconds == 0:
         return 100
     # Round up so the polls span the whole timeout even when the interval
-    # does not divide it; the final sleep is shortened to land on it.
-    return math.ceil(poll_timeout_seconds / poll_interval_seconds) + 1
+    # does not divide it; the final sleep is shortened to land on it. The
+    # waits are floored at timeout / MAX_POLL_WAITS, so one first read plus
+    # MAX_POLL_WAITS waits is every poll there can be.
+    return min(
+        math.ceil(poll_timeout_seconds / poll_interval_seconds) + 1,
+        MAX_POLL_WAITS + 1,
+    )
 
 
 async def run_example(
