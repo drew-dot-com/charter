@@ -67,6 +67,14 @@ const MALFORMED = [
     /referral must be a 0x address/],
   ['referral that is a number', '{"python":{"script":"print(1)"},"referral":42}',
     /referral must be a 0x address/],
+  ['referral that is false', '{"python":{"script":"print(1)"},"referral":false}',
+    /referral must be a 0x address/],
+  ['home image that is false', `{"home":{"sshKeys":["${KEY}"],"image":false}}`,
+    /home\.image must be a non-empty string/],
+  ['home image that is a number', `{"home":{"sshKeys":["${KEY}"],"image":123}}`,
+    /home\.image must be a non-empty string/],
+  ['home image that is empty', `{"home":{"sshKeys":["${KEY}"],"image":""}}`,
+    /home\.image must be a non-empty string/],
 ];
 
 test('lease-loop: malformed bodies fail with exit 2 and never reach the CLI', async (t) => {
