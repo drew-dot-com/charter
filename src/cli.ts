@@ -393,8 +393,12 @@ const IDLE_MIN_MS = 60_000;
  * lead it pays with), at least IDLE_MIN_MS and at most one interval.
  */
 export function idleWaitMs(paidThrough: number | undefined, intervalSeconds: number, now: number): number {
+  // A door answer with no usable interval (missing, not a number, not positive) must not turn the
+  // wait into NaN: sleep(NaN) fires at once and renew re-reads the lease in a busy loop. The floor
+  // is the wait, so the next read is a minute out and can name a real interval.
+  if (!Number.isFinite(intervalSeconds) || intervalSeconds <= 0) return IDLE_MIN_MS;
   const intervalMs = intervalSeconds * 1000;
-  const until = paidThrough === undefined ? intervalMs : paidThrough - tickLeadMs(intervalSeconds) - now;
+  const until = paidThrough === undefined || !Number.isFinite(paidThrough) ? intervalMs : paidThrough - tickLeadMs(intervalSeconds) - now;
   return Math.min(Math.max(until, IDLE_MIN_MS), Math.max(intervalMs, IDLE_MIN_MS));
 }
 
