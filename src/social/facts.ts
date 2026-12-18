@@ -177,10 +177,10 @@ export async function fetchOffers(doorUrl: string, fetchFn: typeof fetch = fetch
   if (!Array.isArray(body)) throw new Error('/v1/offers is not a list');
   const out: OfferLite[] = [];
   for (const o of body as Record<string, unknown>[]) {
-    if (!o || typeof o.offerId !== 'string' || typeof o.tickPrice !== 'string' || typeof o.intervalSeconds !== 'number') continue;
+    if (!o || typeof o.offerId !== 'string' || typeof o.tickPrice !== 'string' || !/^\d+$/.test(o.tickPrice) || typeof o.intervalSeconds !== 'number' || !Number.isSafeInteger(o.intervalSeconds) || o.intervalSeconds <= 0) continue;
     const lite: OfferLite = { offerId: o.offerId, tickPrice: o.tickPrice, intervalSeconds: o.intervalSeconds, images: Array.isArray(o.images) ? o.images.filter((i): i is string => typeof i === 'string') : [] };
     const h = o.home as Record<string, unknown> | undefined;
-    if (h && typeof h.diskGiB === 'number' && typeof h.slots === 'number') {
+    if (h && typeof h.diskGiB === 'number' && Number.isSafeInteger(h.diskGiB) && h.diskGiB > 0 && typeof h.slots === 'number' && Number.isSafeInteger(h.slots) && h.slots > 0) {
       lite.home = { diskGiB: h.diskGiB, slots: h.slots, free: typeof h.free === 'number' ? h.free : 0, root: h.root === true };
     }
     out.push(lite);
