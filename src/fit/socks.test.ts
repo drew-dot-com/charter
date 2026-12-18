@@ -11,7 +11,8 @@ test('parseSocks reads ALL_PROXY as a home sets it, and nothing else', () => {
 test('the connect request names the host and port for the proxy to resolve', () => {
   assert.deepEqual([...connectRequest('h.io', 22005)], [5, 1, 0, 3, 4, 104, 46, 105, 111, 0x55, 0xf5]);
   assert.throws(() => connectRequest('', 1));
-  for (const bad of [0, -1, 65536, 70000, 22.9, Number.NaN]) assert.throws(() => connectRequest('h.io', bad), /port range/, String(bad));
+  assert.deepEqual([...connectRequest('h.io', 65535)].slice(-2), [0xff, 0xff]);
+  for (const bad of [0, 65536, 70000, -1, 1.5, Number.NaN]) assert.throws(() => connectRequest('h.io', bad), /port range/);
 });
 
 test('replyLength waits for enough bytes and knows the three address types', () => {
