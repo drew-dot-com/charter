@@ -64,6 +64,19 @@ test('homeFacts adds paid hours over every lease of the home and takes the earli
   assert.deepEqual(homeFacts(ls, 'C'), { residentSince: 0, paidHours: 0 });
 });
 
+test('homeFacts counts a tick as its interval, not an hour: 24 minute ticks are not 24 paid hours, one daily tick is', () => {
+  const minute = [lease({ homeId: 'A', createdAt: 1, ticksPaidByRenter: 24, offer: { intervalSeconds: 60 } as DoorLease['offer'] })];
+  assert.equal(homeFacts(minute, 'A').paidHours, 0);
+  const daily = [lease({ homeId: 'A', createdAt: 1, ticksPaidByRenter: 1, offer: { intervalSeconds: 86_400 } as DoorLease['offer'] })];
+  assert.equal(homeFacts(daily, 'A').paidHours, 24);
+  // Partial hours from two leases add up before rounding down.
+  const halves = [
+    lease({ homeId: 'A', createdAt: 1, ticksPaidByRenter: 1, offer: { intervalSeconds: 1800 } as DoorLease['offer'] }),
+    lease({ homeId: 'A', createdAt: 2, ticksPaidByRenter: 1, offer: { intervalSeconds: 1800 } as DoorLease['offer'] }),
+  ];
+  assert.equal(homeFacts(halves, 'A').paidHours, 1);
+});
+
 test('leaseLive keeps a lease that paid ahead until its paid time runs out, plus one interval and ten minutes', () => {
   const H = 3_600_000;
   const M = 60_000;
