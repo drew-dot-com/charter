@@ -242,3 +242,12 @@ test('a page that has left sends nothing and changes nothing after a wait', asyn
   assert.deepEqual(t.posts, [0]);
   assert.equal(s.nextIndex, 0);
 });
+
+
+test('a long payment error is cut by code point, so an emoji at the cap is not split into a lone surrogate', async () => {
+  const s = started();
+  const t = rig([new Error(`${'x'.repeat(139)}\u{1F600}tail`)]);
+  await runTick(s, t.deps);
+  assert.equal(s.halt?.message.isWellFormed(), true);
+  assert.ok(s.halt?.message.endsWith('\u{1F600}...'));
+});
