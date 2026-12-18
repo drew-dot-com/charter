@@ -111,6 +111,7 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
   };
 
   let searched = false;
+  let firstSearchError: unknown;
   for (const query of cfg.queries) {
     const st = deps.state.get();
     if (st.leads.sentToday >= cfg.maxPerDay || st.leads.readsToday + PAGE > cfg.maxReadsPerDay) return;
@@ -120,15 +121,12 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
     try {
       r = await searchFrom(deps.x, query, st.leads.cursors[query]);
     } catch (e) {
-      // No query read yet: the run never happened, so its slot is not spent either (as with a facts
-      // failure above) and the next tick retries. Once a search has answered, the run stands.
-      if (!searched) {
-        deps.state.update((s) => {
-          if (last === undefined) delete s.leads.lastRunAt;
-          else s.leads.lastRunAt = last;
-        });
-      }
-      throw e;
+      // One query X refuses (a syntax it will not take, say) must not block the queries after it
+      // on every run: log it and read the next. The error is only thrown below when no query at
+      // all could be read, so a dead X still stops the run and keeps its slot unspent.
+      firstSearchError ??= e;
+      deps.state.update((s) => void s.log.push({ at: now, kind: 'error', text: `lead search ${query}: ${msg(e)}` }));
+      continue;
     }
     searched = true;
     const posts = [...r.posts].sort((a, b) => (idNum(a.id) < idNum(b.id) ? -1 : 1));
@@ -234,6 +232,15 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
     }
     // The whole page was handled: the cursor ends at the page's newest id, past any post the gate never saw.
     if (newest) deps.state.update((s) => void (s.leads.cursors[query] = newest));
+  }
+  if (!searched && firstSearchError !== undefined) {
+    // No query read: the run never happened, so its slot is not spent either (as with a facts
+    // failure above) and the next tick retries.
+    deps.state.update((s) => {
+      if (last === undefined) delete s.leads.lastRunAt;
+      else s.leads.lastRunAt = last;
+    });
+    throw firstSearchError;
   }
 }
 
