@@ -107,3 +107,13 @@ test('other payers are untouched, and without allowAddress nothing is remapped',
   assert.ok(!('error' in b));
   assert.equal(b.leases[1]!.payer, BILLER);
 });
+
+test('allowances made in the same millisecond: the later log line wins the payer', () => {
+  const d = dir();
+  writeFileSync(join(d, 'door-ledger.json'), JSON.stringify([{ ...lease, payer: BILLER, homeId: 'H1', createdAt: 50, lastTickAt: 90 }]));
+  writeFileSync(join(d, 'allowances.jsonl'),
+    allow({ account: '0xFirst' }) + allow({ allowanceId: 'A2', account: '0xSecond' }));
+  const s = readSources(d, { allowAddress: BILLER });
+  assert.ok(!('error' in s));
+  assert.equal(s.leases[0]!.payer, '0xsecond');
+});
