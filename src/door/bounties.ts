@@ -269,6 +269,10 @@ export class BountyStore {
     const b = bountyById(c.bountyId);
     if (b && paid.length >= slotsOf(b)) throw new Error(`bounty ${c.bountyId} was already paid to claim ${paid.map((p) => p.claimId).join(', ')}`);
     if (paid.some((p) => p.payoutWallet === c.payoutWallet)) throw new Error(`bounty ${c.bountyId} was already paid to wallet ${c.payoutWallet}`);
+    // One payout transaction pays one claim: the same hash recorded twice would show two slots paid by one transfer.
+    const tx = payoutTx.toLowerCase();
+    const spent = [...this.claims.values()].find((p) => p.state === 'paid' && p.payoutTx?.toLowerCase() === tx);
+    if (spent) throw new Error(`payout tx ${tx} was already recorded for claim ${spent.claimId}`);
     return this.set({ ...c, state: 'paid', payoutTx: payoutTx.toLowerCase() });
   }
 
