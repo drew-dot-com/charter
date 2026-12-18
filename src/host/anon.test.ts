@@ -129,3 +129,18 @@ test('publishHiddenService rolls back conf on reloadAnon failure so a retry stil
   assert.equal(kills.length, 2);
   assert.match(await readFile(join(d.hsDir, 'h1.conf'), 'utf8'), /127\.0\.0\.1:2202/);
 });
+
+test('a home id that is not one plain segment, or a port outside 1..65535, is refused before any path or conf is written', async () => {
+  const { d, kills } = await setup();
+  for (const bad of ['../x', 'a/b', 'a\nHiddenServicePort 22 127.0.0.1:1', '', '.hidden', 'a.conf']) {
+    await assert.rejects(publishHiddenService(d, bad, 2201), (e) => e instanceof AnonError);
+    await assert.rejects(retireHiddenService(d, bad), (e) => e instanceof AnonError);
+    await assert.rejects(onionHostname(d, bad), (e) => e instanceof AnonError);
+  }
+  for (const port of [0, -1, 65536, 2201.5, Number.NaN]) {
+    await assert.rejects(publishHiddenService(d, 'h1', port), (e) => e instanceof AnonError);
+    assert.throws(() => hiddenServiceConf(d.homesDir, 'h1', port), (e) => e instanceof AnonError);
+  }
+  assert.deepEqual(await readdir(d.hsDir), []);
+  assert.deepEqual(kills, []);
+});
