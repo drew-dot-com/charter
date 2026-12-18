@@ -17,10 +17,12 @@ export function telegramClient(token: string, chatId: string, fetchFn: typeof fe
   if (!token) throw new Error('telegram: token is required');
   if (!chatId) throw new Error('telegram: chatId is required');
   const base = `https://api.telegram.org/bot${token}`;
-  async function call(method: string, init?: RequestInit, query = ''): Promise<unknown> {
+  async function call(method: string, init?: RequestInit, query = '', timeoutMs = 10_000): Promise<unknown> {
     let res: Response;
     try {
-      res = await fetchFn(`${base}/${method}${query}`, init);
+      // A hung connection must not hang the caller: senders (the balance and daily loops) await
+      // this, and the bot's heartbeat only moves after a poll answers.
+      res = await fetchFn(`${base}/${method}${query}`, { ...init, signal: AbortSignal.timeout(timeoutMs) });
     } catch {
       throw new Error(`telegram ${method}: request failed`);
     }
@@ -41,7 +43,7 @@ export function telegramClient(token: string, chatId: string, fetchFn: typeof fe
     async updates(offset, timeoutS = 30) {
       const q = new URLSearchParams({ timeout: String(timeoutS) });
       if (offset !== undefined) q.set('offset', String(offset));
-      const body = (await call('getUpdates', undefined, `?${q}`)) as { ok?: boolean; result?: unknown };
+      const body = (await call('getUpdates', undefined, `?${q}`, (Math.max(0, timeoutS) + 15) * 1000)) as { ok?: boolean; result?: unknown };
       if (!body || body.ok !== true || !Array.isArray(body.result)) throw new Error('telegram getUpdates: not ok');
       const out: TgUpdate[] = [];
       for (const u of body.result as Array<Record<string, any>>) {
