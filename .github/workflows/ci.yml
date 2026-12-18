@@ -24,6 +24,22 @@ jobs:
           python-version: '3.12'
       - name: Install NumPy for the python job tests
         run: python3 -m pip install --quiet numpy
+      - name: Shell tests (deploy/**/*.test.sh)
+        # charter-home-watch.test.sh is left out: its part 2 probes this machine's own sshd on
+        # 127.0.0.1:22, which a CI runner does not run. The rest fake their outside world.
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq jq netcat-openbsd
+          for t in \
+            deploy/host/charter-exit-guard.test.sh \
+            deploy/host/charter-home-net.test.sh \
+            deploy/ops/charter-alert.test.sh \
+            deploy/ops/charter-backup-pull.test.sh \
+            deploy/ops/charter-backup-stream.test.sh \
+            deploy/ops/charter-headroom.test.sh \
+            deploy/ops/charter-home-ssh-check.test.sh; do
+            echo "== $t"
+            bash "$t"
+          done
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
