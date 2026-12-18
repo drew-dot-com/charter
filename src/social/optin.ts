@@ -110,7 +110,8 @@ export function parseOptin(text: string): ParsedOptin | null {
   const codes = new Set([...t.matchAll(CODE)].map((m) => m[0]));
   const hosts = new Set([...t.matchAll(HOST)].map((m) => m[1]!));
   if (codes.size + hosts.size !== 1) return { kind: 'malformed' };
-  const stop = /(?<![a-z0-9])stop(?![a-z0-9])/.test(t);
+  // Hyphenated compounds ("non-stop", "stop-word") are not the stop instruction; the word stands on its own.
+  const stop = /(?<![a-z0-9-])stop(?![a-z0-9-])/.test(t);
   const [code] = codes;
   if (code !== undefined) return { kind: 'code', code, stop };
   return { kind: 'host', hostId: [...hosts][0]!, stop };
