@@ -34,6 +34,17 @@ test('rejects exponent notation split into separately-known numbers', () => {
   assert.deepEqual(run('1.5 per hour, 3 slots', { facts: decFacts }), []);
 });
 
+test('rejects a composite number split into separately-known numbers', () => {
+  const f: FactSheet = { facts: [{ id: 'f1', text: '0 homes, 1 slot, 2 hosts, 10 hours.' }], txLinks: [], mentionable: [] };
+  rej('0x10 homes', 'number not in the facts: 0x10', { facts: f });
+  rej('0b101 homes', 'number not in the facts: 0b101', { facts: f });
+  rej('1/2 of the homes', 'number not in the facts: 1/2', { facts: f });
+  rej('1_0 homes', 'number not in the facts: 1_0', { facts: f });
+  assert.deepEqual(run('10 hours, 2 hosts', { facts: f }), []);
+  const same: FactSheet = { facts: [{ id: 'f1', text: 'half of 1/2 homes' }], txLinks: [], mentionable: [] };
+  assert.deepEqual(run('1/2 homes', { facts: same }), []);
+});
+
 test('rejects every dash code point and --', () => {
   for (const d of ['\u2012', '\u2013', '\u2014', '\u2015', '--']) rej(`a ${d} b`, 'contains a dash');
 });
