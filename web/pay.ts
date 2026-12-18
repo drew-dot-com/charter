@@ -59,6 +59,9 @@ export function makePost(d: PayDeps): (index: number) => Promise<Answer> {
       if (!door || !offer || !d.wallet) throw new Error(PRICE_UNCONFIRMED);
       if (door.network !== BASE_NETWORK) throw new Error(UNEXPECTED_PAYMENT);
       const batch = d.store !== undefined && !batchState.disabled;
+      // A tick price that is not a whole count of micro-USDC cannot be confirmed:
+      // BigInt('12.5') would throw a bare SyntaxError the ticker cannot retry on.
+      if (!/^\d+$/.test(offer.tickPrice) || BigInt(offer.tickPrice) <= 0n) throw new Error(PRICE_UNCONFIRMED);
       const expected = { network: BASE_NETWORK, asset: BASE_USDC, amount: BigInt(offer.tickPrice), payTo: door.payTo };
       const channel = d.store === undefined ? undefined : { session: sessionSigner(d.wallet.address, d.store), storage: channelStorage(d.wallet.address, d.store), batch };
       const url = new URL(`/v1/leases/${d.leaseId}/ticks`, d.origin).href;
