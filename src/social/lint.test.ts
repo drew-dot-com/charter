@@ -66,6 +66,9 @@ test('allows one link to siteHost, a listed basescan tx, or own x.com status', (
   assert.deepEqual(run('(https://charter.example/x)'), []);
   assert.deepEqual(run(`tx https://basescan.org/tx/${HASH}`), []);
   assert.deepEqual(run('https://x.com/charterhq/status/1234567890'), []);
+  // The query X's share button adds still names the same own post, and a basescan tx link with one is the listed tx.
+  assert.deepEqual(run('https://x.com/charterhq/status/1234567890?s=20'), []);
+  assert.deepEqual(run(`tx https://basescan.org/tx/${HASH}?from=charter`), []);
   assert.deepEqual(run('https://twitter.com/CharterHQ/status/1234567890'), []);
 });
 
