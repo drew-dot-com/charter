@@ -47,6 +47,13 @@ test('pollMs: every 5 s on a short or unknown interval, a sixtieth of the interv
   assert.equal(pollMs(30), 5_000);
   assert.equal(pollMs(300), 5_000);
   assert.equal(pollMs(3600), 60_000);
+  assert.equal(pollMs(Number.NaN), 5_000, 'a non-finite interval is an unknown one');
+  assert.equal(pollMs(Number.POSITIVE_INFINITY), 5_000);
+});
+
+test('nextTickAt: a non-finite interval falls back to the ten-second lead', () => {
+  assert.equal(nextTickAt(lease({ state: 'running', paidIntervals: 2, paidThrough: 90_000 }), 50_000, Number.NaN), 80_000);
+  assert.equal(nextTickAt(lease({ state: 'running', paidIntervals: 2, paidThrough: 90_000 }), 50_000, Number.POSITIVE_INFINITY), 80_000);
 });
 
 test('leaseSettled: a closed lease with its landing known has nothing left to poll for, output or not', () => {
