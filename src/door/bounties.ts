@@ -206,18 +206,85 @@ export class BountyStore {
         if (typeof c !== 'object' || c === null || typeof c.claimId !== 'string') continue;
         this.claims.set(c.claimId, c); // the log appends; the last line for an id is its state
       } catch {
-        // a torn line: skip it
+        // A torn line: skip it. But records can be glued onto one line with no newline between: a record
+        // the other process appended while a load was ending a torn line lands on that partial, and a
+        // record whose write stopped exactly after its closing brace is glued to the next record. Either
+        // way a paid claim dropped here reads pending again and can be paid twice, so recover every whole
+        // record on the line, in order.
+        let recovered = false;
+        let start = -1;
+        let depth = 0;
+        let inString = false;
+        let escaped = false;
+        for (let i = 0; i < line.length; i++) {
+          const ch = line[i]!;
+          if (start === -1) {
+            if (ch === '{') {
+              start = i;
+              depth = 1;
+              inString = false;
+              escaped = false;
+            }
+            continue;
+          }
+          if (inString) {
+            if (escaped) escaped = false;
+            else if (ch === '\\') escaped = true;
+            else if (ch === '"') inString = false;
+            continue;
+          }
+          if (ch === '"') inString = true;
+          else if (ch === '{') depth++;
+          else if (ch === '}' && --depth === 0) {
+            try {
+              const c = JSON.parse(line.slice(start, i + 1)) as BountyClaim;
+              if (typeof c === 'object' && c !== null && typeof c.claimId === 'string') {
+                this.claims.set(c.claimId, c);
+                recovered = true;
+              }
+            } catch {
+              // a balanced slice that is not a claim record; keep looking
+            }
+            start = -1;
+          }
+        }
+        if (!recovered) {
+          // No whole record stood on its own: the line may be a torn partial with a whole record glued
+          // onto it, which the scan above reads as one unbalanced object. Recover that trailing record.
+          for (let i = line.indexOf('{', 1); i !== -1; i = line.indexOf('{', i + 1)) {
+            try {
+              const c = JSON.parse(line.slice(i)) as BountyClaim;
+              if (typeof c === 'object' && c !== null && typeof c.claimId === 'string') {
+                this.claims.set(c.claimId, c);
+                break;
+              }
+            } catch {
+              // not the start of the trailing record; keep looking
+            }
+          }
+        }
       }
     }
     // A crash mid-write leaves a last line with no newline: end it, so the next record gets a line of its own.
-    if (text.length > 0 && !text.endsWith('\n')) appendFileSync(this.file, '\n');
-    this.readBytes = statSync(this.file).size;
+    const torn = text.length > 0 && !text.endsWith('\n');
+    // End the torn line only if the file is still exactly what was read: if the other process appended
+    // while this load ran, it has already ended the line (or its record is glued on, recovered above),
+    // and a blind newline here would land after its record.
+    const read = Buffer.byteLength(text);
+    const ended = torn && statSync(this.file).size === read;
+    if (ended) appendFileSync(this.file, '\n');
+    // Count only the bytes actually read (plus that newline): a record the other process appended while
+    // this load ran is then not counted as read, so the next load sees the size differ and reads it.
+    this.readBytes = read + (ended ? 1 : 0);
   }
 
   private append(c: BountyClaim): void {
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
-    appendFileSync(this.file, JSON.stringify(c) + '\n', { mode: 0o600 });
-    this.readBytes = statSync(this.file).size;
+    const line = JSON.stringify(c) + '\n';
+    appendFileSync(this.file, line, { mode: 0o600 });
+    // Advance only by the bytes written here: a record the other process appended after the load that
+    // preceded this append stays uncounted, so the next load reads it instead of skipping it forever.
+    this.readBytes += Buffer.byteLength(line);
   }
 
   add(bountyId: BountyId, c: NewClaim, token: string): BountyClaim {
