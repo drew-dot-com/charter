@@ -95,6 +95,18 @@ test('a bad GEMINI_CALLS_CAP_DAY is named in missing', () => {
   assert.ok(r.missing.some((m) => m.startsWith('GEMINI_CALLS_CAP_DAY')));
 });
 
+test('RESIDENT_PROACTIVE_UNTIL must be a day that exists, not one Date.parse rolls into the next month', () => {
+  for (const bad of ['2027-02-31', '2027-02-29', '2027-04-31', '2027-13-01', 'soon']) {
+    const r = parseResidentConfig({ ...good, RESIDENT_PROACTIVE_UNTIL: bad }, read);
+    assert.equal(r.config, undefined, bad);
+    assert.ok(r.missing.some((m) => m.startsWith('RESIDENT_PROACTIVE_UNTIL')), bad);
+  }
+  const leap = parseResidentConfig({ ...good, RESIDENT_PROACTIVE_UNTIL: '2028-02-29' }, read);
+  assert.deepEqual(leap.missing, []);
+  assert.equal(leap.config?.proactiveUntil?.text, '2028-02-29');
+  assert.equal(leap.config?.proactiveUntil?.at, Date.parse('2028-02-29T00:00:00Z'));
+});
+
 test('moltbookKeyFrom reads api_key at the top level, under agent, and a bare line', () => {
   assert.equal(moltbookKeyFrom(JSON.stringify({ api_key: 'top', agent: { api_key: 'inner' } })), 'top');
   assert.equal(moltbookKeyFrom(JSON.stringify({ agent: { api_key: 'inner', name: 'x' }, ok: true })), 'inner');
