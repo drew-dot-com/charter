@@ -44,8 +44,8 @@ function refererHost(h: string | undefined): string | undefined {
   }
 }
 
-/** A path segment that looks like a bearer id: 32+ lowercase hex chars (lease, grant, allowance ids). */
-const ID_SEGMENT = /^[0-9a-f]{32,}$/;
+/** A bearer-id-looking run inside a path segment: 32+ hex chars, either case (lease, grant, allowance ids). */
+const ID_RUN = /[0-9a-fA-F]{32,}/;
 
 /** Replace bearer-looking path segments with `:id`, keeping the route shape for the operator. */
 export function redactPath(p: string): string {
@@ -60,7 +60,9 @@ export function redactPath(p: string): string {
       } catch {
         // Not valid percent-encoding: the route cannot read an id out of it either.
       }
-      return ID_SEGMENT.test(decoded) ? ':id' : seg;
+      // The run need not be the whole segment: `<id>.json` or `x-<id>` still hands a log
+      // reader the id verbatim, so any segment carrying such a run is logged as `:id`.
+      return ID_RUN.test(decoded) ? ':id' : seg;
     })
     .join('/');
 }
