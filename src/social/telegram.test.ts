@@ -302,3 +302,13 @@ test('runBot logs one line per failed poll and per failed handler, without the t
   assert.ok(lines.some((l) => l.includes('status broke')));
   assert.ok(lines.every((l) => !l.includes('SECRET')));
 });
+
+test('a command with extra words does nothing, instead of dropping them and acting', async () => {
+  const state = store();
+  const deleted: string[] = [];
+  const d = deps(state, deleted);
+  assert.match((await handleCommand({ text: '/delete 123456 note', chatId: '42', date: secs(0) }, d)) ?? '', /usage/i);
+  assert.deepEqual(deleted, []);
+  assert.match((await handleCommand({ text: '/pause now', chatId: '42', date: secs(0) }, d)) ?? '', /commands:/);
+  assert.equal(state.get().paused, false);
+});
