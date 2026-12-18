@@ -47,7 +47,11 @@ export function socksPipe(proxy: { host: string; port: number }, host: string, p
         if (buf[0] !== 5 || buf[1] !== 0) return fail('the proxy refused the greeting');
         buf = buf.subarray(2);
         stage = 'reply';
-        s.write(connectRequest(host, port));
+        try {
+          s.write(connectRequest(host, port));
+        } catch (e) {
+          return fail(e instanceof Error ? e.message : 'bad connect request');
+        }
       }
       if (stage === 'reply') {
         let len: number | undefined;
