@@ -60,9 +60,11 @@ class UsageError extends Error {}
 
 /** 1000000n -> "1", 5000n -> "0.005". */
 export function formatUsdc(n: Micro): string {
-  const whole = n / 1_000_000n;
-  const frac = (n % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '');
-  return frac ? `${whole}.${frac}` : `${whole}`;
+  const sign = n < 0n ? '-' : '';
+  const abs = n < 0n ? -n : n;
+  const whole = abs / 1_000_000n;
+  const frac = (abs % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '');
+  return frac ? `${sign}${whole}.${frac}` : `${sign}${whole}`;
 }
 
 function positiveInt(v: string | undefined, flag: string): number {
