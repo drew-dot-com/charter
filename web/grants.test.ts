@@ -72,4 +72,8 @@ test('formatBalance is exact', () => {
   assert.equal(formatBalance('12345678'), '12.345678');
   assert.equal(formatBalance('9007199254740993'), '9007199254.740993');
   assert.equal(formatBalance('junk'), 'unknown');
+  assert.equal(formatBalance('0x5f5e100'), 'unknown', 'a hex string is not a decimal balance');
+  assert.equal(formatBalance('+1000000'), 'unknown');
+  assert.equal(formatBalance(' 1000000 '), 'unknown');
+  assert.equal(formatBalance(1000000), '1.00');
 });
