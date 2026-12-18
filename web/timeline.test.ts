@@ -55,3 +55,11 @@ test('a stale status never adds an event: the lease only moves forward', () => {
   observe(s, { ...base, state: 'awaiting_first_tick' }, 3_000);
   assert.equal(s.events.length, 1);
 });
+
+test('a closed reason naming an Object.prototype member reads as unknown, not the inherited value', () => {
+  for (const closedReason of ['constructor', 'toString', '__proto__']) {
+    const s = newTimeline();
+    observe(s, { ...base, state: 'closed', paidIntervals: 1, closedReason: closedReason as Lease['closedReason'] }, 1_000);
+    assert.deepEqual(texts(s), ['Joined the lease with 1 interval paid.', 'Lease closed.']);
+  }
+});
