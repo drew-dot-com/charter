@@ -25,7 +25,7 @@ const mbPost = (o: Partial<MbPost> = {}): MbPost => ({
 
 interface Opts {
   verdict?: string; draft?: string; feed?: MbPost[]; dryRun?: boolean; until?: number; alive?: boolean;
-  verify?: boolean; createFail?: Error; comments?: MbComment[]; approved?: unknown; calls?: number;
+  verify?: boolean; createFail?: Error; commentFailOnce?: Error; comments?: MbComment[]; approved?: unknown; calls?: number;
 }
 function rig(o: Opts = {}) {
   let clock = TUE;
@@ -63,7 +63,7 @@ function rig(o: Opts = {}) {
       home: async () => ({ activity: [] }),
       ownPosts: async () => ['own1'],
       comments: async (id) => { read.push(id); return (o.comments ?? []).filter((c) => c.postId === id); },
-      comment: async (postId, parentId, text) => { commented.push({ postId, ...(parentId ? { parentId } : {}), text }); return { id: `m${commented.length}`, challenge }; },
+      comment: async (postId, parentId, text) => { if (o.commentFailOnce) { const e = o.commentFailOnce; o.commentFailOnce = undefined; throw e; } commented.push({ postId, ...(parentId ? { parentId } : {}), text }); return { id: `m${commented.length}`, challenge }; },
       verify: async () => o.verify ?? true,
       commentAlive: async () => true,
       markRead: async () => undefined,
@@ -166,6 +166,18 @@ test('an outside comment: one a pass, one per author, at most two a day', async 
   assert.equal(r.commented.length, OUTSIDE_MAX_DAY);
   assert.deepEqual(r.commented.map((c) => c.postId), ['x1', 'x3']);
   assert.ok(r.commented.every((c) => c.parentId === undefined && !/charter/i.test(c.text)));
+});
+
+test('an outside comment answered 429 is tried again on a later pass, not seen-and-dropped', async () => {
+  const r = rig({ verdict: 'fact', feed: [mbPost()], commentFailOnce: new MoltbookError(429, 'x', 30) });
+  quiet(r);
+  await r.tick();
+  assert.equal(r.commented.length, 0, 'the 429 sent nothing');
+  assert.deepEqual(r.store.get().outside, [], 'the allowance row is given back');
+  r.to(TUE + 3 * 3_600_000);
+  await r.tick();
+  assert.deepEqual(r.commented.map((c) => c.postId), ['x1'], 'the same post is judged and commented on the next pass');
+  assert.ok(r.store.get().outside[0]?.commentId, 'and the row records the live comment');
 });
 
 test('Charter is named only where the author asked, and then with who is speaking', async () => {
