@@ -225,6 +225,19 @@ test('numbers: a leading minus is part of the number', () => {
   assert.ok(r3.some((x) => x.includes('number not in the facts: 11')), JSON.stringify(r3));
 });
 
+test('numbers: a leading-dot decimal is not its integer tail', () => {
+  const sheet: FactSheet = { ...facts, facts: [{ id: 'f', text: 'Outside renters opened 5 leases yesterday.' }] };
+  rej('rate is .5 per hour', 'number not in the facts: 0.5', { facts: sheet });
+  rej('rate is -.5 per hour', 'number not in the facts: -0.5', { facts: sheet });
+  // The same value in either spelling is the same known number.
+  const sheetDec: FactSheet = { ...facts, facts: [{ id: 'f', text: 'rate is 0.5 per hour' }] };
+  assert.deepEqual(lint('rate is .5 per hour', { ...ctx, facts: sheetDec }), []);
+  const sheetDot: FactSheet = { ...facts, facts: [{ id: 'f', text: 'rate is .5 per hour' }] };
+  assert.deepEqual(lint('rate is 0.5 per hour', { ...ctx, facts: sheetDot }), []);
+  // A sentence-final period after an integer is still just the integer.
+  assert.deepEqual(lint('Outside renters opened 5. Leases!', { ...ctx, facts: sheet }), []);
+});
+
 test('fails closed on empty output', () => {
   rej('', 'empty text');
   rej('   ', 'empty text');
