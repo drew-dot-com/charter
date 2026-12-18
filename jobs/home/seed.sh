@@ -8,8 +8,14 @@
 set -eu
 img=${1:?image name}
 case "$img" in *[!A-Za-z0-9_.-]*|.*) echo "seed: bad image name" >&2; exit 2 ;; esac
-d=/disk
+d=${CHARTER_SEED_DISK:-/disk}
 [ -d "$d" ] || { echo "seed: no disk at $d" >&2; exit 2; }
+# The disk is the tenant's and this runs as root: a planted symlink at any path
+# below would send the chown/chmod/rm/cp (and the .seeded write) wherever it
+# points, outside the home. Refuse instead of following it.
+for link in "$d/home" "$d/root" "$d/sys" "$d/sys/$img" "$d/sys/$img/.seeded"; do
+  if [ -L "$link" ]; then echo "seed: $link is a symlink; refusing" >&2; exit 2; fi
+done
 mkdir -p "$d/home" "$d/root" "$d/sys/$img"
 chown 10001:10001 "$d/home"
 chmod 755 "$d/home"
