@@ -40,7 +40,17 @@ if [[ $(jq -e '[keys[] | select(. == "python" or . == "urls" or . == "home")] | 
   echo "body.json must hold exactly one of python, urls, home" >&2
   exit 2
 fi
+# A field this script does not forward is refused, not dropped: a typo'd "referal" would rent with no
+# referrer (a home cannot gain one after its first paid hour) and a typo'd home "imag" would pay for
+# the default image. The same for a field inside python/home this script does not read.
+unknown=$(jq -r 'if type != "object" then "body" else ([keys[] | select(. != "python" and . != "urls" and . != "home" and . != "referral")] | join(", ")) end' "$body" 2>/dev/null || echo body)
+if [[ -n $unknown ]]; then
+  echo "body.json: unknown field(s): $unknown" >&2
+  exit 2
+fi
 if jq -e 'has("python")' "$body" >/dev/null; then
+  unknown=$(jq -r 'if (.python | type) != "object" then "python" else ([.python | keys[] | select(. != "script")] | join(", ")) end' "$body" 2>/dev/null || echo python)
+  if [[ -n $unknown ]]; then echo "body.json: unknown field(s) in python: $unknown" >&2; exit 2; fi
   jq -e '.python.script | type == "string"' "$body" >/dev/null || { echo "body.json: python.script must be a string" >&2; exit 2; }
   jq -jer '.python.script' "$body" > "$tmp/job.py"
   args+=(--python "$tmp/job.py")
@@ -50,6 +60,8 @@ elif jq -e 'has("urls")' "$body" >/dev/null; then
   if jq -e '.urls | any(contains(","))' "$body" >/dev/null; then echo "a URL contains a comma" >&2; exit 2; fi
   args+=(--urls "$(jq -er '.urls | join(",")' "$body")")
 elif jq -e 'has("home")' "$body" >/dev/null; then
+  unknown=$(jq -r 'if (.home | type) != "object" then "home" else ([.home | keys[] | select(. != "sshKeys" and . != "image")] | join(", ")) end' "$body" 2>/dev/null || echo home)
+  if [[ -n $unknown ]]; then echo "body.json: unknown field(s) in home: $unknown" >&2; exit 2; fi
   jq -e '.home.sshKeys | type == "array" and length > 0 and length <= 8 and all(type == "string")' "$body" >/dev/null || { echo "body.json: home.sshKeys must hold 1 to 8 SSH public keys" >&2; exit 2; }
   jq -er '.home.sshKeys[]' "$body" > "$tmp/keys.pub"
   args+=(--home "$tmp/keys.pub")
