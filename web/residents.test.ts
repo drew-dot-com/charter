@@ -91,9 +91,9 @@ test('a row with paidThrough says when the rent is paid through; one without say
   assert.equal(renderResident(ROW, undefined).includes('rent paid through'), false);
 });
 
-test('a timestamp outside the Date range renders blank instead of throwing the list away', () => {
-  const html = renderResident({ ...ROW, residentSince: 1e20, paidThrough: -1e20, cardSeenAt: 1e20 }, undefined);
+test('a timestamp outside the range a Date holds is left out, not thrown on', () => {
+  const html = renderResident({ ...ROW, residentSince: 1e20, cardSeenAt: -1e20, paidThrough: 1e20 }, undefined);
   assert.ok(html.includes('What the door observed'));
-  assert.ok(!html.includes('Invalid'));
-  assert.ok(!html.includes('NaN'));
+  assert.equal(html.includes('card last answered'), false);
+  assert.equal(html.includes('rent paid through'), false);
 });
