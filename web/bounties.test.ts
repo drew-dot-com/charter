@@ -24,3 +24,12 @@ test('an open bounty with several slots says how many are left and links every p
   assert.match(h, new RegExp(t2));
   assert.equal(h.includes('javascript'), false);
 });
+
+test('a status naming an Object.prototype member reads as itself, not the inherited function', () => {
+  for (const status of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) {
+    const html = renderBounty({ ...row, status: status as never });
+    assert.ok(html.includes(`<strong>${status}</strong>`), status);
+    assert.equal(html.includes('[native code]'), false);
+    assert.equal(html.includes('[object Object]'), false);
+  }
+});
