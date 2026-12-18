@@ -168,5 +168,5 @@ export async function runTick(s: TickState, deps: TickDeps): Promise<void> {
 
 function short(e: unknown): string {
   const m = e instanceof Error ? e.message : String(e);
-  return m.length > 140 ? `${m.slice(0, 140)}...` : m;
+  return [...m].length > 140 ? `${[...m].slice(0, 140).join('')}...` : m;
 }
