@@ -30,6 +30,24 @@ jobs:
       - run: npm run build
 
 
+  mcp:
+    name: charter-mcp typecheck, test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mcp/package-lock.json
+      - run: npm ci
+        working-directory: mcp
+      - run: npm run typecheck
+        working-directory: mcp
+      - run: npm test
+        working-directory: mcp
+
   e2e:
     name: browser smoke test
     runs-on: ubuntu-latest
