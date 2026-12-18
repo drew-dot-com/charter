@@ -73,3 +73,10 @@ test('formatBalance is exact', () => {
   assert.equal(formatBalance('9007199254740993'), '9007199254.740993');
   assert.equal(formatBalance('junk'), 'unknown');
 });
+
+test('renderGrants still lists a grant whose createdAt is outside the Date range', () => {
+  const html = renderGrants(data([{ ...base, createdAt: 1e20 }, { ...base, grantId: 'g2', name: 'Other', createdAt: -1e20 }]));
+  assert.ok(html.includes('Agent'));
+  assert.ok(html.includes('Other'));
+  assert.ok(!html.includes('Invalid'));
+});
