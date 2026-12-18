@@ -8,7 +8,7 @@ import type { NextFunction, Request, Response } from 'express';
  * and the referrer's host. In the IP's place, `v`: a short code made from the IP with a secret held only in
  * memory and replaced every UTC day, so one visitor's requests read as one within a day, and no code can
  * be turned back into an address or matched across days. Lease, grant and allowance ids are bearer tokens (whoever holds one reads
- * the lease), so a 32+ hex path segment is logged as `:id`, never raw.
+ * the lease), so a path segment holding a 32+ hex run is logged as `:id`, never raw.
  */
 export interface RequestEntry {
   /** ISO time the response finished. */
@@ -44,8 +44,8 @@ function refererHost(h: string | undefined): string | undefined {
   }
 }
 
-/** A path segment that looks like a bearer id: 32+ lowercase hex chars (lease, grant, allowance ids). */
-const ID_SEGMENT = /^[0-9a-f]{32,}$/;
+/** A path segment holding a bearer id: a run of 32+ lowercase hex chars (lease, grant, allowance ids), even with a suffix around it. */
+const ID_SEGMENT = /[0-9a-f]{32,}/;
 
 /** Replace bearer-looking path segments with `:id`, keeping the route shape for the operator. */
 export function redactPath(p: string): string {
