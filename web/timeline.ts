@@ -68,7 +68,7 @@ export function observe(t: Timeline, lease: Lease, now: number, tickPrice?: stri
   const wasFinal = prev !== undefined && RANK[prev.state] === 3;
   if (!wasFinal && lease.state === 'done') add(t, now, 'Job finished.');
   if (!wasFinal && lease.state === 'closed') {
-    const why = lease.closedReason ? CLOSED[lease.closedReason] : undefined;
+    const why = lease.closedReason && Object.hasOwn(CLOSED, lease.closedReason) ? CLOSED[lease.closedReason] : undefined;
     add(t, now, why ? `Lease closed: ${why}` : 'Lease closed.');
   }
   if (lease.landing && !prev?.landing) {
