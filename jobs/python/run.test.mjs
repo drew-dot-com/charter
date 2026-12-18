@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, existsSync, lstatSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -152,4 +152,20 @@ test('an empty or oversize script is a bad input: error.txt and exit 2, no resul
   const big = run('#' + 'x'.repeat(8 * 1024));
   assert.equal(big.code, 2);
   assert.match(big.error, /max 8192/);
+});
+
+test('a symlink planted at error.txt is replaced, not followed, on a bad input', opts, () => {
+  const out = mkdtempSync(join(tmpdir(), 'charter-py-'));
+  const victim = join(out, 'victim');
+  writeFileSync(victim, 'ORIGINAL');
+  symlinkSync(victim, join(out, 'error.txt'));
+  const r = spawnSync(python, [RUN], {
+    env: { PATH: process.env.PATH, CHARTER_OUT: out, SCRIPT: '   ', CHARTER_SCRIPT_MAX_PROCS: '100000' },
+    encoding: 'utf8',
+    timeout: 30_000,
+  });
+  assert.equal(r.status, 2);
+  assert.equal(readFileSync(victim, 'utf8'), 'ORIGINAL');
+  assert.equal(lstatSync(join(out, 'error.txt')).isSymbolicLink(), false);
+  assert.match(readFileSync(join(out, 'error.txt'), 'utf8'), /empty/);
 });
