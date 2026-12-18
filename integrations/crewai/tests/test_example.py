@@ -126,3 +126,18 @@ def test_server_env_forwards_only_charter_and_runtime_vars(monkeypatch):
         key.startswith("CHARTER_") or key in example._FORWARDED_ENV_VARS
         for key in env
     )
+
+
+def test_summarize_malformed_result_shapes_do_not_crash():
+    # A tool answer whose output/rented/lease/page entries are not objects is
+    # excerpted or read as no page text, never an AttributeError.
+    for result in (
+        '{"output": "x", "lease": {"leaseId": "abc"}}',
+        '{"output": {"pages": [null]}}',
+        '{"output": {"pages": [{"url": "https://a.example", "text": "hi"}]}, "rented": "x"}',
+        '{"lease": "x", "rented": [1]}',
+    ):
+        assert isinstance(example.summarize(result), str)
+    assert "hi" in example.summarize(
+        '{"output": {"pages": [{"url": "https://a.example", "text": "hi"}]}, "rented": "x"}'
+    )
