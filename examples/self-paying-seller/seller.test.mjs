@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { privateKeyToAccount } from "viem/accounts";
 import { createSeller, NETWORK, protectedRoutes, sellerAddress, keyFile, sellerCard } from "./server.mjs";
-import { accountFromArgs, buy, DEFAULT_MAX_MICRO, maxMicroFromArgs } from "./buyer.mjs";
+import { accountFromArgs, buy, DEFAULT_MAX_MICRO, maxMicroFromArgs, urlFromArgs } from "./buyer.mjs";
 import { breakEvenCallsPerHour, parseRent, rentPerHourFromOffer, units, cheapestHttpHomeOffer, breakEvenTable } from "./breakeven.mjs";
 
 const PAY_TO = privateKeyToAccount(`0x${"11".repeat(32)}`).address;
@@ -307,4 +307,14 @@ test("the card is served unpaid, with CORS, naming the paid route and payTo", as
   assert.deepEqual(card.services, [{ name: "hello", method: "GET", path: "/v1/hello", priceMicro: 2000 }]);
   assert.equal((await fetch(`${base}/.well-known/charter-card.json`, { method: "POST" })).status, 404);
   assert.equal(fac.calls.filter((c) => c.url === "/verify").length, verifiesBefore);
+});
+
+test("buyer url is the positional argument, not a flag value, wherever the flags stand", () => {
+  const url = "https://seller.example/v1/hello";
+  assert.equal(urlFromArgs([url, "--key-file", "/tmp/buyer.key"]), url);
+  assert.equal(urlFromArgs(["--key-file", "/tmp/buyer.key", url]), url);
+  assert.equal(urlFromArgs(["--max-micro", "10000", url]), url);
+  assert.equal(urlFromArgs(["--max-micro=10000", "--key=0xabc", url]), url);
+  assert.equal(urlFromArgs(["--key-file", "/tmp/buyer.key"]), undefined);
+  assert.equal(urlFromArgs([]), undefined);
 });
