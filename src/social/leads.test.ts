@@ -166,6 +166,22 @@ test('a too-old cursor on a quiet query is forgotten, so the next run does not f
   assert.equal(t.state.get().leads.cursors['host my agent'], undefined);
 });
 
+test('a query X refuses does not block the queries after it', async () => {
+  const t = setup({ files: filesWith({ ...LEADS, queries: ['bad query', 'host my agent'] }) });
+  const real = t.deps.x.search;
+  (t.deps.x as { search: unknown }).search = async (query: string, sinceId?: string) => {
+    if (query === 'bad query') {
+      t.searches.push({ query, sinceId });
+      throw new XError('X GET /2/tweets/search/recent failed with 400: invalid query', 400);
+    }
+    return real(query, sinceId);
+  };
+  await leadsTick(t.deps);
+  assert.deepEqual(t.searches.map((s) => s.query), ['bad query', 'host my agent']);
+  assert.equal(t.sent.length, 1, 'the good query still finds its lead');
+  assert.equal(t.state.get().leads.cursors['host my agent'], '100');
+});
+
 test('any other X error still stops the run', async () => {
   const t = setup();
   t.state.update((s) => void (s.leads.cursors['host my agent'] = '50'));
