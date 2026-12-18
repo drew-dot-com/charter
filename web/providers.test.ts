@@ -34,6 +34,16 @@ test('discovery keeps a wallet that announces late, and a repeated uuid replaces
   assert.equal(found[0]!.provider, again.provider);
 });
 
+test('discovery replaces a wallet that announces again under a fresh uuid, instead of listing it twice', () => {
+  const target = windowWith(announced('io.metamask', 'first-uuid'));
+  const found = discoverWallets(target);
+  const again = announced('io.metamask', 'second-uuid');
+  target.dispatchEvent(new CustomEvent(ANNOUNCE_EVENT, { detail: again }));
+  assert.equal(found.length, 1);
+  assert.equal(found[0]!.provider, again.provider);
+  assert.equal(chooseWallet(found, undefined, undefined).kind, 'provider', 'one wallet, so no picker');
+});
+
 test('discovery ignores announcements without a uuid, an rdns or a request function', () => {
   const target = windowWith();
   const found = discoverWallets(target);
