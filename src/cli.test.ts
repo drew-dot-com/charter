@@ -742,6 +742,10 @@ test('grant pitch prints the door\'s error code and exits 1 when the door refuse
   const r2 = await cli(pitchArgs(), {}, odd);
   assert.equal(r2.code, 1);
   assert.match(r2.err, /the door refused the pitch \(boom\)/);
+  const inherited = fakeDoor({ clock: { t: 0 }, pitch: { status: 500, body: { error: 'toString' } } });
+  const r3 = await cli(pitchArgs(), {}, inherited);
+  assert.equal(r3.code, 1);
+  assert.match(r3.err, /the door refused the pitch \(toString\)/);
 });
 
 const GRANT_ANSWER = {
