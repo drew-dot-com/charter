@@ -433,6 +433,12 @@ async function renewCommand(rest: string[], env: Env, d: CliDeps): Promise<numbe
     while ((idle = payer(body)) !== undefined) {
       const l = body.lease;
       if (l?.state === 'closed' || l?.state === 'done') break;
+      // --from names the one tick this renew may pay. Once the count is past it (or never was it),
+      // waiting for the other payer to stop cannot make it match again: say so now, not months on.
+      if (from !== undefined && l && l.paidIntervals !== from) {
+        d.err(`--from ${from} does not match the host's paid intervals ${l.paidIntervals}; no tick was paid`);
+        return 2;
+      }
       await d.sleep(idleWaitMs(l?.paidThrough, offer.intervalSeconds, d.now()));
       body = (await read(c, leasePath(leaseId))) as LeaseRead;
     }
