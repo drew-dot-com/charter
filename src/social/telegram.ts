@@ -73,10 +73,14 @@ export interface CommandDeps {
 /** Returns the reply, or null to ignore (another chat, or not a command). */
 export async function handleCommand(cmd: { text: string; chatId: string; date: number }, deps: CommandDeps): Promise<string | null> {
   if (cmd.chatId !== deps.chatId) return null;
-  const [head = '', arg = ''] = cmd.text.trim().split(/\s+/, 2);
+  const parts = cmd.text.trim().split(/\s+/);
+  const [head = '', arg = ''] = parts;
   if (!head.startsWith('/')) return null;
   const name = head.split('@')[0]!.toLowerCase();
 
+  // Extra words are never dropped: '/delete 123 note' must not delete 123, and
+  // '/pause now' is not the /pause that always works however old it is.
+  if (parts.length > (name === '/delete' ? 2 : 1)) return name === '/delete' ? USAGE : 'commands: /pause /resume /status /delete';
   // /pause always works, however old.
   if (name === '/pause') {
     try {
