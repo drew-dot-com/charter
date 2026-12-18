@@ -34,14 +34,15 @@ function parseAnnounce(detail: unknown): AnnouncedWallet | undefined {
 
 /**
  * Listen for announcements on `target` (the window), then ask every wallet to announce.
- * The returned list keeps growing as late wallets announce; a repeated uuid replaces its entry.
+ * The returned list keeps growing as late wallets announce; a repeated uuid, or the same rdns under a
+ * fresh uuid (a wallet announcing again), replaces its entry instead of listing the wallet twice.
  */
 export function discoverWallets(target: EventTarget): AnnouncedWallet[] {
   const found: AnnouncedWallet[] = [];
   target.addEventListener(ANNOUNCE_EVENT, (ev) => {
     const w = parseAnnounce((ev as CustomEvent).detail);
     if (!w) return;
-    const at = found.findIndex((f) => f.info.uuid === w.info.uuid);
+    const at = found.findIndex((f) => f.info.uuid === w.info.uuid || f.info.rdns === w.info.rdns);
     if (at >= 0) found[at] = w;
     else found.push(w);
   });
