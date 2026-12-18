@@ -55,3 +55,11 @@ test('a stale status never adds an event: the lease only moves forward', () => {
   observe(s, { ...base, state: 'awaiting_first_tick' }, 3_000);
   assert.equal(s.events.length, 1);
 });
+
+test('an output size that is not a size reads as unknown, instead of NaN or a negative count', () => {
+  for (const bytes of [Number.NaN, -5, Number.POSITIVE_INFINITY]) {
+    const s = newTimeline();
+    noteOutput(s, 1_000, bytes);
+    assert.deepEqual(texts(s), ['Output received, unknown size.']);
+  }
+});
