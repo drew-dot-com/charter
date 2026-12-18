@@ -9,4 +9,6 @@ test('errorReason: one short line, viem\'s shortMessage first, every URL scheme 
   assert.equal(errorReason(new Error('db failed postgres://user:pass@db.internal:5432/app')), 'db failed <url>');
   assert.equal(errorReason('plain'), 'plain');
   assert.equal(errorReason(new Error('x'.repeat(300))).length, 200);
+  assert.equal(errorReason(new Error('POST failed, headers Authorization: Bearer abcSECRET123')), 'POST failed, headers Authorization: <redacted> <redacted>');
+  assert.equal(errorReason(new Error('rejected x-api-key: KEYSECRET456 by the provider')), 'rejected x-api-key: <redacted> by the provider');
 });
