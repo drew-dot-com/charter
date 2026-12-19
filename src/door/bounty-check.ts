@@ -116,12 +116,20 @@ export async function bountyCheckCommand(args: string[], env: NodeJS.ProcessEnv,
     out(`host ${lease.offer.hostId.slice(0, 8)}, rent ${(Number(lease.offer.tickPrice) / 1e6).toFixed(4)} USDC an hour before the door's fee`);
     if (lease.offer.payTo.toLowerCase() === c.payoutWallet) out('WARNING: the claimer is paid by this host, so its rent went back to itself');
   }
-  if (isRecurring(b) && lease?.homeId && c.periodStart !== undefined) {
+  let paidHours: number | undefined;
+  if (isRecurring(b) && c.periodStart !== undefined) {
     const end = c.periodStart + b.recurring.periodDays * DAY_MS;
-    out(`period ${c.period}, ${new Date(c.periodStart).toISOString()} to ${new Date(end).toISOString()}: ${paidHoursBetween(ours, lease.homeId, c.payoutWallet, c.periodStart, end)} paid hours`);
+    // No lease or home in the ledger: no paid hours can be shown for the period, which is a fail below.
+    paidHours = lease?.homeId ? paidHoursBetween(ours, lease.homeId, c.payoutWallet, c.periodStart, end) : 0;
+    out(`period ${c.period}, ${new Date(c.periodStart).toISOString()} to ${new Date(end).toISOString()}: ${paidHours} paid hours`);
   }
   const refusal = store.whyNotPayable(c.claimId);
   if (refusal !== undefined) return fail(refusal);
+  // The door checked this when the claim came in; the check before paying must not pass a claim whose
+  // period the ledger no longer shows the claiming wallet paid for (a restored ledger, a copied claims file).
+  if (isRecurring(b) && paidHours !== undefined && paidHours < b.recurring.minPaidHours) {
+    return fail(`only ${paidHours} paid hours in period ${c.period}, needs ${b.recurring.minPaidHours}`);
+  }
   const pay = `pay ${(Number(c.payMicro ?? b.payMicro) / 1e6).toFixed(2)} USDC to ${c.payoutWallet}`;
 
   if (b.id === 'network-week' && c.url !== undefined && c.periodStart !== undefined) {
