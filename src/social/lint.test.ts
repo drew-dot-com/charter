@@ -188,6 +188,15 @@ test('rejects all non-ASCII dash look-alikes', () => {
   for (const c of ['\uFE58', '\uFE31', '\uFE32', '\u2E3A', '\u2E3B', '\u2212', '\uFF0D']) rej(`a ${c} b`, 'non-ASCII character');
 });
 
+test('numbers: a hex, underscore or fraction spelling is one number, not separately-known pieces', () => {
+  const sheet: FactSheet = { ...facts, facts: [{ id: 'f', text: '0 homes, 10 slots, 1 lease, 200 hours, 2 hosts.' }] };
+  rej('0x10 homes', 'number not in the facts: 16', { facts: sheet });
+  rej('1_200 hours', 'number not in the facts: 1200', { facts: sheet });
+  rej('1/2 of the homes', 'number not in the facts: 1/2', { facts: sheet });
+  const known: FactSheet = { ...facts, facts: [{ id: 'f', text: '16 homes, 1200 hours.' }] };
+  assert.deepEqual(run('0x10 homes, 1_200 hours', { facts: known }), []);
+});
+
 test('rejects a number not in any fact', () => {
   rej('I hold 12 homes', 'number not in the facts');
 });
