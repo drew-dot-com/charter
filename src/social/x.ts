@@ -73,10 +73,52 @@ export function oauth1Header(
 
 const BASE = 'https://api.x.com';
 
-interface MentionsBody {
-  data?: { id: string; text: string; author_id: string; conversation_id: string; created_at: string }[];
-  includes?: { users?: { id: string; username: string }[] };
-  meta?: { newest_id?: string };
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/**
+ * A mentions/search body, checked field by field: X answering 200 with a body that is not the shape
+ * above (a null body, a null entry, a numeric id) is an XError the caller can classify, not a bare
+ * TypeError out of the mapping. `data` may be absent (no results); what is present must be whole.
+ */
+function parseMentions(r: unknown): { mentions: Mention[]; newestId?: string } {
+  const bad = (): never => {
+    throw new XError('X returned a malformed mentions body', 502);
+  };
+  if (!isRecord(r)) bad();
+  const body = r as Record<string, unknown>;
+  if (body.data !== undefined && !Array.isArray(body.data)) bad();
+  if (body.includes !== undefined && !isRecord(body.includes)) bad();
+  const users = (body.includes as Record<string, unknown> | undefined)?.users;
+  if (users !== undefined && !Array.isArray(users)) bad();
+  const handles = new Map<string, string>();
+  for (const u of (users as unknown[] | undefined) ?? []) {
+    if (!isRecord(u) || typeof u.id !== 'string' || typeof u.username !== 'string') bad();
+    handles.set(u.id as string, u.username as string);
+  }
+  if (body.meta !== undefined && !isRecord(body.meta)) bad();
+  const newestId = (body.meta as Record<string, unknown> | undefined)?.newest_id;
+  if (newestId !== undefined && typeof newestId !== 'string') bad();
+  const mentions: Mention[] = [];
+  for (const t of (body.data as unknown[] | undefined) ?? []) {
+    if (
+      !isRecord(t) ||
+      typeof t.id !== 'string' || !t.id ||
+      typeof t.text !== 'string' ||
+      typeof t.author_id !== 'string' || !t.author_id ||
+      typeof t.conversation_id !== 'string' || !t.conversation_id ||
+      typeof t.created_at !== 'string' || !Number.isFinite(Date.parse(t.created_at))
+    ) bad();
+    const row = t as Record<string, string>;
+    mentions.push({
+      id: row.id!,
+      text: row.text!,
+      authorId: row.author_id!,
+      authorHandle: handles.get(row.author_id!) ?? '',
+      conversationId: row.conversation_id!,
+      createdAt: Date.parse(row.created_at!),
+    });
+  }
+  return { mentions, newestId: newestId as string | undefined };
 }
 
 export class XClient {
@@ -100,14 +142,19 @@ export class XClient {
       const detail = (await res.text().catch(() => '')).slice(0, 200);
       throw new XError(`X ${method} ${path} failed with ${res.status}: ${detail}`, res.status);
     }
-    return res.json();
+    if (res.status === 204) return undefined;
+    try {
+      return await res.json();
+    } catch {
+      throw new XError(`X ${method} ${path} returned a bad response`, 502);
+    }
   }
 
   async post(text: string, replyTo?: string): Promise<string> {
     const body: { text: string; reply?: { in_reply_to_tweet_id: string } } = { text };
     if (replyTo) body.reply = { in_reply_to_tweet_id: replyTo };
-    const r = (await this.call('POST', '/2/tweets', {}, body)) as { data?: { id?: string } };
-    if (!r.data?.id) throw new XError('X POST /2/tweets returned no id', 502);
+    const r = (await this.call('POST', '/2/tweets', {}, body)) as { data?: { id?: unknown } } | null;
+    if (typeof r?.data?.id !== 'string' || !r.data.id) throw new XError('X POST /2/tweets returned no id', 502);
     return r.data.id;
   }
 
@@ -123,17 +170,7 @@ export class XClient {
       max_results: '100',
     };
     if (sinceId) q.since_id = sinceId;
-    const r = (await this.call('GET', `/2/users/${encodeURIComponent(this.keys.userId)}/mentions`, q)) as MentionsBody;
-    const handles = new Map((r.includes?.users ?? []).map((u) => [u.id, u.username]));
-    const mentions = (r.data ?? []).map((t) => ({
-      id: t.id,
-      text: t.text,
-      authorId: t.author_id,
-      authorHandle: handles.get(t.author_id) ?? '',
-      conversationId: t.conversation_id,
-      createdAt: Date.parse(t.created_at),
-    }));
-    return { mentions, newestId: r.meta?.newest_id };
+    return parseMentions(await this.call('GET', `/2/users/${encodeURIComponent(this.keys.userId)}/mentions`, q));
   }
 
   /**
@@ -149,16 +186,7 @@ export class XClient {
       max_results: '10',
     };
     if (sinceId) q.since_id = sinceId;
-    const r = (await this.call('GET', '/2/tweets/search/recent', q)) as MentionsBody;
-    const handles = new Map((r.includes?.users ?? []).map((u) => [u.id, u.username]));
-    const posts = (r.data ?? []).map((t) => ({
-      id: t.id,
-      text: t.text,
-      authorId: t.author_id,
-      authorHandle: handles.get(t.author_id) ?? '',
-      conversationId: t.conversation_id,
-      createdAt: Date.parse(t.created_at),
-    }));
-    return { posts, newestId: r.meta?.newest_id };
+    const { mentions: posts, newestId } = parseMentions(await this.call('GET', '/2/tweets/search/recent', q));
+    return { posts, newestId };
   }
 }
