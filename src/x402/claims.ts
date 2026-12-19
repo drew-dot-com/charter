@@ -158,10 +158,13 @@ export async function x402Command(
   // settle follows here too, or the claimed funds wait for a later settle the operator was not told to run.
   const refunds = await m.refund(targets.map((c) => c.channelId));
   for (const r of refunds) out(`refunded ${r.channel} tx ${r.transaction}`);
-  if (refunds.length === 0) return 0;
+  const refunded = new Set(refunds.map((r) => r.channel));
+  const missing = targets.filter((c) => !refunded.has(c.channelId));
+  for (const c of missing) out(`not refunded ${c.channelId}: the refund round returned no refund for it; its deposit is still in the channel`);
+  if (refunds.length === 0) return 1;
   try {
     out(`settled tx ${(await m.settle()).transaction}`);
-    return 0;
+    return missing.length > 0 ? 1 : 0;
   } catch (e) {
     out(`settle: ${String(e instanceof Error ? e.message : e).slice(0, 200)} (the refund may not be mined yet: run x402 settle in a minute)`);
     return 1;

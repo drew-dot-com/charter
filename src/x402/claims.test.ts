@@ -99,6 +99,21 @@ test('x402Command refund refunds only the refundable channels, prints each, then
   assert.deepEqual(out2, [`refunded ${channel().channelId} tx 0xrefund`, 'settle: Settle failed: invalid_batch_settlement_evm_nothing_to_settle (the refund may not be mined yet: run x402 settle in a minute)']);
 });
 
+test('x402Command refund: targets the manager does not refund are named and exit 1', async () => {
+  const storage = new InMemoryChannelStorage();
+  await storage.updateChannel(channel().channelId, () => channel());
+  const out: string[] = [];
+  const m: ClaimManager = { ...silent, refund: async () => [], settle: async () => ({ transaction: '0xs' }) };
+  assert.equal(await x402Command(['refund'], m, storage, () => NOW, (s) => out.push(s)), 1);
+  assert.deepEqual(out, [`not refunded ${channel().channelId}: the refund round returned no refund for it; its deposit is still in the channel`]);
+  const second = channel({ channelId: '0x' + 'c3'.repeat(32) });
+  await storage.updateChannel(second.channelId, () => second);
+  const partial: ClaimManager = { ...silent, refund: async () => [{ channel: channel().channelId, transaction: '0xrefund' }], settle: async () => ({ transaction: '0xsettle' }) };
+  const out2: string[] = [];
+  assert.equal(await x402Command(['refund'], partial, storage, () => NOW, (s) => out2.push(s)), 1);
+  assert.deepEqual(out2, [`refunded ${channel().channelId} tx 0xrefund`, `not refunded ${second.channelId}: the refund round returned no refund for it; its deposit is still in the channel`, 'settled tx 0xsettle']);
+});
+
 test('x402Command: anything else prints the usage and returns 2', async () => {
   const out: string[] = [];
   assert.equal(await x402Command(['bogus'], silent, new InMemoryChannelStorage(), () => NOW, (m) => out.push(m)), 2);
