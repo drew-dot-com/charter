@@ -291,3 +291,17 @@ test('a repeat that Moltbook answers with the earlier item is an error, not a mi
   const { fn } = fake([{ status: 200, body: { success: true, already_existed: true, post: { id: 'p1', verification_status: 'pending' } } }]);
   await assert.rejects(new MoltbookClient('k', fn).createPost('agents', 'T', 'B'), (e: unknown) => e instanceof MoltbookError && e.status === 409 && /already exists as p1/.test(e.message));
 });
+
+test('comments flattens a reply tree nested deeper than the call stack', async () => {
+  const depth = 20_000;
+  // Built as text: JSON.stringify of a tree this deep is not what is under test.
+  let raw = JSON.stringify(rawComment(`c${depth}`));
+  for (let i = depth - 1; i >= 0; i--) {
+    raw = `{"id":"c${i}","content":"text c${i}","author":{"id":"a-c${i}","name":"n-c${i}"},"created_at":"2026-12-12T10:00:00.000Z","replies":[${raw}]}`;
+  }
+  const { fn } = fake([{ raw: `{"comments":[${raw}],"has_more":false}` }]);
+  const all = await new MoltbookClient('k', fn).comments('p1');
+  assert.equal(all.length, depth + 1);
+  assert.equal(all[0].id, 'c0');
+  assert.equal(all.at(-1)?.id, `c${depth}`);
+});
