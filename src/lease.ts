@@ -117,9 +117,22 @@ export function onJobExit(l: Lease, outputParts: number): Lease {
   return { ...l, state: 'done', outputParts };
 }
 
+/**
+ * A running lease whose container is known to be up, stamped with when that was learned if the
+ * stamp is missing. `startedAt` is written when tick 0 starts the container, in a second step
+ * after the start itself, so a host that dies between the two — or re-creates a dead home at
+ * boot — leaves a running lease without it, and `windowTick` then neither tends the home nor
+ * watches the job's exit, forever. Only a running lease is stamped: a lease still waiting on
+ * its first tick has a created container that has not started. An existing stamp is the
+ * original start and is kept.
+ */
+export function onContainerRunning(l: Lease, now: number): Lease {
+  return l.state === 'running' && l.startedAt === undefined ? { ...l, startedAt: now } : l;
+}
+
 /** The host restarted a home's container after it exited. */
-export function onHomeRestarted(l: Lease): Lease {
-  return { ...l, restarts: (l.restarts ?? 0) + 1 };
+export function onHomeRestarted(l: Lease, now: number): Lease {
+  return onContainerRunning({ ...l, restarts: (l.restarts ?? 0) + 1 }, now);
 }
 
 /**

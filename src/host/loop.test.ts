@@ -495,6 +495,61 @@ test('reconcile keeps a home docker already brought back', async () => {
   assert.deepEqual(store.get('h'), before);
 });
 
+test('reconcile stamps a missing startedAt on a running lease whose container is alive, so windowTick tends and watches it', async () => {
+  const store = new LeaseStore();
+  // The host died between starting these containers and writing the stamp.
+  store.put(lease({ id: 'job', paidThrough: T0 + 30_000, bootedAt: T0, startedAt: undefined }));
+  store.put(homeLease({ id: 'h', startedAt: undefined, access: null }));
+  store.put(lease({ id: 'stamped', paidThrough: T0 + 30_000, bootedAt: T0, startedAt: T0 - 5000 }));
+  // Still waiting on tick 0: its container is only created and must not be stamped as started.
+  store.put(lease({ id: 'waiting', state: 'awaiting_first_tick', paidIntervals: 0, bootedAt: T0, startedAt: undefined }));
+  const homes = homeStore({ homeId: HOME_ID, paidOnce: true });
+  const waited: string[] = [];
+  const { r, stops } = fakeRunner({
+    alive: async () => true,
+    exited: (id) => { waited.push(id); return new Promise<number>(() => undefined); },
+    homeAccess: async () => ({ ssh: { host: 'abc.anon', port: 22, user: 'tenant' } }),
+  });
+  await reconcile({ store, runner: r, homes, now: () => T0 + 1000 });
+  assert.equal(store.get('job')!.startedAt, T0 + 1000);
+  assert.equal(store.get('h')!.startedAt, T0 + 1000);
+  assert.equal(store.get('stamped')!.startedAt, T0 - 5000, 'an existing stamp is kept');
+  assert.equal(store.get('waiting')!.startedAt, undefined);
+  assert.equal(store.get('waiting')!.state, 'awaiting_first_tick');
+  assert.deepEqual(stops, []);
+
+  await windowTick({ store, runner: r, homes, now: () => T0 + 2000 });
+  assert.deepEqual(waited.sort(), ['job', 'stamped'], 'the repaired job is watched; the home and the waiting lease are not');
+  assert.equal(store.get('h')!.access?.ssh.host, 'abc.anon', 'the repaired home is tended and gets its address');
+});
+
+test('reconcile stamps startedAt on a dead home it re-creates, so windowTick tends it', async () => {
+  const store = new LeaseStore();
+  store.put(homeLease({ id: 'h', startedAt: undefined, access: null }));
+  const homes = homeStore({ homeId: HOME_ID, paidOnce: true });
+  const { r } = fakeRunner({
+    alive: async () => false,
+    homeAccess: async () => ({ ssh: { host: 'abc.anon', port: 22, user: 'tenant' } }),
+  });
+  await reconcile({ store, runner: r, homes, now: () => T0 + 1000 });
+  assert.equal(store.get('h')!.state, 'running');
+  assert.equal(store.get('h')!.restarts, 1);
+  assert.equal(store.get('h')!.startedAt, T0 + 1000);
+
+  await windowTick({ store, runner: r, homes, now: () => T0 + 2000 });
+  assert.equal(store.get('h')!.access?.ssh.host, 'abc.anon', 'the restarted home is tended and gets its address');
+});
+
+test('reconcile keeps the original startedAt on a dead home it re-creates', async () => {
+  const store = new LeaseStore();
+  store.put(homeLease({ id: 'h', startedAt: T0 - 5000 }));
+  const homes = homeStore({ homeId: HOME_ID, paidOnce: true });
+  const { r } = fakeRunner({ alive: async () => false });
+  await reconcile({ store, runner: r, homes, now: () => T0 + 1000 });
+  assert.equal(store.get('h')!.restarts, 1);
+  assert.equal(store.get('h')!.startedAt, T0 - 5000);
+});
+
 test('reconcile closes a home still waiting on its first tick as a job is', async () => {
   const store = new LeaseStore();
   store.put(homeLease({ id: 'h', state: 'awaiting_first_tick', paidIntervals: 0, paidThrough: undefined, startedAt: undefined }));

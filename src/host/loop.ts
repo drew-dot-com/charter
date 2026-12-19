@@ -1,4 +1,4 @@
-import { due, isHome, isLive, onBootFailed, onHomeRestarted, onJobExit, webOff, webStatic } from '../lease.js';
+import { due, isHome, isLive, onBootFailed, onContainerRunning, onHomeRestarted, onJobExit, webOff, webStatic } from '../lease.js';
 import type { Lease } from '../types.js';
 import { isSweepDue, sweepDue, type HomeStore } from './homes.js';
 import { RunnerError, type Runner } from './runner.js';
@@ -266,6 +266,8 @@ export async function windowTick(deps: LoopDeps): Promise<void> {
 /**
  * Once at boot: a lease whose container is not running after a restart is closed, and its container
  * (one that was only created, or never made) is removed. A paid running home is brought back instead.
+ * A running lease whose container is up — already, or once re-created — leaves with its startedAt
+ * stamp, so windowTick tends and watches it.
  */
 export async function reconcile(deps: LoopDeps): Promise<void> {
   // The host is a user unit, so it cannot be ordered after docker.service: at boot it may start first.
@@ -284,7 +286,18 @@ export async function reconcile(deps: LoopDeps): Promise<void> {
       deps.log?.(`reconcile: lease ${l.id} left as it is, docker unavailable: ${e.message}`);
       continue;
     }
-    if (alive) continue;
+    if (alive) {
+      // Docker brought the container back (or it never went down), but the lease may have lost
+      // its startedAt stamp to a crash between starting it and writing the stamp. Repair it
+      // here, the one pass that knows the container is up, or windowTick never tends or
+      // watches this lease again. Re-read first: a tick may have landed while docker was asked.
+      const cur = deps.store.get(l.id);
+      if (cur) {
+        const stamped = onContainerRunning(cur, deps.now());
+        if (stamped !== cur) deps.store.put(stamped);
+      }
+      continue;
+    }
     const now = deps.now();
     if (isHome(l) && l.state === 'running') {
       await restartHome(deps, l, now);
@@ -320,7 +333,7 @@ async function restartHome(deps: LoopDeps, l: Lease, now: number): Promise<void>
     deps.log?.(`home lease ${l.id}: restart failed: ${String(e)}`);
     return closeAndStop(deps, l, 'host_restart', now);
   }
-  deps.store.put(onHomeRestarted(l));
+  deps.store.put(onHomeRestarted(l, deps.now()));
   const homeId = l.homeId;
   if (homeId && (await tryHome(deps, `publish ${homeId}`, () => deps.runner.publishHome(homeId)))) {
     (deps.published ??= new Set()).add(homeId);

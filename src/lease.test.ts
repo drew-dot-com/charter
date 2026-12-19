@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FIRST_TICK_GRACE_MS, GRACE_MS, LeaseError, due, leaseTickPrice, newLease, onBootFailed, onBooted, onHomeRestarted, onJobExit, onTick, isHome, tickLeadMs } from './lease.js';
+import { FIRST_TICK_GRACE_MS, GRACE_MS, LeaseError, due, leaseTickPrice, newLease, onBootFailed, onBooted, onContainerRunning, onHomeRestarted, onJobExit, onTick, isHome, tickLeadMs } from './lease.js';
 import { readFileSync } from 'node:fs';
 import { homeIdOf, homeJob, normalizeSshKeys } from './jobs.js';
 import type { Offer, JobSpec } from './types.js';
@@ -166,8 +166,29 @@ test('a home lease is born with its homeId and never becomes done on exit', () =
   assert.equal(l.access, null);
   const running = onTick(onBooted(l, 1000), 0, 1000, 60_000).lease;
   assert.equal(onJobExit(running, 0), running);
-  assert.equal(onHomeRestarted(running).restarts, 1);
+  assert.equal(onHomeRestarted(running, 2000).restarts, 1);
   assert.equal(isHome(newLease('b'.repeat(32), offer, { image: 'charter-job-python', args: { SCRIPT: 'x' } }, 1000)), false);
+});
+
+test('onContainerRunning stamps a missing startedAt on a running lease only, and keeps an existing stamp', () => {
+  const running = onTick(onBooted(newLease('lease-1', offer, job, t0), t0), 0, t0, 60_000).lease;
+  assert.equal(running.startedAt, undefined, 'tick 0 alone does not stamp: the host stamps once the container starts');
+  const stamped = onContainerRunning(running, t0 + 5000);
+  assert.equal(stamped.startedAt, t0 + 5000);
+  assert.equal(running.startedAt, undefined, 'the input is not mutated');
+  assert.equal(onContainerRunning(stamped, t0 + 9000), stamped, 'an existing stamp is the original start and is kept');
+  // A container that is only created, or a lease that already ended, has not started.
+  for (const state of ['booting', 'awaiting_first_tick', 'done', 'closed'] as const) {
+    const l = { ...running, state };
+    assert.equal(onContainerRunning(l, t0 + 5000), l, state);
+  }
+  // A restarted home is running again: it leaves with the stamp even if it never had one,
+  // and a home that had one keeps its original start.
+  const home = onTick(onBooted(newLease('a'.repeat(32), offer, homeJob(normalizeSshKeys([KEY])!), t0, homeIdOf(normalizeSshKeys([KEY])!)), t0), 0, t0, 60_000).lease;
+  const restarted = onHomeRestarted(home, t0 + 5000);
+  assert.equal(restarted.restarts, 1);
+  assert.equal(restarted.startedAt, t0 + 5000);
+  assert.equal(onHomeRestarted(restarted, t0 + 9000).startedAt, t0 + 5000);
 });
 
 test('a home lease without a homeId is refused', () => {
