@@ -606,7 +606,7 @@ async function sleepCommand(what: 'sleep' | 'wake', rest: string[], env: Env, d:
   const lease = a.body?.lease as Lease | undefined;
   if (a.status !== 200 || !lease) {
     const code = doorCode(a.status, a.body);
-    if (code === 'not_enough_paid') throw new Error(`the hours paid so far do not reach that wake time: pay ${a.body?.ticksNeeded ?? 'more'} more first (${code}). The home was not put to sleep`);
+    if (code === 'not_enough_paid') { const n = a.body?.ticksNeeded; throw new Error(`the hours paid so far do not reach that wake time: pay ${Number.isSafeInteger(n) && n > 0 ? `${n} ` : ''}more first (${code}). The home was not put to sleep`); }
     if (a.status === 502) throw new Error(`the host gave no usable answer (${code}), so the home may or may not have changed: check it with charter status ${leaseId}`);
     throw new Error(`${SLEEP_ERRORS[code] ?? `the door refused the ${what}`} (${code}). Nothing was changed`);
   }

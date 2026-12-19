@@ -178,6 +178,11 @@ test('a host answer that is not this lease is refused, and an unreachable host i
     assert.deepEqual(await d.req('POST', `/v1/leases/${id}/sleep`, {}), { status: 502, body: { error: 'host_unreachable' } });
     answer = async () => { throw new HostError(409, '<b>odd</b>'); };
     assert.deepEqual(await d.req('POST', `/v1/leases/${id}/sleep`, {}), { status: 502, body: { error: 'bad_host_answer' } });
+    // A count of hours still to pay cannot be zero or less: it is dropped, not passed on as advice.
+    for (const ticksNeeded of [0, -5]) {
+      answer = async () => { throw new HostError(409, 'not_enough_paid', { error: 'not_enough_paid', ticksNeeded }); };
+      assert.deepEqual(await d.req('POST', `/v1/leases/${id}/sleep`, {}), { status: 409, body: { error: 'not_enough_paid' } });
+    }
     assert.equal((await d.req('GET', `/v1/leases/${id}`)).body.lease.state, 'running');
   } finally {
     d.close();
