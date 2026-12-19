@@ -27,3 +27,16 @@ export function stripContentHeaders(headers) {
   delete out['content-type'];
   return out;
 }
+
+/**
+ * The next hop a Location header names, or undefined when it is not a URL at all.
+ * A malformed Location must abort the request: resolving it inline in the route
+ * handler threw, leaving the request unhandled until the navigation timed out.
+ */
+export function resolveRedirect(location, url) {
+  try {
+    return new URL(location, url).href;
+  } catch {
+    return undefined;
+  }
+}
