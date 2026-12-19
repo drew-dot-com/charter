@@ -749,3 +749,14 @@ test('a body read error in pay() wraps as PayError and releases spend when nothi
   assert.match(r2.text, /socket reset while reading body.*A signed payment had left, so it is counted against the day/s);
   assert.equal(fileSpendBook(signed.spendFile, signed.maxDay).spent(today()), 7000n);
 });
+
+test('charter_wallet does not repeat a balance-read error, whose RPC URL may carry an API key', async () => {
+  const secret = 'SECRETKEY0123456789abcdef';
+  const { call } = await connect(options({ baseRpc: `http://127.0.0.1:1/${secret}` }), door({}).fetchFn);
+  const r = await call('charter_wallet');
+  assert.equal(r.isError, false, r.text);
+  const wallet = JSON.parse(r.text);
+  assert.match(wallet.usdcOnBase, /^unavailable \(balance read failed: /);
+  assert.ok(!r.text.includes(secret), 'the RPC URL and its key stay out of the tool result');
+  assert.ok(!r.text.includes('127.0.0.1'), 'the RPC host stays out too');
+});
