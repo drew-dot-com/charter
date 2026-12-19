@@ -54,7 +54,18 @@ export function hourlyEarnings(price, callsPerHour) {
  * Cheapest means lowest rent per hour, not lowest tick: hosts set their own interval, so
  * a short-interval offer can have the cheaper tick while costing more per hour. */
 export function cheapestHttpHomeOffer(offers) {
-  const homes = offers.filter((o) => o.home?.http);
+  // Offers are host-registered: a malformed tick or interval must not win as
+  // "cheapest" (a negative rent, or NaN, beats every real offer in the reduce;
+  // a tick so large its rent overflows to Infinity is not a real rent either).
+  const homes = offers.filter(
+    (o) =>
+      o.home?.http &&
+      typeof o.tickPrice === "string" &&
+      /^\d+$/.test(o.tickPrice) &&
+      Number.isFinite(o.intervalSeconds) &&
+      o.intervalSeconds > 0 &&
+      Number.isFinite(rentPerHourFromOffer(o)),
+  );
   if (homes.length === 0) return undefined;
   return homes.reduce((a, b) => (rentPerHourFromOffer(a) <= rentPerHourFromOffer(b) ? a : b));
 }
