@@ -213,6 +213,11 @@ test('commentAlive is false when gone, deleted or spam', async () => {
   assert.equal(await new MoltbookClient('k', del.fn).commentAlive('p', 'c1'), false);
   const spam = fake([page([rawComment('c1', { is_spam: true })])]);
   assert.equal(await new MoltbookClient('k', spam.fn).commentAlive('p', 'c1'), false);
+  // has_more with no next_cursor: the reply may sit past the page read, so absence is inconclusive.
+  const stranded = fake([{ body: { comments: [rawComment('other')], has_more: true } }]);
+  assert.equal(await new MoltbookClient('k', stranded.fn).commentAlive('p', 'c1'), undefined);
+  const strandedFound = fake([{ body: { comments: [rawComment('c1')], has_more: true, next_cursor: '' } }]);
+  assert.equal(await new MoltbookClient('k', strandedFound.fn).commentAlive('p', 'c1'), true);
 });
 
 test('the key is scrubbed from server error text', async () => {
