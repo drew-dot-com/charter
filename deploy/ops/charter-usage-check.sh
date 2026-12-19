@@ -37,9 +37,12 @@ DATA="${CHARTER_DOOR_DATA:-/root/charter-door/data}"
 mkdir -p "$STATE"
 alert=0; [ "${1:-}" = --alert ] && alert=1
 
-# Python prints one message per event, separated by a NUL, and saves the seen set only with --alert.
-out="$(mktemp)"; trap 'rm -f "$out"' EXIT
-USAGE_ALERT=$alert USAGE_STATE="$STATE/usage-seen.json" USAGE_DATA="$DATA" USAGE_OUT="$out" \
+# Python prints one message per event, separated by a NUL. With --alert it writes the candidate
+# seen set to a tmp file only: the shell commits it (mv over the state file) once every alert
+# has actually been delivered, so a failed send leaves the events unseen and the next run
+# retries them instead of losing the first-renter alert for good.
+out="$(mktemp)"; seen_tmp="$STATE/usage-seen.json.tmp"; trap 'rm -f "$out" "$seen_tmp"' EXIT
+USAGE_ALERT=$alert USAGE_STATE="$STATE/usage-seen.json" USAGE_SEEN_TMP="$seen_tmp" USAGE_DATA="$DATA" USAGE_OUT="$out" \
   USAGE_SHOW_ALL="${USAGE_SHOW_ALL:-0}" FIRST_PARTY_PAYERS="${FIRST_PARTY_PAYERS:-}" PROBE_PAYERS="${PROBE_PAYERS:-}" \
   USAGE_BILLER="${CHARTER_ALLOW_ADDRESS:-}" python3 -I - <<'EOF'
 import json, os, sys
@@ -181,16 +184,29 @@ for cid, c in sorted(claims.items(), key=lambda kv: kv[1].get("createdAt", 0)):
 if first and not (os.environ["USAGE_SHOW_ALL"] == "1" and not alert):
     out = []  # the first run only records what is already there
 if alert:
-    tmp = state_file + ".tmp"
-    json.dump({k: sorted(v) for k, v in S.items()}, open(tmp, "w"))
-    os.replace(tmp, state_file)
+    # Candidate only: the shell moves this over the state file after every delivery
+    # succeeds, and discards it (events still unseen) when one fails.
+    json.dump({k: sorted(v) for k, v in S.items()}, open(os.environ["USAGE_SEEN_TMP"], "w"))
 open(os.environ["USAGE_OUT"], "w").write("\0".join(out))
 EOF
 
-[ -s "$out" ] || { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) usage: nothing new"; exit 0; }
+commit_seen() { [ "$alert" = 1 ] && [ -f "$seen_tmp" ] && mv "$seen_tmp" "$STATE/usage-seen.json"; }
+[ -s "$out" ] || { commit_seen; echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) usage: nothing new"; exit 0; }
+failed=0
 while IFS= read -r -d '' m || [ -n "$m" ]; do
   [ -z "$m" ] && continue
   title="${m%%$'\n'*}"; detail=""; [ "$m" != "$title" ] && detail="${m#*$'\n'}"
-  if [ "$alert" = 1 ]; then "$here/charter-alert.sh" usage event "$title" "$detail"; else printf '%s\n%s\n---\n' "$title" "$detail"; fi
+  if [ "$alert" = 1 ]; then
+    "$here/charter-alert.sh" usage event "$title" "$detail" || failed=1
+  else
+    printf '%s\n%s\n---\n' "$title" "$detail"
+  fi
 done < "$out"
+# Commit the seen set only once every alert landed. A partial delivery repeats the landed
+# events next run, which is preferable to a lost first-renter alert.
+if [ "$failed" = 1 ]; then
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) usage: an alert failed to deliver; events left unseen for the next run" >&2
+  exit 1
+fi
+commit_seen
 exit 0

@@ -52,12 +52,23 @@ send() { # send <text>; returns 0 when a channel delivered it, or when no channe
   # is configured (log-only mode: nothing to retry); 1 when every configured
   # channel failed, so the caller can leave its stamp unset and retry next check.
   local text="$1" sent=0 configured=0
-  if [ -n "${TELEGRAM_BOT_TOKEN_FILE:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ] && [ -r "$TELEGRAM_BOT_TOKEN_FILE" ]; then
+  # Either Telegram setting names a channel. A named channel that cannot be used — half
+  # set, or a token file missing, unreadable, not a regular file or empty — is configured
+  # but failed, never log-only: log-only stamps the alert delivered and silences it for
+  # REALERT_MINUTES, which is exactly the half-configured operator's lost alert. Neither
+  # setting present stays log-only, as before.
+  if [ -n "${TELEGRAM_BOT_TOKEN_FILE:-}" ] || [ -n "${TELEGRAM_CHAT_ID:-}" ]; then
     configured=1
+    if [ -z "${TELEGRAM_BOT_TOKEN_FILE:-}" ] || [ -z "${TELEGRAM_CHAT_ID:-}" ] \
+        || [ ! -f "$TELEGRAM_BOT_TOKEN_FILE" ] || [ ! -r "$TELEGRAM_BOT_TOKEN_FILE" ] \
+        || [ ! -s "$TELEGRAM_BOT_TOKEN_FILE" ]; then
+      log "telegram send FAILED (channel named but unusable)"
+    else
     local token
     token="$(tr -d '[:space:]' < "$TELEGRAM_BOT_TOKEN_FILE")"
     if curl -fsS -m 20 -o /dev/null --data-urlencode "chat_id=$TELEGRAM_CHAT_ID" --data-urlencode "text=$text" \
         "https://api.telegram.org/bot$token/sendMessage"; then sent=1; log "sent telegram"; else log "telegram send FAILED"; fi
+    fi
   fi
   if [ -n "${NTFY_URL:-}" ]; then
     configured=1
@@ -69,9 +80,12 @@ send() { # send <text>; returns 0 when a channel delivered it, or when no channe
 
 if [ "$new" = event ]; then
   log "EVENT: $title | $detail"
+  # An event keeps no state here, so its exit status is the only delivery record its
+  # caller gets: nonzero when every configured channel failed, so the caller can leave
+  # its own seen state uncommitted and retry the event on the next run.
   send "$title${detail:+
 $detail}"
-  exit 0
+  exit $?
 fi
 
 stamp="$STATE/$key.state"

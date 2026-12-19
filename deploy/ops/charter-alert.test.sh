@@ -86,5 +86,22 @@ NTFY_URL="$url" a m ok T fine; check_state "failed recovery send keeps state fai
 NTFY_URL="$url" a m ok T fine; check_state "retry after the channel recovers flips state to ok" m ok
 [ "$(grep -c ' RECOVERED ' "$T/alerts.log")" = 2 ] && echo "  pass: recovery logged once it is delivered" || { echo "  FAIL: RECOVERED count $(grep -c ' RECOVERED ' "$T/alerts.log")"; fails=$((fails + 1)); }
 
+# --- Named but unusable Telegram channel: configured-but-failed, never log-only. ---
+# Either setting alone, or both with a token file that is missing, empty or not a
+# regular file, must leave .alerted unset so the next check retries; the log names
+# the failure. (Neither setting present stays log-only, checked with key j above.)
+: > "$T/empty.token"; mkdir "$T/dir.token"
+TELEGRAM_CHAT_ID=42 a p fail T down;                       check_stamp "chat id only: no .alerted stamp" p missing
+TELEGRAM_BOT_TOKEN_FILE="$T/empty.token" a q fail T down;  check_stamp "token file only: no .alerted stamp" q missing
+TELEGRAM_CHAT_ID=42 TELEGRAM_BOT_TOKEN_FILE="$T/nope" a r fail T down;      check_stamp "missing token file: no .alerted stamp" r missing
+TELEGRAM_CHAT_ID=42 TELEGRAM_BOT_TOKEN_FILE="$T/empty.token" a s fail T down; check_stamp "empty token file: no .alerted stamp" s missing
+TELEGRAM_CHAT_ID=42 TELEGRAM_BOT_TOKEN_FILE="$T/dir.token" a t fail T down;   check_stamp "directory token file: no .alerted stamp" t missing
+[ "$(grep -c 'telegram send FAILED (channel named but unusable)' "$T/alerts.log")" = 5 ] && echo "  pass: each unusable channel logged as a failed send" || { echo "  FAIL: unusable-channel log lines: $(grep -c 'channel named but unusable' "$T/alerts.log")"; fails=$((fails + 1)); }
+# The retry lands once the channel is fixed (here: removed, so log-only delivers).
+a p fail T down; check_stamp "retry after the channel is fixed stamps .alerted" p present
+# An event reports delivery in its exit status, the only record its caller gets.
+if TELEGRAM_CHAT_ID=42 a usage event T detail; then echo "  FAIL: event on an unusable channel exited 0"; fails=$((fails + 1)); else echo "  pass: event on an unusable channel exits nonzero"; fi
+if a usage event T detail; then echo "  pass: event with no channel configured exits 0 (log-only)"; else echo "  FAIL: log-only event exited nonzero"; fails=$((fails + 1)); fi
+
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED: $fails"; exit 1; fi

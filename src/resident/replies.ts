@@ -2,7 +2,7 @@ import { classify, compose, type Channel } from '../social/compose.js';
 import { buildFactSheet, type FactSheet, type OfferLite } from '../social/facts.js';
 import type { ConfigFiles } from '../social/files.js';
 import type { Model } from '../social/model.js';
-import { countAttempt, hourlyAlertDue, MAX_ATTEMPTS, tell } from '../social/publish.js';
+import { countAttempt, deliver, hourlyAlertDue, MAX_ATTEMPTS, tell } from '../social/publish.js';
 import { preFilter } from '../social/replies.js';
 import type { Sources } from '../social/sources.js';
 import type { LogRow, StateStore } from '../social/state.js';
@@ -149,8 +149,10 @@ export async function halt(deps: ResidentDeps, reason: string): Promise<void> {
       if (s.haltedAt === undefined) {
         s.haltedAt = now;
         s.haltReason = reason;
+        // A fresh halt has not been announced, whatever an earlier halt's stamp says;
+        // the stamp is set below, only once the announcement actually lands.
+        s.haltAnnounced = false;
       }
-      s.haltAnnounced = true;
     });
   } catch {
     // best effort: the pause below still stops every send
@@ -169,7 +171,18 @@ export async function halt(deps: ResidentDeps, reason: string): Promise<void> {
   } catch {
     // best effort: haltPauseSeen stays false, so the next tick pauses again
   }
-  if (announce) await tell(deps.tg, scrub(`resident halted: ${reason}. Nothing is sent until /resume.`));
+  // Announce, then stamp: a failed send leaves haltAnnounced false, so the next tick's
+  // halt() retries the announcement instead of the operator never being told. The halt
+  // itself (state and pause above) takes effect either way.
+  if (announce && (await deliver(deps.tg, scrub(`resident halted: ${reason}. Nothing is sent until /resume.`)))) {
+    try {
+      deps.store.update((s) => {
+        if (s.haltedAt !== undefined) s.haltAnnounced = true;
+      });
+    } catch {
+      // best effort: unstamped, the next tick announces again
+    }
+  }
 }
 
 /**

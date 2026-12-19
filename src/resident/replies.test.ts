@@ -616,6 +616,32 @@ test('halt announces a halt the store set itself but never told', async () => {
   assert.equal(store.get().haltedAt, NOW - 1000);
 });
 
+test('a halt whose announcement fails stays unannounced and is retried, not stamped delivered', async () => {
+  const { deps, store, kill, tg } = setup();
+  const send = tg.send.bind(tg);
+  let down = true;
+  tg.send = async (text: string) => {
+    if (down) throw new Error('telegram sendMessage: HTTP 502');
+    return send(text);
+  };
+  await halt(deps, 'two replies removed');
+  // The halt itself still takes effect at once; only the announcement stamp waits.
+  assert.equal(kill.get().paused, true);
+  assert.equal(store.get().haltedAt, NOW);
+  assert.equal(store.get().haltAnnounced, false);
+  assert.equal(tg.sent.filter((m) => m.startsWith('resident halted')).length, 0);
+  // The next tick's halt() retries while the channel is still down: still unstamped.
+  await halt(deps, 'two replies removed');
+  assert.equal(store.get().haltAnnounced, false);
+  down = false;
+  await halt(deps, 'two replies removed');
+  assert.equal(tg.sent.filter((m) => m.startsWith('resident halted')).length, 1);
+  assert.equal(store.get().haltAnnounced, true);
+  // Once delivered it is told once: a later halt() sends nothing more.
+  await halt(deps, 'again');
+  assert.equal(tg.sent.filter((m) => m.startsWith('resident halted')).length, 1);
+});
+
 test('a success after two failures resets the streak', async () => {
   let ok = false;
   const { deps, store } = setup({ verify: () => ok });

@@ -2,7 +2,7 @@ import { compose } from './compose.js';
 import { impliedSeen, detectEvents, STALE_EVENT_MS, type SocialEvent } from './events.js';
 import { buildFactSheet, PUBLIC_FLOORS, outsideHoursPaid, outsideLeaseOrdinal, type OfferLite } from './facts.js';
 import type { ConfigFiles } from './files.js';
-import { countAttempt, hourlyAlertDue, MAX_ATTEMPTS, MAX_EVENT_POSTS_DAY, publish, tell } from './publish.js';
+import { countAttempt, deliver, hourlyAlertDue, MAX_ATTEMPTS, MAX_EVENT_POSTS_DAY, publish, tell } from './publish.js';
 import { handleMention, type LoopDeps } from './replies.js';
 import type { Sources } from './sources.js';
 import type { LogRow, SocialState } from './state.js';
@@ -403,8 +403,11 @@ export async function weeklyTick(deps: LoopDeps): Promise<void> {
   }
 
   if (hour >= REPORT_HOUR && !s.week.reportSent) {
-    await tell(deps.tg, weeklyReport(s, now, week, deps.cfg));
-    deps.state.update((st) => void (st.week.reportSent = true));
+    // Stamp only a report that landed: a failed send stays unstamped, so the next tick
+    // retries it within the same week instead of the week moving on without it.
+    if (await deliver(deps.tg, weeklyReport(s, now, week, deps.cfg))) {
+      deps.state.update((st) => void (st.week.reportSent = true));
+    }
   }
 
   if (hour < SUMMARY_HOUR || s.week.summaryPosted) return;

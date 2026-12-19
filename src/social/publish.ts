@@ -46,10 +46,21 @@ export function hasLink(text: string): boolean {
 
 /** Best effort: a failing Telegram never changes what the caller does. */
 export async function tell(tg: Telegram, text: string): Promise<void> {
+  await deliver(tg, text);
+}
+
+/**
+ * The one delivery predicate: true only when the send actually lands. A caller that stamps
+ * state "announced"/"sent" must stamp it on this answer, never before the send and never on
+ * `tell`, whose swallowed failure would mark a message delivered that nobody received and
+ * silence every retry.
+ */
+export async function deliver(tg: Telegram, text: string): Promise<boolean> {
   try {
     await tg.send(text);
+    return true;
   } catch {
-    // best effort
+    return false;
   }
 }
 

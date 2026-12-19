@@ -460,6 +460,36 @@ test('the weekly report counts posts, replies and mention skips by reason from t
   assert.match(report, /spend today: 0\.000 of 2 USD/);
 });
 
+test('a weekly report whose Telegram send fails is not stamped sent and is retried the same week', async () => {
+  const t = setup({});
+  const monday = Date.UTC(2026, 10, 23, 13, 5);
+  t.state.update((s) => {
+    s.week = { key: '2026-W48', hoursPaidAtStart: 0, summaryPosted: true, reportSent: false };
+  });
+  t.clock.now = monday;
+  t.beat();
+  const send = t.tg.send.bind(t.tg);
+  let down = true;
+  t.tg.send = async (text: string) => {
+    if (down) throw new Error('telegram sendMessage: HTTP 502');
+    return send(text);
+  };
+  await weeklyTick(t.deps);
+  assert.equal(t.state.get().week.reportSent, false);
+  assert.equal(t.tg.sent.filter((m) => m.startsWith('Weekly report')).length, 0);
+  down = false;
+  t.clock.now = monday + 10 * 60_000;
+  t.beat();
+  await weeklyTick(t.deps);
+  assert.equal(t.tg.sent.filter((m) => m.startsWith('Weekly report')).length, 1);
+  assert.equal(t.state.get().week.reportSent, true);
+  // Delivered once: the next tick sends no second report.
+  t.clock.now = monday + 20 * 60_000;
+  t.beat();
+  await weeklyTick(t.deps);
+  assert.equal(t.tg.sent.filter((m) => m.startsWith('Weekly report')).length, 1);
+});
+
 // Caps stop both loops for the day (fix round 1, finding 1)
 
 const LINKED = 'A renter came back. https://charter.example';
