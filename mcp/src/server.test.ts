@@ -288,6 +288,15 @@ test('a key file that is not a key stops the server instead of being replaced', 
   assert.equal(readFileSync(o.keyFile, 'utf8'), 'not a key\n');
 });
 
+test('a key file holding zero or a past-the-curve-order scalar says so, instead of crashing in viem', () => {
+  for (const bad of [`0x${'0'.repeat(64)}`, `0x${'f'.repeat(64)}`]) {
+    const o = options();
+    writeFileSync(o.keyFile, `${bad}\n`);
+    assert.throws(() => loadKey(o.keyFile, true), /not a private key \(zero, or past the curve order\)/);
+    assert.equal(readFileSync(o.keyFile, 'utf8'), `${bad}\n`, 'the file is left as it was');
+  }
+});
+
 test('an empty key file left by an interrupted first run says so, instead of the generic key error', () => {
   const o = options();
   writeFileSync(o.keyFile, '');
