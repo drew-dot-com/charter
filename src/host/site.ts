@@ -14,6 +14,8 @@ export type SiteRead = Site | 'none' | 'too_big';
 const SITE_TTL_MS = 10_000;
 /** A copy nobody has asked for is dropped from memory after this. */
 const SITE_IDLE_MS = 600_000;
+/** All kept copies together hold at most this many file bytes; the oldest copies go first. */
+const SITE_CACHE_MAX_BYTES = 256 * 1024 * 1024;
 /** Room for the archive's own headers beside the files. */
 const ARCHIVE_MAX_BYTES = SITE_MAX_BYTES + 4 * 1024 * 1024;
 const COPY_TIMEOUT_MS = 20_000;
@@ -86,24 +88,51 @@ export function dockerSiteCopy(docker: ExecBytes): (leaseId: string) => Promise<
   };
 }
 
-/** The site of a running lease, read at most once every `ttlMs` however many ask. A failed read is not kept. */
+/**
+ * The site of a running lease, read at most once every `ttlMs` however many ask. A failed read is not kept.
+ * Each copy is up to SITE_MAX_BYTES and a host may run many homes, so the kept copies are capped together:
+ * past `maxBytes` of file bytes the oldest settled copies are dropped (their next request reads them again).
+ * A copy still being read is never dropped, so requests at once keep sharing it.
+ */
 export function siteReader(d: {
   copy: (leaseId: string) => Promise<Buffer | 'none' | 'too_big'>;
   now: () => number;
   ttlMs?: number;
+  maxBytes?: number;
 }): (leaseId: string) => Promise<SiteRead> {
-  const kept = new Map<string, { at: number; site: Promise<SiteRead> }>();
+  const kept = new Map<string, { at: number; site: Promise<SiteRead>; bytes: number; settled: boolean }>();
+  let total = 0;
+  const drop = (id: string): void => {
+    const k = kept.get(id);
+    if (k) {
+      total -= k.bytes;
+      kept.delete(id);
+    }
+  };
   return (leaseId) => {
     const now = d.now();
-    for (const [id, k] of kept) if (now - k.at > SITE_IDLE_MS) kept.delete(id);
+    for (const [id, k] of kept) if (now - k.at > SITE_IDLE_MS) drop(id);
     const have = kept.get(leaseId);
     if (have && now - have.at <= (d.ttlMs ?? SITE_TTL_MS)) return have.site;
+    if (have) drop(leaseId);
     const site = d.copy(leaseId).then((c) => (typeof c === 'string' ? c : parseSite(c)));
-    const mine = { at: now, site };
+    const mine = { at: now, site, bytes: 0, settled: false };
     kept.set(leaseId, mine);
-    site.catch(() => {
-      if (kept.get(leaseId) === mine) kept.delete(leaseId);
-    });
+    site.then(
+      (read) => {
+        mine.settled = true;
+        if (kept.get(leaseId) !== mine || typeof read === 'string') return;
+        mine.bytes = [...read.values()].reduce((n, b) => n + b.length, 0);
+        total += mine.bytes;
+        for (const [id, k] of kept) {
+          if (total <= (d.maxBytes ?? SITE_CACHE_MAX_BYTES)) break;
+          if (id !== leaseId && k.settled) drop(id);
+        }
+      },
+      () => {
+        if (kept.get(leaseId) === mine) drop(leaseId);
+      },
+    );
     return site;
   };
 }

@@ -81,6 +81,22 @@ test('siteReader: one copy serves every request until it is old, and requests at
   assert.deepEqual(asked, ['l1', 'l1', 'l2'], 'another lease is another copy');
 });
 
+test('siteReader: kept copies are capped together, the oldest going first', async () => {
+  const asked: string[] = [];
+  const read = siteReader({
+    now: () => 0,
+    maxBytes: 50,
+    copy: async (id) => (asked.push(id), archive({ 'index.html': Buffer.alloc(20) })),
+  });
+  for (const id of ['l1', 'l2', 'l3', 'l4', 'l5', 'l6', 'l7', 'l8', 'l9', 'l10']) await read(id);
+  assert.equal(asked.length, 10);
+  // l1 was dropped to stay under the cap, so asking again reads it again; l10 is still kept.
+  await read('l1');
+  assert.deepEqual(asked.slice(10), ['l1']);
+  await read('l10');
+  assert.equal(asked.length, 11);
+});
+
 test('siteReader: a failed copy is not kept', async () => {
   let n = 0;
   const read = siteReader({ now: () => 0, copy: async () => { if (n++ === 0) throw new Error('docker'); return 'none' as const; } });
