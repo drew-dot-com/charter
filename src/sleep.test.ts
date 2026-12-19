@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { homeIdOf, homeJob, normalizeSshKeys } from './jobs.js';
 import { onTick } from './lease.js';
-import { asleep, fallAsleep, hoursPerPaidHour, nextWake, parseSleep, SLEEP_HOURS_PER_PAID_HOUR, ticksNeeded, withoutInterval, wokeUp } from './sleep.js';
+import { asleep, fallAsleep, hoursPerPaidHour, nextWake, parseSleep, reschedule, SLEEP_HOURS_PER_PAID_HOUR, ticksNeeded, withoutInterval, wokeUp } from './sleep.js';
 import type { Lease } from './types.js';
 
 const HOUR = 3_600_000;
@@ -84,4 +84,14 @@ test('ticksNeeded says how many more hours reach the first wake and its window',
   assert.equal(ticksNeeded(fallAsleep(home(), T0, { wakeAt: T0 + 34 * HOUR }), T0, HOUR), 0, '34 hours use 2 h 50: ten minutes are left');
   assert.equal(ticksNeeded(fallAsleep(home(), T0, { wakeAt: T0 + 24 * HOUR, everyMinutes: 1440, awakeMinutes: 120 }), T0, HOUR), 1);
   assert.equal(ticksNeeded(fallAsleep(home(), T0), T0, HOUR), 0, 'no wake time, nothing to reach');
+});
+
+test('rescheduling after a failed wake drops its error, so the new schedule is not read as that failure', () => {
+  const failed = home({ sleep: { phase: 'asleep', hoursPerPaidHour: 12, wakeAt: T0, failures: 2, wakeError: 'boot_failed', retryAt: T0 + MIN } });
+  const next = reschedule(failed, { wakeAt: T0 + 24 * HOUR });
+  assert.equal(next.sleep!.wakeAt, T0 + 24 * HOUR);
+  assert.equal(next.sleep!.wakeError, undefined, 'the old wake\'s error does not carry into the new schedule');
+  assert.equal(next.sleep!.retryAt, undefined);
+  assert.equal(next.sleep!.failures, 2, 'the failure count stays, for the retry backoff');
+  assert.equal(next.paidThrough, failed.paidThrough, 'the paid time is not touched');
 });
