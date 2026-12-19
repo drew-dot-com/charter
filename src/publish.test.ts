@@ -28,6 +28,16 @@ test('collectSite: every regular file by its path; hidden names are left out and
   assert.equal(s.bytes, 5);
 });
 
+test('collectSite: a decomposed name is published composed, and two spellings of one name are refused', () => {
+  // macOS spells café decomposed on disk; a browser asks for the composed spelling.
+  const s = collectSite(site({ 'cafe\u0301.html': 'x', 'index.html': 'hi' }));
+  assert.deepEqual(s.files.map((f) => f.path), ['caf\u00e9.html', 'index.html']);
+  assert.equal(s.files[0]!.data.toString('utf8'), 'x');
+  const both = site({ 'cafe\u0301.html': 'x' });
+  writeFileSync(join(both, 'caf\u00e9.html'), 'y');
+  assert.throws(() => collectSite(both), /both publish as caf\u00e9\.html/);
+});
+
 test('collectSite: a symlink anywhere is refused by name, whether it leaves the folder or not', () => {
   const secret = join(site({ key: 'secret' }), 'key');
   for (const [name, target] of [['out', secret], ['dir', '/etc'], ['in', 'index.html'], ['dangling', 'nope']] as const) {
