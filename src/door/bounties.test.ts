@@ -55,8 +55,8 @@ test('rent-cold pays 4 different wallets, then is taken; a wallet is paid once',
   const b = bountyById('rent-cold')!;
   const w = (i: number) => '0x' + String(i).repeat(40).slice(0, 40);
   const tx = (i: number) => '0x' + String(i).repeat(64).slice(0, 64);
-  const claims = [1, 2, 3, 4, 5].map((i) => s.add('rent-cold', { payoutWallet: w(i), leaseId: String(i).repeat(32).slice(0, 32), report: 'r' }, 't' + i));
-  const twice = s.add('rent-cold', { payoutWallet: w(1), leaseId: 'f'.repeat(32), report: 'r' }, 'tt');
+  const claims = [1, 2, 3, 4, 5].map((i) => s.add('rent-cold', { payoutWallet: w(i), leaseId: String(i).repeat(32).slice(0, 32), report: 'r' + i }, 't' + i));
+  const twice = s.add('rent-cold', { payoutWallet: w(1), leaseId: 'f'.repeat(32), report: 'r twice' }, 'tt');
   s.markPaid(claims[0]!.claimId, tx(1));
   assert.throws(() => s.markPaid(twice.claimId, tx(9)), /already paid to wallet/);
   for (const i of [1, 2]) s.markPaid(claims[i]!.claimId, tx(i + 1));
@@ -66,4 +66,14 @@ test('rent-cold pays 4 different wallets, then is taken; a wallet is paid once',
   assert.equal(bountyStatus(s, b, 0, 10), 'taken');
   assert.deepEqual(publicBounty(s, b, 0, 10).payoutTxs, [1, 2, 3, 4].map(tx));
   assert.throws(() => s.markPaid(claims[4]!.claimId, tx(5)), /already paid to claim/);
+});
+
+test('a one-off proof counts once: a copied report cannot be paid to a second wallet', () => {
+  const d = dir();
+  const s = new BountyStore(join(d, 'bounty-claims.jsonl'), () => 5);
+  const a = s.add('rent-cold', { payoutWallet: '0x' + '1'.repeat(40), leaseId: '1'.repeat(32), report: 'the same report' }, 'ta');
+  const b = s.add('rent-cold', { payoutWallet: '0x' + '2'.repeat(40), leaseId: '2'.repeat(32), report: ' The  same\nreport ' }, 'tb');
+  s.markPaid(a.claimId, '0x' + 'a'.repeat(64));
+  assert.match(s.whyNotPayable(b.claimId)!, /proof_already_used/);
+  assert.throws(() => s.markPaid(b.claimId, '0x' + 'b'.repeat(64)), /proof_already_used/);
 });
