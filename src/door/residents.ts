@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { DoorLease } from './ledger.js';
+import { SLEEP_HOURS_PER_PAID_HOUR } from '../sleep.js';
 import { safeFetch } from './safe-fetch.js';
 
 export const RESIDENTS_FILE = 'residents.json';
@@ -169,13 +170,16 @@ export function homeFacts(leases: DoorLease[], homeId: string): { residentSince:
 /**
  * Not stopped, and either ticked within two of its own intervals plus ten minutes, or still inside the time
  * its accepted ticks paid for (from its start, one interval per tick) plus one interval and ten minutes. The
- * second rule keeps a lease that paid several intervals ahead listed until that paid time runs out.
+ * second rule keeps a lease that paid several intervals ahead listed until that paid time runs out. A lease
+ * that slept pays at the sleep rate meanwhile (src/sleep.ts), so each of its paid intervals can last
+ * SLEEP_HOURS_PER_PAID_HOUR times as long, as the host registry's ticking check already counts it.
  */
 export function leaseLive(l: DoorLease, now: number): boolean {
   if (l.stopped) return false;
   const interval = l.offer.intervalSeconds * 1000;
   if (l.lastTickAt !== undefined && now - l.lastTickAt <= 2 * interval + LIVE_SLACK_MS) return true;
-  return l.ticksPaidToHost > 0 && now <= l.createdAt + l.ticksPaidToHost * interval + interval + LIVE_SLACK_MS;
+  const lasts = interval * (l.slept ? SLEEP_HOURS_PER_PAID_HOUR : 1);
+  return l.ticksPaidToHost > 0 && now <= l.createdAt + l.ticksPaidToHost * lasts + interval + LIVE_SLACK_MS;
 }
 
 /**
