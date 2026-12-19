@@ -119,6 +119,7 @@ async function main(root: HTMLElement): Promise<void> {
   // person never sees whether it was sent and is offered a fresh cancel button to press again.
   let refreshing = false;
   let cancelling = false;
+  let cancelSent = false;
   let cancelMessage = '';
   const showDone = (v: View) => {
     root.innerHTML = doneHtml(v);
@@ -127,9 +128,9 @@ async function main(root: HTMLElement): Promise<void> {
       const cancel = root.querySelector('#cancel') as HTMLButtonElement | null;
       const cancelStatus = root.querySelector('#cancel-status');
       if (cancelStatus && cancelMessage) cancelStatus.textContent = cancelMessage;
-      if (cancel) cancel.disabled = cancelling;
+      if (cancel) cancel.disabled = cancelling || cancelSent;
       cancel?.addEventListener('click', async () => {
-        if (cancelling) return;
+        if (cancelling || cancelSent) return;
         const say = (message: string) => {
           cancelMessage = message;
           const node = root.querySelector('#cancel-status');
@@ -144,13 +145,14 @@ async function main(root: HTMLElement): Promise<void> {
         say('Cancelling this permission.');
         try {
           await requestRevoke({ provider, permission: permission as Parameters<typeof requestRevoke>[0]['permission'] });
+          cancelSent = true;
           say('Cancel sent. Charter will see it within a few minutes.');
         } catch (e) {
           say(`Cancel failed: ${e instanceof Error ? e.message : 'unknown'}`);
         } finally {
           cancelling = false;
           const button = root.querySelector('#cancel') as HTMLButtonElement | null;
-          if (button) button.disabled = false;
+          if (button) button.disabled = cancelSent;
         }
       });
     }
@@ -234,18 +236,19 @@ async function main(root: HTMLElement): Promise<void> {
   if (CANCEL_TESTED) {
     const cancel = root.querySelector('#cancel') as HTMLButtonElement | null;
     cancel?.addEventListener('click', async () => {
-      if (cancelling) return;
+      if (cancelling || cancelSent) return;
       if (!provider || !permission) { status.textContent = 'Nothing to cancel yet. Approve the allowance first.'; return; }
       cancelling = true;
       cancel.disabled = true;
       try {
         await requestRevoke({ provider, permission: permission as Parameters<typeof requestRevoke>[0]['permission'] });
+        cancelSent = true;
         status.textContent = 'Cancel sent. Charter will see it within a few minutes.';
       } catch (e) {
         status.textContent = `Cancel failed: ${e instanceof Error ? e.message : 'unknown'}`;
       } finally {
         cancelling = false;
-        cancel.disabled = false;
+        cancel.disabled = cancelSent;
       }
     });
   }
