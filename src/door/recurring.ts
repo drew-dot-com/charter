@@ -192,11 +192,13 @@ const place = (url: string): string => {
 
 /** Whether one of `claims` already used this transaction, web address (its query aside) or report (its spacing and case aside). */
 export function proofReused(claims: BountyClaim[], proof: Pick<BountyClaim, 'txHash' | 'url' | 'report'>): boolean {
+  const proofPlace = proof.url === undefined ? undefined : place(proof.url);
+  const proofPlain = proof.report === undefined ? undefined : plain(proof.report);
   return claims.some(
     (c) =>
       (proof.txHash !== undefined && c.txHash === proof.txHash) ||
-      (proof.url !== undefined && c.url !== undefined && place(c.url) === place(proof.url)) ||
-      (proof.report !== undefined && c.report !== undefined && plain(c.report) === plain(proof.report)),
+      (proofPlace !== undefined && c.url !== undefined && place(c.url) === proofPlace) ||
+      (proofPlain !== undefined && c.report !== undefined && c.report.length >= proofPlain.length && plain(c.report) === proofPlain),
   );
 }
 

@@ -217,6 +217,9 @@ test('proofReused compares a tx, an address without its query, and a report with
   assert.equal(proofReused(live, { url: 'https://h1.x.test/week-2.json' }), false);
   assert.equal(proofReused(live, { txHash: hash(1) }), true);
   assert.equal(proofReused(live, { report: 'three' }), false);
+  const many = [...Array.from({ length: 50 }, (_, i) => ({ claimId: String(i), state: 'paid', report: `other ${i}`, url: `https://h${i}.x.test/log.json` })), ...live] as BountyClaim[];
+  assert.equal(proofReused(many, { report: 'ONE   two', url: 'https://h1.x.test/log.json?week=9' }), true);
+  assert.equal(proofReused(many, { report: 'one two three' }), false);
 });
 
 test('claim records from before recurring bounties load and keep their rules', () => {
