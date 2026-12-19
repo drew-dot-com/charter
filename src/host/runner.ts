@@ -37,7 +37,9 @@ export type RunnerErrorCode =
   /** No room for a new home's disk: the host is full, not broken. */
   | 'no_disk'
   /** docker did not answer: nothing can be said about any container. */
-  | 'docker_unavailable';
+  | 'docker_unavailable'
+  /** docker would not remove the container: it may still be running, so the stop is retried. */
+  | 'stop_failed';
 
 export class RunnerError extends Error {
   constructor(
@@ -331,8 +333,10 @@ export function dockerRunner(opts: {
     } catch (e) {
       // An unformatted image would pass the next call's exists check and never get mkfs.
       if (madeDisk) {
-        await removeVolume(exec, volumeName(homeId));
-        if (device) await detachDisk(h.tools.losetup, device);
+        // Best effort: this disk was never stored, and a volume or device that will not go is
+        // met again by ensureVolume/attachDisk on the retry. The first error is the one thrown.
+        await removeVolume(exec, volumeName(homeId)).catch(() => undefined);
+        if (device) await detachDisk(h.tools.losetup, device).catch(() => undefined);
         await rm(madeDir ? dir : disk, { recursive: true, force: true });
       }
       if (e instanceof RunnerError) throw e;
@@ -343,8 +347,13 @@ export function dockerRunner(opts: {
   }
 
   async function detachAttached(h: HomeRunnerOpts, disk: string): Promise<void> {
+    // No image: nothing can be attached to it, as on a removal already done and retried.
+    if (!(await access(disk).then(() => true, () => false))) return;
     const j = await h.tools.losetup(['-j', disk], {});
-    const dev = j.code === 0 ? loopDevice(j.stdout) : undefined;
+    // Not knowing the device is not the same as there being none: throw, so the record is kept
+    // and the sweep retries instead of deleting the image under a live loop device.
+    if (j.code !== 0) throw new HomeError('detach_failed', j.stderr.trim() || `losetup -j exit ${j.code}`);
+    const dev = loopDevice(j.stdout);
     if (dev) await detachDisk(h.tools.losetup, dev);
   }
 
@@ -454,7 +463,12 @@ export function dockerRunner(opts: {
     },
 
     async stop(leaseId) {
-      await docker(['rm', '-f', containerName(leaseId)]);
+      const r = await docker(['rm', '-f', containerName(leaseId)]);
+      // Already gone counts as stopped. Any other failure is thrown: a container docker would
+      // not remove may still be running unpaid, and the caller records it for a retry.
+      if (r.code !== 0 && !/no such (object|container)/i.test(r.stderr)) {
+        throw new RunnerError('stop_failed', r.stderr.trim() || `docker rm exit ${r.code}`);
+      }
     },
 
     async output(leaseId) {
@@ -539,7 +553,9 @@ export function dockerRunner(opts: {
       const h = needHome();
       checkHomeId(homeId);
       return serial(async () => {
-        // First, so anon never serves a conf whose directory is gone.
+        // First, so anon never serves a conf whose directory is gone. A failed volume removal
+        // or detach throws before the directory and record go, so the sweep can retry the whole
+        // removal; deleting them anyway would leak the volume/device with nothing left to find it.
         if (h.anon) await retireHiddenService(h.anon, homeId);
         await removeVolume(exec, volumeName(homeId));
         // A deleted image stays attached and holds its blocks until the loop device lets go.

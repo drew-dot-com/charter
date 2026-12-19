@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, open, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, open, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Exec } from '../exec.js';
@@ -179,16 +179,58 @@ test('attachDisk throws attach_failed on a failed or unparseable losetup', async
   await assert.rejects(attachDisk(j.exec, '/h/disk.img'), (e: unknown) => e instanceof HomeError && e.code === 'attach_failed');
 });
 
-test('detachDisk runs losetup -d and ignores errors', async () => {
-  const f = fake(() => ({ code: 1, stderr: 'busy' }));
-  await detachDisk(f.exec, '/dev/loop2');
-  assert.deepEqual(f.calls[0]!.args, ['-d', '/dev/loop2']);
+test('detachDisk runs losetup -d, throws detach_failed on a failure, and counts already-detached as detached', async () => {
+  const busy = fake(() => ({ code: 1, stderr: 'losetup: /dev/loop2: detach failed: Device or resource busy' }));
+  await assert.rejects(
+    detachDisk(busy.exec, '/dev/loop2'),
+    (e: unknown) => e instanceof HomeError && e.code === 'detach_failed' && /busy/.test(e.message),
+  );
+  assert.deepEqual(busy.calls[0]!.args, ['-d', '/dev/loop2']);
+  const gone = fake(() => ({ code: 1, stderr: 'losetup: /dev/loop2: detach failed: No such device or address' }));
+  await detachDisk(gone.exec, '/dev/loop2');
+  const ok = fake();
+  await detachDisk(ok.exec, '/dev/loop2');
 });
 
-test('removeVolume forces removal and ignores errors', async () => {
-  const f = fake(() => ({ code: 1, stderr: 'gone' }));
-  await removeVolume(f.exec, 'v');
-  assert.deepEqual(f.calls[0]!.args, ['volume', 'rm', '-f', 'v']);
+test('removeVolume forces removal, throws volume_failed on a failure, and counts already-gone as removed', async () => {
+  const inUse = fake(() => ({ code: 1, stderr: 'Error response from daemon: remove v: volume is in use - [abc123]' }));
+  await assert.rejects(
+    removeVolume(inUse.exec, 'v'),
+    (e: unknown) => e instanceof HomeError && e.code === 'volume_failed' && /in use/.test(e.message),
+  );
+  assert.deepEqual(inUse.calls[0]!.args, ['volume', 'rm', '-f', 'v']);
+  const gone = fake(() => ({ code: 1, stderr: 'Error response from daemon: get v: no such volume' }));
+  await removeVolume(gone.exec, 'v');
+  const ok = fake();
+  await removeVolume(ok.exec, 'v');
+});
+
+test('createDisk removes the partial image it made when truncate or mkfs fails, so a retry can create it', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'charter-disk-'));
+  const file = join(dir, 'disk.img');
+  // Like the real tools, both leave the file behind before failing.
+  const writesThenFails: Exec = async (args) => {
+    await writeFile(args[args.length - 1]!, 'partial');
+    return { code: 1, stdout: '', stderr: 'no space left on device' };
+  };
+  const ok = fake();
+  await assert.rejects(
+    createDisk({ truncate: ok.exec, mkfs: writesThenFails }, file, 2),
+    (e: unknown) => e instanceof HomeError && e.code === 'mkfs_failed',
+  );
+  await assert.rejects(access(file), 'the unformatted image is gone, not left to fail the retry as disk_exists');
+  await assert.rejects(
+    createDisk({ truncate: writesThenFails, mkfs: ok.exec }, file, 2),
+    (e: unknown) => e instanceof HomeError && e.code === 'mkfs_failed' && /truncate:/.test(e.message),
+  );
+  await assert.rejects(access(file));
+  // A disk that was already there is never touched, even though the same cleanup runs on failure.
+  await writeFile(file, 'paid data');
+  await assert.rejects(
+    createDisk({ truncate: writesThenFails, mkfs: writesThenFails }, file, 2),
+    (e: unknown) => e instanceof HomeError && e.code === 'disk_exists',
+  );
+  assert.equal(await readFile(file, 'utf8'), 'paid data');
 });
 
 test('pendingGrowthBytes adds up what each home disk may still grow by, and is 0 with no homes', async () => {

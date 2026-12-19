@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { access, readdir, stat, statfs } from 'node:fs/promises';
+import { access, readdir, stat, statfs, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Exec } from '../exec.js';
 
@@ -41,7 +41,7 @@ export const HOME_PORT_LAST = 22099;
 
 export class HomeError extends Error {
   constructor(
-    readonly code: 'mkfs_failed' | 'no_disk' | 'volume_failed' | 'disk_exists' | 'attach_failed' | 'no_port',
+    readonly code: 'mkfs_failed' | 'no_disk' | 'volume_failed' | 'disk_exists' | 'attach_failed' | 'detach_failed' | 'no_port',
     message: string,
   ) {
     super(message);
@@ -147,11 +147,18 @@ export async function createDisk(
   // Never touch an existing image: mkfs would wipe a paid home.
   const exists = await access(file).then(() => true, () => false);
   if (exists) throw new HomeError('disk_exists', file);
-  const t = await tools.truncate(['-s', `${gib}G`, file], {});
-  if (t.code !== 0) throw new HomeError('mkfs_failed', `truncate: ${t.stderr}`);
-  // In the first layout nothing in the box can chown, so the tenant uid must own the disk's root from format time.
-  const m = await tools.mkfs(['-F', '-q', '-m', '0', '-E', `root_owner=${owner}`, file], {});
-  if (m.code !== 0) throw new HomeError('mkfs_failed', m.stderr);
+  try {
+    const t = await tools.truncate(['-s', `${gib}G`, file], {});
+    if (t.code !== 0) throw new HomeError('mkfs_failed', `truncate: ${t.stderr}`);
+    // In the first layout nothing in the box can chown, so the tenant uid must own the disk's root from format time.
+    const m = await tools.mkfs(['-F', '-q', '-m', '0', '-E', `root_owner=${owner}`, file], {});
+    if (m.code !== 0) throw new HomeError('mkfs_failed', m.stderr);
+  } catch (e) {
+    // The image did not exist above, so what is there now is this call's partial one: left behind, it
+    // would fail every retry as disk_exists and the home could never be made.
+    await unlink(file).catch(() => undefined);
+    throw e;
+  }
 }
 
 /** The loop device a disk image is attached to, from `losetup -j` output, or undefined. */
@@ -176,7 +183,12 @@ export async function attachDisk(losetup: Exec, file: string): Promise<string> {
 }
 
 export async function detachDisk(losetup: Exec, device: string): Promise<void> {
-  await losetup(['-d', device], {});
+  const r = await losetup(['-d', device], {});
+  // Already detached counts as detached. Any other failure is thrown, so the caller keeps the
+  // home's record and the sweep retries the removal instead of leaking the loop device.
+  if (r.code !== 0 && !/no such (device|file)|not attached/i.test(r.stderr)) {
+    throw new HomeError('detach_failed', r.stderr.trim() || `losetup -d exit ${r.code}`);
+  }
 }
 
 export async function ensureVolume(docker: Exec, name: string, device: string): Promise<void> {
@@ -202,7 +214,12 @@ export async function ensureVolume(docker: Exec, name: string, device: string): 
 }
 
 export async function removeVolume(docker: Exec, name: string): Promise<void> {
-  await docker(['volume', 'rm', '-f', name], {});
+  const r = await docker(['volume', 'rm', '-f', name], {});
+  // Already gone counts as removed. Any other failure is thrown, so the caller keeps the
+  // home's record and the sweep retries the removal instead of leaking the volume.
+  if (r.code !== 0 && !/no such volume/i.test(r.stderr)) {
+    throw new HomeError('volume_failed', r.stderr.trim() || `docker volume rm exit ${r.code}`);
+  }
 }
 
 export async function freeBytes(dir: string): Promise<number> {

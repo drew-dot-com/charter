@@ -54,6 +54,8 @@ export interface LoopDeps {
   maxLeases?: number;
   /** Wakes under way in this process, by lease id. Created on first use. */
   waking?: Map<string, Promise<void>>;
+  /** Closed leases whose container docker would not remove yet, retried every window tick. Created on first use. */
+  stopRetry?: Set<string>;
   log?: (msg: string) => void;
   /** Injectable for tests. Default: a real timer. */
   sleep?: (ms: number) => Promise<void>;
@@ -292,8 +294,14 @@ function close(deps: LoopDeps, l: Lease, reason: NonNullable<Lease['closedReason
 async function stop(deps: LoopDeps, id: string): Promise<void> {
   try {
     await deps.runner.stop(id);
+    deps.stopRetry?.delete(id);
   } catch (e) {
     deps.log?.(`stop ${id} failed: ${String(e)}`);
+    // A closed lease's box that docker would not remove keeps running unpaid unless something
+    // retries it: the window tick does, until docker takes it. A live lease (one going to
+    // sleep) has its own retry and must never be stopped from this set while it is live.
+    const l = deps.store.get(id);
+    if (!l || !isLive(l)) (deps.stopRetry ??= new Set()).add(id);
   }
 }
 
@@ -341,6 +349,16 @@ function watchExit(deps: LoopDeps, id: string): void {
  */
 export async function windowTick(deps: LoopDeps): Promise<void> {
   const watched = (deps.watched ??= new Set());
+  // Boxes a close could not remove: asked again every tick, never forgotten while they may run.
+  for (const id of [...(deps.stopRetry ?? [])]) {
+    const l = deps.store.get(id);
+    // The same id live again is a new container, not the one that would not go: never stop it.
+    if (l && isLive(l)) {
+      deps.stopRetry!.delete(id);
+      continue;
+    }
+    await stop(deps, id);
+  }
   for (const { id } of deps.store.all()) {
     const l = deps.store.get(id);
     if (!l) continue;

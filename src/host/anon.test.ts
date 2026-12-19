@@ -129,3 +129,25 @@ test('publishHiddenService rolls back conf on reloadAnon failure so a retry stil
   assert.equal(kills.length, 2);
   assert.match(await readFile(join(d.hsDir, 'h1.conf'), 'utf8'), /127\.0\.0\.1:2202/);
 });
+
+test('publishHiddenService HUPs for a conf left by a crash between the rename and the HUP, then clears the marker', async () => {
+  const { d, kills } = await setup();
+  // The state that crash leaves: the exact conf on disk, the owed-reload marker beside it, anon never HUPed.
+  await writeFile(join(d.hsDir, 'h1.conf'), hiddenServiceConf(d.homesDir, 'h1', 2201) + '\n');
+  await writeFile(join(d.hsDir, '.h1.conf.pending'), '');
+  await publishHiddenService(d, 'h1', 2201);
+  assert.deepEqual(kills, [[4242, 'SIGHUP']], 'the unchanged conf still gets its owed HUP');
+  assert.deepEqual(await readdir(d.hsDir), ['h1.conf'], 'the marker is cleared once anon has re-read its config');
+  await publishHiddenService(d, 'h1', 2201);
+  assert.equal(kills.length, 1, 'and an unchanged conf with nothing owed HUPs no more');
+});
+
+test('retireHiddenService clears an owed-reload marker once anon has re-read its config', async () => {
+  const { d, kills } = await setup();
+  await publishHiddenService(d, 'h1', 2201);
+  await writeFile(join(d.hsDir, '.h1.conf.pending'), '');
+  kills.length = 0;
+  await retireHiddenService(d, 'h1');
+  assert.deepEqual(kills, [[4242, 'SIGHUP']]);
+  assert.deepEqual(await readdir(d.hsDir), [], 'conf and marker are both gone');
+});

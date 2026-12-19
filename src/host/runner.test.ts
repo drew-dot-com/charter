@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { Exec } from '../exec.js';
 import { dockerRunner, RunnerError, type HomeRunnerOpts } from './runner.js';
 import { homeIdOf, homeJob, normalizeSshKeys } from '../jobs.js';
-import { HomeStore } from './homes.js';
+import { HomeError, HomeStore } from './homes.js';
 
 type Call = { args: string[]; env: Record<string, string> };
 
@@ -266,11 +266,21 @@ test('a runtime, such as gVisor, applies to every job', async () => {
   for (const c of calls) assert.equal(c.args[c.args.indexOf('--runtime') + 1], 'runsc');
 });
 
-test('stop emits docker rm -f charter-<id>', async () => {
-  const { exec, calls } = fake();
+test('stop emits docker rm -f charter-<id>, throws stop_failed when docker refuses, and counts already-gone as stopped', async () => {
+  let reply: { code: number; stderr?: string } = { code: 0 };
+  const { exec, calls } = fake(() => reply);
   const r = dockerRunner({ exec, outRoot: await outRoot(), allow: [] });
   await r.stop('l1');
   assert.deepEqual(calls[0]!.args, ['rm', '-f', 'charter-l1']);
+  reply = { code: 1, stderr: 'Error response from daemon: removal of container charter-l1 is already in progress' };
+  await assert.rejects(
+    r.stop('l1'),
+    (e: unknown) => e instanceof RunnerError && e.code === 'stop_failed' && /already in progress/.test(e.message),
+  );
+  reply = { code: 1, stderr: 'error: no such object: charter-l1' };
+  await r.stop('l1');
+  reply = { code: 1, stderr: 'Error response from daemon: No such container: charter-l1' };
+  await r.stop('l1');
 });
 
 test('exited resolves with the exit code from docker wait', async () => {
@@ -366,7 +376,7 @@ const HOME_ID = homeIdOf(KEYS);
 const HOME = homeJob(KEYS);
 const GIB = 1024 ** 3;
 
-async function homeSetup(free = 10 * GIB, mkfsCode: () => number = () => 0, rmGate?: Promise<void>, allow: string[] = ['charter-home']) {
+async function homeSetup(free = 10 * GIB, mkfsCode: () => number = () => 0, rmGate?: Promise<void>, allow: string[] = ['charter-home'], volumeRmCode: () => number = () => 0, detachCode: () => number = () => 0) {
   const root = await mkdtemp(join(tmpdir(), 'charter-home-'));
   const homesDir = join(root, 'homes');
   const kills: Array<[number, string]> = [];
@@ -385,7 +395,11 @@ async function homeSetup(free = 10 * GIB, mkfsCode: () => number = () => 0, rmGa
       const dev = args.find((a) => a.startsWith('device='))!.slice('device='.length);
       volumes.set(args[args.length - 1]!, dev);
     }
-    if (args[0] === 'volume' && args[1] === 'rm') volumes.delete(args[args.length - 1]!);
+    if (args[0] === 'volume' && args[1] === 'rm') {
+      const code = volumeRmCode();
+      if (code !== 0) return { code, stderr: 'Error response from daemon: volume is in use - [abc123]' };
+      volumes.delete(args[args.length - 1]!);
+    }
     return { code: 0 };
   });
   // Loop devices by image file, like the kernel's: attach takes the next free number.
@@ -404,7 +418,11 @@ async function homeSetup(free = 10 * GIB, mkfsCode: () => number = () => 0, rmGa
       loops.set(args[2]!, dev);
       return ok(`${dev}\n`);
     }
-    if (args[0] === '-d') for (const [f, d] of loops) if (d === args[1]) loops.delete(f);
+    if (args[0] === '-d') {
+      const code = detachCode();
+      if (code !== 0) return { code, stdout: '', stderr: 'losetup: detach failed: Device or resource busy' };
+      for (const [f, d] of loops) if (d === args[1]) loops.delete(f);
+    }
     return ok();
   };
   // A held `volume rm` lets a test keep a removal mid-flight.
@@ -1028,4 +1046,36 @@ test('web domain: homeAccess carries the home\'s https address', async () => {
     ssh: { host: PUBLIC_IP, port: 22000, user: 'tenant' },
     http: { url: `https://h${HOME_ID}.${WEB_DOMAIN}`, port: 8080 },
   });
+});
+
+test('removeHome keeps the directory and record when the volume removal or the detach fails, so the sweep retries it', async () => {
+  let volumeRm = 1;
+  const t = await homeSetup(undefined, undefined, undefined, undefined, () => volumeRm);
+  await t.r.ensureHome(HOME_ID);
+  await t.r.publishHome(HOME_ID);
+  await assert.rejects(
+    t.r.removeHome(HOME_ID),
+    (e: unknown) => e instanceof HomeError && e.code === 'volume_failed',
+  );
+  assert.ok(t.homes.get(HOME_ID), 'the record stays, so the sweep finds the home again');
+  await access(join(t.homesDir, HOME_ID, 'disk.img'));
+  assert.equal(t.loops.size, 1, 'the disk stays attached while its volume is still there');
+  volumeRm = 0;
+  await t.r.removeHome(HOME_ID);
+  assert.equal(t.homes.get(HOME_ID), undefined);
+  await assert.rejects(access(join(t.homesDir, HOME_ID)));
+
+  let detach = 1;
+  const u = await homeSetup(undefined, undefined, undefined, undefined, undefined, () => detach);
+  await u.r.ensureHome(HOME_ID);
+  await assert.rejects(
+    u.r.removeHome(HOME_ID),
+    (e: unknown) => e instanceof HomeError && e.code === 'detach_failed',
+  );
+  assert.ok(u.homes.get(HOME_ID), 'the record stays after a failed detach too');
+  await access(join(u.homesDir, HOME_ID, 'disk.img'));
+  detach = 0;
+  await u.r.removeHome(HOME_ID);
+  assert.equal(u.homes.get(HOME_ID), undefined);
+  assert.equal(u.loops.size, 0);
 });

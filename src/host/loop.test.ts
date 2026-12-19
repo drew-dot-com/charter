@@ -862,3 +862,40 @@ test('a closing home is marked with the paid time of all its leases, and a short
     assert.deepEqual(await homeSweep({ store, runner: r, homes, now: () => now + kept }), [HOME_ID]);
   }
 });
+
+test('a container docker would not remove at close is retried every window tick until it goes', async () => {
+  const store = new LeaseStore();
+  store.put(lease({ id: 'a', paidThrough: T0 + 30_000, bootedAt: T0 }));
+  let attempts = 0;
+  const { r } = fakeRunner({
+    stop: async () => {
+      attempts++;
+      if (attempts < 3) throw new RunnerError('stop_failed', 'removal already in progress');
+    },
+  });
+  const logs: string[] = [];
+  const deps: LoopDeps = { store, runner: r, now: () => T0 + 30_000 + 10_001, log: (m) => logs.push(m) };
+  await windowTick(deps);
+  assert.equal(store.get('a')!.state, 'closed');
+  assert.deepEqual([...(deps.stopRetry ?? [])], ['a'], 'the failed removal is recorded, not forgotten');
+  await windowTick(deps);
+  assert.equal(attempts, 2, 'the next tick asks docker again');
+  assert.deepEqual([...(deps.stopRetry ?? [])], ['a']);
+  await windowTick(deps);
+  assert.equal(attempts, 3);
+  assert.deepEqual([...(deps.stopRetry ?? [])], [], 'once docker takes it, nothing is left to retry');
+  await windowTick(deps);
+  assert.equal(attempts, 3, 'and it is not stopped again');
+  assert.ok(logs.some((m) => m.includes('stop a failed')));
+});
+
+test('a stop retry never stops a lease that is live again under the same id', async () => {
+  const store = new LeaseStore();
+  store.put(lease({ id: 'a', paidThrough: T0 + 3_600_000, bootedAt: T0 }));
+  const { r, stops } = fakeRunner();
+  const deps: LoopDeps = { store, runner: r, now: () => T0 + 1000, stopRetry: new Set(['a']) };
+  await windowTick(deps);
+  assert.deepEqual(stops, [], 'the live box is a new container, not the one that would not go');
+  assert.deepEqual([...(deps.stopRetry ?? [])], []);
+  assert.equal(store.get('a')!.state, 'running');
+});
