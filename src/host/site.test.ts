@@ -63,6 +63,12 @@ test('parseSite: a cut or damaged archive throws, so it is never served as a who
   const bad = Buffer.from(tar);
   bad.write('zzzzzzzz', 124);
   assert.throws(() => parseSite(bad));
+  // A pax record whose closing newline is damaged is not read as a path one character shorter.
+  const long = archive({ [`${'d'.repeat(90)}/${'f'.repeat(90)}.html`]: 'long' });
+  const paxSize = parseInt(long.toString('latin1', 124, 136).trim(), 8);
+  const damaged = Buffer.from(long);
+  damaged[512 + paxSize - 1] = 0x58; // 'X' where the record's newline belongs
+  assert.throws(() => parseSite(damaged), /bad pax record/);
 });
 
 test('siteReader: one copy serves every request until it is old, and requests at once share it', async () => {
