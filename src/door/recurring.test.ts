@@ -98,6 +98,16 @@ test('paidHoursBetween counts only this home, this payer, and time inside the pe
   assert.equal(hours([leaseOf({ ticksPaidByRenter: 50, paidThrough: START + 50 * HOUR }), leaseOf({ leaseId: lease32(2), createdAt: START + 60 * HOUR, ticksPaidByRenter: 100, paidThrough: START + 160 * HOUR })]), 150);
   // A lease from before the ledger kept paidThrough.
   assert.equal(hours([leaseOf({ ticksPaidByRenter: 30 })]), 30);
+  // Two leases whose paid time overlaps (the home stopped and reopened while the first lease's
+  // paid-through still ran ahead): the shared hours count once, so 100 + 100 overlapping by 90 is
+  // 110 hours the home was paid for, not the whole 168-hour week.
+  assert.equal(
+    hours([
+      leaseOf({ ticksPaidByRenter: 100, paidThrough: START + 100 * HOUR }),
+      leaseOf({ leaseId: lease32(2), createdAt: START + 10 * HOUR, ticksPaidByRenter: 100, paidThrough: START + 110 * HOUR }),
+    ]),
+    110,
+  );
 });
 
 test('a pending claim holds its place, a rejected one gives it back, and a week\'s places end with the week', () => {

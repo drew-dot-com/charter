@@ -118,14 +118,28 @@ export function claimPeriod(b: RecurringBounty, start: number, now: number): Per
 /**
  * Whole hours between `from` and `to` that `payer` paid for this home. A lease's paid time runs on from its
  * opening, so it is the overlap with opening to paid-through, and never more than the hours the payer settled.
+ * Leases of one home can overlap in paid time (the home stops and reopens while the first lease's paid-through
+ * still runs ahead), so the hours are the union of the leases' spans: one wall-clock hour paid twice is one
+ * hour the home was paid for, not two.
  */
 export function paidHoursBetween(leases: DoorLease[], homeId: string, payer: string, from: number, to: number): number {
-  let ms = 0;
+  const spans: Array<[number, number]> = [];
   for (const l of leases) {
     if (l.homeId !== homeId || l.payer?.toLowerCase() !== payer) continue;
     const bought = l.ticksPaidByRenter * l.offer.intervalSeconds * 1000;
+    const start = Math.max(l.createdAt, from);
     const end = Math.min(l.paidThrough ?? l.createdAt + bought, to);
-    ms += Math.min(bought, Math.max(0, end - Math.max(l.createdAt, from)));
+    const len = Math.min(bought, Math.max(0, end - start));
+    if (len > 0) spans.push([start, start + len]);
+  }
+  spans.sort((a, b) => a[0] - b[0]);
+  let ms = 0;
+  let covered = -Infinity;
+  for (const [start, end] of spans) {
+    if (end > covered) {
+      ms += end - Math.max(start, covered);
+      covered = end;
+    }
   }
   return Math.floor(Math.min(ms, Math.max(0, to - from)) / HOUR_MS);
 }
