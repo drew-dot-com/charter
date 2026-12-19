@@ -20,10 +20,17 @@ export function downgradeForRedirect(status, method) {
   return false;
 }
 
-/** A GET hop carries no body, so its content headers go with it. */
+/**
+ * A GET hop carries no body, so its content headers go with it: not just the length and
+ * type, but every header describing the dropped body (its encoding, language, location
+ * and digest), as the fetch spec's redirect handling removes them. Left on, a
+ * content-encoding or content-digest for a body that is no longer sent can make the
+ * next server refuse or misread the GET.
+ */
 export function stripContentHeaders(headers) {
   const out = { ...headers };
-  delete out['content-length'];
-  delete out['content-type'];
+  for (const name of ['content-length', 'content-type', 'content-encoding', 'content-language', 'content-location', 'content-digest', 'content-md5']) {
+    delete out[name];
+  }
   return out;
 }
