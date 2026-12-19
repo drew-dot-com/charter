@@ -93,6 +93,11 @@ export interface DoorPayer {
   /** Forget an unconfirmed deposit for this host (after the door resyncs its channel from chain). */
   clearPendingDeposit(hostId: string): void;
   /**
+   * Whether a deposit signed for this host is still unconfirmed: neither the channel record nor the chain
+   * shows it, and its authorization has not lapsed. Its amount is already counted in the door's capital.
+   */
+  depositPending(hostId: string): Promise<boolean>;
+  /**
    * With a chain reader: brings every channel record of every host up to the chain (balance, claimed, and a
    * charged amount at least what was claimed) and clears the pending deposits the chain shows. The door runs
    * it at boot, so a deposit or a settle whose answer was lost before a restart is not paid twice.
@@ -403,6 +408,7 @@ export function doorPayer(o: {
     address: account.address,
     account,
     clearPendingDeposit: (hostId) => void pending.delete(hostId),
+    depositPending,
     async resyncAll() {
       if (!o.readContract) return;
       // One channel's chain read failing (an RPC flake) must not leave every later host unresynced:

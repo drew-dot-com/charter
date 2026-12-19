@@ -1655,7 +1655,7 @@ async function queuedDoor() {
   const account = privateKeyToAccount(('0x' + '11'.repeat(32)) as `0x${string}`);
   let charged = 0n;
   const payer: DoorPayer = {
-    address: account.address, account, clearPendingDeposit: () => undefined, resyncAll: async () => undefined, channels: async () => [], resync: async () => undefined, chargedNow: () => charged,
+    address: account.address, account, clearPendingDeposit: () => undefined, depositPending: async () => false, resyncAll: async () => undefined, channels: async () => [], resync: async () => undefined, chargedNow: () => charged,
     charged: async () => charged,
     paidFetch: (_o, price) => (async (input, init) => {
       const res = await host(input, init);

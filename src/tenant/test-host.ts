@@ -132,6 +132,7 @@ export async function testHost(opts: TestHostOpts = {}): Promise<TestHost> {
     }) as typeof fetch,
     charged: async () => charged,
     clearPendingDeposit: () => undefined,
+    depositPending: async () => false,
     resyncAll: async () => undefined,
     channels: async () => [],
     resync: async () => undefined,
