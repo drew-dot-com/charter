@@ -219,3 +219,13 @@ test('a rejected claim frees its lease for a new claim', async () => {
     assert.equal((await d.claim('rent-cold', { payoutWallet: ME, leaseId: id, report: REPORT + ' more' })).status, 201);
   });
 });
+
+test('a one-off report counts once across wallets', async () => {
+  await withDoor({}, async (d) => {
+    const id = await d.home(1);
+    assert.equal((await d.claim('rent-cold', { payoutWallet: ME, leaseId: id, report: REPORT })).status, 201);
+    const other = '0x' + '99'.repeat(20);
+    const theirs = await d.home(1, other);
+    assert.equal(await errOf(await d.claim('rent-cold', { payoutWallet: other, leaseId: theirs, report: REPORT })), 'proof_already_used');
+  });
+});
