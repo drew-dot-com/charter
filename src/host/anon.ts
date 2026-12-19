@@ -73,7 +73,13 @@ export async function publishHiddenService(d: AnonDeps, homeId: string, port: nu
   const conf = hiddenServiceConf(d.homesDir, homeId, port) + '\n';
   const path = join(d.hsDir, `${homeId}.conf`);
   // A HUP resets anon's circuits, so an unchanged conf must not trigger one.
-  const prev = await readFile(path, 'utf8').catch(() => undefined);
+  // Only a missing conf is no previous conf: one that cannot be read (a directory, no permission) must
+  // stop the publish here, or the rename below would replace it and a failed reload's rollback would
+  // delete it as if it had never existed.
+  const prev = await readFile(path, 'utf8').catch((e: NodeJS.ErrnoException) => {
+    if (e.code === 'ENOENT') return undefined;
+    throw e;
+  });
   if (prev === conf) return;
   await writeFile(tmp, conf);
   await rename(tmp, path);
