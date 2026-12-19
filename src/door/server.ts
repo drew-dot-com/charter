@@ -1647,7 +1647,9 @@ export function doorApp(deps: DoorDeps): express.Express {
       const id = known(req, res);
       if (!id) return;
       const homeId = ledger.get(id)?.homeId;
-      if (homeId) residents.store.remove(homeId);
+      // Only the lease that made the listing unlists it: a home outlives its leases, and an
+      // earlier lease's id must not take down a later lease's listing.
+      if (homeId && residents.store.get(homeId)?.leaseId === id) residents.store.remove(homeId);
       res.json({ listed: false });
     });
 
