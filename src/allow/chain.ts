@@ -3,7 +3,7 @@
 // refunds and reads balances. It decides nothing; the cycle in biller.ts does. Every error it throws has
 // the RPC URL (which holds the provider's key) taken out.
 import { getPermissionStatus, prepareRevokeCallData, prepareSpendCallData } from '@base-org/account/spend-permission';
-import { BaseError, createPublicClient, createWalletClient, decodeErrorResult, encodeAbiParameters, encodeFunctionData, erc20Abi, getAddress, http, parseAbi, parseAbiParameters, type Hex } from 'viem';
+import { BaseError, createPublicClient, createWalletClient, decodeErrorResult, encodeAbiParameters, encodeFunctionData, erc20Abi, getAddress, http, parseAbi, parseAbiParameters, RpcRequestError, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { base } from 'viem/chains';
 import type { SignedPermission } from '../door/allowances.js';
@@ -163,9 +163,28 @@ export function baseChain(o: { key: `0x${string}`; rpcUrl: string }): Chain {
     } catch (e) {
       throw new NotSent(`not sent: ${clean(e)}`);
     }
-    const hash = await wallet.sendRawTransaction({ serializedTransaction: raw });
+    let hash: Hex;
+    try {
+      hash = await wallet.sendRawTransaction({ serializedTransaction: raw });
+    } catch (e) {
+      const rpcError = e instanceof BaseError ? e.walk((cause) => cause instanceof RpcRequestError) : null;
+      // A provider timeout can quote a rejection. Only a direct rejection permits a retry.
+      if (!(rpcError instanceof RpcRequestError)) throw e;
+      if (/^(?:insufficient funds for gas \* price \+ value|exceeds transaction sender account balance)(?::|$)/i.test(rpcError.details)) {
+        throw new NotSent('not sent: insufficient funds for gas * price + value');
+      }
+      if (
+        /^(?:transaction underpriced|max fee per gas less than block base fee|fee cap less than block base fee|transaction is outdated)(?::|$)/i.test(rpcError.details) ||
+        /^(?:intrinsic gas too low|intrinsic gas too high|gas limit reached|exceeds block gas limit)(?::|$)/i.test(rpcError.details)
+      ) {
+        throw new NotSent('not sent: transaction rejected by node');
+      }
+      throw e;
+    }
     const r = await pub.waitForTransactionReceipt({ hash, timeout: RECEIPT_MS });
-    if (r.status !== 'success') throw new NotSent(`transaction ${hash} reverted`);
+    if (r.status === 'reverted') throw new NotSent(`transaction ${hash} reverted`);
+    // An incomplete RPC receipt cannot establish that retrying is safe.
+    if (r.status !== 'success') throw new Error(`transaction ${hash} has unknown receipt status`);
     return hash;
   };
 
