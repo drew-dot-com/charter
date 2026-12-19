@@ -274,7 +274,8 @@ export function parseOffer(o: unknown): PublicOffer | undefined {
     const images = Array.isArray(x.images) ? x.images.filter((i): i is string => typeof i === 'string') : [];
     const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
     const expiresAt = num(x.expiresAt);
-    const leases = num(x.leases);
+    // A count of leases served, shown as-is on the card: only a whole number the page can print.
+    const leases = typeof x.leases === 'number' && Number.isSafeInteger(x.leases) && x.leases >= 0 ? x.leases : undefined;
     const lastLeaseAt = num(x.lastLeaseAt);
     const h = x.home as Partial<NonNullable<PublicOffer['home']>> | undefined;
     const home = h && pos(h.diskGiB) && pos(h.retentionDays) && pos(h.slots)
