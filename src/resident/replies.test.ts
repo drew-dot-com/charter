@@ -616,6 +616,29 @@ test('halt announces a halt the store set itself but never told', async () => {
   assert.equal(store.get().haltedAt, NOW - 1000);
 });
 
+test('a halt whose Telegram send fails is not marked announced, and the next halt announces it', async () => {
+  const { deps, store, kill, tg } = setup();
+  let fail = true;
+  const send = tg.send.bind(tg);
+  tg.send = async (text: string) => {
+    if (fail) throw new Error('telegram 429');
+    await send(text);
+  };
+  await halt(deps, 'two replies removed');
+  // The halt itself is in force at once; only the announcement is still owed.
+  assert.equal(store.get().haltedAt, NOW);
+  assert.equal(kill.get().paused, true);
+  assert.equal(store.get().haltAnnounced, false);
+  assert.equal(tg.sent.filter((m) => m.startsWith('resident halted')).length, 0);
+  fail = false;
+  await halt(deps, 'a later reason');
+  assert.equal(store.get().haltAnnounced, true);
+  assert.equal(store.get().haltReason, 'two replies removed', 'the first halt keeps its reason');
+  assert.equal(tg.sent.filter((m) => m.startsWith('resident halted: two replies removed')).length, 1);
+  await halt(deps, 'again');
+  assert.equal(tg.sent.filter((m) => m.startsWith('resident halted')).length, 1, 'announced once, not every tick');
+});
+
 test('a success after two failures resets the streak', async () => {
   let ok = false;
   const { deps, store } = setup({ verify: () => ok });

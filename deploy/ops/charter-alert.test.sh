@@ -86,5 +86,25 @@ NTFY_URL="$url" a m ok T fine; check_state "failed recovery send keeps state fai
 NTFY_URL="$url" a m ok T fine; check_state "retry after the channel recovers flips state to ok" m ok
 [ "$(grep -c ' RECOVERED ' "$T/alerts.log")" = 2 ] && echo "  pass: recovery logged once it is delivered" || { echo "  FAIL: RECOVERED count $(grep -c ' RECOVERED ' "$T/alerts.log")"; fails=$((fails + 1)); }
 
+# --- A named but unusable Telegram channel is a failed send, not log-only mode. ---
+# Half-set (chat id only): no .alerted stamp, so the next check retries.
+TELEGRAM_BOT_TOKEN_FILE= TELEGRAM_CHAT_ID=1 NTFY_URL= a p fail T down
+check_stamp "half-set telegram leaves .alerted unset" p missing
+grep -q 'telegram send FAILED' "$T/alerts.log" && echo "  pass: half-set telegram logs FAILED" || { echo "  FAIL: no FAILED log for half-set telegram"; fails=$((fails + 1)); }
+# Token file missing, and token file empty: same.
+TELEGRAM_BOT_TOKEN_FILE="$T/no-such-token" TELEGRAM_CHAT_ID=1 NTFY_URL= a q fail T down
+check_stamp "missing token file leaves .alerted unset" q missing
+: > "$T/empty-token"
+TELEGRAM_BOT_TOKEN_FILE="$T/empty-token" TELEGRAM_CHAT_ID=1 NTFY_URL= a r fail T down
+check_stamp "empty token file leaves .alerted unset" r missing
+# Token file named with no chat id: same.
+TELEGRAM_BOT_TOKEN_FILE="$T/empty-token" TELEGRAM_CHAT_ID= NTFY_URL= a s fail T down
+check_stamp "token file without chat id leaves .alerted unset" s missing
+# Event mode: the exit status is the delivery receipt a caller commits state on.
+TELEGRAM_BOT_TOKEN_FILE= TELEGRAM_CHAT_ID=1 NTFY_URL= a p event T x
+if [ $? -ne 0 ]; then echo "  pass: event with unusable telegram exits nonzero"; else echo "  FAIL: event with unusable telegram exited 0"; fails=$((fails + 1)); fi
+TELEGRAM_BOT_TOKEN_FILE= TELEGRAM_CHAT_ID= NTFY_URL= a p event T x
+if [ $? -eq 0 ]; then echo "  pass: event with no channel still exits 0 (log-only)"; else echo "  FAIL: log-only event exited nonzero"; fails=$((fails + 1)); fi
+
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED: $fails"; exit 1; fi

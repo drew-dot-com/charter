@@ -52,12 +52,21 @@ send() { # send <text>; returns 0 when a channel delivered it, or when no channe
   # is configured (log-only mode: nothing to retry); 1 when every configured
   # channel failed, so the caller can leave its stamp unset and retry next check.
   local text="$1" sent=0 configured=0
-  if [ -n "${TELEGRAM_BOT_TOKEN_FILE:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ] && [ -r "$TELEGRAM_BOT_TOKEN_FILE" ]; then
+  # Either Telegram setting names a channel: a half-set or unusable one is a configured
+  # channel that failed, not log-only mode, so the alert stays unstamped and retries.
+  if [ -n "${TELEGRAM_BOT_TOKEN_FILE:-}" ] || [ -n "${TELEGRAM_CHAT_ID:-}" ]; then
     configured=1
-    local token
-    token="$(tr -d '[:space:]' < "$TELEGRAM_BOT_TOKEN_FILE")"
-    if curl -fsS -m 20 -o /dev/null --data-urlencode "chat_id=$TELEGRAM_CHAT_ID" --data-urlencode "text=$text" \
-        "https://api.telegram.org/bot$token/sendMessage"; then sent=1; log "sent telegram"; else log "telegram send FAILED"; fi
+    local token=""
+    if [ -n "${TELEGRAM_BOT_TOKEN_FILE:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ] \
+        && [ -f "$TELEGRAM_BOT_TOKEN_FILE" ] && [ -r "$TELEGRAM_BOT_TOKEN_FILE" ]; then
+      token="$(tr -d '[:space:]' < "$TELEGRAM_BOT_TOKEN_FILE" 2>/dev/null)"
+    fi
+    if [ -n "$token" ]; then
+      if curl -fsS -m 20 -o /dev/null --data-urlencode "chat_id=$TELEGRAM_CHAT_ID" --data-urlencode "text=$text" \
+          "https://api.telegram.org/bot$token/sendMessage"; then sent=1; log "sent telegram"; else log "telegram send FAILED"; fi
+    else
+      log "telegram send FAILED: channel named but unusable (half-set, or token file missing, unreadable, not a regular file, or empty)"
+    fi
   fi
   if [ -n "${NTFY_URL:-}" ]; then
     configured=1
@@ -69,9 +78,11 @@ send() { # send <text>; returns 0 when a channel delivered it, or when no channe
 
 if [ "$new" = event ]; then
   log "EVENT: $title | $detail"
+  # The exit status is the delivery receipt: a caller (charter-usage-check) commits its
+  # seen state only when this exits 0, so a failed send must not exit 0 here.
   send "$title${detail:+
 $detail}"
-  exit 0
+  exit $?
 fi
 
 stamp="$STATE/$key.state"
