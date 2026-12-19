@@ -128,6 +128,21 @@ class CharterAgentTest(unittest.TestCase):
         self.script = Path(self.tmp.name) / "job.py"
         self.script.write_text("print(2 + 2)\n", encoding="utf-8")
 
+    def test_non_object_rented_and_lease_do_not_crash_after_the_paid_call(self):
+        tools, calls = make_tools(run_result={"rented": "x", "lease": [], "output": OUTPUT})
+        code, out, _ = run_main([str(self.script)], tools)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["output"], OUTPUT)
+        self.assertEqual([c[0] for c in calls], ["charter_offers", "charter_run_python"])
+
+    def test_non_object_lease_in_collect_reads_as_still_running(self):
+        tools, _ = make_tools(
+            run_result=RUN_RUNNING, lease_result={"lease": "done"}
+        )
+        code, _, err = run_main([str(self.script)], tools)
+        self.assertEqual(code, 1)
+        self.assertIn("still unknown", err)
+
     def test_offers_then_run_python_order_and_output(self):
         tools, calls = make_tools()
         code, out, _ = run_main([str(self.script)], tools)
