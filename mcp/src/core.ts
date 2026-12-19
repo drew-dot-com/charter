@@ -181,6 +181,17 @@ const IMAGE_OF = (job: Job): string =>
   'python' in job ? 'charter-job-python' : 'urls' in job ? 'charter-job-fetch' : (job.home.image ?? 'charter-home');
 
 /**
+ * Whether one tick at `tick` micro-USDC every `intervalSeconds` stays within the hourly cap.
+ * The cap is per hour, so a sub-hourly tick is priced by the hour it adds up to, not by the tick
+ * alone: a 60-second tick at the cap costs sixty times the cap an hour. An interval that is not
+ * a whole number of seconds in a day is not within the cap, since its hourly price is unknown.
+ */
+function withinHourlyCap(tick: bigint, intervalSeconds: unknown, maxHour: bigint): boolean {
+  if (typeof intervalSeconds !== 'number' || !Number.isSafeInteger(intervalSeconds) || intervalSeconds < 1 || intervalSeconds > 86_400) return false;
+  return tick * 3600n <= maxHour * BigInt(intervalSeconds);
+}
+
+/**
  * The first offer in the door's order (GET /v1/offers lists them as the door ranks them: record, then price) that
  * runs the job and this server can use: not over the hourly cap, not waiting for the door's funding, and for a
  * home, with a free slot. When every offer that runs the job is over the cap, the first of those, so rent can say
@@ -195,7 +206,7 @@ function pickFitOffer(list: unknown[], job: Job, maxHour: bigint): Offer {
       !('home' in job && (o.home as { free?: unknown } | undefined)?.free === 0),
   );
   if (usable.length === 0) throw new Error(`no machine on sale runs ${image} right now (GET /v1/offers lists ${list.length}). Try again later; nothing was paid.`);
-  return usable.find((o) => BigInt(o.tickPrice) <= maxHour) ?? usable[0]!;
+  return usable.find((o) => withinHourlyCap(BigInt(o.tickPrice), o.intervalSeconds, maxHour)) ?? usable[0]!;
 }
 
 /**
@@ -211,7 +222,7 @@ function homeReserveCeiling(list: unknown[], job: Job, fallback: bigint, maxHour
     if ((o.record as { funding?: unknown } | undefined)?.funding === 'waiting') continue;
     if (!/^\d{1,12}$/.test(String(o.tickPrice))) continue;
     const p = BigInt(o.tickPrice);
-    if (p > top && p <= maxHour) top = p;
+    if (p > top && withinHourlyCap(p, o.intervalSeconds, maxHour)) top = p;
   }
   return top;
 }
@@ -270,8 +281,8 @@ export async function rent(d: Deps, job: Job, referral?: string | null): Promise
   if (offersRes.status !== 200 || !Array.isArray(offersRes.body)) throw new Error(`GET /v1/offers answered ${offersRes.status}: cannot read the price, nothing paid`);
   const offer = pickFitOffer(offersRes.body, job, d.maxHour);
   const cost = price(offer.tickPrice);
-  if (cost > d.maxHour) {
-    throw new CapError(`one interval costs ${microToUsdc(cost)} USDC, over this server's cap of ${microToUsdc(d.maxHour)} (CHARTER_MAX_USDC_PER_HOUR). Nothing was paid.`);
+  if (!withinHourlyCap(cost, offer.intervalSeconds, d.maxHour)) {
+    throw new CapError(`one interval costs ${microToUsdc(cost)} USDC every ${offer.intervalSeconds} seconds, over this server's cap of ${microToUsdc(d.maxHour)} an hour (CHARTER_MAX_USDC_PER_HOUR). Nothing was paid.`);
   }
   const ceiling = 'home' in job ? homeReserveCeiling(offersRes.body, job, cost, d.maxHour) : cost;
   const { answer: r, day: reservedDay, reserved: reserveCost } = await capped(
@@ -545,7 +556,7 @@ export async function extend(d: Deps, leaseId: string, hours: number): Promise<E
     throw new Error(`the lease is over (${first.view.closedReason ?? first.view.state}); nothing to extend and nothing was paid. A home opens again with the same keys.`);
   }
   const cost = price(first.raw.offer?.tickPrice);
-  if (cost > d.maxHour) throw new CapError(`one interval costs ${microToUsdc(cost)} USDC, over this server's cap of ${microToUsdc(d.maxHour)}. Nothing was paid.`);
+  if (!withinHourlyCap(cost, first.raw.offer?.intervalSeconds, d.maxHour)) throw new CapError(`one interval costs ${microToUsdc(cost)} USDC every ${first.raw.offer?.intervalSeconds} seconds, over this server's cap of ${microToUsdc(d.maxHour)} an hour. Nothing was paid.`);
   let index = first.view.paidIntervals;
   let paid = 0;
   let through = first.view.paidThrough;
