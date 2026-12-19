@@ -580,6 +580,35 @@ const SSH_KEY = /^(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) ([A-Za-z
  * isSshKeyBlob: canonical base64 that decodes to length-prefixed wire-format fields which exactly
  * consume the blob, the first naming the declared type, and the fields that key type requires.
  */
+
+/** A positive SSH mpint: not zero, not negative, and no leading zero byte the sign does not need. */
+function isPositiveMpint(f: { length: number; [i: number]: number }): boolean {
+  return f.length > 0 && f[0] !== undefined && (f[0] & 0x80) === 0 && !(f.length > 1 && f[0] === 0 && (f[1]! & 0x80) === 0) && !(f.length === 1 && f[0] === 0);
+}
+
+const EC_CURVES: Record<string, { p: bigint; b: bigint }> = {
+  nistp256: { p: 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn, b: 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn },
+  nistp384: { p: 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffffn, b: 0xb3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aefn },
+  nistp521: { p: (1n << 521n) - 1n, b: 0x0051953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e156193951ec7e937b1652c0bd3bb1bf073573df883d2c34f1ef451fd46b503f00n },
+};
+
+/** An uncompressed point that is actually on its curve (y^2 = x^3 - 3x + b mod p), as sshd requires. */
+function isOnCurve(curve: string, point: { length: number; [i: number]: number }): boolean {
+  const c = EC_CURVES[curve];
+  if (!c || point[0] !== 0x04) return false;
+  const n = (point.length - 1) / 2;
+  const coord = (from: number): bigint => {
+    let v = 0n;
+    for (let i = 0; i < n; i++) v = (v << 8n) | BigInt(point[from + i]!);
+    return v;
+  };
+  const x = coord(1);
+  const y = coord(1 + n);
+  if (x >= c.p || y >= c.p) return false;
+  const mod = (v: bigint): bigint => ((v % c.p) + c.p) % c.p;
+  return mod(y * y) === mod(x * x * x - 3n * x + c.b);
+}
+
 function isSshKeyBlob(type: string, b64: string): boolean {
   const raw = Buffer.from(b64, 'base64');
   if (raw.toString('base64') !== b64) return false; // non-canonical base64
@@ -595,7 +624,7 @@ function isSshKeyBlob(type: string, b64: string): boolean {
   }
   if (fields.length < 2 || fields[0]?.toString('utf8') !== type) return false;
   if (type === 'ssh-ed25519') return fields.length === 2 && fields[1]?.length === 32;
-  if (type === 'ssh-rsa') return fields.length === 3 && (fields[1]?.length ?? 0) > 0 && (fields[2]?.length ?? 0) > 0;
+  if (type === 'ssh-rsa') return fields.length === 3 && fields[1] !== undefined && fields[2] !== undefined && isPositiveMpint(fields[1]) && isPositiveMpint(fields[2]);
   const ECDSA: Record<string, { curve: string; point: number }> = {
     'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65 },
     'ecdsa-sha2-nistp384': { curve: 'nistp384', point: 97 },
@@ -607,7 +636,7 @@ function isSshKeyBlob(type: string, b64: string): boolean {
   const pointField = fields[2];
   if (curveField === undefined || pointField === undefined) return false;
   return fields.length === 3 && curveField.toString('utf8') === ecdsa.curve
-    && pointField.length === ecdsa.point && pointField[0] === 0x04;
+    && pointField.length === ecdsa.point && isOnCurve(ecdsa.curve, pointField);
 }
 
 /** Whether a line is one real SSH public key: the right shape and a real key blob behind it. */
