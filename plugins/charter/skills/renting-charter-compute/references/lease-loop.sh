@@ -51,7 +51,15 @@ elif jq -e 'has("urls")' "$body" >/dev/null; then
   args+=(--urls "$(jq -er '.urls | join(",")' "$body")")
 elif jq -e 'has("home")' "$body" >/dev/null; then
   jq -e '.home.sshKeys | type == "array" and length > 0 and length <= 8 and all(type == "string")' "$body" >/dev/null || { echo "body.json: home.sshKeys must hold 1 to 8 SSH public keys" >&2; exit 2; }
-  jq -er '.home.sshKeys[]' "$body" > "$tmp/keys.pub"
+  # One entry is one key, as the door reads it: an entry holding an embedded newline would
+  # write two keys to keys.pub past the count above, and a blank or comment entry is not a
+  # key at all. A single trailing newline (how a pasted key arrives) stays allowed; entries
+  # are written trimmed, so it does not leave a blank line behind.
+  jq -e '.home.sshKeys | all(
+    (sub("\r?\n$"; "") | test("[\n\r]") | not)
+    and (gsub("^\\s+|\\s+$"; "") | length > 0 and (startswith("#") | not))
+  )' "$body" >/dev/null || { echo "body.json: each home.sshKeys entry must be one SSH public key" >&2; exit 2; }
+  jq -er '.home.sshKeys[] | gsub("^\\s+|\\s+$"; "")' "$body" > "$tmp/keys.pub"
   args+=(--home "$tmp/keys.pub")
   image=$(jq -r '.home.image // empty' "$body")
   [[ -n $image ]] && args+=(--image "$image")

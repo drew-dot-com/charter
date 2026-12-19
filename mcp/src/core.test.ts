@@ -561,6 +561,9 @@ test('extend refuses a lease that is over and pays nothing', async () => {
 
 const KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL6GHRl6kuACvtyvt4Dact1/vOFOty0ZmRPBMUeSCR2k test@charter';
 const JUNK_KEY = 'ssh-ed25519 AAAA one';
+// An RSA key with exponent 1: sshd can never verify a genuine signature under it, and
+// anyone who knows the public key can forge one (#721). The door refuses it; so must this.
+const FORGEABLE_RSA = 'ssh-rsa AAAAB3NzaC1yc2EAAAABAQAAAIEAgBERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERM=';
 test('the door\'s 409 busy is a payment already in flight, not a full machine; the host\'s busy still says full', async () => {
   const notFull = (e: unknown) => !/slot is taken/.test((e as Error).message);
   // The door's tick guard: another payment on this lease has not answered yet (src/door/server.ts tickGuard).
@@ -605,6 +608,7 @@ test('pitch checks its input before any request and names the door error when re
     { ...base, sshKeys: [KEY, KEY, KEY, KEY, KEY, KEY, KEY, KEY, KEY] },
     { ...base, sshKeys: ['-----BEGIN OPENSSH PRIVATE KEY-----'] },
     { ...base, sshKeys: [JUNK_KEY] },
+    { ...base, sshKeys: [FORGEABLE_RSA] },
     { ...base, sshKeys: [KEY.replace('test@charter', 'täst@laptop')] },
     { ...base, sshKeys: [KEY.replace(' test@charter', ' \ttest@charter')] },
     { ...base, image: 'other' as any },
@@ -660,7 +664,7 @@ test('allowanceLink posts the keys, returns the token and a message for the pers
 
 test('allowanceLink checks keys before any request, refuses private keys, and maps door errors', async () => {
   const d = fake({});
-  for (const keys of [[], [KEY, KEY, KEY, KEY, KEY, KEY, KEY, KEY, KEY], ['-----BEGIN OPENSSH PRIVATE KEY-----'], ['nonsense'], [JUNK_KEY]]) {
+  for (const keys of [[], [KEY, KEY, KEY, KEY, KEY, KEY, KEY, KEY, KEY], ['-----BEGIN OPENSSH PRIVATE KEY-----'], ['nonsense'], [JUNK_KEY], [FORGEABLE_RSA]]) {
     await assert.rejects(allowanceLink(d, { sshKeys: keys }), Error);
   }
   await assert.rejects(allowanceLink(d, { sshKeys: ['-----BEGIN OPENSSH PRIVATE KEY-----'] }), /private key/);

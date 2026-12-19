@@ -576,9 +576,27 @@ export async function extend(d: Deps, leaseId: string, hours: number): Promise<E
 const SSH_KEY = /^(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) ([A-Za-z0-9+/]+={0,2})(?: [\x20-\x7e]*)?$/;
 
 /**
+ * An SSH mpint read as the number it holds: its bit length and whether it is odd, or null
+ * when it is not a positive number at all (empty, zero, or negative — the sign bit set with
+ * no leading zero byte). Leading zero bytes are the sign padding a positive mpint carries
+ * when its top bit is set, so they do not count toward the bit length.
+ */
+function mpint(b: Buffer): { bits: number; odd: boolean } | null {
+  if (b.length === 0 || (b[0]! & 0x80) !== 0) return null;
+  let i = 0;
+  while (i < b.length && b[i] === 0) i++;
+  if (i === b.length) return null; // zero
+  let top = 0;
+  for (let v = b[i]!; v > 0; v >>= 1) top++;
+  return { bits: (b.length - i - 1) * 8 + top, odd: (b[b.length - 1]! & 1) === 1 };
+}
+
+/**
  * Whether `b64` is a real SSH public key blob of `type` — the same rules as the door's src/jobs.ts
  * isSshKeyBlob: canonical base64 that decodes to length-prefixed wire-format fields which exactly
- * consume the blob, the first naming the declared type, and the fields that key type requires.
+ * consume the blob, the first naming the declared type, and the fields that key type requires:
+ * for RSA, mpints holding numbers sshd can verify a signature with (both positive, e odd and
+ * at least 3, n odd and at least 1024 bits).
  */
 function isSshKeyBlob(type: string, b64: string): boolean {
   const raw = Buffer.from(b64, 'base64');
@@ -595,7 +613,16 @@ function isSshKeyBlob(type: string, b64: string): boolean {
   }
   if (fields.length < 2 || fields[0]?.toString('utf8') !== type) return false;
   if (type === 'ssh-ed25519') return fields.length === 2 && fields[1]?.length === 32;
-  if (type === 'ssh-rsa') return fields.length === 3 && (fields[1]?.length ?? 0) > 0 && (fields[2]?.length ?? 0) > 0;
+  if (type === 'ssh-rsa') {
+    if (fields.length !== 3) return false;
+    const e = mpint(fields[1]!);
+    const n = mpint(fields[2]!);
+    // e odd and at least 3 (not 0, 1, or an even number no genuine signature verifies
+    // under), n odd and at least 1024 bits (OpenSSH's minimum modulus size).
+    return e !== null && n !== null
+      && e.odd && e.bits > 1
+      && n.odd && n.bits >= 1024;
+  }
   const ECDSA: Record<string, { curve: string; point: number }> = {
     'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65 },
     'ecdsa-sha2-nistp384': { curve: 'nistp384', point: 97 },

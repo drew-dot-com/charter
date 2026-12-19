@@ -31,6 +31,18 @@ test('parseSshKeys refuses a base64 payload that is not an SSH key blob', () => 
     'an ECDSA key with no point',
   );
   assert.equal(parseSshKeys('ssh-rsa AAAAB3NzaC1yc2E='), 'Line 1 is not an SSH public key.', 'an RSA key with no mpints');
+  // RSA mpints sshd cannot verify a signature with (#721), same as the door: e of 1 is
+  // forgeable from the public key alone, and a 12-bit modulus is a truncated paste.
+  assert.equal(
+    parseSshKeys('ssh-rsa AAAAB3NzaC1yc2EAAAABAQAAAIEAgBERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERM='),
+    'Line 1 is not an SSH public key.',
+    'an RSA exponent of 1',
+  );
+  assert.equal(
+    parseSshKeys('ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAAg//'),
+    'Line 1 is not an SSH public key.',
+    'an RSA modulus under 1024 bits',
+  );
   assert.equal(
     parseSshKeys('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl='),
     'Line 1 is not an SSH public key.',

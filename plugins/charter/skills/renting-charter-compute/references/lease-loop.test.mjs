@@ -11,6 +11,7 @@ const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'lease-loop.sh');
 // The mock charter records its argv and succeeds: the script must never call it for a malformed body.
 const CHARTER_STUB = `#!/bin/sh
 echo "$*" >> "$MOCK_LOG"
+for a in "$@"; do case "$a" in */keys.pub) cat "$a" >> "$MOCK_LOG" ;; esac; done
 exit 0
 `;
 
@@ -51,6 +52,20 @@ const MALFORMED = [
   ['home with no sshKeys field', '{"home":{}}', /home\.sshKeys must hold 1 to 8/],
   ['home whose sshKeys is a string', `{"home":{"sshKeys":"${KEY}"}}`, /home\.sshKeys must hold 1 to 8/],
   ['home with 9 keys', `{"home":{"sshKeys":[${Array(9).fill(`"${KEY}"`).join(',')}]}}`, /home\.sshKeys must hold 1 to 8/],
+  // One entry is one key (#671): a second key smuggled past the count on an embedded
+  // newline, or an entry that is no key at all, never reaches keys.pub.
+  ['home with two keys in one entry', `{"home":{"sshKeys":["${KEY}\\n${KEY}"]}}`,
+    /each home\.sshKeys entry must be one SSH public key/],
+  ['home with a key after a blank line in one entry', `{"home":{"sshKeys":["${KEY}\\n\\n${KEY}"]}}`,
+    /each home\.sshKeys entry must be one SSH public key/],
+  ['home with a blank key entry', '{"home":{"sshKeys":["   "]}}',
+    /each home\.sshKeys entry must be one SSH public key/],
+  ['home with an empty key entry', '{"home":{"sshKeys":[""]}}',
+    /each home\.sshKeys entry must be one SSH public key/],
+  ['home with a comment key entry', '{"home":{"sshKeys":["# not a key"]}}',
+    /each home\.sshKeys entry must be one SSH public key/],
+  ['home with an indented comment key entry', '{"home":{"sshKeys":["  # not a key"]}}',
+    /each home\.sshKeys entry must be one SSH public key/],
   ['python with no script', '{"python":{}}', /python\.script must be a string/],
   ['python whose script is a number', '{"python":{"script":123}}', /python\.script must be a string/],
   ['python whose script is a boolean', '{"python":{"script":true}}', /python\.script must be a string/],
@@ -111,6 +126,15 @@ test('lease-loop: well-formed bodies reach the CLI with the right argv', async (
   assert.equal(home.code, 0, `home: expected exit 0, got ${home.code} (stderr: ${home.err})`);
   assert.match(home.calls, /rent --max-intervals 1 --json --home \S+\/keys\.pub --image charter-hermes/);
   assert.doesNotMatch(home.calls, /--referral/, 'no referral in the body, none forwarded');
+});
+
+test('lease-loop: a pasted key entry is written to keys.pub trimmed, one line per entry', async (t) => {
+  const { run } = await setup(t);
+  const home = await run(`{"home":{"sshKeys":["  ${KEY} me\\n","${KEY}"]}}`);
+  assert.equal(home.code, 0, `home: expected exit 0, got ${home.code} (stderr: ${home.err})`);
+  // The stub appends keys.pub after the argv line: exactly the two trimmed entries, no
+  // blank line from the pasted entry's trailing newline.
+  assert.match(home.calls, new RegExp(`keys\\.pub\\n${KEY} me\\n${KEY}\\n$`));
 });
 
 test('lease-loop: a referral in the body is forwarded as rent --referral', async (t) => {

@@ -124,6 +124,15 @@ test('normalizeSshKeys refuses a base64 payload that is not an SSH key', () => {
   const ec = (type: string, curve: string, pt: Buffer, extra: Buffer[] = []) =>
     `${type} ` + blob(str(type), str(curve), field(pt), ...extra);
   const point = (len: number, first = 0x04) => Buffer.concat([Buffer.from([first]), Buffer.alloc(len - 1, 1)]);
+  // An RSA modulus mpint of exactly `bits` bits: sign padding, a top byte with that many
+  // bits set at its head, filler, and an odd last byte unless told otherwise.
+  const modulus = (bits: number, last = 0x13) => {
+    const bytes = Math.ceil(bits / 8);
+    const top = 1 << ((bits - 1) % 8);
+    const body = Buffer.concat([Buffer.from([top]), Buffer.alloc(bytes - 2, 0x11), Buffer.from([last])]);
+    return (top & 0x80) !== 0 ? Buffer.concat([Buffer.from([0]), body]) : body;
+  };
+  const e65537 = Buffer.from([1, 0, 1]);
   for (const [why, v] of [
     ['a type string and nothing else', ['ssh-ed25519 ' + blob(str('ssh-ed25519'))]],
     ['an embedded type that differs from the declared type',
@@ -136,6 +145,17 @@ test('normalizeSshKeys refuses a base64 payload that is not an SSH key', () => {
     ['an RSA key with an empty exponent', [rsa(Buffer.alloc(0), Buffer.alloc(128, 1))]],
     ['an RSA key with an empty modulus', [rsa(Buffer.from([1, 0, 1]), Buffer.alloc(0))]],
     ['an RSA key with a trailing field', [rsa(Buffer.from([1, 0, 1]), Buffer.alloc(128, 1), [field(Buffer.from([1]))])]],
+    // RSA mpints sshd cannot verify a signature with (#721): e of 1 is forgeable from the
+    // public key alone, and OpenSSH refuses negative mpints and moduli under 1024 bits.
+    ['an RSA exponent of 0', [rsa(Buffer.from([0]), modulus(1024))]],
+    ['an RSA exponent of 1', [rsa(Buffer.from([1]), modulus(1024))]],
+    ['an even RSA exponent', [rsa(Buffer.from([1, 0, 2]), modulus(1024))]],
+    ['a negative RSA exponent', [rsa(Buffer.from([0x80]), modulus(1024))]],
+    ['an even RSA modulus', [rsa(e65537, modulus(1024, 0x12))]],
+    ['a negative RSA modulus', [rsa(e65537, Buffer.concat([Buffer.from([0x80]), Buffer.alloc(127, 0x11)]))]],
+    ['an RSA modulus of 1023 bits', [rsa(e65537, modulus(1023))]],
+    ['an RSA modulus of 12 bits', [rsa(e65537, Buffer.from([0x0f, 0xff]))]],
+    ['an RSA modulus of zero', [rsa(e65537, Buffer.from([0]))]],
     ['an ECDSA key with no point', ['ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTY=']],
     ['an ECDSA key naming the wrong curve', [ec('ecdsa-sha2-nistp256', 'nistp384', point(65))]],
     ['an ECDSA point one byte short', [ec('ecdsa-sha2-nistp256', 'nistp256', point(64))]],
@@ -143,6 +163,36 @@ test('normalizeSshKeys refuses a base64 payload that is not an SSH key', () => {
     ['an ECDSA key with a trailing field', [ec('ecdsa-sha2-nistp256', 'nistp256', point(65), [field(Buffer.from([1]))])]],
     ['a p384 key with a p256-length point', [ec('ecdsa-sha2-nistp384', 'nistp384', point(65))]],
   ] as const) assert.equal(normalizeSshKeys(v as unknown), null, why);
+});
+
+test('normalizeSshKeys takes RSA keys whose mpints sshd can verify with', () => {
+  const str = (s: string) => {
+    const b = Buffer.alloc(4 + Buffer.byteLength(s));
+    b.writeUInt32BE(Buffer.byteLength(s), 0);
+    b.write(s, 4);
+    return b;
+  };
+  const field = (b: Buffer) => {
+    const h = Buffer.alloc(4);
+    h.writeUInt32BE(b.length, 0);
+    return Buffer.concat([h, b]);
+  };
+  const rsa = (e: Buffer, n: Buffer) =>
+    'ssh-rsa ' + Buffer.concat([str('ssh-rsa'), field(e), field(n)]).toString('base64');
+  const modulus = (bits: number) => {
+    const bytes = Math.ceil(bits / 8);
+    const top = 1 << ((bits - 1) % 8);
+    const body = Buffer.concat([Buffer.from([top]), Buffer.alloc(bytes - 2, 0x11), Buffer.from([0x13])]);
+    return (top & 0x80) !== 0 ? Buffer.concat([Buffer.from([0]), body]) : body;
+  };
+  for (const [why, k] of [
+    ['e 65537, a 1024-bit modulus', rsa(Buffer.from([1, 0, 1]), modulus(1024))],
+    ['e 3, a 1024-bit modulus', rsa(Buffer.from([3]), modulus(1024))],
+    ['e 65537, a 2048-bit modulus', rsa(Buffer.from([1, 0, 1]), modulus(2048))],
+    ['e 65537, a 4096-bit modulus', rsa(Buffer.from([1, 0, 1]), modulus(4096))],
+    // The sign padding on a positive mpint whose top bit is set is not part of the number.
+    ['a padded exponent of 129', rsa(Buffer.from([0, 0x81]), modulus(1024))],
+  ] as const) assert.deepEqual(normalizeSshKeys([k]), [k], why);
 });
 
 test('jobFromBody: { home: { sshKeys } } is a home job and excludes the other two', () => {
