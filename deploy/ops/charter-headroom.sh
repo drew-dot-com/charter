@@ -15,7 +15,9 @@
 # unpaid half only.
 #
 # Fails when unpaid >= UNPAID_MAX (default 400000, of the door's fixed 500000
-# daily cap). With --alert it goes through charter-alert.sh under the unpaid key.
+# daily cap), or when the unpaid file exists but is not the {day, micro} record
+# the door writes (a corrupt file means today's figure is unknown, not 0).
+# With --alert it goes through charter-alert.sh under the unpaid key.
 set -uo pipefail
 export PATH="/usr/local/bin:/usr/bin:/bin"
 ENV_FILE="${CHARTER_OPS_ENV:-/etc/charter-ops/env}"
@@ -36,8 +38,23 @@ rc=0
 
 today=$(date -u +%Y-%m-%d)
 unpaid=0
-if [ -r "$DATA/door-ledger.json.unpaid" ]; then
-  unpaid=$(jq -r --arg d "$today" 'if .day == $d then .micro else "0" end' "$DATA/door-ledger.json.unpaid" 2>/dev/null || echo 0)
+if [ -e "$DATA/door-ledger.json.unpaid" ]; then
+  # The door writes micro as a decimal string (ledger.ts writeUnpaid); accept
+  # that and a whole JSON number, bounded so the arithmetic below stays exact.
+  # Anything else — unparseable, wrong shape, negative, fractional — fails the
+  # check instead of silently counting as 0 and clearing the alert.
+  if ! unpaid=$(jq -er --arg d "$today" '
+      def whole: (type == "number" and . == floor and . >= 0 and . <= 1000000000000000)
+                 or (type == "string" and test("^[0-9]{1,15}$"));
+      if type == "object" and (.day | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))
+         and (.micro | whole)
+      then if .day == $d then (.micro | tostring) else "0" end
+      else error("shape") end' "$DATA/door-ledger.json.unpaid" 2>/dev/null); then
+    msg="$DATA/door-ledger.json.unpaid does not parse as the {day, micro} record the door writes, so today's unpaid spend is unknown"
+    echo "FAIL: $msg"
+    [ "$alert" = 1 ] && "$here/charter-alert.sh" unpaid fail "Charter door daily spend high" "$msg. Check the door's ledger file; until it parses this check cannot tell whether the daily cap is near."
+    exit 1
+  fi
 fi
 unpaid_msg="unpaid door spend today $unpaid micro-USDC of the 500000 cap"
 if [ "$unpaid" -ge "$UNPAID_MAX" ]; then

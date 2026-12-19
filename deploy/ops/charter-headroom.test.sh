@@ -50,5 +50,38 @@ out=$(run); rc=$?
 [ "$rc" = 0 ] && echo "PASS exit 0 without unpaid file" || { echo "FAIL exit $rc without unpaid file"; echo "$out"; fails=1; }
 expect '^ok: unpaid door spend today 0 micro-USDC' "$out"
 
+# 5. Unpaid file exists but does not parse: FAIL, exit 1, alert state fail —
+# the figure is unknown, not 0, and the alert must not clear.
+echo 'not json{' > "$T/data/door-ledger.json.unpaid"
+out=$(run --alert); rc=$?
+[ "$rc" = 1 ] && echo "PASS exit 1 on corrupt unpaid file" || { echo "FAIL exit $rc on corrupt unpaid file"; echo "$out"; fails=1; }
+expect '^FAIL: .*door-ledger.json.unpaid does not parse' "$out"
+[ "$(cat "$T/state/unpaid.state" 2>/dev/null)" = fail ] && echo "PASS unpaid alert state is fail on corrupt file" || { echo "FAIL unpaid alert state not fail on corrupt file"; fails=1; }
+
+# 6. Wrong shapes fail the same way: negative, fractional, non-decimal string.
+for bad in "{\"day\":\"$today\",\"micro\":-5}" "{\"day\":\"$today\",\"micro\":1.5}" "{\"day\":\"$today\",\"micro\":\"12x\"}" "{\"micro\":1000}" '[1000]'; do
+  echo "$bad" > "$T/data/door-ledger.json.unpaid"
+  out=$(run); rc=$?
+  [ "$rc" = 1 ] && echo "PASS exit 1 on bad unpaid shape $bad" || { echo "FAIL exit $rc on bad unpaid shape $bad"; echo "$out"; fails=1; }
+done
+
+# 7. The door writes micro as a decimal string (ledger.ts writeUnpaid): that
+# shape counts, past the cap and under it.
+echo "{\"day\":\"$today\",\"micro\":\"450000\"}" > "$T/data/door-ledger.json.unpaid"
+out=$(run); rc=$?
+[ "$rc" = 1 ] && echo "PASS exit 1 on string micro past cap" || { echo "FAIL exit $rc on string micro past cap"; echo "$out"; fails=1; }
+expect '^FAIL: unpaid door spend today 450000 micro-USDC' "$out"
+echo "{\"day\":\"$today\",\"micro\":\"1000\"}" > "$T/data/door-ledger.json.unpaid"
+out=$(run --alert); rc=$?
+[ "$rc" = 0 ] && echo "PASS exit 0 on string micro under cap" || { echo "FAIL exit $rc on string micro under cap"; echo "$out"; fails=1; }
+expect '^ok: unpaid door spend today 1000 micro-USDC' "$out"
+[ "$(cat "$T/state/unpaid.state" 2>/dev/null)" = ok ] && echo "PASS unpaid alert state recovers to ok" || { echo "FAIL unpaid alert state not ok after recovery"; fails=1; }
+
+# 8. A well-formed file for another day still counts as 0 for today.
+echo '{"day":"2000-01-01","micro":"450000"}' > "$T/data/door-ledger.json.unpaid"
+out=$(run); rc=$?
+[ "$rc" = 0 ] && echo "PASS exit 0 on other-day unpaid file" || { echo "FAIL exit $rc on other-day unpaid file"; echo "$out"; fails=1; }
+expect '^ok: unpaid door spend today 0 micro-USDC' "$out"
+
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED"; exit 1; fi

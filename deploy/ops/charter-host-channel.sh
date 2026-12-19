@@ -23,7 +23,8 @@
 # --alert that goes through charter-alert.sh under the key hostchannel. A failed
 # read (edge down, token unreadable) prints and exits 1 but does not change the
 # alert state: the door canary already says when the edge is down, and one 5xx
-# should not look like an empty channel.
+# should not look like an empty channel. A 200 whose body is not a list of rows
+# with whole micro amounts is a failed read the same way, not a closed channel.
 set -uo pipefail
 export PATH="/usr/local/bin:/usr/bin:/bin"
 ENV_FILE="${CHARTER_OPS_ENV:-/etc/charter-ops/env}"
@@ -51,6 +52,13 @@ if [ ! -r "$TOKEN_FILE" ]; then echo "FAIL: cannot read $TOKEN_FILE"; exit 1; fi
 
 rows=$(curl -fsS -m 20 -H "Authorization: Bearer $(tr -d '[:space:]' < "$TOKEN_FILE")" "$URL/channels" 2>&1)
 if [ $? -ne 0 ]; then echo "FAIL: GET $URL/channels: ${rows:0:200}"; exit 1; fi
+if ! printf '%s' "$rows" | jq -e '
+    def whole: type == "number" and . == floor and . >= 0 and . <= 1000000000000000;
+    type == "array" and all(.[]; type == "object" and (.id | type == "string")
+      and (.collateral | whole) and (.watermark | whole) and (.landed | whole))' >/dev/null 2>&1; then
+  echo "FAIL: GET $URL/channels: answer is not a list of channel rows with whole micro amounts: ${rows:0:200}"
+  exit 1
+fi
 row=$(printf '%s' "$rows" | jq -c --arg c "$CHAN" '[.[] | select(.id == $c)] | first // empty' 2>/dev/null)
 
 if [ -z "$row" ]; then
