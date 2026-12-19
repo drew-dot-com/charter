@@ -115,6 +115,22 @@ function publicIPv4(v: string): boolean {
   return true;
 }
 
+/** The door base every call concatenates paths onto (`${doorUrl}/v1/hosts`): an https origin only.
+ * A query, fragment, credentials, a path, or port 0 would land the path inside the query/fragment
+ * or echo credentials in logs, so they are refused at load instead of failing every door call. */
+export function normalizeDoorUrl(raw: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) return null;
+  if (url.pathname !== '/' && url.pathname !== '') return null;
+  if (url.port !== '' && Number(url.port) === 0) return null;
+  return url.origin;
+}
+
 export function loadConfig(env: Record<string, string | undefined>): HostConfig {
   const hostUrl = normalizeHostUrl(need(env, 'CHARTER_HOST_URL'));
   if (hostUrl === null) throw new Error('CHARTER_HOST_URL must be the public https:// address of this host (a name with a dot, or a public IP), with no query');
@@ -122,8 +138,8 @@ export function loadConfig(env: Record<string, string | undefined>): HostConfig 
   if (!/^0x[0-9a-fA-F]{40}$/.test(payTo)) throw new Error('CHARTER_HOST_PAY_TO must be a 0x address (40 hex characters)');
   const port = num(env, 'CHARTER_HOST_PORT', 7401);
   if (port > 65535) throw new Error('CHARTER_HOST_PORT must be a port number');
-  const doorUrl = (env.CHARTER_DOOR_URL?.trim() || DEFAULT_DOOR_URL).replace(/\/+$/, '');
-  if (!/^https:\/\/[^\s/]+/.test(doorUrl)) throw new Error('CHARTER_DOOR_URL must be an https:// URL');
+  const doorUrl = normalizeDoorUrl(env.CHARTER_DOOR_URL?.trim() || DEFAULT_DOOR_URL);
+  if (doorUrl === null) throw new Error('CHARTER_DOOR_URL must be an https:// URL');
   const allowImages = need(env, 'CHARTER_ALLOW_IMAGES')
     .split(',')
     .map((s) => s.trim())
