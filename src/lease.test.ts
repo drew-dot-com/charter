@@ -67,6 +67,10 @@ test('leaseIntervalSeconds keeps the interval fixed at open through a config cha
   assert.equal(leaseIntervalSeconds({ intervalSeconds: 1800 }, 3600), 1800);
   assert.equal(leaseIntervalSeconds({}, 1800), 1800);
   for (const bad of [0, -1, 1.5]) assert.equal(leaseIntervalSeconds({ intervalSeconds: bad }, 1800), 1800);
+  // A stored interval past the one-day cap every new offer is held to caps at a day, like
+  // every other stored-interval reader; the pin and the cap cannot disagree.
+  assert.equal(leaseIntervalSeconds({ intervalSeconds: 86_401 }, 1800), 86_400);
+  assert.equal(leaseIntervalSeconds({ intervalSeconds: 1_000_000_000 }, 3600), 86_400);
 });
 
 test('onBooted moves to awaiting_first_tick and records bootedAt', () => {
