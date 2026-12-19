@@ -118,3 +118,37 @@ test('store: a missing file is empty; unparseable JSON throws', () => {
   writeFileSync(f, '{');
   assert.throws(() => new ReferralStore(f));
 });
+
+test('store: a referrals file that is not the records save() writes throws, instead of dropping what is owed', () => {
+  const f = file();
+  const record = { earned: '700', paid: '100', hours: 2, held: 'why', owedSince: 5, lastPayoutId: 'p1' };
+  const state = { referrers: { [R]: record }, homes: { h1: R } };
+  const write = (s: unknown) => writeFileSync(f, JSON.stringify(s));
+  write(state);
+  assert.equal(new ReferralStore(f).owed(R), 600n);
+  assert.equal(new ReferralStore(f).homeReferrer('h1'), R);
+  // `[]`, `{}` or a bare value used to read as an empty store, and the next save() then
+  // overwrote the file with it; a negative or hex earned understates or invents what is
+  // owed, a string hours concatenates on the next accrue ("3" + 1 is "31"), and an
+  // upper-case key is invisible to get(), which looks the address up in lower case.
+  for (const bad of [
+    [],
+    {},
+    'x',
+    { referrers: [] },
+    { homes: {} },
+    { ...state, referrers: { [R]: { ...record, earned: '-500' } } },
+    { ...state, referrers: { [R]: { ...record, earned: '0x10' } } },
+    { ...state, referrers: { [R]: { ...record, paid: 100 } } },
+    { ...state, referrers: { [R]: { ...record, hours: '3' } } },
+    { ...state, referrers: { [R]: { ...record, hours: -1 } } },
+    { ...state, referrers: { [R]: { ...record, held: 7 } } },
+    { ...state, referrers: { [R]: { ...record, owedSince: 'then' } } },
+    { ...state, referrers: { [R.toUpperCase().replace('0X', '0x')]: record } },
+    { ...state, homes: { h1: R.toUpperCase().replace('0X', '0x') } },
+    { ...state, homes: { h1: 7 } },
+  ]) {
+    write(bad);
+    assert.throws(() => new ReferralStore(f), /not valid/, JSON.stringify(bad));
+  }
+});
