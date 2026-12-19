@@ -25,16 +25,26 @@ export async function collectPages(urls, fetchOne) {
  * Run `load(page)` for one page and always close the page afterwards. Closing is
  * best-effort: if the browser or context is already gone, `page.close()` throws,
  * and that throw must not replace what `load` returned (a loaded page's text and
- * screenshot) or mask the error it failed with.
+ * screenshot) or mask the error it failed with. A close that never settles (a hung
+ * browser) must not hold the result either, so it is given `closeTimeoutMs` and
+ * then left: the job's browser close is the backstop.
  */
-export async function loadPage(page, load) {
+export async function loadPage(page, load, closeTimeoutMs = 5_000) {
   try {
     return await load(page);
   } finally {
+    let timer;
     try {
-      await page.close();
+      await Promise.race([
+        page.close(),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, closeTimeoutMs);
+        }),
+      ]);
     } catch {
       // The page is gone either way; nothing the renter paid for rides on it.
+    } finally {
+      clearTimeout(timer);
     }
   }
 }
