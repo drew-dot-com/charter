@@ -41,10 +41,18 @@ export async function sweepOnce(d: SweepDeps): Promise<`0x${string}` | null> {
   }
 }
 
-/** Sweeps now and then every `everyMs`. Returns the stop function. */
+/** Sweeps now and then every `everyMs`, skipping a tick while a previous sweep is still in flight. Returns the stop function. */
 export function startSweep(d: SweepDeps, everyMs = 86_400_000): () => void {
-  void sweepOnce(d);
-  const timer = setInterval(() => void sweepOnce(d), everyMs);
+  let running = false;
+  const run = () => {
+    if (running) return;
+    running = true;
+    void sweepOnce(d).finally(() => {
+      running = false;
+    });
+  };
+  run();
+  const timer = setInterval(run, everyMs);
   timer.unref();
   return () => clearInterval(timer);
 }
