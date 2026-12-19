@@ -100,8 +100,8 @@ function onlyDoorExact(payTo, maxTick) {
         String(r.asset).toLowerCase() === BASE_USDC.toLowerCase() &&
         String(r.payTo).toLowerCase() === String(payTo).toLowerCase() &&
         /^\d+$/.test(String(r.amount)) &&
-        BigInt(r.amount) > 0n &&
-        BigInt(r.amount) <= maxTick &&
+        BigInt(String(r.amount)) > 0n &&
+        BigInt(String(r.amount)) <= maxTick &&
         (r.extra?.assetTransferMethod === undefined || r.extra.assetTransferMethod === 'eip3009') &&
         typeof r.maxTimeoutSeconds === 'number' &&
         Number.isSafeInteger(r.maxTimeoutSeconds) &&
@@ -116,11 +116,11 @@ function checkedTick(doorAnswer, offerAnswer) {
     console.error(`the door named no usable payee on ${BASE} (payTo ${doorAnswer?.payTo}, network ${doorAnswer?.network}); nothing signed`);
     process.exit(1);
   }
-  if (!/^\d+$/.test(String(offerAnswer?.tickPrice)) || BigInt(offerAnswer.tickPrice) <= 0n) {
+  if (!/^\d+$/.test(String(offerAnswer?.tickPrice)) || BigInt(String(offerAnswer.tickPrice)) <= 0n) {
     console.error(`the offer states no usable tick price (${JSON.stringify(offerAnswer?.tickPrice)}); nothing signed`);
     process.exit(1);
   }
-  return { payTo: doorAnswer.payTo, tickPrice: BigInt(offerAnswer.tickPrice) };
+  return { payTo: doorAnswer.payTo, tickPrice: BigInt(String(offerAnswer.tickPrice)) };
 }
 
 const job = { offerId: offer.offerId, python: { script: `print("charter bazaar ${viaRent ? 'rent' : 'tick'}")\n` } };
