@@ -879,16 +879,18 @@ export function doorApp(deps: DoorDeps): express.Express {
     waiting,
   }));
 
-  /** What the door's ledger says about a host: leases with a renter-paid interval, and the newest one. */
-  const hostStats = (hostId: string): { leases: number; lastLeaseAt?: number } => {
-    let leases = 0;
-    let lastLeaseAt: number | undefined;
+  /** What the door's ledger says about each host: leases with a renter-paid interval, and the newest one, in one pass. */
+  const hostStats = (): Map<string, { leases: number; lastLeaseAt?: number }> => {
+    const stats = new Map<string, { leases: number; lastLeaseAt?: number }>();
     for (const l of ledger.all()) {
-      if (l.ticksPaidByRenter === 0 || !l.offerId.startsWith(`${hostId}:`)) continue;
-      leases++;
-      if (lastLeaseAt === undefined || l.createdAt > lastLeaseAt) lastLeaseAt = l.createdAt;
+      if (l.ticksPaidByRenter === 0) continue;
+      const hostId = l.offerId.split(':')[0]!;
+      const s = stats.get(hostId) ?? { leases: 0 };
+      s.leases++;
+      if (s.lastLeaseAt === undefined || l.createdAt > s.lastLeaseAt) s.lastLeaseAt = l.createdAt;
+      stats.set(hostId, s);
     }
-    return { leases, ...(lastLeaseAt === undefined ? {} : { lastLeaseAt }) };
+    return stats;
   };
 
   /**
@@ -914,9 +916,10 @@ export function doorApp(deps: DoorDeps): express.Express {
     } catch {
       return void res.status(502).json({ error: 'offers_unavailable' });
     }
+    const stats = hostStats();
     res.json(
       doorOrder(list.filter((o) => trusted(o) && o.images.some((i) => JOB_IMAGES.includes(i)) && o.expiresAt > now() && listed(o.hostId)))
-        .map((o) => ({ ...publicOffer(o, registry.get(o.hostId), fee, waiting(o.hostId), shareFor(o, fee), deps.sleep), ...hostStats(o.hostId) })),
+        .map((o) => ({ ...publicOffer(o, registry.get(o.hostId), fee, waiting(o.hostId), shareFor(o, fee), deps.sleep), ...(stats.get(o.hostId) ?? { leases: 0 }) })),
     );
   });
 
