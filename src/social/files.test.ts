@@ -73,3 +73,11 @@ test('a wrong-shaped rules.json throws rather than silently dropping the added b
   writeFileSync(join(d, 'rules.json'), '{nope');
   assert.throws(() => loadConfigFiles(d), /rules\.json does not parse/, 'a parse failure names the file');
 });
+
+test('a wrong-shaped optins.json throws naming the file, never a raw TypeError', () => {
+  for (const body of ['null', '[]', '"x"', '5']) {
+    const d = tmp();
+    writeFileSync(join(d, 'optins.json'), body);
+    assert.throws(() => loadConfigFiles(d), /optins\.json must be an object/, body);
+  }
+});
