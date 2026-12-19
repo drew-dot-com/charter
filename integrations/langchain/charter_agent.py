@@ -81,6 +81,13 @@ def _parse(result: Any) -> Any:
         return text
 
 
+def _obj(value: Any) -> dict[str, Any]:
+    """A nested object of a tool answer, or {} when it is not one: a rented or
+    lease field that is not an object names no lease, instead of crashing
+    the run on .get after the paid call has already happened."""
+    return value if isinstance(value, dict) else {}
+
+
 async def _call(tool: BaseTool, args: dict[str, Any]) -> Any:
     return _parse(await tool.ainvoke(args))
 
@@ -115,10 +122,10 @@ def build_graph(tools: Sequence[BaseTool] | Mapping[str, BaseTool]):
             return {"error": f"charter_run_python refused: {e}"}
         update: AgentState = {"run_result": result}
         if isinstance(result, dict):
-            rented = result.get("rented") or {}
-            lease = result.get("lease") or {}
+            rented = _obj(result.get("rented"))
+            lease = _obj(result.get("lease"))
             lease_id = rented.get("leaseId") or lease.get("leaseId")
-            if lease_id:
+            if isinstance(lease_id, str) and lease_id:
                 update["lease_id"] = lease_id
             if "output" in result:
                 update["output"] = result["output"]
@@ -135,7 +142,7 @@ def build_graph(tools: Sequence[BaseTool] | Mapping[str, BaseTool]):
         if isinstance(result, dict) and "output" in result:
             update["output"] = result["output"]
             return update
-        lease = result.get("lease") or {} if isinstance(result, dict) else {}
+        lease = _obj(result.get("lease")) if isinstance(result, dict) else {}
         lease_state = lease.get("state", "unknown")
         if lease_state in ("done", "closed"):
             update["error"] = f"lease {state['lease_id']} ended ({lease_state}) with no output"
@@ -286,7 +293,7 @@ def _summary(state: AgentState) -> dict[str, Any]:
     if state.get("lease_id"):
         summary["leaseId"] = state["lease_id"]
     run = state.get("run_result")
-    rented = run.get("rented") or {} if isinstance(run, dict) else {}
+    rented = _obj(run.get("rented")) if isinstance(run, dict) else {}
     for key in ("paidUsdc", "paidThrough", "tx"):
         if rented.get(key):
             summary[key] = rented[key]
