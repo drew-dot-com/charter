@@ -86,7 +86,8 @@ export async function handleCommand(cmd: { text: string; chatId: string; date: n
     }
     return 'Paused. Nothing will post or reply until /resume.';
   }
-  if (deps.now - cmd.date * 1000 > COMMAND_MAX_AGE_MS) return 'stale command, resend';
+  // Either way round: a command dated far ahead never ages into the window, so it is stale too.
+  if (Math.abs(deps.now - cmd.date * 1000) > COMMAND_MAX_AGE_MS) return 'stale command, resend';
 
   switch (name) {
     case '/resume':
