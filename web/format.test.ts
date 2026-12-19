@@ -202,6 +202,9 @@ test('parseOffer drops a fractional interval, a negative cpu and a fractional me
   assert.equal(parseOffer({ ...base, intervalSeconds: 30.5 }), undefined);
   assert.equal(parseOffer({ ...base, cpu: -1 }), undefined);
   assert.equal(parseOffer({ ...base, memoryMiB: 0.5 }), undefined);
+  assert.equal(parseOffer({ ...base, intervalSeconds: 86_400 })?.intervalSeconds, 86_400);
+  assert.equal(parseOffer({ ...base, intervalSeconds: 86_401 }), undefined);
+  assert.equal(parseOffer({ ...base, tickPrice: '0' }), undefined);
 });
 
 test('homeKeptDays: the short hold under 24 paid hours on a host that has one, the long hold otherwise', () => {
