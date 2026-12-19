@@ -309,4 +309,6 @@ test('an answer past 8 MiB is stopped, not buffered whole', async () => {
   const declared = (async () =>
     new Response('{}', { headers: { 'content-type': 'application/json', 'content-length': String(16 * 1024 * 1024) } })) as unknown as typeof fetch;
   await assert.rejects(new MoltbookClient('k', declared).home(), MoltbookError, 'a declared length over the cap is refused before reading');
+  const bom = fake([{ raw: '\uFEFF{}' }]);
+  await new MoltbookClient('k', bom.fn).home(); // a BOM-prefixed answer parses, as it did via res.text()
 });

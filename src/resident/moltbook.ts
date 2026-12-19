@@ -30,7 +30,8 @@ async function answerText(res: Response): Promise<string | null> {
   } catch {
     return '';
   }
-  return Buffer.concat(chunks).toString('utf8');
+  // TextDecoder strips a leading BOM, as res.text() did; Buffer.toString keeps it.
+  return new TextDecoder().decode(Buffer.concat(chunks));
 }
 
 export interface MbComment {
