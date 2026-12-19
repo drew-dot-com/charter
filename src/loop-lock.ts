@@ -17,6 +17,13 @@
 // pid 1 again), is stale. A pid from another container (a `docker compose run` beside the service) cannot be
 // checked, so the holder rewrites `at` every 30 s and a lock from elsewhere is stale only when `at` is older
 // than 5 minutes.
+//
+// Residual window, acknowledged: ownership is still ultimately acted on by path. A successor can
+// complete its takeover between beat()'s last ownership check and its rename, and claimAside's
+// rename leaves a moment with no lock file where a third loop can create its own. Both need a
+// paused holder plus another loop starting inside that small window, and the per-cycle mine()
+// check bounds the damage; the airtight primitive would be an OS-held lock (flock on an open fd),
+// which is out of scope here.
 import { randomBytes } from 'node:crypto';
 import { linkSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
