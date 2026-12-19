@@ -334,8 +334,10 @@ export function bountyStatus(store: BountyStore, b: Bounty, opensAt: number, now
 
 /** What GET /v1/bounties shows of a bounty: never a claim's report, wallet or lease. */
 export function publicBounty(store: BountyStore, b: Bounty, opensAt: number, now: number): Record<string, unknown> {
-  const paid = store.paidFor(b.id);
+  const claims = store.all().filter((c) => c.bountyId === b.id);
+  const paid = claims.filter((c) => c.state === 'paid').sort((x, y) => x.createdAt - y.createdAt);
   const slots = slotsOf(b);
+  const status: BountyStatus = paid.length >= slots ? 'taken' : now < opensAt ? 'not_open' : now >= opensAt + BOUNTY_DAYS * 86_400_000 ? 'closed' : 'open';
   return {
     id: b.id,
     title: b.title,
@@ -343,8 +345,8 @@ export function publicBounty(store: BountyStore, b: Bounty, opensAt: number, now
     summary: b.summary,
     proof: ['payoutWallet', ...b.proof],
     checks: b.checks,
-    status: bountyStatus(store, b, opensAt, now),
-    pendingClaims: store.forBounty(b.id).filter((c) => c.state === 'pending').length,
+    status,
+    pendingClaims: claims.filter((c) => c.state === 'pending').length,
     slots,
     slotsLeft: Math.max(0, slots - paid.length),
     ...(paid[0]?.payoutTx ? { payoutTx: paid[0].payoutTx } : {}),

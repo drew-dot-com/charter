@@ -62,6 +62,9 @@ test('rent-cold pays 4 different wallets, then is taken; a wallet is paid once',
   for (const i of [1, 2]) s.markPaid(claims[i]!.claimId, tx(i + 1));
   assert.equal(bountyStatus(s, b, 0, 10), 'open');
   assert.equal(publicBounty(s, b, 0, 10).slotsLeft, 1);
+  assert.equal(publicBounty(s, b, 0, 10).pendingClaims, 2);
+  assert.equal(publicBounty(s, b, 0, 10).status, 'open');
+  assert.equal(publicBounty(s, b, 100, 10).status, 'not_open');
   s.markPaid(claims[3]!.claimId, tx(4));
   assert.equal(bountyStatus(s, b, 0, 10), 'taken');
   assert.deepEqual(publicBounty(s, b, 0, 10).payoutTxs, [1, 2, 3, 4].map(tx));
