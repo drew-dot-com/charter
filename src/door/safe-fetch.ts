@@ -24,19 +24,21 @@ export class SafeFetchError extends Error {
   }
 }
 
-/** Addresses no registered host may resolve to: loopback, private, link-local, CGNAT, reserved, multicast, benchmarking, ORCHID. */
+/** Addresses no registered host may resolve to: loopback, private, link-local, CGNAT, reserved, multicast,
+ * benchmarking, ORCHID, documentation. Globally reachable special anycast (AS112, AMT, direct delegation)
+ * is deliberately not listed: it is public unicast/anycast space, not an inward address. */
 const INWARD = new BlockList();
 for (const [net, bits] of [
   ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12],
-  ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.12.109.0', 24], ['192.31.196.0', 24], ['192.52.193.0', 24],
-  ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24],
+  ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24],
   ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4],
 ] as const) INWARD.addSubnet(net, bits, 'ipv4');
 // BlockList also matches an IPv4 rule against its IPv4-mapped IPv6 form (::ffff:a.b.c.d). The IPv6 forms
 // that carry an IPv4 address some other way (compatible, translated, NAT64, 6to4, Teredo) are refused whole.
 for (const [net, bits] of [
-  ['::', 96], ['::ffff:0:0:0', 96], ['5f00::', 16], ['64:ff9b::', 96], ['64:ff9b:1::', 48], ['100::', 64],
-  ['2001::', 32], ['2001:2::', 48], ['2001:20::', 28], ['2001:db8::', 32], ['2002::', 16], ['fc00::', 7],
+  ['::', 96], ['::ffff:0:0:0', 96], ['3fff::', 20], ['5f00::', 16], ['64:ff9b::', 96], ['64:ff9b:1::', 48],
+  ['100::', 64], ['2001::', 32], ['2001:2::', 48], ['2001:10::', 28], ['2001:20::', 28], ['2001:30::', 28],
+  ['2001:db8::', 32], ['2002::', 16], ['fc00::', 7],
   ['fe80::', 10], ['fec0::', 10], ['ff00::', 8],
 ] as const) INWARD.addSubnet(net, bits, 'ipv6');
 
