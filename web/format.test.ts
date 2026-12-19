@@ -189,6 +189,10 @@ test('parseOffer keeps the door-side stats and the egress flag when they are the
   const bare = parseOffer({ offerId: 'a:b', cpu: 1, memoryMiB: 1024, intervalSeconds: 30, tickPrice: '5000', hiddenHost: false, leases: 'x' });
   assert.equal(bare?.hiddenEgress, false);
   assert.equal(bare?.leases, undefined);
+  for (const leases of [1.5, 1e21, -1]) {
+    assert.equal(parseOffer({ offerId: 'a:b', cpu: 1, memoryMiB: 1024, intervalSeconds: 30, tickPrice: '5000', hiddenHost: false, leases })?.leases, undefined, `leases ${leases} is not a count the card can print`);
+  }
+  assert.equal(parseOffer({ offerId: 'a:b', cpu: 1, memoryMiB: 1024, intervalSeconds: 30, tickPrice: '5000', hiddenHost: false, leases: 0 })?.leases, 0);
 });
 
 test('perHourNote is dropped when the interval is an hour (it would repeat the price)', () => {
