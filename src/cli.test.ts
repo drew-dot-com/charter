@@ -35,7 +35,7 @@ interface FakeDoor {
  * A door that lists `offers`, opens LEASE on POST /v1/leases, and keeps one lease whose host count starts at
  * `paidIntervals`. Each paid tick at the expected index counts one more and costs 7000.
  */
-function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; referrals?: Record<string, unknown>; open?: unknown; access?: unknown; pitch?: Answer; grants?: Record<string, { token: string; answer: unknown }>; paidBy?: () => string | undefined; closed?: () => boolean; clock: { t: number } }): FakeDoor {
+function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; stall?: boolean; referrals?: Record<string, unknown>; open?: unknown; access?: unknown; pitch?: Answer; grants?: Record<string, { token: string; answer: unknown }>; paidBy?: () => string | undefined; closed?: () => boolean; clock: { t: number } }): FakeDoor {
   const calls: string[] = [];
   const paid: unknown[] = [];
   let count = o.paidIntervals ?? 0;
@@ -79,9 +79,11 @@ function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; referrals?: R
       paid.push(json);
       const index = (json as { index: number }).index;
       if (index !== count) return { status: 409, body: { error: 'out_of_order', expected: count } };
-      count++;
       state = 'running';
       paidThrough = (paidThrough ?? o.clock.t) + 3_600_000;
+      // A stalling host takes the tick's money and answers a paidThrough, but its lease never counts the tick.
+      if (o.stall) return { status: 200, body: { paidIntervals: count + 1, paidThrough, duplicate: false }, paid: 7000n };
+      count++;
       return { status: 200, body: { paidIntervals: count, paidThrough, duplicate: false }, paid: 7000n };
     },
     fund: async () => assert.fail('the CLI never calls fund'),
@@ -273,6 +275,26 @@ test('rent refuses an offer dearer than CHARTER_MAX_TICK before opening anything
   assert.ok(!door.calls.some((c) => c.startsWith('POST') || c.startsWith('PAY')));
   assert.equal(door.built[0]!.maxTickMicro, 5000n);
   assert.equal(door.built[0]!.doorUrl, 'https://d.example');
+});
+
+test('rent exits 1 when the lease loop stops stalled: the host took a tick it never counted', async () => {
+  const clock = { t: 1_000_000 };
+  const door = fakeDoor({ clock, stall: true });
+  const r = await cli(['rent', '--urls', 'https://e.com', '--max-intervals', '3', '--json'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+  assert.equal(r.code, 1);
+  assert.equal(JSON.parse(r.out).stopped, 'stalled');
+  assert.equal(door.paid.length, 1, 'the stalled loop pays no second tick');
+});
+
+test('rent exits 1 when the host stalls on the only tick the budget allows', async () => {
+  const clock = { t: 1_000_000 };
+  const door = fakeDoor({ clock, stall: true });
+  const r = await cli(['rent', '--urls', 'https://e.com', '--max-intervals', '1', '--json'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+  assert.equal(r.code, 1);
+  const out = JSON.parse(r.out);
+  assert.equal(out.stopped, 'stalled');
+  assert.equal(out.paidIntervals, 0);
+  assert.equal(out.spent, '7000');
 });
 
 test('rent --json names the lease a moved home open created when the holder is over CHARTER_MAX_TICK', async () => {
