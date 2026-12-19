@@ -24,9 +24,13 @@ export function renderBounty(b: BountyRow): string {
   const tx = txs.length
     ? `<p>Paid: ${txs.map((t) => `<a href="https://basescan.org/tx/${esc(t)}" rel="noopener noreferrer">${esc(t.slice(0, 10))}…</a>`).join(', ')}</p>`
     : '';
-  const left = b.status === 'open' && typeof b.slots === 'number' && b.slots > 1 && typeof b.slotsLeft === 'number' ? `<p>${esc(b.slotsLeft)} of ${esc(b.slots)} slots left.</p>` : '';
-  const waiting = b.status === 'open' && b.pendingClaims > 0 ? `<p>${esc(b.pendingClaims)} claim${b.pendingClaims === 1 ? '' : 's'} waiting for a check.</p>` : '';
-  return `<section class="resident" id="${esc(b.id)}"><h3>${esc(b.title)}: ${esc(b.payUsdc)} USDC</h3><p><strong>${esc(STATUS[b.status] ?? b.status)}</strong> · id <code>${esc(b.id)}</code></p><p>${esc(b.summary)}</p><h4>Proof to send</h4><p>${b.proof.map((p) => `<code>${esc(p)}</code>`).join(', ')}</p><h4>What a person checks before paying</h4><p>${esc(b.checks)}</p>${left}${tx}${waiting}</section>`;
+  const left =
+    b.status === 'open' && Number.isSafeInteger(b.slots) && (b.slots as number) > 1 && Number.isSafeInteger(b.slotsLeft) && (b.slotsLeft as number) >= 0 && (b.slotsLeft as number) <= (b.slots as number)
+      ? `<p>${esc(b.slotsLeft)} of ${esc(b.slots)} slots left.</p>`
+      : '';
+  const waiting = b.status === 'open' && Number.isSafeInteger(b.pendingClaims) && b.pendingClaims > 0 ? `<p>${esc(b.pendingClaims)} claim${b.pendingClaims === 1 ? '' : 's'} waiting for a check.</p>` : '';
+  const proof = (Array.isArray(b.proof) ? b.proof : []).filter((p) => typeof p === 'string');
+  return `<section class="resident" id="${esc(b.id)}"><h3>${esc(b.title)}: ${esc(b.payUsdc)} USDC</h3><p><strong>${esc(STATUS[b.status] ?? b.status)}</strong> · id <code>${esc(b.id)}</code></p><p>${esc(b.summary)}</p><h4>Proof to send</h4><p>${proof.map((p) => `<code>${esc(p)}</code>`).join(', ')}</p><h4>What a person checks before paying</h4><p>${esc(b.checks)}</p>${left}${tx}${waiting}</section>`;
 }
 
 if (typeof document !== 'undefined') {
