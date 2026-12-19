@@ -105,7 +105,7 @@ test('publishSite: sends the files over ssh as tenant and answers the address on
   const { io, ssh } = fakeIo();
   const r = await publishSite(io, site({ 'index.html': 'hi' }), TO, '/k/id');
   assert.deepEqual(r, { url: TO.url, files: 1, bytes: 2, skipped: [], index: true, live: true });
-  assert.deepEqual(ssh, [['-p', '22003', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new', '-i', '/k/id', '-o', 'IdentitiesOnly=yes', '--', 'tenant@37.27.86.235', REMOTE_SCRIPT]]);
+  assert.deepEqual(ssh, [['-p', '22003', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=4', '-i', '/k/id', '-o', 'IdentitiesOnly=yes', '--', 'tenant@37.27.86.235', REMOTE_SCRIPT]]);
 });
 
 test('publishSite: an address that keeps answering something else is said, not hidden; it waits for the host to read the folder', async () => {
