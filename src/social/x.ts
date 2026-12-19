@@ -94,6 +94,8 @@ export interface PagedRead {
   posts: Mention[];
   newestId?: string;
   truncated: boolean;
+  /** The next page's token when `truncated` stopped at the bound: pass it back to continue paging older. */
+  nextToken?: string;
 }
 
 export class XClient {
@@ -139,17 +141,18 @@ export class XClient {
    * followed until X offers no next page, up to `maxPages` (the caller's read budget, at least one
    * page) and the safety bound. A post returned twice across a page seam is kept once.
    */
-  private async readPages(path: string, query: Record<string, string>, maxPages: number): Promise<PagedRead> {
+  private async readPages(path: string, query: Record<string, string>, maxPages: number, startToken?: string): Promise<PagedRead> {
     const bound = Math.max(1, Math.floor(maxPages) || 1);
     const byId = new Map<string, Mention>();
-    const seenTokens = new Set<string>();
+    const seenTokens = new Set<string>(startToken ? [startToken] : []);
     let newestId: string | undefined;
-    let token: string | undefined;
+    let token: string | undefined = startToken;
     let truncated = false;
+    let nextToken: string | undefined;
     for (let page = 0; page < bound; page++) {
       const q = token ? { ...query, pagination_token: token } : query;
       const r = (await this.call('GET', path, q)) as MentionsBody;
-      if (page === 0) newestId = r.meta?.newest_id;
+      if (page === 0 && !startToken) newestId = r.meta?.newest_id;
       const handles = new Map((r.includes?.users ?? []).map((u) => [u.id, u.username]));
       for (const t of r.data ?? []) {
         if (!byId.has(t.id)) {
@@ -171,12 +174,15 @@ export class XClient {
         break;
       }
       seenTokens.add(token);
-      if (page === bound - 1) truncated = true;
+      if (page === bound - 1) {
+        truncated = true;
+        nextToken = token;
+      }
     }
-    return { posts: [...byId.values()], newestId, truncated };
+    return { posts: [...byId.values()], newestId, truncated, nextToken };
   }
 
-  async mentions(sinceId?: string, maxPages: number = X_MAX_PAGES.mentions): Promise<{ mentions: Mention[]; newestId?: string; truncated: boolean }> {
+  async mentions(sinceId?: string, maxPages: number = X_MAX_PAGES.mentions, startToken?: string): Promise<{ mentions: Mention[]; newestId?: string; truncated: boolean; nextToken?: string }> {
     const q: Record<string, string> = {
       'tweet.fields': 'conversation_id,created_at,author_id',
       expansions: 'author_id',
@@ -184,8 +190,8 @@ export class XClient {
       max_results: String(X_PAGE.mentions),
     };
     if (sinceId) q.since_id = sinceId;
-    const r = await this.readPages(`/2/users/${encodeURIComponent(this.keys.userId)}/mentions`, q, Math.min(maxPages, X_MAX_PAGES.mentions));
-    return { mentions: r.posts, newestId: r.newestId, truncated: r.truncated };
+    const r = await this.readPages(`/2/users/${encodeURIComponent(this.keys.userId)}/mentions`, q, Math.min(maxPages, X_MAX_PAGES.mentions), startToken);
+    return { mentions: r.posts, newestId: r.newestId, truncated: r.truncated, nextToken: r.nextToken };
   }
 
   /**
@@ -193,7 +199,7 @@ export class XClient {
    * Ten posts a page, the endpoint's smallest, since every returned post is charged as a read; pages are
    * followed up to the caller's `maxPages` read budget, so a busy query's older posts are returned too.
    */
-  async search(query: string, sinceId?: string, maxPages: number = X_MAX_PAGES.search): Promise<PagedRead> {
+  async search(query: string, sinceId?: string, maxPages: number = X_MAX_PAGES.search, startToken?: string): Promise<PagedRead> {
     const q: Record<string, string> = {
       query: `(${query}) -is:retweet -is:reply lang:en`,
       'tweet.fields': 'conversation_id,created_at,author_id',
@@ -202,6 +208,6 @@ export class XClient {
       max_results: String(X_PAGE.search),
     };
     if (sinceId) q.since_id = sinceId;
-    return this.readPages('/2/tweets/search/recent', q, Math.min(maxPages, X_MAX_PAGES.search));
+    return this.readPages('/2/tweets/search/recent', q, Math.min(maxPages, X_MAX_PAGES.search), startToken);
   }
 }
