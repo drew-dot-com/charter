@@ -48,12 +48,43 @@ export function priceMicro(price: string): number {
   return micro;
 }
 
+/** The most of a door's offers answer read: a list of offers, each a few hundred bytes. */
+const MAX_OFFERS_BYTES = 1024 * 1024;
+
+/** `res`'s JSON, read a chunk at a time and refused past MAX_OFFERS_BYTES instead of buffered whole. */
+async function offersJson(res: Response): Promise<unknown> {
+  const declared = Number(res.headers.get('content-length'));
+  const encoding = res.headers.get('content-encoding');
+  if ((!encoding || encoding === 'identity') && Number.isFinite(declared) && declared > MAX_OFFERS_BYTES) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new Error(`offers answer over ${MAX_OFFERS_BYTES} bytes`);
+  }
+  if (!res.body) throw new Error('offers answer has no body');
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > MAX_OFFERS_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error(`offers answer over ${MAX_OFFERS_BYTES} bytes`);
+    }
+    chunks.push(value);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+}
+
 /** True when some home offer has two or more free homes, so a run never takes the last one. */
 export async function homeFree(door: string, fetcher: typeof fetch = fetch): Promise<boolean> {
   try {
     const res = await fetcher(`${door}/v1/offers`, { signal: AbortSignal.timeout(20_000) });
-    if (!res.ok) return false;
-    const offers: unknown = await res.json();
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      return false;
+    }
+    const offers: unknown = await offersJson(res);
     if (!Array.isArray(offers)) return false;
     return offers.some((o) => {
       const home = (o as { home?: { free?: unknown } } | null)?.home;
