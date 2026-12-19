@@ -201,6 +201,28 @@ test('a sleep the host refuses leaves no mark on the lease; one whose answer is 
   }
 });
 
+test('two sleep calls in flight together, both refused, leave no mark on the lease', async () => {
+  const d = await rig({
+    api: (real) => ({
+      ...real,
+      sleep: async () => {
+        // Held open so both calls are in flight before either refusal lands.
+        await new Promise((r) => setTimeout(r, 25));
+        throw new HostError(409, 'not_enough_paid');
+      },
+    }),
+  });
+  try {
+    const id = await d.rent(1);
+    const [a, b] = await Promise.all([d.req('POST', `/v1/leases/${id}/sleep`, {}), d.req('POST', `/v1/leases/${id}/sleep`, {})]);
+    assert.equal(a.status, 409);
+    assert.equal(b.status, 409);
+    assert.equal(d.ledger.get(id)!.slept, undefined, 'neither call slept, so the mark is taken back');
+  } finally {
+    d.close();
+  }
+});
+
 test('a home whose lease slept and then ran out can be rented again, whatever paidThrough the door last saw', async () => {
   const d = await rig();
   try {
