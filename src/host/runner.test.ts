@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { Exec } from '../exec.js';
 import { dockerRunner, RunnerError, type HomeRunnerOpts } from './runner.js';
 import { homeIdOf, homeJob, normalizeSshKeys } from '../jobs.js';
-import { HomeStore } from './homes.js';
+import { HomeError, HomeStore } from './homes.js';
 
 type Call = { args: string[]; env: Record<string, string> };
 
@@ -273,6 +273,16 @@ test('stop emits docker rm -f charter-<id>', async () => {
   assert.deepEqual(calls[0]!.args, ['rm', '-f', 'charter-l1']);
 });
 
+test('stop throws stop_failed when docker cannot remove the container, and counts an already-gone one as stopped', async () => {
+  const wedged = fake(() => ({ code: 1, stderr: 'Error response from daemon: removal of container charter-l1 is already in progress\n' }));
+  const r = dockerRunner({ exec: wedged.exec, outRoot: await outRoot(), allow: [] });
+  await assert.rejects(r.stop('l1'), (e: unknown) => e instanceof RunnerError && e.code === 'stop_failed' && /already in progress/.test(e.message));
+  for (const stderr of ['Error response from daemon: No such container: charter-l1\n', 'error: no such object: charter-l1\n']) {
+    const gone = dockerRunner({ exec: fake(() => ({ code: 1, stderr })).exec, outRoot: await outRoot(), allow: [] });
+    await gone.stop('l1');
+  }
+});
+
 test('exited resolves with the exit code from docker wait', async () => {
   const { exec, calls } = fake(() => ({ code: 0, stdout: '2\n' }));
   const r = dockerRunner({ exec, outRoot: await outRoot(), allow: [] });
@@ -373,6 +383,8 @@ async function homeSetup(free = 10 * GIB, mkfsCode: () => number = () => 0, rmGa
   const tools: string[] = [];
   // Volumes docker knows about, by name to device; inspect succeeds only after create.
   const volumes = new Map<string, string>();
+  // Set a stderr to make that removal fail with it, as a wedged docker or a busy loop device would.
+  const removal = { volume: '', detach: '' };
   // The exit code of `docker run` (the seed of a root home's system folders).
   const runCode = { value: 0 };
   const { exec: fakeExec, calls } = fake((args) => {
@@ -385,7 +397,10 @@ async function homeSetup(free = 10 * GIB, mkfsCode: () => number = () => 0, rmGa
       const dev = args.find((a) => a.startsWith('device='))!.slice('device='.length);
       volumes.set(args[args.length - 1]!, dev);
     }
-    if (args[0] === 'volume' && args[1] === 'rm') volumes.delete(args[args.length - 1]!);
+    if (args[0] === 'volume' && args[1] === 'rm') {
+      if (removal.volume) return { code: 1, stderr: removal.volume };
+      volumes.delete(args[args.length - 1]!);
+    }
     return { code: 0 };
   });
   // Loop devices by image file, like the kernel's: attach takes the next free number.
@@ -404,7 +419,10 @@ async function homeSetup(free = 10 * GIB, mkfsCode: () => number = () => 0, rmGa
       loops.set(args[2]!, dev);
       return ok(`${dev}\n`);
     }
-    if (args[0] === '-d') for (const [f, d] of loops) if (d === args[1]) loops.delete(f);
+    if (args[0] === '-d') {
+      if (removal.detach) return { code: 1, stdout: '', stderr: removal.detach };
+      for (const [f, d] of loops) if (d === args[1]) loops.delete(f);
+    }
     return ok();
   };
   // A held `volume rm` lets a test keep a removal mid-flight.
@@ -442,7 +460,7 @@ async function homeSetup(free = 10 * GIB, mkfsCode: () => number = () => 0, rmGa
     now: () => 1_700_000_000_000,
   };
   const r = dockerRunner({ exec, outRoot: join(root, 'out'), allow, runtime: 'runsc', home });
-  return { r, calls, tools, kills, homes, home, homesDir, root, volumes, loops, loopLog, runCode };
+  return { r, calls, tools, kills, homes, home, homesDir, root, volumes, loops, loopLog, runCode, removal };
 }
 
 test('create for a home puts the box on its network with its disk, its port and its env, and nothing of a job\'s', async () => {
@@ -858,6 +876,34 @@ test('removeHome retires the onion, removes the volume, the directory and the re
   await assert.rejects(access(join(t.homesDir, HOME_ID)));
   assert.equal(t.homes.get(HOME_ID), undefined);
   await t.r.removeHome(HOME_ID);
+});
+
+test('removeHome stops before the disk and record when the volume removal or the detach fails, so a sweep can retry it', async () => {
+  const t = await homeSetup();
+  await t.r.ensureHome(HOME_ID);
+  t.removal.volume = 'Error response from daemon: remove charter-home-x: volume is in use - [abc123]\n';
+  await assert.rejects(
+    t.r.removeHome(HOME_ID),
+    (e: unknown) => e instanceof HomeError && e.code === 'volume_failed' && /in use/.test(e.message),
+  );
+  // Nothing downstream went: the disk, its loop device and the record the sweep retries from stay.
+  await access(join(t.homesDir, HOME_ID, 'disk.img'));
+  assert.equal(t.loops.size, 1);
+  assert.ok(t.homes.get(HOME_ID));
+  t.removal.volume = '';
+  t.removal.detach = 'losetup: /dev/loop0: detach failed: Device or resource busy\n';
+  await assert.rejects(
+    t.r.removeHome(HOME_ID),
+    (e: unknown) => e instanceof HomeError && e.code === 'detach_failed' && /busy/.test(e.message),
+  );
+  await access(join(t.homesDir, HOME_ID, 'disk.img'));
+  assert.ok(t.homes.get(HOME_ID));
+  // The retry, once docker and losetup answer again, removes the home whole.
+  t.removal.detach = '';
+  await t.r.removeHome(HOME_ID);
+  await assert.rejects(access(join(t.homesDir, HOME_ID)));
+  assert.equal(t.homes.get(HOME_ID), undefined);
+  assert.equal(t.loops.size, 0);
 });
 
 test('an ensureHome that arrives mid-removal waits for it and builds a fresh disk', async () => {

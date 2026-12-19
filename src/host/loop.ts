@@ -30,6 +30,8 @@ export interface LoopDeps {
   now: () => number;
   /** Lease ids whose `runner.exited` is already being awaited. Created on first use. */
   watched?: Set<string>;
+  /** Lease ids whose container removal failed and is retried every window tick. Created on first use. */
+  stopRetry?: Set<string>;
   /** Required once any home lease exists. */
   homes?: HomeStore;
   /** The length of one paid interval, for a home's total paid time. Default: an hour. */
@@ -182,8 +184,16 @@ function close(deps: LoopDeps, l: Lease, reason: NonNullable<Lease['closedReason
 async function stop(deps: LoopDeps, id: string): Promise<void> {
   try {
     await deps.runner.stop(id);
+    deps.stopRetry?.delete(id);
   } catch (e) {
-    deps.log?.(`stop ${id} failed: ${String(e)}`);
+    // The lease is closed and forgotten by every other path, so the retry set is the only record
+    // that this container may still be running unpaid. Logged once, when it joins the set:
+    // windowTick retries every second, and a wedged docker must not fill the log.
+    const retry = (deps.stopRetry ??= new Set());
+    if (!retry.has(id)) {
+      retry.add(id);
+      deps.log?.(`stop ${id} failed: ${String(e)}; retrying every tick`);
+    }
   }
 }
 
@@ -231,6 +241,13 @@ function watchExit(deps: LoopDeps, id: string): void {
  */
 export async function windowTick(deps: LoopDeps): Promise<void> {
   const watched = (deps.watched ??= new Set());
+  // Containers a close could not remove: retry until docker takes them. A lease live again under
+  // the same id wants its container, so it leaves the set instead of being stopped.
+  for (const id of [...(deps.stopRetry ?? [])]) {
+    const cur = deps.store.get(id);
+    if (cur && isLive(cur)) deps.stopRetry!.delete(id);
+    else await stop(deps, id);
+  }
   for (const { id } of deps.store.all()) {
     const l = deps.store.get(id);
     if (!l) continue;

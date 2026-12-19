@@ -71,6 +71,43 @@ test('windowTick closes a running lease past paidThrough + grace and stops the c
   assert.deepEqual(stops, ['a']);
 });
 
+test('a container a close could not remove is retried every tick until docker takes it, and logged once', async () => {
+  const store = new LeaseStore();
+  store.put(lease({ id: 'a', paidThrough: T0 + 30_000, bootedAt: T0 }));
+  let failures = 2;
+  const attempts: string[] = [];
+  const { r } = fakeRunner({
+    stop: async (id) => {
+      attempts.push(id);
+      if (failures-- > 0) throw new RunnerError('stop_failed', 'removal already in progress');
+    },
+  });
+  const logs: string[] = [];
+  const deps: LoopDeps = { store, runner: r, now: () => T0 + 40_001, log: (m) => void logs.push(m) };
+  await windowTick(deps);
+  assert.equal(store.get('a')!.state, 'closed');
+  assert.deepEqual([...deps.stopRetry!], ['a'], 'the failed removal is recorded, not forgotten with the lease');
+  await windowTick(deps);
+  assert.deepEqual([...deps.stopRetry!], ['a'], 'still wedged, still recorded');
+  await windowTick(deps);
+  assert.deepEqual(attempts, ['a', 'a', 'a']);
+  assert.deepEqual([...deps.stopRetry!], [], 'removed at last, so the retry ends');
+  await windowTick(deps);
+  assert.deepEqual(attempts, ['a', 'a', 'a'], 'no removal is retried once it has landed');
+  assert.equal(logs.filter((m) => m.includes('stop a failed')).length, 1, 'one log line, not one per tick');
+});
+
+test('a stop retry for a lease live again under the same id is dropped, never stopped', async () => {
+  const store = new LeaseStore();
+  store.put(lease({ id: 'a', paidThrough: T0 + 30_000, bootedAt: T0 }));
+  const { r, stops } = fakeRunner();
+  const deps: LoopDeps = { store, runner: r, now: () => T0 + 5_000, stopRetry: new Set(['a', 'gone']) };
+  await windowTick(deps);
+  assert.deepEqual(stops, ['gone'], 'only the lease that is not live is retried');
+  assert.deepEqual([...deps.stopRetry!], []);
+  assert.equal(store.get('a')!.state, 'running');
+});
+
 test('F-C3: windowTick gives the first tick 90 s after the container is created, then closes the lease', async () => {
   const store = new LeaseStore();
   store.put(lease({ id: 'a', state: 'awaiting_first_tick', paidIntervals: 0, bootedAt: T0, startedAt: undefined }));
