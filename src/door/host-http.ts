@@ -762,6 +762,13 @@ export function httpHostApi(
     tick: async (leaseId, index, opts) => {
       const key = `${leaseId}:${index}`;
       const deadline = opts?.deadline;
+      // Signal per-call spend accounting up front so callers sharing this HostApi across concurrent leases
+      // never attribute another lease's tick spend to this call.
+      opts?.onSpend?.(0n);
+      const recordSpend = (delta: Micro): void => {
+        spent += delta;
+        opts?.onSpend?.(delta);
+      };
       return d.queue.run(o.hostId, deadline, async (): Promise<TickResult> => {
         if (counted.has(key)) throw new HostError(409, 'duplicate');
         // The cost is what the channel record moved, whatever the status: a host may settle and still answer 500.
@@ -769,7 +776,7 @@ export function httpHostApi(
         const settle = async (): Promise<void> => {
           const moved = (await d.payer.charged(o.hostId)) - before;
           if (moved > 0n) {
-            spent += moved;
+            recordSpend(moved);
             counted.add(key);
           }
         };
@@ -783,14 +790,14 @@ export function httpHostApi(
           extend = undefined;
           if (e instanceof SendTimeoutError) {
             // No answer, so no record of a charge: it may have been paid.
-            spent += price;
+            recordSpend(price);
             counted.add(key);
             if (depositing) throw new DepositTimeoutError();
           } else {
             await settle();
             if (unanswered) {
               // Sent and never answered (the connection dropped): as with a timeout, it may have been paid.
-              spent += price;
+              recordSpend(price);
               counted.add(key);
             }
           }
@@ -814,5 +821,6 @@ export function httpHostApi(
       return Buffer.concat(chunks);
     },
     spent: () => spent,
+    unpaidSpent: () => 0n,
   };
 }

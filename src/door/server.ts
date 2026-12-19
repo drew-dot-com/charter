@@ -464,11 +464,12 @@ export function doorApp(deps: DoorDeps): express.Express {
   };
   /** Runs a host call and books whatever it cost the door as spend no renter paid for. */
   const unpaid = async <T>(api: HostApi, fn: () => Promise<T>): Promise<T> => {
-    const before = api.spent();
+    const read = () => (api.unpaidSpent ? api.unpaidSpent() : api.spent());
+    const before = read();
     try {
       return await fn();
     } finally {
-      ledger.addUnpaid(api.spent() - before, now());
+      ledger.addUnpaid(read() - before, now());
     }
   };
 
@@ -1153,12 +1154,17 @@ export function doorApp(deps: DoorDeps): express.Express {
     const payer = res.locals.payer as string | undefined;
     const deadline = res.locals.deadline as number | undefined;
     const before = api.spent();
+    let callSpent: Micro | undefined;
+    const onSpend = (delta: Micro): void => {
+      callSpent = (callSpent ?? 0n) + delta;
+    };
+    const tickOpts = deadline === undefined ? { onSpend } : { deadline, onSpend };
     try {
       // Shaped before anything reads it: the duplicate check and both answers see only the validated fields.
-      const t = tickAnswer(await api.tick(id, index, deadline === undefined ? {} : { deadline }));
+      const t = tickAnswer(await api.tick(id, index, tickOpts));
       if (t.duplicate) {
         // The host already counted this index: it was paid for nothing, and the renter is not charged.
-        const lost = api.spent() - before;
+        const lost = callSpent ?? api.spent() - before;
         if (lost > 0n) {
           hostRefused(id, lost, payer);
           outcome(id, 'host_failed');
@@ -1184,7 +1190,7 @@ export function doorApp(deps: DoorDeps): express.Express {
       if (!over && !(e instanceof DepositTimeoutError)) outcome(id, 'host_failed');
       // A host that answered, even with an error, took the door's money. It will not be paid again.
       // A send that timed out may have been paid, though nothing was counted.
-      const lost = e instanceof SendTimeoutError ? offer.tickPrice : api.spent() - before;
+      const lost = e instanceof SendTimeoutError ? offer.tickPrice : (callSpent ?? api.spent() - before);
       if (lost > 0n) {
         // A host's first deposit timeout in a UTC day is the door's own wait: door spend, credited back if the
         // deposit lapses unlanded, while all hosts' such spend that day stays within its sub-cap. A second one that

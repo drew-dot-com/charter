@@ -3332,3 +3332,150 @@ test('a home that already has a running lease answers 409 home_in_use before pay
     await d2.close();
   }
 });
+
+
+test('concurrent free status read and paid tick on a shared httpHostApi do not count the paid tick as unpaid spend', async () => {
+  const leaseA = 'aa'.repeat(16);
+  const leaseB = 'bb'.repeat(16);
+  let openN = 0;
+  let charged = 0n;
+  let releaseStatusA!: () => void;
+  let markStatusAStarted!: () => void;
+  const statusAInFlight = new Promise<void>((r) => {
+    markStatusAStarted = r;
+  });
+  const statusAGate = new Promise<void>((r) => {
+    releaseStatusA = r;
+  });
+
+  const account = privateKeyToAccount(`0x${'1'.repeat(64)}`);
+  const payer: DoorPayer = {
+    account,
+    charged: async () => charged,
+    chargedNow: () => charged,
+    paidFetch: () =>
+      (async () => {
+        charged += OFFER.tickPrice;
+        return new Response(JSON.stringify({ paidIntervals: 1, paidThrough: 1_030_000, duplicate: false }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }) as typeof fetch,
+  };
+  const freeFetch = (async (input: RequestInfo | URL) => {
+    const u = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+    if (u.pathname === '/v1/leases') {
+      const id = openN++ === 0 ? leaseA : leaseB;
+      return new Response(JSON.stringify({ leaseId: id, state: 'awaiting_first_tick' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (u.pathname === `/v1/leases/${leaseA}`) {
+      markStatusAStarted();
+      await statusAGate;
+      return new Response(JSON.stringify({ lease: lease({ id: leaseA, state: 'running', paidIntervals: 0 }) }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (u.pathname === `/v1/leases/${leaseB}`) {
+      return new Response(JSON.stringify({ lease: lease({ id: leaseB, state: 'awaiting_first_tick', paidIntervals: 0 }) }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+  }) as typeof fetch;
+
+  const shared = httpHostApi(OFFER, { payer, queue: new HostQueue(), fetch: freeFetch });
+  const d = await start(fakeHost(), { api: () => shared });
+  try {
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS })).status, 200);
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS })).status, 200);
+    const readA = d.get(`/v1/leases/${leaseA}`);
+    await statusAInFlight;
+    const tickB = await d.post(`/v1/leases/${leaseB}/ticks`, { index: 0 }, { 'payment-signature': pay('0xb1', '0x01') });
+    assert.equal(tickB.status, 200);
+    releaseStatusA();
+    assert.equal((await readA).status, 200);
+    assert.equal(d.ledger.unpaidToday(d.clock.t), 0n, 'renter-paid tick on lease B must not be booked as unpaid door spend by concurrent read of lease A');
+  } finally {
+    d.close();
+  }
+});
+
+test('queued tick on a shared httpHostApi answering 409 not_running without spending does not inherit an earlier tick spend as host loss', async () => {
+  const leaseA = 'cc'.repeat(16);
+  const leaseB = 'dd'.repeat(16);
+  let openN = 0;
+  let charged = 0n;
+  let markTickAStarted!: () => void;
+  const tickAInFlight = new Promise<void>((r) => {
+    markTickAStarted = r;
+  });
+  let releaseTickA!: () => void;
+  const tickAGate = new Promise<void>((r) => {
+    releaseTickA = r;
+  });
+
+  const account = privateKeyToAccount(`0x${'2'.repeat(64)}`);
+  const payer: DoorPayer = {
+    account,
+    charged: async () => charged,
+    chargedNow: () => charged,
+    paidFetch: () =>
+      (async (input: RequestInfo | URL) => {
+        const u = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+        if (u.pathname === `/v1/leases/${leaseA}/ticks`) {
+          markTickAStarted();
+          await tickAGate;
+          charged += OFFER.tickPrice;
+          return new Response(JSON.stringify({ paidIntervals: 1, paidThrough: 1_030_000, duplicate: false }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ error: 'not_running' }), {
+          status: 409,
+          headers: { 'content-type': 'application/json' },
+        });
+      }) as typeof fetch,
+  };
+  const freeFetch = (async (input: RequestInfo | URL) => {
+    const u = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+    if (u.pathname === '/v1/leases') {
+      const id = openN++ === 0 ? leaseA : leaseB;
+      return new Response(JSON.stringify({ leaseId: id, state: 'awaiting_first_tick' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    const id = u.pathname.endsWith(leaseA) ? leaseA : leaseB;
+    return new Response(JSON.stringify({ lease: lease({ id, state: 'awaiting_first_tick', paidIntervals: 0 }) }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  const shared = httpHostApi(OFFER, { payer, queue: new HostQueue(), fetch: freeFetch });
+  const d = await start(fakeHost(), { api: () => shared });
+  try {
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS })).status, 200);
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS })).status, 200);
+    const reqA = d.post(`/v1/leases/${leaseA}/ticks`, { index: 0 }, { 'payment-signature': pay('0xc1', '0x01') });
+    await tickAInFlight;
+    const reqB = d.post(`/v1/leases/${leaseB}/ticks`, { index: 0 }, { 'payment-signature': pay('0xc2', '0x02') });
+    await new Promise((r) => setTimeout(r, 25));
+    releaseTickA();
+    const [resA, resB] = await Promise.all([reqA, reqB]);
+    assert.equal(resA.status, 200);
+    assert.equal(resB.status, 409);
+    const recB = d.ledger.get(leaseB)!;
+    assert.equal(recB.losses, 0n, 'lease B spent 0n and must not inherit lease A tick price as a loss');
+    assert.equal(recB.stopped, false, 'lease B must not be stopped by a zero-spend 409');
+    assert.equal(d.ledger.hostLossToday(OFFER.hostId, d.clock.t), 0n, 'healthy host must not accumulate loss from another lease paid tick');
+  } finally {
+    d.close();
+  }
+});

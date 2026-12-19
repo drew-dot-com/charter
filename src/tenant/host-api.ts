@@ -27,8 +27,8 @@ export interface TickResult {
 
 export interface HostApi {
   open(job: JobSpec): Promise<OpenResult>;
-  /** `deadline` (epoch ms): the call must not be in flight after it. */
-  tick(leaseId: string, index: number, opts?: { deadline?: number }): Promise<TickResult>;
+  /** `deadline` (epoch ms): the call must not be in flight after it. `onSpend` reports micro-USDC charged to this call. */
+  tick(leaseId: string, index: number, opts?: { deadline?: number; onSpend?: (delta: Micro) => void }): Promise<TickResult>;
   /** `priority` and `deadline` as for a tick: the door's read just before a tick uses both. */
   status(leaseId: string, opts?: { priority?: 'high'; deadline?: number }): Promise<Lease>;
   /** Every part of result.json, joined. */
@@ -39,6 +39,8 @@ export interface HostApi {
   web?(leaseId: string, on: boolean | 'static'): Promise<void>;
   /** Everything paid so far through this API. */
   spent(): Micro;
+  /** Spend from non-tick calls (`open`, `status`, `outputPart`) only, isolated from concurrent `tick` calls. */
+  unpaidSpent?(): Micro;
 }
 
 export interface OutputPart {
