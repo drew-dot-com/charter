@@ -163,6 +163,10 @@ test('sleep refuses a lease that is not a started home, a bad body, and a wake t
     assert.deepEqual(await h.sleep(id, { wakeAt: T0 + 24 * HOUR }), { status: 409, body: { error: 'not_enough_paid', ticksNeeded: 2 } });
     assert.equal(h.get(id).sleep, undefined);
     assert.equal((await h.sleep(id, { wakeAt: 'x' })).status, 400);
+    for (const bad of [[], 'x', 42, true, null]) {
+      assert.equal((await h.sleep(id, bad)).status, 400, JSON.stringify(bad));
+      assert.equal(h.get(id).sleep, undefined, 'a body that is not an object is not an absent one');
+    }
     assert.equal((await h.sleep(id, { wakeAt: T0 + 24 * HOUR, allowShort: true })).status, 200, 'an allowance will top it up');
     const starting = h.home(2, 1, { startedAt: undefined });
     assert.equal((await h.sleep(starting)).body.error, 'not_running');
