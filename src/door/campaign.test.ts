@@ -29,3 +29,13 @@ test('another visitor, and the same code on another day, are not matched', () =>
   sink(e({ m: 'POST', p: '/v1/rent', s: 201, paid: true, t: '2026-12-17T10:00:00.000Z' }));
   assert.deepEqual(rows.map((r) => r.what), ['visit']);
 });
+
+test('a visit the door answered with an error is not a visit, and does not burn the visitor code', () => {
+  const { rows, sink } = rig();
+  sink(e({ p: '/moltbook', s: 500 }));
+  sink(e({ p: '/moltbook', s: 404 }));
+  assert.deepEqual(rows, []);
+  sink(e({ p: '/moltbook', s: 302 }));
+  sink(e({ m: 'POST', p: '/v1/rent', s: 201, paid: true }));
+  assert.deepEqual(rows.map((r) => r.what), ['visit', 'rent']);
+});
