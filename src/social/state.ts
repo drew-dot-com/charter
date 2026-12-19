@@ -3,6 +3,16 @@ import { dirname } from 'node:path';
 
 export interface LogRow { at: number; kind: 'post' | 'reply' | 'skip' | 'error' | 'lead'; text: string; id?: string }
 
+/** A post as read from X, kept while a backlog drains page by page across ticks. */
+export interface BacklogPost { id: string; text: string; authorId: string; authorHandle: string; conversationId: string; createdAt: number }
+/**
+ * A paged read stopped at its bound: the posts read so far (newest first), the token for the next
+ * older page, and the newest id of the whole backlog. The next tick continues from `token` instead
+ * of re-reading the newest slice, so a backlog past one read's bound drains over several ticks and
+ * is handled whole, oldest first, only once the cursor is reached.
+ */
+export interface Backlog { token: string; newestId?: string; posts: BacklogPost[] }
+
 export interface SocialState {
   initialized: boolean;
   /** Event ids done: posted, skipped or given up. */
@@ -10,6 +20,8 @@ export interface SocialState {
   /** Event id or reply key to failed X attempts. */
   attempts: Record<string, number>;
   mentionSinceId?: string;
+  /** A mentions backlog still draining; see Backlog. */
+  mentionBacklog?: Backlog;
   /** The first mentions read happened (it replies to nothing). Set even when that read was empty. */
   mentionsInitialized: boolean;
   repliedConversations: string[];
@@ -32,7 +44,7 @@ export interface SocialState {
    * The leads loop. `cursors`: the newest post id read per search query. `authors`: X user ids already sent to Drew as
    * a lead, so nobody is pitched twice (the last 2000). The two counters belong to `day`.
    */
-  leads: { lastRunAt?: number; cursors: Record<string, string>; authors: string[]; sentToday: number; readsToday: number };
+  leads: { lastRunAt?: number; cursors: Record<string, string>; backlogs: Record<string, Backlog>; authors: string[]; sentToday: number; readsToday: number };
   /** The daily post. `day`: the last UTC day it posted or gave up. `topic`: how many topics it has used, so the next is `topic` modulo the topic count. */
   daily: { day: string; topic: number };
   /** The last 500 rows. */
@@ -62,7 +74,7 @@ function fresh(day: string): SocialState {
     paused: false,
     alertedAt: {},
     week: { key: '', hoursPaidAtStart: 0, summaryPosted: false, reportSent: false },
-    leads: { cursors: {}, authors: [], sentToday: 0, readsToday: 0 },
+    leads: { cursors: {}, backlogs: {}, authors: [], sentToday: 0, readsToday: 0 },
     daily: { day: '', topic: 0 },
     log: [],
   };
@@ -150,6 +162,12 @@ const isNumMap = (v: unknown): v is Record<string, number> => isObj(v) && Object
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const KINDS = ['post', 'reply', 'skip', 'error', 'lead'];
 const isStrMap = (v: unknown): v is Record<string, string> => isObj(v) && Object.values(v).every((x) => typeof x === 'string');
+const isBacklogPost = (v: unknown): v is BacklogPost =>
+  isObj(v) && typeof v.id === 'string' && typeof v.text === 'string' && typeof v.authorId === 'string' &&
+  typeof v.authorHandle === 'string' && typeof v.conversationId === 'string' && isNum(v.createdAt);
+const isBacklog = (v: unknown): v is Backlog =>
+  isObj(v) && typeof v.token === 'string' && (v.newestId === undefined || typeof v.newestId === 'string') &&
+  Array.isArray(v.posts) && v.posts.every(isBacklogPost);
 const isLogRow = (v: unknown): v is LogRow =>
   isObj(v) && isNum(v.at) && typeof v.kind === 'string' && KINDS.includes(v.kind) && typeof v.text === 'string' && (v.id === undefined || typeof v.id === 'string');
 
@@ -164,6 +182,7 @@ function checked(raw: Record<string, unknown>, day: string): SocialState {
   const l = isObj(raw.leads) ? raw.leads : {};
   const leads: SocialState['leads'] = {
     cursors: isStrMap(l.cursors) ? l.cursors : {},
+    backlogs: isObj(l.backlogs) ? Object.fromEntries(Object.entries(l.backlogs).filter(([, v]) => isBacklog(v))) as Record<string, Backlog> : {},
     authors: isStrs(l.authors) ? l.authors : [],
     sentToday: isNum(l.sentToday) ? l.sentToday : 0,
     readsToday: isNum(l.readsToday) ? l.readsToday : 0,
@@ -194,6 +213,7 @@ function checked(raw: Record<string, unknown>, day: string): SocialState {
     log: Array.isArray(raw.log) && raw.log.every(isLogRow) ? raw.log : d.log,
   };
   if (typeof raw.mentionSinceId === 'string') s.mentionSinceId = raw.mentionSinceId;
+  if (isBacklog(raw.mentionBacklog)) s.mentionBacklog = raw.mentionBacklog;
   if (isNum(raw.heartbeatAt)) s.heartbeatAt = raw.heartbeatAt;
   if (isNum(raw.telegramOffset) && Number.isInteger(raw.telegramOffset) && raw.telegramOffset >= 0) s.telegramOffset = raw.telegramOffset;
   return s;
