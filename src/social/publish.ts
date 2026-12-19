@@ -56,7 +56,9 @@ export async function tell(tg: Telegram, text: string): Promise<void> {
 /** Sets `alertedAt[key]` and returns true when the key last alerted an hour or more ago (or never). Call inside an update. */
 export function hourlyAlertDue(s: SocialState, key: string, now: number): boolean {
   const last = s.alertedAt[key];
-  if (last !== undefined && now - last < HOUR_MS) return false;
+  // A last-alert time in the future (a clock that moved, a hand-edited state file) is not
+  // "alerted just now": left alone it would silence this alert until that time plus an hour.
+  if (last !== undefined && last <= now && now - last < HOUR_MS) return false;
   s.alertedAt[key] = now;
   return true;
 }
