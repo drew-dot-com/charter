@@ -210,13 +210,14 @@ export class GrantStore {
     return a.length === b.length && timingSafeEqual(a, b);
   }
 
-  /** Remove the pitch text from grants made more than 30 days ago, and rewrite the file so the text is gone from disk. */
+  /** Remove the pitch text and private foundVia from grants made more than 30 days ago, and rewrite the file so the text is gone from disk. */
   dropOldPitches(): void {
     const cutoff = this.now() - PITCH_KEEP_MS;
     let changed = false;
     for (const g of this.grants.values()) {
-      if (g.pitch !== undefined && g.createdAt < cutoff) {
+      if ((g.pitch !== undefined || g.foundVia !== undefined) && g.createdAt < cutoff) {
         delete g.pitch;
+        delete g.foundVia;
         changed = true;
       }
     }

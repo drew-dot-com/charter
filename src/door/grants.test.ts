@@ -238,6 +238,22 @@ test('dropOldPitches removes pitch text older than 30 days and keeps summary and
   assert.ok(again.get(fresh.grantId)?.pitch);
 });
 
+test('dropOldPitches removes foundVia with the pitch after 30 days, including pitch already dropped', () => {
+  const { s, file, now } = store();
+  const old = s.add(pitch({ ...good(), foundVia: 'a person named Ada' }), 'a');
+  const older = s.add(pitch({ ...good(), sshKeys: [KEY2], foundVia: 'an Exa search' }), 'b');
+  delete s.get(older.grantId)!.pitch;
+  now.t = 1_000 + 31 * 86_400_000;
+  s.dropOldPitches();
+  assert.equal(s.get(old.grantId)?.pitch, undefined);
+  assert.equal(s.get(old.grantId)?.foundVia, undefined);
+  assert.equal(s.get(older.grantId)?.foundVia, undefined);
+  assert.doesNotMatch(readFileSync(file, 'utf8'), /Ada|Exa search/);
+  const again = new GrantStore(file, () => now.t);
+  assert.equal(again.get(old.grantId)?.foundVia, undefined);
+  assert.equal(again.get(older.grantId)?.foundVia, undefined);
+});
+
 test('homeIdOnGrant: true only while the fund has approved or is paying a grant on that home', () => {
   const { s } = store();
   const g = s.add(pitch(good()), 'tok');
