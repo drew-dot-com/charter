@@ -215,6 +215,21 @@ test('fetchOffers maps the live shape', async () => {
   assert.deepEqual(out, [{ offerId: 'o1', tickPrice: '7000', intervalSeconds: 3600, images: ['charter-home'], home: { diskGiB: 10, slots: 2, free: 1, root: false } }]);
 });
 
+test('fetchOffers skips an offer whose tick price or interval BigInt cannot take, instead of throwing in the fact sheet', async () => {
+  const bad = [
+    { offerId: 'a', tickPrice: 'abc', intervalSeconds: 3600, images: [] },
+    { offerId: 'b', tickPrice: '7000', intervalSeconds: 1.5, images: [] },
+    { offerId: 'c', tickPrice: '-5', intervalSeconds: 3600, images: [] },
+    { offerId: 'd', tickPrice: '7000', intervalSeconds: 0, images: [] },
+    { offerId: 'e', tickPrice: '7000', intervalSeconds: 3600, images: [], home: { diskGiB: 1.5, slots: 2, free: 1, root: false } },
+    { offerId: 'ok', tickPrice: '7000', intervalSeconds: 3600, images: [] },
+  ];
+  const fetchFn = (async () => new Response(JSON.stringify(bad), { status: 200 })) as unknown as typeof fetch;
+  const out = await fetchOffers('https://door.example', fetchFn);
+  assert.deepEqual(out.map((o) => o.offerId), ['e', 'ok']);
+  assert.equal(out[0]!.home, undefined, 'a home with a fractional disk size is not published as one');
+});
+
 test('fetchOffers throws on a non-ok response', async () => {
   const fetchFn = (async () => new Response('no', { status: 500 })) as unknown as typeof fetch;
   await assert.rejects(fetchOffers('https://door.example', fetchFn));
