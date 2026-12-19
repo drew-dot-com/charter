@@ -33,8 +33,13 @@ export interface SleepRoutesDeps {
  */
 export function mountSleep(app: express.Express, d: SleepRoutesDeps): void {
   const allow = slidingLimit(d.now, SLEEP_CALLS_PER_HOUR, HOUR_MS);
-  /** The newest sleep call of a lease: an older one's refusal does not take the mark from it. */
-  const newest = new Map<string, symbol>();
+  /**
+   * Sleep calls of one lease that are in flight together. The mark is taken back only when the last of them
+   * is refused for good and none of them may have put the home to sleep: with two calls in flight, each
+   * refusal alone would leave the mark behind (the first call is no longer the newest, and the second did
+   * not make the mark), so a lease that never slept would stay marked as one that may have.
+   */
+  const batches = new Map<string, { calls: number; madeMark: boolean; keepMark: boolean }>();
 
   const handle = (call: (api: HostApi, id: string, req: express.Request, res: express.Response) => Promise<Lease> | undefined): express.RequestHandler => async (req, res) => {
     const id = d.known(req, res);
@@ -65,17 +70,31 @@ export function mountSleep(app: express.Express, d: SleepRoutesDeps): void {
     if (by === 'grant') return void res.status(409).json({ error: 'grant_home' });
     if (!api.sleep) return void res.status(409).json({ error: 'sleep_not_supported' });
     // Marked before the host is asked: an answer that is lost may still have put the home to sleep.
-    const first = d.slept(id);
-    const call = Symbol(id);
-    newest.set(id, call);
+    let batch = batches.get(id);
+    if (!batch) {
+      batch = { calls: 0, madeMark: d.slept(id), keepMark: false };
+      batches.set(id, batch);
+    }
+    batch.calls += 1;
+    const mine = batch;
     return api
       .sleep(id, { ...ask, ...(by === 'allowance' ? { allowShort: true } : {}) })
+      .then((lease) => {
+        mine.keepMark = true;
+        return lease;
+      })
       .catch((e: unknown) => {
-        if (first && newest.get(id) === call && e instanceof HostError && (e.status === 404 || (e.status === 409 && (e.error === 'sleep_off' || REFUSALS.has(e.error))))) d.notSlept(id);
+        // Only a refusal for good says nothing was rescaled; any other failure may have put it to sleep.
+        const refused = e instanceof HostError && (e.status === 404 || (e.status === 409 && (e.error === 'sleep_off' || REFUSALS.has(e.error))));
+        if (!refused) mine.keepMark = true;
         throw e;
       })
       .finally(() => {
-        if (newest.get(id) === call) newest.delete(id);
+        mine.calls -= 1;
+        if (mine.calls === 0) {
+          batches.delete(id);
+          if (mine.madeMark && !mine.keepMark) d.notSlept(id);
+        }
       });
   }));
 
