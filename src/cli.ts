@@ -564,6 +564,20 @@ const SLEEP_ERRORS: Record<string, string> = {
 };
 
 /**
+ * An ISO wake time as epoch ms, or NaN: a zone is required, and the day as written must exist, since Date.parse
+ * alone rolls 31 February into March and a 24:00 into the next day. The same check as charter-mcp's sleepHome
+ * (mcp/src/core.ts), copied, since that is its own package.
+ */
+function wakeTimeOf(s: string): number {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):/.exec(s);
+  if (!m || Number(m[4]) > 23 || !/T.*(Z|[+-]\d\d:\d\d)$/.test(s)) return NaN;
+  const day = new Date(0);
+  day.setUTCFullYear(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const exists = day.getUTCFullYear() === Number(m[1]) && day.getUTCMonth() === Number(m[2]) - 1 && day.getUTCDate() === Number(m[3]);
+  return exists ? Date.parse(s) : NaN;
+}
+
+/**
  * `charter sleep` and `charter wake`: free, no key file. The schedule is checked here by the door's own rules
  * (parseSleep), so a bad one sends nothing.
  */
@@ -589,7 +603,7 @@ async function sleepCommand(what: 'sleep' | 'wake', rest: string[], env: Env, d:
     if (inMinutes !== undefined && at !== undefined) throw new UsageError('give --wake-in or --wake-at, not both');
     if (at !== undefined) {
       // A time with no zone would be read in this machine's own.
-      const t = /T.*(Z|[+-]\d\d:\d\d)$/.test(at) ? Date.parse(at) : NaN;
+      const t = wakeTimeOf(at);
       if (!Number.isFinite(t)) throw new UsageError('--wake-at takes an ISO time with its zone, such as 2027-01-31T08:00:00Z');
       ask.wakeAt = t;
     } else if (inMinutes !== undefined) ask.wakeAt = d.now() + inMinutes * 60_000;
