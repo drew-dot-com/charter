@@ -41,12 +41,13 @@ if [ -r "$DATA/door-ledger.json.unpaid" ]; then
   # and could already be over the cap, so the check fails (and alerts) instead of reporting ok and
   # clearing its alert. A missing file still counts as 0, and a well-formed file for another day
   # still counts as 0 for today. micro is clamped so the integer compare below always sees a number.
-  if ! unpaid=$(jq -r --arg d "$today" '
+  if ! unpaid=$(jq -n -r --arg d "$today" '
+      [inputs] | if length != 1 then error("bad unpaid-spend file") else .[0] |
       if type == "object"
          and (.day | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))
          and (.micro | type == "number" and . == floor and . >= 0)
       then if .day == $d then ([.micro, 999999999] | min) else 0 end
-      else error("bad unpaid-spend file") end' "$DATA/door-ledger.json.unpaid" 2>/dev/null); then
+      else error("bad unpaid-spend file") end end' "$DATA/door-ledger.json.unpaid" 2>/dev/null) || ! [[ "$unpaid" =~ ^[0-9]+$ ]]; then
     echo "FAIL: $DATA/door-ledger.json.unpaid does not parse as {day, micro}; today's unpaid door spend is unknown"
     [ "$alert" = 1 ] && "$here/charter-alert.sh" unpaid fail "Charter door daily spend high" "$DATA/door-ledger.json.unpaid does not parse as {day, micro}, so today's unpaid door spend is unknown and could already be over the cap. Check the door ledger file."
     exit 1
