@@ -290,6 +290,7 @@ export class BountyStore {
     }
     if (b && paid.length >= slotsOf(b)) return `bounty ${c.bountyId} was already paid to claim ${paid.map((p) => p.claimId).join(', ')}`;
     if (paid.some((p) => p.payoutWallet === c.payoutWallet)) return `bounty ${c.bountyId} was already paid to wallet ${c.payoutWallet}`;
+    if (proofReused(this.all().filter((x) => x.state === 'paid'), c)) return 'proof_already_used: another paid claim has the same proof';
     return undefined;
   }
 
