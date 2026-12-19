@@ -91,7 +91,8 @@ export const liveCheckDeps: CheckDeps = {
     return r.text();
   },
   signer: async () => {
-    const r = await fetch('https://charterhome.dev/v1/door');
+    const r = await fetch('https://charterhome.dev/v1/door', { signal: AbortSignal.timeout(30_000) });
+    if (!r.ok) throw new Error(`the door answered ${r.status} when asked for its receipt signer`);
     const { receiptSigner } = (await r.json()) as { receiptSigner?: unknown };
     if (typeof receiptSigner !== 'string') throw new Error('the door names no receipt signer');
     return receiptSigner;
