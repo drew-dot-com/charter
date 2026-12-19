@@ -125,3 +125,11 @@ test('publishSite: a failed ssh is an error with ssh\'s own words, and a bad fol
   await assert.rejects(publishSite(g.io, tmp(), TO), /no files/);
   assert.deepEqual(g.ssh, []);
 });
+
+test('publishSite: a target url with a trailing slash probes one slash, not a double one the host 404s', async () => {
+  const urls: string[] = [];
+  const f = fakeIo({ get: async (u) => (urls.push(u), Buffer.from('hi')) });
+  const r = await publishSite(f.io, site({ 'a.txt': 'hi' }), { ...TO, url: `${TO.url}/` });
+  assert.deepEqual(urls, [`${TO.url}/a.txt`]);
+  assert.equal(r.live, true);
+});
