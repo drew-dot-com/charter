@@ -347,10 +347,16 @@ function pickOffer(offers: DoorOffer[], job: JobSpec, ref: string | undefined, c
     if (!named.images.includes(job.image)) throw new Error(`offer ${ref} does not list the ${job.image} image`);
     if (named.record?.funding === 'waiting') throw new Error(`offer ${ref} is waiting for the door's funding, so a lease on it cannot be paid; nothing was opened`);
     if (isHomeImage(job.image) && named.home?.free === 0) throw new Error(`offer ${ref} has no free home slot; nothing was opened`);
+    if (isHomeImage(job.image) && !named.home) {
+      throw new Error(`offer ${ref} lists no home record, so it has no home slot to rent; nothing was opened`);
+    }
     return named;
   }
   const usable = offers.filter(
-    (o) => o.images.includes(job.image) && o.record?.funding !== 'waiting' && !(isHomeImage(job.image) && o.home?.free === 0),
+    (o) =>
+      o.images.includes(job.image) &&
+      o.record?.funding !== 'waiting' &&
+      (!isHomeImage(job.image) || (o.home !== undefined && o.home.free !== 0)),
   );
   const first = usable.find((o) => BigInt(o.tickPrice) <= cap) ?? usable[0];
   if (!first) throw new Error(`the door lists no offer that runs ${job.image}`);

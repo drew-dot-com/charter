@@ -263,6 +263,34 @@ test('rent --offer refuses a funding-waiting offer, and a home offer with no fre
   await refused(['--offer', `${OTHER}:full`, '--home', keys], /no free home slot/);
 });
 
+test('rent --home never opens on an offer that lists the home image but no home record', async () => {
+  const keys = join(mkdtempSync(join(tmpdir(), 'charter-cli-')), 'keys.pub');
+  writeFileSync(keys, 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl a@b\n');
+  // Lists charter-home (the default fixture images) but declares no home capacity at all.
+  const noRecord = offer(`${OTHER}:norecord`);
+  const withSlot = offer(`${HOST}:o1`, { home: { diskGiB: 2, retentionDays: 7, slots: 1, free: 1 } });
+  // Named: refused before anything is opened or paid.
+  const namedClock = { t: 1_000_000 };
+  const namedDoor = fakeDoor({ clock: namedClock, offers: [noRecord, withSlot] });
+  const named = await cli(['rent', '--offer', `${OTHER}:norecord`, '--home', keys, '--max-intervals', '1'], { CHARTER_KEY_FILE: keyFile() }, namedDoor, namedClock);
+  assert.equal(named.code, 1, named.err);
+  assert.match(named.err, /lists no home record/);
+  assert.ok(!namedDoor.calls.some((c) => c.startsWith('POST') || c.startsWith('PAY')), namedDoor.calls.join('\n'));
+  // Unnamed: skipped for the offer that declares a free home slot.
+  const clock = { t: 1_000_000 };
+  const door = fakeDoor({ clock, offers: [noRecord, withSlot] });
+  const r = await cli(['rent', '--home', keys, '--max-intervals', '1', '--json'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+  assert.equal(r.code, 0, r.err);
+  const opens = door.calls.filter((c) => c.startsWith('POST /v1/leases'));
+  assert.equal(opens.length, 1);
+  assert.match(opens[0]!, new RegExp(`"offerId":"${HOST}:o1"`));
+  // A fetch job does not care: the same offer still opens.
+  const fetchClock = { t: 1_000_000 };
+  const fetchDoor = fakeDoor({ clock: fetchClock, offers: [noRecord] });
+  const fetch = await cli(['rent', '--offer', `${OTHER}:norecord`, '--urls', 'https://e.com', '--max-intervals', '1'], { CHARTER_KEY_FILE: keyFile() }, fetchDoor, fetchClock);
+  assert.equal(fetch.code, 0, fetch.err);
+});
+
 test('rent refuses an offer dearer than CHARTER_MAX_TICK before opening anything', async () => {
   const clock = { t: 1_000_000 };
   const door = fakeDoor({ clock });
