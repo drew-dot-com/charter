@@ -494,6 +494,20 @@ test('fetch output drops the screenshots and long text is cut', async () => {
   assert.equal(d.gets.length, 5);
 });
 
+test('long output is never cut inside a surrogate pair', async () => {
+  const straddle = 'y'.repeat(MAX_TEXT - 1) + '\u{1F600}' + 'z'.repeat(10);
+  const page = fake({ [`/v1/leases/${ID}/output/0`]: part({ pages: [{ url: 'https://a.example', text: straddle }] }) });
+  const text = ((await output(page, ID, 1)) as { pages: any[] }).pages[0].text as string;
+  assert.ok(text.isWellFormed(), 'no lone surrogate in the tool answer');
+  assert.equal(text, 'y'.repeat(MAX_TEXT - 1) + '\n[cut: 12 more characters]');
+  const py = fake({ [`/v1/leases/${ID}/output/0`]: part({ stdout: straddle, stderr: '', exitCode: 0 }) });
+  assert.ok(((await output(py, ID, 1)) as { stdout: string }).stdout.isWellFormed());
+  // Positive control: an astral character fully inside the cap is kept whole.
+  const inside = 'y'.repeat(MAX_TEXT - 2) + '\u{1F600}' + 'z'.repeat(10);
+  const whole = fake({ [`/v1/leases/${ID}/output/0`]: part({ pages: [{ url: 'https://a.example', text: inside }] }) });
+  assert.equal(((await output(whole, ID, 1)) as { pages: any[] }).pages[0].text, inside.slice(0, MAX_TEXT) + '\n[cut: 10 more characters]');
+});
+
 test('an output the host may store whole, past 3 MiB, is read in every part the door serves', async () => {
   // The host keeps result.json up to 8 MiB in 48 KiB parts, and the door serves up to 171 of them.
   const PART = 48 * 1024;
@@ -679,6 +693,36 @@ test('allowanceLink checks keys before any request, refuses private keys, and ma
   });
   d.postAnswer = { status: 429, body: { error: 'rate_limited' } };
   await assert.rejects(allowanceLink(d, { sshKeys: [KEY] }), /rate_limited/);
+});
+
+test('allowanceLink refuses a door answer whose id, token or approve link does not check out', async () => {
+  const bad = [
+    { ...LINK, allowanceId: 'abc' },
+    { ...LINK, allowanceId: 'A'.repeat(32) },
+    { ...LINK, ownerToken: '' },
+    { ...LINK, ownerToken: '   ' },
+    { ...LINK, approveUrl: 'http://charterhome.dev/allow/' + AID },
+    { ...LINK, approveUrl: 'https://user:pass@charterhome.dev/allow/' + AID },
+    { ...LINK, approveUrl: 'https://router.local/allow/' + AID },
+    { ...LINK, approveUrl: 'https://localhost/allow/' + AID },
+    { ...LINK, approveUrl: 'https://192.168.1.1/allow/' + AID },
+    { ...LINK, approveUrl: 'https://127.0.0.1/allow/' + AID },
+    { ...LINK, approveUrl: 'https://127.1/allow/' + AID },
+    { ...LINK, approveUrl: 'https://intranet/allow/' + AID },
+    { ...LINK, approveUrl: 'charterhome.dev/allow/' + AID },
+    { ...LINK, approveUrl: 'https://charterhome.dev/allow/ ' + AID },
+  ];
+  for (const body of bad) {
+    const d = fake({});
+    d.postAnswer = { status: 201, body };
+    await assert.rejects(allowanceLink(d, { sshKeys: [KEY] }), /does not check out/, JSON.stringify(body));
+  }
+  // Positive controls: a public IPv4 link and an https link with a port and query still pass.
+  for (const approveUrl of ['https://93.184.216.34/allow/' + AID, 'https://charterhome.dev:8443/allow/' + AID + '?x=1']) {
+    const d = fake({});
+    d.postAnswer = { status: 201, body: { ...LINK, approveUrl } };
+    assert.equal((await allowanceLink(d, { sshKeys: [KEY] })).approveUrl, approveUrl);
+  }
 });
 
 test('allowanceStatus reads the owner view with the token header', async () => {

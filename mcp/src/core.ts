@@ -297,7 +297,12 @@ export async function rent(d: Deps, job: Job, referral?: string | null): Promise
 const iso = (ms: unknown): string => (typeof ms === 'number' && Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 19) + 'Z' : 'unknown');
 const cut = (s: unknown): string => {
   const t = typeof s === 'string' ? s : '';
-  return t.length > MAX_TEXT ? `${t.slice(0, MAX_TEXT)}\n[cut: ${t.length - MAX_TEXT} more characters]` : t;
+  if (t.length <= MAX_TEXT) return t;
+  // Never inside a surrogate pair: an astral character straddling the cap is dropped whole and
+  // counted in the note, as the judge's cut (src/fund/judge.ts) already does.
+  const code = t.charCodeAt(MAX_TEXT - 1);
+  const keep = code >= 0xd800 && code <= 0xdbff ? MAX_TEXT - 1 : MAX_TEXT;
+  return `${t.slice(0, keep)}\n[cut: ${t.length - keep} more characters]`;
 };
 
 export interface LeaseView {
@@ -722,6 +727,27 @@ function allowanceRefusal(r: Answer): Error {
   return new Error(`${ALLOWANCE_ERRORS[code] ?? 'the door refused the allowance request'} (${code}). Nothing was paid.`);
 }
 
+/**
+ * Whether the door's approve link is one to hand a person: https on a public hostname or public
+ * IPv4 address (the same public-name rules sshHow applies to a host-sent address), with no
+ * credential in it and no whitespace, control character or backslash for a URL parser to
+ * reinterpret between this check and the person's browser.
+ */
+function approveLinkOk(raw: unknown): raw is string {
+  if (typeof raw !== 'string' || /[\u0000-\u0020\u007f\\]/.test(raw)) return false;
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'https:' || u.username !== '' || u.password !== '') return false;
+  const host = u.hostname;
+  return IPV4.test(host)
+    ? isPublicIPv4(host)
+    : HOSTNAME.test(host) && !host.toLowerCase().endsWith('.anyone') && isPublicHostname(host);
+}
+
 function allowanceArgs(allowanceId: string, ownerToken: string): string {
   if (typeof allowanceId !== 'string' || !ALLOWANCE_ID.test(allowanceId)) throw new Error('an allowanceId is 32 lowercase hex digits');
   if (typeof ownerToken !== 'string' || ownerToken.trim().length < 1) throw new Error('the ownerToken is the one charter_allowance_link returned');
@@ -737,7 +763,12 @@ export async function allowanceLink(d: Pick<Deps, 'post'>, p: AllowanceRequest):
   if (p.image !== undefined && p.image !== 'charter-home' && p.image !== 'charter-hermes') throw new Error('the image is charter-home or charter-hermes');
   const r = await d.post('/v1/allowances', { sshKeys: keys, ...(p.image ? { image: p.image } : {}) });
   const b = r.body;
-  if (r.status !== 201 || typeof b?.allowanceId !== 'string' || typeof b?.ownerToken !== 'string' || typeof b?.approveUrl !== 'string') throw allowanceRefusal(r);
+  if (r.status !== 201) throw allowanceRefusal(r);
+  // The id is the only handle the status/stop tools accept and the link goes to the person as it
+  // is, so an answer that does not check out is refused whole: none of it is repeated here.
+  if (typeof b?.allowanceId !== 'string' || !ALLOWANCE_ID.test(b.allowanceId) || typeof b?.ownerToken !== 'string' || b.ownerToken.trim().length < 1 || !approveLinkOk(b?.approveUrl)) {
+    throw new Error('the door answered 201 with an allowance id, token or approve link that does not check out, so none of it is repeated here and nothing should be forwarded to your person. Nothing was paid.');
+  }
   return {
     allowanceId: b.allowanceId,
     ownerToken: b.ownerToken,
