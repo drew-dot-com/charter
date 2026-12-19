@@ -31,6 +31,29 @@ test('parseSshKeys refuses a base64 payload that is not an SSH key blob', () => 
     'an ECDSA key with no point',
   );
   assert.equal(parseSshKeys('ssh-rsa AAAAB3NzaC1yc2E='), 'Line 1 is not an SSH public key.', 'an RSA key with no mpints');
+  // The RSA mpint rules are the door's (#721): the browser must not pass an RSA line the door
+  // refuses — an exponent or modulus no signature can verify under.
+  const field = (b: Buffer) => {
+    const h = Buffer.alloc(4);
+    h.writeUInt32BE(b.length, 0);
+    return Buffer.concat([h, b]);
+  };
+  const rsa = (e: Buffer, n: Buffer) => 'ssh-rsa ' + Buffer.concat(
+    [field(Buffer.from('ssh-rsa')), field(e), field(n)]).toString('base64');
+  const n1024 = Buffer.concat([Buffer.from([0, 0x80]), Buffer.alloc(126, 0x11), Buffer.from([0x11])]);
+  const e65537 = Buffer.from([1, 0, 1]);
+  assert.deepEqual(parseSshKeys(rsa(e65537, n1024)), [rsa(e65537, n1024)], 'a usable RSA shape passes');
+  assert.deepEqual(parseSshKeys(rsa(Buffer.from([3]), n1024)), [rsa(Buffer.from([3]), n1024)], 'e = 3 passes');
+  for (const [why, k] of [
+    ['an exponent of 1, which anyone can forge under', rsa(Buffer.from([1]), n1024)],
+    ['an exponent of 0', rsa(Buffer.from([0]), n1024)],
+    ['an even exponent', rsa(Buffer.from([1, 0, 2]), n1024)],
+    ['a negative exponent', rsa(Buffer.from([0x80, 1]), n1024)],
+    ['an even modulus', rsa(e65537, Buffer.concat([n1024.subarray(0, 128), Buffer.from([0x10])]))],
+    ['a negative modulus', rsa(e65537, Buffer.concat([Buffer.from([0x80]), Buffer.alloc(127, 0x11)]))],
+    ['a 1023-bit modulus', rsa(e65537, Buffer.concat([Buffer.from([0x40]), Buffer.alloc(126, 0x11), Buffer.from([0x11])]))],
+    ['a 12-bit modulus', rsa(e65537, Buffer.from([0x0f, 0xff]))],
+  ] as const) assert.equal(parseSshKeys(k), 'Line 1 is not an SSH public key.', why);
   assert.equal(
     parseSshKeys('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl='),
     'Line 1 is not an SSH public key.',

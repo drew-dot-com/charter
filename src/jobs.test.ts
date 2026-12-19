@@ -124,6 +124,10 @@ test('normalizeSshKeys refuses a base64 payload that is not an SSH key', () => {
   const ec = (type: string, curve: string, pt: Buffer, extra: Buffer[] = []) =>
     `${type} ` + blob(str(type), str(curve), field(pt), ...extra);
   const point = (len: number, first = 0x04) => Buffer.concat([Buffer.from([first]), Buffer.alloc(len - 1, 1)]);
+  // A 1024-bit odd modulus in mpint form (leading zero for the sign bit) and the usual exponent:
+  // the shape a real RSA-1024 key carries, so each case below breaks exactly one mpint rule (#721).
+  const n1024 = Buffer.concat([Buffer.from([0, 0x80]), Buffer.alloc(126, 0x11), Buffer.from([0x11])]);
+  const e65537 = Buffer.from([1, 0, 1]);
   for (const [why, v] of [
     ['a type string and nothing else', ['ssh-ed25519 ' + blob(str('ssh-ed25519'))]],
     ['an embedded type that differs from the declared type',
@@ -136,6 +140,15 @@ test('normalizeSshKeys refuses a base64 payload that is not an SSH key', () => {
     ['an RSA key with an empty exponent', [rsa(Buffer.alloc(0), Buffer.alloc(128, 1))]],
     ['an RSA key with an empty modulus', [rsa(Buffer.from([1, 0, 1]), Buffer.alloc(0))]],
     ['an RSA key with a trailing field', [rsa(Buffer.from([1, 0, 1]), Buffer.alloc(128, 1), [field(Buffer.from([1]))])]],
+    ['an RSA exponent of 0', [rsa(Buffer.from([0]), n1024)]],
+    ['an RSA exponent of 1, which anyone can forge a signature under', [rsa(Buffer.from([1]), n1024)]],
+    ['an even RSA exponent', [rsa(Buffer.from([1, 0, 2]), n1024)]],
+    ['a negative RSA exponent', [rsa(Buffer.from([0x80, 1]), n1024)]],
+    ['an even RSA modulus', [rsa(e65537, Buffer.concat([n1024.subarray(0, 128), Buffer.from([0x10])]))]],
+    ['a negative RSA modulus', [rsa(e65537, Buffer.concat([Buffer.from([0x80]), Buffer.alloc(127, 0x11)]))]],
+    ['an RSA modulus of 1023 bits', [rsa(e65537, Buffer.concat([Buffer.from([0x40]), Buffer.alloc(126, 0x11), Buffer.from([0x11])]))]],
+    ['an RSA modulus of 12 bits', [rsa(e65537, Buffer.from([0x0f, 0xff]))]],
+    ['an RSA modulus of 0', [rsa(e65537, Buffer.from([0]))]],
     ['an ECDSA key with no point', ['ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTY=']],
     ['an ECDSA key naming the wrong curve', [ec('ecdsa-sha2-nistp256', 'nistp384', point(65))]],
     ['an ECDSA point one byte short', [ec('ecdsa-sha2-nistp256', 'nistp256', point(64))]],
@@ -143,6 +156,36 @@ test('normalizeSshKeys refuses a base64 payload that is not an SSH key', () => {
     ['an ECDSA key with a trailing field', [ec('ecdsa-sha2-nistp256', 'nistp256', point(65), [field(Buffer.from([1]))])]],
     ['a p384 key with a p256-length point', [ec('ecdsa-sha2-nistp384', 'nistp384', point(65))]],
   ] as const) assert.equal(normalizeSshKeys(v as unknown), null, why);
+});
+
+test('normalizeSshKeys takes an RSA key whose mpints sshd can verify under', () => {
+  const str = (s: string) => {
+    const b = Buffer.alloc(4 + Buffer.byteLength(s));
+    b.writeUInt32BE(Buffer.byteLength(s), 0);
+    b.write(s, 4);
+    return b;
+  };
+  const field = (b: Buffer) => {
+    const h = Buffer.alloc(4);
+    h.writeUInt32BE(b.length, 0);
+    return Buffer.concat([h, b]);
+  };
+  const rsa = (e: Buffer, n: Buffer) =>
+    'ssh-rsa ' + Buffer.concat([str('ssh-rsa'), field(e), field(n)]).toString('base64');
+  const n1024 = Buffer.concat([Buffer.from([0, 0x80]), Buffer.alloc(126, 0x11), Buffer.from([0x11])]);
+  // e = 3 and e = 65537 over a 1024-bit odd modulus are the shapes real keys carry.
+  for (const e of [Buffer.from([3]), Buffer.from([1, 0, 1])]) {
+    const k = rsa(e, n1024);
+    assert.deepEqual(normalizeSshKeys([k + ' me']), [k]);
+  }
+  // Extra leading zero bytes in an mpint load in OpenSSH under the same fingerprint: not refused.
+  const padded = rsa(Buffer.from([0, 0, 1, 0, 1]), Buffer.concat([Buffer.from([0]), n1024]));
+  assert.deepEqual(normalizeSshKeys([padded]), [padded]);
+  // A home already opened with an unusable RSA key keeps working across a host restart: the
+  // legacy no-blob-check path is unchanged, only a fresh open is refused.
+  const forged = rsa(Buffer.from([1]), n1024);
+  assert.equal(normalizeSshKeys([forged]), null);
+  assert.deepEqual(normalizeSshKeys([forged], { checkBlob: false }), [forged]);
 });
 
 test('jobFromBody: { home: { sshKeys } } is a home job and excludes the other two', () => {

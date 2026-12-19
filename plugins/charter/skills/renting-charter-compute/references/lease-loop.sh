@@ -50,8 +50,13 @@ elif jq -e 'has("urls")' "$body" >/dev/null; then
   if jq -e '.urls | any(contains(","))' "$body" >/dev/null; then echo "a URL contains a comma" >&2; exit 2; fi
   args+=(--urls "$(jq -er '.urls | join(",")' "$body")")
 elif jq -e 'has("home")' "$body" >/dev/null; then
-  jq -e '.home.sshKeys | type == "array" and length > 0 and length <= 8 and all(type == "string")' "$body" >/dev/null || { echo "body.json: home.sshKeys must hold 1 to 8 SSH public keys" >&2; exit 2; }
-  jq -er '.home.sshKeys[]' "$body" > "$tmp/keys.pub"
+  # One entry is one key (#671): the entries are written one a line to keys.pub, so an entry
+  # holding an embedded newline would provision two keys under one entry's count, and a blank or
+  # #-comment entry would go into the file as if it were a key. The door refuses such an entry;
+  # refuse it here too, before anything is paid. Surrounding whitespace (a pasted key's trailing
+  # newline) is trimmed, as the door trims it.
+  jq -e '.home.sshKeys | type == "array" and length > 0 and length <= 8 and all(type == "string" and ((sub("^\\s+"; "") | sub("\\s+$"; "")) as $t | ($t | length) > 0 and ($t | contains("\n") | not) and ($t | contains("\r") | not) and ($t | startswith("#") | not)))' "$body" >/dev/null || { echo "body.json: home.sshKeys must hold 1 to 8 SSH public keys, one key per entry" >&2; exit 2; }
+  jq -er '.home.sshKeys[] | sub("^\\s+"; "") | sub("\\s+$"; "")' "$body" > "$tmp/keys.pub"
   args+=(--home "$tmp/keys.pub")
   image=$(jq -r '.home.image // empty' "$body")
   [[ -n $image ]] && args+=(--image "$image")

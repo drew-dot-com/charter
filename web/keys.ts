@@ -10,9 +10,23 @@ const SSH_KEY = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) ([A-Za-z
  * Whether `b64` is a real SSH public key blob of `type` — the same rules as src/jobs.ts isSshKeyBlob,
  * written without Node APIs: canonical base64 that decodes to length-prefixed wire-format fields which
  * exactly consume the blob, the first naming the declared type, and the fields that key type requires:
- * ed25519 is exactly one 32-byte field, RSA is exactly the two mpints (e, n), and ECDSA is exactly its
+ * ed25519 is exactly one 32-byte field, RSA is exactly the two mpints (e, n) with values sshd can
+ * verify a signature under (below), and ECDSA is exactly its
  * curve name and one uncompressed point of that curve's length (65/97/133 bytes).
  */
+/**
+ * The bit length of an SSH mpint, or -1 when it is not a positive number — the same rule as
+ * src/jobs.ts: two's-complement big-endian, so a set sign bit is a negative number sshd refuses
+ * to load, zero is the empty (or all-zero) field, and leading zero bytes carry no bits.
+ */
+function mpintBits(b: Uint8Array): number {
+  if (b.length > 0 && (b[0]! & 0x80)) return -1;
+  let i = 0;
+  while (i < b.length && b[i] === 0) i++;
+  if (i === b.length) return 0;
+  return (b.length - i - 1) * 8 + (32 - Math.clz32(b[i]!));
+}
+
 function isSshKeyBlob(type: string, b64: string): boolean {
   let raw: Uint8Array;
   try {
@@ -36,7 +50,14 @@ function isSshKeyBlob(type: string, b64: string): boolean {
   }
   if (fields.length < 2 || text.decode(fields[0]) !== type) return false;
   if (type === 'ssh-ed25519') return fields.length === 2 && fields[1].length === 32;
-  if (type === 'ssh-rsa') return fields.length === 3 && fields[1].length > 0 && fields[2].length > 0;
+  if (type === 'ssh-rsa') {
+    // As src/jobs.ts (#721): e odd and at least 3 (e = 1 verifies a forged signature anyone can
+    // build from the public key), n odd and at least 1024 bits, OpenSSH's minimum modulus.
+    if (fields.length !== 3) return false;
+    const [e, n] = [fields[1]!, fields[2]!];
+    return mpintBits(e) >= 2 && (e[e.length - 1]! & 1) === 1
+      && mpintBits(n) >= 1024 && (n[n.length - 1]! & 1) === 1;
+  }
   const ECDSA: Record<string, { curve: string; point: number }> = {
     'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65 },
     'ecdsa-sha2-nistp384': { curve: 'nistp384', point: 97 },

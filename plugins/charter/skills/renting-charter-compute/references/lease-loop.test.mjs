@@ -67,6 +67,21 @@ const MALFORMED = [
     /referral must be a 0x address/],
   ['referral that is a number', '{"python":{"script":"print(1)"},"referral":42}',
     /referral must be a 0x address/],
+  // One entry is one key (#671): entries are written one a line to keys.pub, so an entry holding
+  // two keys, a blank, or a comment must fail here, not provision what the count does not say.
+  ['home with two keys in one entry', JSON.stringify({ home: { sshKeys: [`${KEY}\n${KEY}`] } }),
+    /home\.sshKeys must hold 1 to 8 SSH public keys, one key per entry/],
+  ['home with a carriage return inside an entry', JSON.stringify({ home: { sshKeys: [`${KEY}\r${KEY}`] } }),
+    /one key per entry/],
+  ['home with a blank key entry', JSON.stringify({ home: { sshKeys: [''] } }), /one key per entry/],
+  ['home with a whitespace-only key entry', JSON.stringify({ home: { sshKeys: ['   '] } }),
+    /one key per entry/],
+  ['home with a comment key entry', JSON.stringify({ home: { sshKeys: ['# my laptop'] } }),
+    /one key per entry/],
+  ['home with an indented comment key entry', JSON.stringify({ home: { sshKeys: ['  # my laptop'] } }),
+    /one key per entry/],
+  ['home with a good key and a two-key entry',
+    JSON.stringify({ home: { sshKeys: [KEY, `${KEY}\n${KEY}`] } }), /one key per entry/],
 ];
 
 test('lease-loop: malformed bodies fail with exit 2 and never reach the CLI', async (t) => {
@@ -111,6 +126,11 @@ test('lease-loop: well-formed bodies reach the CLI with the right argv', async (
   assert.equal(home.code, 0, `home: expected exit 0, got ${home.code} (stderr: ${home.err})`);
   assert.match(home.calls, /rent --max-intervals 1 --json --home \S+\/keys\.pub --image charter-hermes/);
   assert.doesNotMatch(home.calls, /--referral/, 'no referral in the body, none forwarded');
+
+  // A pasted key's surrounding whitespace is trimmed, not refused: one entry, one key.
+  const pasted = await run(JSON.stringify({ home: { sshKeys: [`  ${KEY}\n`, `${KEY} you@host\r\n`] } }));
+  assert.equal(pasted.code, 0, `pasted keys: expected exit 0, got ${pasted.code} (stderr: ${pasted.err})`);
+  assert.match(pasted.calls, /rent --max-intervals 1 --json --home \S+\/keys\.pub/);
 });
 
 test('lease-loop: a referral in the body is forwarded as rent --referral', async (t) => {
