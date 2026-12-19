@@ -60,6 +60,9 @@ function checkMaxIntervals(n: number): void {
   if (!Number.isSafeInteger(n) || n < 1) throw new Error('maxIntervals must be a positive integer');
 }
 
+/** A count or an epoch-ms time as a host answer must carry it: a whole, non-negative, safe integer. */
+const isCount = (x: unknown): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x >= 0;
+
 /** The tick index a caller expected is not the host's count of paid ticks. No tick was paid. */
 export class FromMismatchError extends Error {
   constructor(
@@ -100,6 +103,12 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
   /** The lease as the host reports it, with the output fetched when it is done. */
   const settle = async (): Promise<{ lease: Lease; output?: Buffer; finished: boolean }> => {
     const lease = await api.status(leaseId);
+    // The paid count seeds the next tick index and the paid time seeds every wait: a fractional,
+    // negative or non-finite one (a JSON 1e999 reads as Infinity) would pay a fractional index or
+    // wait on a time that never arrives, reading the lease for as long as the process runs.
+    if (!lease || typeof lease !== 'object' || !isCount(lease.paidIntervals) || (lease.paidThrough !== undefined && !isCount(lease.paidThrough))) {
+      throw new Error(`the host answered a malformed lease for ${leaseId}: paidIntervals and paidThrough must be whole numbers`);
+    }
     emit({ kind: 'status', state: lease.state, paidIntervals: lease.paidIntervals, ...(lease.access !== undefined ? { access: lease.access } : {}) });
     if (lease.state === 'done') {
       const output = lease.outputParts ? await api.output(leaseId) : Buffer.alloc(0);
@@ -140,6 +149,11 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
     const paidBefore = api.spent();
     try {
       const t = await api.tick(leaseId, index);
+      // A tick answer whose numbers are not whole counts names no paid time this loop can wait
+      // on: stop as for a missing paidThrough, and pay no further tick on it.
+      if (!t || typeof t !== 'object' || !isCount(t.paidIntervals) || typeof t.duplicate !== 'boolean' || (t.paidThrough !== undefined && !isCount(t.paidThrough))) {
+        return { hostPaidThrough: false };
+      }
       // After maxIntervals unpaid races, count further unpaid duplicates as paid so a broken host cannot loop.
       if (!t.duplicate || api.spent() > paidBefore || races >= opts.maxIntervals) ticksPaid++;
       else races++;

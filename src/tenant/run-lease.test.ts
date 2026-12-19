@@ -603,3 +603,43 @@ test('a mid-run duplicate: true tick response resyncs ticksSent and paidUntil, a
     h.close();
   }
 });
+
+test('a malformed paid count or paid time is refused before any tick is paid', async () => {
+  let t = 1_000_000;
+  for (const bad of [{ paidIntervals: 1.5, paidThrough: t + 20_000 }, { paidIntervals: 3, paidThrough: Infinity }, { paidIntervals: 3, paidThrough: Number.NaN }]) {
+    let ticks = 0;
+    const api: HostApi = {
+      open: async () => { throw new Error('open must not be called'); },
+      tick: async () => { ticks++; return { paidIntervals: 4, paidThrough: t + 50_000, duplicate: false }; },
+      status: async (id) => ({ id, offerId: OFFER.id, job: JOB, state: 'running', createdAt: 0, ...bad }),
+      output: async () => Buffer.alloc(0),
+      outputPart: async () => { throw new Error('no output'); },
+      spent: () => 0n,
+    };
+    await assert.rejects(
+      continueLease(api, OFFER, 'a'.repeat(32), { maxIntervals: 2, now: () => t, sleep: async (ms) => void (t += ms) }),
+      /malformed lease/,
+    );
+    assert.equal(ticks, 0);
+  }
+});
+
+test('a tick answer with a non-finite paidThrough is not paid again', async () => {
+  let t = 1_000_000;
+  let ticks = 0;
+  const events: LeaseEvent[] = [];
+  const api: HostApi = {
+    open: async () => ({ leaseId: 'a'.repeat(32), state: 'awaiting_first_tick' }),
+    tick: async () => { ticks++; return { paidIntervals: 1, paidThrough: Infinity, duplicate: false }; },
+    status: async (id) => ({ id, offerId: OFFER.id, job: JOB, state: 'running', createdAt: 0, paidIntervals: 1, paidThrough: t + 30_000 }),
+    output: async () => Buffer.alloc(0),
+    outputPart: async () => { throw new Error('no output'); },
+    spent: () => 5000n,
+  };
+  const r = await runLease(api, OFFER, JOB, {
+    maxIntervals: 5, now: () => t, sleep: async (ms) => void (t += ms), onEvent: (e) => events.push(e),
+  });
+  assert.equal(ticks, 1);
+  assert.equal(r.lease.state, 'running');
+  assert.deepEqual(events.at(-1), { kind: 'stopped', reason: 'no_paid_through' });
+});
