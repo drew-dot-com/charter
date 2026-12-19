@@ -81,7 +81,7 @@ test('mentions returns newestId from meta.newest_id, and empty is fine', async (
   const a = await new XClient(keys, fake(200, mentionsBody).fn).mentions();
   assert.equal(a.newestId, '10');
   const b = await new XClient(keys, fake(200, { meta: { result_count: 0 } }).fn).mentions();
-  assert.deepEqual(b, { mentions: [], newestId: undefined, truncated: false });
+  assert.deepEqual(b, { mentions: [], newestId: undefined, truncated: false, nextToken: undefined });
 });
 
 test('a non-2xx answer throws XError with the status and no secrets', async () => {
@@ -128,6 +128,14 @@ test('mentions past the page bound reads truncated, and a post on both pages is 
   assert.equal(calls.length, 2, 'the bound stops the read');
   assert.deepEqual(r.mentions.map((m) => m.id), ['103', '102', '101']);
   assert.equal(r.truncated, true, 'a next page was still offered');
+  assert.equal(r.nextToken, 'p3', 'the unread page token is returned so the next read continues older');
+
+  const rest = fakePages([pageOf(['100'])]);
+  const done = await new XClient(keys, rest.fn).mentions('99', 2, r.nextToken);
+  assert.equal(new URL(rest.calls[0]!).searchParams.get('pagination_token'), 'p3');
+  assert.deepEqual(done.mentions.map((m) => m.id), ['100']);
+  assert.equal(done.newestId, undefined, 'a continued read does not claim a new newest id');
+  assert.equal(done.truncated, false);
 });
 
 test('a next_token X offers twice stops the read truncated instead of looping', async () => {
@@ -136,6 +144,7 @@ test('a next_token X offers twice stops the read truncated instead of looping', 
   assert.equal(calls.length, 2);
   assert.deepEqual(r.mentions.map((m) => m.id), ['102', '101']);
   assert.equal(r.truncated, true);
+  assert.equal(r.nextToken, undefined, 'a repeated token offers no continuation');
 });
 
 test('search follows next_token within its page bound, and reads truncated past it', async () => {
@@ -150,6 +159,7 @@ test('search follows next_token within its page bound, and reads truncated past 
   assert.equal(cut.calls.length, 1);
   assert.deepEqual(c.posts.map((p) => p.id), ['12', '11']);
   assert.equal(c.truncated, true);
+  assert.equal(c.nextToken, 'older');
 });
 
 test('costOf counts a URL post at postWithUrl', () => {
@@ -175,5 +185,5 @@ test('search asks recent search for original English posts and maps them like me
   assert.equal(u.searchParams.get('query'), '(host my agent) -is:retweet -is:reply lang:en');
   assert.equal(u.searchParams.get('since_id'), '5');
   assert.equal(u.searchParams.get('max_results'), '10');
-  assert.deepEqual(r, { posts: [{ id: '7', text: 'where do I host my agent', authorId: 'u1', authorHandle: 'ada', conversationId: '7', createdAt: Date.parse('2026-11-26T10:00:00.000Z') }], newestId: '7', truncated: false });
+  assert.deepEqual(r, { posts: [{ id: '7', text: 'where do I host my agent', authorId: 'u1', authorHandle: 'ada', conversationId: '7', createdAt: Date.parse('2026-11-26T10:00:00.000Z') }], newestId: '7', truncated: false, nextToken: undefined });
 });
