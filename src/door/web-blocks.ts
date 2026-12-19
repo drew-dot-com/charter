@@ -1,5 +1,6 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { copyAsideCorrupt, CorruptStateFile, parseStateJson, readStateText } from './state-file.js';
 
 export const WEB_BLOCKS_FILE = 'web-blocks.json';
 
@@ -17,21 +18,47 @@ export interface WebBlock {
  * (temp file, then rename). With no path it is memory only (tests). A lifted block stays in the file as
  * `blocked: false`, so the door turns a running lease's address on again, also after a restart.
  */
+function blockOf(v: unknown): WebBlock | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const b = v as Record<string, unknown>;
+  if (typeof b.homeId !== 'string' || b.homeId === '') return undefined;
+  if (typeof b.blocked !== 'boolean') return undefined;
+  if (typeof b.at !== 'number' || !Number.isFinite(b.at)) return undefined;
+  return { homeId: b.homeId, blocked: b.blocked, at: b.at };
+}
+
 export class WebBlocks {
   private mem = new Map<string, WebBlock>();
+  /** The corrupt text already copied aside, so a check every minute does not spawn a copy a minute. */
+  private corruptRaw: string | undefined;
 
   constructor(private readonly file?: string) {}
 
   private load(): Map<string, WebBlock> {
     if (!this.file) return this.mem;
-    let raw: string;
+    const raw = readStateText(this.file);
+    if (raw === undefined) return new Map();
     try {
-      raw = readFileSync(this.file, 'utf8');
+      const list = parseStateJson(this.file, raw);
+      if (!Array.isArray(list)) throw new CorruptStateFile(this.file, 'not a list of blocks');
+      const map = new Map<string, WebBlock>();
+      for (const v of list) {
+        const b = blockOf(v);
+        if (!b) throw new CorruptStateFile(this.file, 'a block is missing fields');
+        map.set(b.homeId, b);
+      }
+      return map;
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return new Map();
+      if (!(e instanceof CorruptStateFile)) throw e;
+      // Never silently start with no blocks: empty would hand a web address back to a home the
+      // operator took down. The file is copied aside for inspection and left in place, so a restart
+      // re-detects it, and every reader refuses with the file named (see state-file.ts).
+      if (this.corruptRaw !== raw) {
+        this.corruptRaw = raw;
+        copyAsideCorrupt(this.file);
+      }
       throw e;
     }
-    return new Map((JSON.parse(raw) as WebBlock[]).map((b) => [b.homeId, b]));
   }
 
   blocked(homeId: string): boolean {
@@ -65,17 +92,22 @@ export function webCommand(args: string[], env: NodeJS.ProcessEnv, now: () => nu
   };
   const [verb, homeId] = args;
   const dataDir = env.CHARTER_DATA_DIR?.trim();
-  if (verb === 'list' && args.length === 1) {
+  try {
+    if (verb === 'list' && args.length === 1) {
+      if (!dataDir) return (out('CHARTER_DATA_DIR is required'), 2);
+      const blocked = new WebBlocks(join(dataDir, WEB_BLOCKS_FILE)).all().filter((b) => b.blocked);
+      out(blocked.length ? blocked.map((b) => `${b.homeId} blocked since ${new Date(b.at).toISOString()}`).join('\n') : 'no home is blocked');
+      return 0;
+    }
+    if ((verb !== 'block' && verb !== 'unblock') || args.length !== 2 || !homeId || !/^[0-9a-f]{16}$/.test(homeId)) return usage();
     if (!dataDir) return (out('CHARTER_DATA_DIR is required'), 2);
-    const blocked = new WebBlocks(join(dataDir, WEB_BLOCKS_FILE)).all().filter((b) => b.blocked);
-    out(blocked.length ? blocked.map((b) => `${b.homeId} blocked since ${new Date(b.at).toISOString()}`).join('\n') : 'no home is blocked');
+    new WebBlocks(join(dataDir, WEB_BLOCKS_FILE)).set(homeId, verb === 'block', now());
+    out(verb === 'block' ? `blocked ${homeId}: no web address from its next lease on, and a running one is turned off within a minute` : `unblocked ${homeId}`);
     return 0;
+  } catch (e) {
+    if (e instanceof CorruptStateFile) return (out(e.message), 1);
+    throw e;
   }
-  if ((verb !== 'block' && verb !== 'unblock') || args.length !== 2 || !homeId || !/^[0-9a-f]{16}$/.test(homeId)) return usage();
-  if (!dataDir) return (out('CHARTER_DATA_DIR is required'), 2);
-  new WebBlocks(join(dataDir, WEB_BLOCKS_FILE)).set(homeId, verb === 'block', now());
-  out(verb === 'block' ? `blocked ${homeId}: no web address from its next lease on, and a running one is turned off within a minute` : `unblocked ${homeId}`);
-  return 0;
 }
 
 /** What enforceWeb needs to know of a lease in the door's ledger. */

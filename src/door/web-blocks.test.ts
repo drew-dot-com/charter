@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { enforceWeb, WEB_BLOCKS_FILE, WebBlocks, webCommand, type WebLease, type WebState } from './web-blocks.js';
+import { CorruptStateFile } from './state-file.js';
 
 const A = '0123456789abcdef';
 const B = 'fedcba9876543210';
@@ -150,4 +151,33 @@ test('enforceWeb: on a host that cannot serve static files a grant home stays of
   staticWeb = true;
   await pass();
   assert.deepEqual(h.calls.at(-1), ['g1', 'static']);
+});
+
+test('a corrupt web-blocks.json refuses with the file named, never starts with no blocks', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'webblocks-'));
+  const file = join(dir, WEB_BLOCKS_FILE);
+  writeFileSync(file, '{torn write');
+  const blocks = new WebBlocks(file);
+  const named = (e: unknown) => e instanceof CorruptStateFile && /web-blocks\.json is corrupt/.test(e.message);
+  assert.throws(() => blocks.blocked(A), named, 'not a raw SyntaxError, and not silently unblocked');
+  assert.throws(() => blocks.all(), named);
+  assert.throws(() => blocks.set(A, true, T0), named, 'a write cannot pave over the corrupt file either');
+  assert.equal(readFileSync(file, 'utf8'), '{torn write', 'left in place, so a restart re-detects it');
+  const copies = readdirSync(dir).filter((n) => n.startsWith(`${WEB_BLOCKS_FILE}.corrupt-`));
+  assert.equal(copies.length, 1, 'one copy aside, not one per reader');
+  assert.equal(readFileSync(join(dir, copies[0]!), 'utf8'), '{torn write');
+  // The operator command refuses cleanly instead of crashing.
+  const out: string[] = [];
+  assert.equal(webCommand(['list'], { CHARTER_DATA_DIR: dir }, () => T0, (m) => void out.push(m)), 1);
+  assert.match(out.at(-1)!, /web-blocks\.json is corrupt/);
+  assert.equal(webCommand(['block', A], { CHARTER_DATA_DIR: dir }, () => T0, (m) => void out.push(m)), 1);
+});
+
+test('a web-blocks.json with a malformed block refuses instead of reading it as no block', () => {
+  for (const body of ['{"homeId":"x"}', '[{"homeId":"' + A + '"}]', '[{"homeId":"' + A + '","blocked":"yes","at":1}]', '[null]']) {
+    const dir = mkdtempSync(join(tmpdir(), 'webblocks-'));
+    const file = join(dir, WEB_BLOCKS_FILE);
+    writeFileSync(file, body);
+    assert.throws(() => new WebBlocks(file).blocked(A), CorruptStateFile, body);
+  }
 });

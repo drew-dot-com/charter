@@ -60,3 +60,16 @@ test('rules.json banned adds to the defaults and never removes them', () => {
   assert.ok(more.includes('moon'));
   assert.equal(more.filter((w) => w === 'token').length, 1);
 });
+
+test('a wrong-shaped rules.json throws rather than silently dropping the added banned words', () => {
+  for (const body of ['{"banned":"scam"}', '["scam"]', 'null', '"scam"', '{"banned":["scam",5]}', '{"banned":null}']) {
+    const d = tmp();
+    writeFileSync(join(d, 'rules.json'), body);
+    assert.throws(() => loadConfigFiles(d), /rules\.json/, body);
+  }
+  const d = tmp();
+  writeFileSync(join(d, 'rules.json'), '{}');
+  assert.ok(loadConfigFiles(d).rules.banned.includes('token'), 'an object without banned still takes the defaults');
+  writeFileSync(join(d, 'rules.json'), '{nope');
+  assert.throws(() => loadConfigFiles(d), /rules\.json does not parse/, 'a parse failure names the file');
+});

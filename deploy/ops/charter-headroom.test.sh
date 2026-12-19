@@ -50,5 +50,29 @@ out=$(run); rc=$?
 [ "$rc" = 0 ] && echo "PASS exit 0 without unpaid file" || { echo "FAIL exit $rc without unpaid file"; echo "$out"; fails=1; }
 expect '^ok: unpaid door spend today 0 micro-USDC' "$out"
 
+# 5. An unpaid-spend file that does not parse: the figure is unknown, so the check
+# fails instead of reporting ok (and clearing its alert) on a silent zero.
+echo '{torn write' > "$T/data/door-ledger.json.unpaid"
+out=$(run); rc=$?
+[ "$rc" = 1 ] && echo "PASS exit 1 on corrupt unpaid file" || { echo "FAIL exit $rc on corrupt unpaid file"; echo "$out"; fails=1; }
+expect '^FAIL: .*door-ledger.json.unpaid does not parse' "$out"
+expect_absent '^ok:' "$out"
+out=$(run --alert); rc=$?
+[ "$rc" = 1 ] && echo "PASS exit 1 on corrupt unpaid file with --alert" || { echo "FAIL exit $rc on corrupt unpaid file with --alert"; echo "$out"; fails=1; }
+[ "$(cat "$T/state/unpaid.state" 2>/dev/null)" = fail ] && echo "PASS corrupt unpaid alert state is fail" || { echo "FAIL corrupt unpaid alert state not fail"; fails=1; }
+
+# 6. Wrong shapes are corrupt too: micro as a string, negative, fractional, a bad day.
+for body in "{\"day\":\"$today\",\"micro\":\"1000\"}" "{\"day\":\"$today\",\"micro\":-5}" "{\"day\":\"$today\",\"micro\":1.5}" "{\"day\":\"today\",\"micro\":1000}" "[1,2]"; do
+  echo "$body" > "$T/data/door-ledger.json.unpaid"
+  out=$(run); rc=$?
+  [ "$rc" = 1 ] && echo "PASS exit 1 on wrong-shaped unpaid file: $body" || { echo "FAIL exit $rc on wrong-shaped unpaid file: $body"; echo "$out"; fails=1; }
+done
+
+# 7. A well-formed file for another day still counts as 0 for today.
+echo '{"day":"2000-01-01","micro":450000}' > "$T/data/door-ledger.json.unpaid"
+out=$(run); rc=$?
+[ "$rc" = 0 ] && echo "PASS exit 0 on another day's unpaid file" || { echo "FAIL exit $rc on another day's unpaid file"; echo "$out"; fails=1; }
+expect '^ok: unpaid door spend today 0 micro-USDC' "$out"
+
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED"; exit 1; fi

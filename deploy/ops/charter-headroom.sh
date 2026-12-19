@@ -37,7 +37,20 @@ rc=0
 today=$(date -u +%Y-%m-%d)
 unpaid=0
 if [ -r "$DATA/door-ledger.json.unpaid" ]; then
-  unpaid=$(jq -r --arg d "$today" 'if .day == $d then .micro else "0" end' "$DATA/door-ledger.json.unpaid" 2>/dev/null || echo 0)
+  # An existing file that does not parse as {day, micro} is not a zero: the unpaid figure is unknown
+  # and could already be over the cap, so the check fails (and alerts) instead of reporting ok and
+  # clearing its alert. A missing file still counts as 0, and a well-formed file for another day
+  # still counts as 0 for today. micro is clamped so the integer compare below always sees a number.
+  if ! unpaid=$(jq -r --arg d "$today" '
+      if type == "object"
+         and (.day | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))
+         and (.micro | type == "number" and . == floor and . >= 0)
+      then if .day == $d then ([.micro, 999999999] | min) else 0 end
+      else error("bad unpaid-spend file") end' "$DATA/door-ledger.json.unpaid" 2>/dev/null); then
+    echo "FAIL: $DATA/door-ledger.json.unpaid does not parse as {day, micro}; today's unpaid door spend is unknown"
+    [ "$alert" = 1 ] && "$here/charter-alert.sh" unpaid fail "Charter door daily spend high" "$DATA/door-ledger.json.unpaid does not parse as {day, micro}, so today's unpaid door spend is unknown and could already be over the cap. Check the door ledger file."
+    exit 1
+  fi
 fi
 unpaid_msg="unpaid door spend today $unpaid micro-USDC of the 500000 cap"
 if [ "$unpaid" -ge "$UNPAID_MAX" ]; then

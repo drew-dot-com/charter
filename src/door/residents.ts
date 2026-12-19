@@ -1,7 +1,8 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { DoorLease } from './ledger.js';
 import { safeFetch } from './safe-fetch.js';
+import { CorruptStateFile, parseStateJson, readStateText, setAsideCorrupt } from './state-file.js';
 
 export const RESIDENTS_FILE = 'residents.json';
 export const RESIDENT_CATEGORIES = ['inference', 'data', 'search', 'compute', 'agent', 'other'] as const;
@@ -37,25 +38,77 @@ export interface ResidentListing {
   cardFailingSince?: number;
 }
 
+function listingOf(v: unknown): ResidentListing | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const l = v as Record<string, unknown>;
+  const str = (x: unknown): x is string => typeof x === 'string' && x !== '';
+  const num = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
+  if (!str(l.homeId) || !str(l.leaseId) || !str(l.web) || !str(l.wallet)) return undefined;
+  if (!(RESIDENT_CATEGORIES as readonly unknown[]).includes(l.category)) return undefined;
+  if (!num(l.listedAt) || !num(l.selfPaidHours) || l.selfPaidHours < 0) return undefined;
+  if (l.cardSeenAt !== undefined && !num(l.cardSeenAt)) return undefined;
+  if (l.cardFailingSince !== undefined && !num(l.cardFailingSince)) return undefined;
+  return {
+    homeId: l.homeId,
+    leaseId: l.leaseId,
+    web: l.web,
+    category: l.category as ResidentCategory,
+    wallet: l.wallet,
+    listedAt: l.listedAt,
+    selfPaidHours: l.selfPaidHours,
+    ...(l.cardSeenAt !== undefined ? { cardSeenAt: l.cardSeenAt } : {}),
+    ...(l.cardFailingSince !== undefined ? { cardFailingSince: l.cardFailingSince } : {}),
+  };
+}
+
 /**
  * The listed homes, by home id. A file in the door's data dir, read on every use and written whole (temp
  * file, then rename), so another process sees the current state. With no path it is memory only (tests).
+ * A corrupt file is set aside and the directory starts empty (see state-file.ts): listings are not
+ * money state and can be made again by listing again, so one bad file never takes the directory down.
  */
 export class ResidentStore {
   private mem = new Map<string, ResidentListing>();
+  /** The corrupt text already set aside and logged, so a file that cannot be moved is not re-logged per read. */
+  private corruptRaw: string | undefined;
 
-  constructor(private readonly file?: string) {}
+  constructor(
+    private readonly file?: string,
+    private readonly log: (m: string) => void = (m) => console.error(m),
+  ) {}
 
   private load(): Map<string, ResidentListing> {
     if (!this.file) return this.mem;
-    let raw: string;
+    const raw = readStateText(this.file);
+    if (raw === undefined) return new Map();
     try {
-      raw = readFileSync(this.file, 'utf8');
+      const list = parseStateJson(this.file, raw);
+      if (!Array.isArray(list)) throw new CorruptStateFile(this.file, 'not a list of listings');
+      const map = new Map<string, ResidentListing>();
+      for (const v of list) {
+        const l = listingOf(v);
+        if (!l) throw new CorruptStateFile(this.file, 'a listing is missing fields');
+        map.set(l.homeId, l);
+      }
+      return map;
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return new Map();
-      throw e;
+      if (!(e instanceof CorruptStateFile)) throw e;
+      if (this.corruptRaw !== raw) {
+        this.corruptRaw = raw;
+        const aside = setAsideCorrupt(this.file);
+        this.log(`residents: ${e.message}${aside ? `; set aside as ${aside}` : ''}; starting with no listings`);
+        // A fresh empty file in its place, so the next reader (or process) starts clean too. Only
+        // once the corrupt one is safely aside: overwriting it would destroy the evidence.
+        if (aside) {
+          try {
+            this.save(new Map());
+          } catch {
+            // Best effort: the next write recreates it.
+          }
+        }
+      }
+      return new Map();
     }
-    return new Map((JSON.parse(raw) as ResidentListing[]).map((l) => [l.homeId, l]));
   }
 
   private save(map: Map<string, ResidentListing>): void {

@@ -34,6 +34,15 @@ function leadsOf(raw: unknown): LeadsConfig {
 
 export const DEFAULT_BANNED = ['token', 'airdrop', 'presale', 'guarantee', 'escape', 'jailbreak', 'unfenced', 'toon'];
 
+/** The file parsed as JSON: a parse failure throws naming the file, never a raw SyntaxError. */
+function parseFile(name: string, text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch (e) {
+    throw new Error(`${name} does not parse: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
 /** The file's text, or undefined when it does not exist. Any other read error propagates. */
 function read(dir: string, name: string): string | undefined {
   try {
@@ -65,28 +74,37 @@ function optinMap(raw: unknown): Record<string, Optin> {
  * (nobody opted in, nobody blocked); a file that exists but does not parse throws, so a typo never opens the gates.
  * The effective banned list is the union of DEFAULT_BANNED and
  * the words in rules.json (lowercased, deduped): the file can add words, never remove one, and `toon` is always present.
- * blocklist.json must be an array of strings; any other shape throws. leads.json is optional: absent, the leads loop
- * is off; present but malformed, it throws.
+ * blocklist.json must be an array of strings; any other shape throws. rules.json must be an object whose
+ * banned, when present, is an array of strings; any other shape throws, so added banned words are never
+ * silently dropped. leads.json is optional: absent, the leads loop is off; present but malformed, it throws.
  */
 export function loadConfigFiles(dir: string): ConfigFiles {
   const factsMd = read(dir, 'facts.md') ?? '';
 
   const rulesText = read(dir, 'rules.json');
-  const rulesRaw = rulesText === undefined ? undefined : (JSON.parse(rulesText) as { banned?: unknown });
-  const fromFile = Array.isArray(rulesRaw?.banned) ? rulesRaw.banned.filter((w): w is string => typeof w === 'string') : undefined;
+  const rulesRaw = rulesText === undefined ? undefined : parseFile('rules.json', rulesText);
+  let fromFile: string[] | undefined;
+  if (rulesRaw !== undefined) {
+    if (!rulesRaw || typeof rulesRaw !== 'object' || Array.isArray(rulesRaw)) throw new Error('rules.json must be an object');
+    const bannedRaw = (rulesRaw as { banned?: unknown }).banned;
+    if (bannedRaw !== undefined) {
+      if (!Array.isArray(bannedRaw) || bannedRaw.some((w) => typeof w !== 'string')) throw new Error('rules.json: banned must be an array of strings');
+      fromFile = bannedRaw as string[];
+    }
+  }
   const banned = [...new Set([...DEFAULT_BANNED, ...(fromFile ?? []), 'toon'].map((w) => w.trim().toLowerCase()).filter(Boolean))];
 
   const optText = read(dir, 'optins.json');
-  const optRaw = (optText === undefined ? {} : JSON.parse(optText)) as Record<string, unknown>;
+  const optRaw = (optText === undefined ? {} : parseFile('optins.json', optText)) as Record<string, unknown>;
   const optins: Optins = { renters: optinMap(optRaw.renters), grants: optinMap(optRaw.grants), hosts: optinMap(optRaw.hosts) };
 
   const blockText = read(dir, 'blocklist.json');
-  const blockRaw = blockText === undefined ? [] : (JSON.parse(blockText) as unknown);
+  const blockRaw = blockText === undefined ? [] : parseFile('blocklist.json', blockText);
   if (!Array.isArray(blockRaw) || blockRaw.some((h) => typeof h !== 'string')) throw new Error('blocklist.json must be an array of handle strings');
   const blocklist = new Set((blockRaw as string[]).map((h) => bare(h).toLowerCase()).filter(Boolean));
 
   const leadsText = read(dir, 'leads.json');
-  const leads = leadsText === undefined ? undefined : leadsOf(JSON.parse(leadsText) as unknown);
+  const leads = leadsText === undefined ? undefined : leadsOf(parseFile('leads.json', leadsText));
 
   return leads ? { factsMd, rules: { banned }, optins, blocklist, leads } : { factsMd, rules: { banned }, optins, blocklist };
 }

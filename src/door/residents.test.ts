@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, statSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DoorLease } from './ledger.js';
@@ -355,4 +355,35 @@ test('residents remove <homeId> removes it and says so; a bad id prints the usag
   assert.equal(residentsCommand([], env, (m) => out.push(m)), 2);
   assert.equal(residentsCommand(['list'], {}, (m) => out.push(m)), 2);
   assert.equal(out.at(-1), 'CHARTER_DATA_DIR is required');
+});
+
+test('a corrupt residents.json is set aside and the directory starts empty instead of staying down', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'residents-'));
+  const file = join(dir, RESIDENTS_FILE);
+  writeFileSync(file, '{torn write');
+  const logs: string[] = [];
+  const s = new ResidentStore(file, (m) => logs.push(m));
+  assert.deepEqual(s.all(), [], 'no reader throws on the corrupt file');
+  assert.equal(s.get('a'.repeat(16)), undefined);
+  s.countTick('lease-1', PAY); // a paid tick does not throw either
+  const aside = readdirSync(dir).filter((n) => n.startsWith(`${RESIDENTS_FILE}.corrupt-`));
+  assert.equal(aside.length, 1, 'the corrupt file is kept aside for the operator');
+  assert.equal(readFileSync(join(dir, aside[0]!), 'utf8'), '{torn write');
+  assert.equal(readFileSync(file, 'utf8'), '[]', 'a fresh empty file stands in its place');
+  assert.match(logs[0]!, /residents\.json is corrupt/, 'the log names the file');
+  assert.equal(logs.length, 1, 'logged once, not per read');
+  s.put(entry(1));
+  assert.equal(new ResidentStore(file).all().length, 1, 'listing again works at once');
+  assert.deepEqual(residentsCommand(['list'], { CHARTER_DATA_DIR: dir }, () => undefined), 0, 'the operator command recovers too');
+});
+
+test('a residents.json with a malformed listing is set aside whole, never served half-built', () => {
+  for (const body of ['{"homeId":"x"}', '[{"homeId":"' + 'a'.repeat(16) + '"}]', '[null]', '[{"homeId":"' + 'a'.repeat(16) + '","leaseId":"l","web":"https://h.example","category":"nope","wallet":"0x0","listedAt":1,"selfPaidHours":0}]']) {
+    const dir = mkdtempSync(join(tmpdir(), 'residents-'));
+    const file = join(dir, RESIDENTS_FILE);
+    writeFileSync(file, body);
+    const s = new ResidentStore(file, () => undefined);
+    assert.deepEqual(s.all(), [], body);
+    assert.equal(readdirSync(dir).filter((n) => n.includes('.corrupt-')).length, 1, body);
+  }
 });
