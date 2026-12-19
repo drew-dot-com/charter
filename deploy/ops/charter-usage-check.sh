@@ -16,7 +16,10 @@
 # A lease paid by the door's allowance biller (CHARTER_ALLOW_ADDRESS) is judged by the account that approved
 # the allowance, read from allowances.jsonl: the biller pays every allowance hour, so its own address says
 # nothing about who rents. A biller lease with no such account is left out.
-# Seen ids live in $CHARTER_OPS_STATE/usage-seen.json. The first run records everything already
+# Seen ids live in $CHARTER_OPS_STATE/usage-seen.json, committed only after every alert
+# for the run is delivered: a failed send exits nonzero and leaves the seen state
+# untouched, so the next run retries the same events (a duplicate after a partial
+# delivery is preferable to a lost first-renter alert). The first run records everything already
 # there and sends nothing. Without --alert it prints what it would send and changes no state;
 # USAGE_SHOW_ALL=1 with no --alert also prints what a first run would hold back (a dry run of everything).
 set -uo pipefail
@@ -36,8 +39,12 @@ DATA="${CHARTER_DOOR_DATA:-/root/charter-door/data}"
 mkdir -p "$STATE"
 alert=0; [ "${1:-}" = --alert ] && alert=1
 
-# Python prints one message per event, separated by a NUL, and saves the seen set only with --alert.
+# Python prints one message per event, separated by a NUL, and with --alert writes the candidate
+# seen set to usage-seen.json.tmp; the shell commits it (mv over usage-seen.json) only once
+# every alert below is delivered, or at once when there is nothing to send.
 out="$(mktemp)"; trap 'rm -f "$out"' EXIT
+# A candidate left by a crashed run was never committed after delivery; drop it.
+[ "$alert" = 1 ] && rm -f "$STATE/usage-seen.json.tmp"
 USAGE_ALERT=$alert USAGE_STATE="$STATE/usage-seen.json" USAGE_DATA="$DATA" USAGE_OUT="$out" \
   USAGE_SHOW_ALL="${USAGE_SHOW_ALL:-0}" FIRST_PARTY_PAYERS="${FIRST_PARTY_PAYERS:-}" PROBE_PAYERS="${PROBE_PAYERS:-}" \
   USAGE_BILLER="${CHARTER_ALLOW_ADDRESS:-}" python3 -I - <<'EOF'
@@ -179,16 +186,34 @@ for cid, c in sorted(claims.items(), key=lambda kv: kv[1].get("createdAt", 0)):
 if first and not (os.environ["USAGE_SHOW_ALL"] == "1" and not alert):
     out = []  # the first run only records what is already there
 if alert:
+    # Candidate only: the shell commits this after delivery, never before it.
     tmp = state_file + ".tmp"
     json.dump({k: sorted(v) for k, v in S.items()}, open(tmp, "w"))
-    os.replace(tmp, state_file)
 open(os.environ["USAGE_OUT"], "w").write("\0".join(out))
 EOF
 
-[ -s "$out" ] || { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) usage: nothing new"; exit 0; }
+candidate="$STATE/usage-seen.json.tmp"
+if [ ! -s "$out" ]; then
+  # Nothing to send: a recording-only run (first run, a newly known listing kind)
+  # still commits its candidate, or it would record the same things forever.
+  if [ "$alert" = 1 ] && [ -f "$candidate" ]; then mv "$candidate" "$STATE/usage-seen.json"; fi
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) usage: nothing new"; exit 0
+fi
+failed=0
 while IFS= read -r -d '' m || [ -n "$m" ]; do
   [ -z "$m" ] && continue
   title="${m%%$'\n'*}"; detail=""; [ "$m" != "$title" ] && detail="${m#*$'\n'}"
-  if [ "$alert" = 1 ]; then "$here/charter-alert.sh" usage event "$title" "$detail"; else printf '%s\n%s\n---\n' "$title" "$detail"; fi
+  if [ "$alert" = 1 ]; then
+    "$here/charter-alert.sh" usage event "$title" "$detail" || failed=1
+  else printf '%s\n%s\n---\n' "$title" "$detail"; fi
 done < "$out"
+if [ "$alert" = 1 ]; then
+  if [ "$failed" = 1 ]; then
+    # Leave the seen state untouched: the next run retries these events.
+    rm -f "$candidate"
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) usage: alert delivery failed, seen state left for retry" >&2
+    exit 1
+  fi
+  [ -f "$candidate" ] && mv "$candidate" "$STATE/usage-seen.json"
+fi
 exit 0

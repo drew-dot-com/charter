@@ -86,5 +86,15 @@ NTFY_URL="$url" a m ok T fine; check_state "failed recovery send keeps state fai
 NTFY_URL="$url" a m ok T fine; check_state "retry after the channel recovers flips state to ok" m ok
 [ "$(grep -c ' RECOVERED ' "$T/alerts.log")" = 2 ] && echo "  pass: recovery logged once it is delivered" || { echo "  FAIL: RECOVERED count $(grep -c ' RECOVERED ' "$T/alerts.log")"; fails=$((fails + 1)); }
 
+# Event mode: the exit status is the delivery receipt for callers that stamp
+# their own state (charter-usage-check), so a failed send must exit nonzero.
+echo $(( $(cat "$T/ntfy.count") + 1 )) > "$T/ntfy.fail_n" # fail exactly the next request
+NTFY_URL="$url" a usage event T evt; rc=$?
+if [ "$rc" != 0 ]; then echo "  pass: event with a failed send exits nonzero"; else echo "  FAIL: event with a failed send exited 0"; fails=$((fails + 1)); fi
+NTFY_URL="$url" a usage event T evt; rc=$?
+if [ "$rc" = 0 ]; then echo "  pass: event delivered exits 0"; else echo "  FAIL: event delivered exited $rc"; fails=$((fails + 1)); fi
+a usage event T evt; rc=$?
+if [ "$rc" = 0 ]; then echo "  pass: event with no channel (log-only) exits 0"; else echo "  FAIL: event log-only exited $rc"; fails=$((fails + 1)); fi
+
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED: $fails"; exit 1; fi
