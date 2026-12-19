@@ -3,6 +3,34 @@ import { XError, type XClient } from './x.js';
 
 export const COMMAND_MAX_AGE_MS = 10 * 60_000;
 export const HEARTBEAT_MAX_AGE_MS = 15 * 60_000;
+/** The most of a Telegram answer read: a getUpdates page is well under this. */
+const MAX_ANSWER_BYTES = 8 * 1024 * 1024;
+
+/** `res`'s text, read a chunk at a time and refused past MAX_ANSWER_BYTES instead of buffered whole; null past the cap. */
+async function answerText(res: Response): Promise<string | null> {
+  const declared = Number(res.headers.get('content-length'));
+  const encoding = res.headers.get('content-encoding');
+  if ((!encoding || encoding === 'identity') && Number.isFinite(declared) && declared > MAX_ANSWER_BYTES) {
+    await res.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > MAX_ANSWER_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  // TextDecoder strips a leading BOM, as res.json() did; Buffer.toString keeps it.
+  return new TextDecoder().decode(Buffer.concat(chunks));
+}
 
 export interface TgUpdate { updateId: number; chatId: string; text: string; date: number }
 
@@ -24,9 +52,14 @@ export function telegramClient(token: string, chatId: string, fetchFn: typeof fe
     } catch {
       throw new Error(`telegram ${method}: request failed`);
     }
-    if (!res.ok) throw new Error(`telegram ${method}: HTTP ${res.status}`);
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`telegram ${method}: HTTP ${res.status}`);
+    }
     try {
-      return await res.json();
+      const text = await answerText(res);
+      if (text === null) throw new Error('over cap');
+      return JSON.parse(text) as unknown;
     } catch {
       throw new Error(`telegram ${method}: bad response`);
     }

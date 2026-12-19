@@ -302,3 +302,22 @@ test('runBot logs one line per failed poll and per failed handler, without the t
   assert.ok(lines.some((l) => l.includes('status broke')));
   assert.ok(lines.every((l) => !l.includes('SECRET')));
 });
+
+test('an answer past 8 MiB is stopped, not buffered whole', async () => {
+  let cancelled = false;
+  const chunk = new TextEncoder().encode(' '.repeat(64 * 1024));
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      controller.enqueue(chunk);
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const endless = (async () => new Response(body)) as unknown as typeof fetch;
+  await assert.rejects(telegramClient('SECRET', '42', endless).updates(), /bad response/);
+  assert.equal(cancelled, true, 'the reader is cancelled once the cap is crossed');
+  const declared = (async () =>
+    new Response('{}', { headers: { 'content-length': String(16 * 1024 * 1024) } })) as unknown as typeof fetch;
+  await assert.rejects(telegramClient('SECRET', '42', declared).updates(), /bad response/, 'a declared length over the cap is refused before reading');
+});
