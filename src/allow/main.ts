@@ -5,7 +5,8 @@
 // `docker exec` (docs/ops.md, Allowances). The commands never touch the key, the token, the lock or the
 // network: they write stops.json and resolutions.json, which the loop re-reads at the start of every cycle,
 // and status reads the files the loop wrote.
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { privateKeyToAccount } from 'viem/accounts';
 import { doorClient, type DoorClient } from '../fund/door-client.js';
@@ -39,10 +40,47 @@ const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object
 
 function writeAtomic(file: string, text: string): void {
   mkdirSync(join(file, '..'), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.tmp`;
-  writeFileSync(tmp, text, { mode: 0o600 });
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, file);
+  // A tmp name of this writer's own: the loop and an operator command write resolutions.json
+  // at the same time, and one shared `.tmp` lets the first rename move the second writer's
+  // text and the second rename fail with ENOENT.
+  const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    writeFileSync(tmp, text, { mode: 0o600 });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, file);
+  } finally {
+    try { unlinkSync(tmp); } catch { /* renamed, or never written */ }
+  }
+}
+
+/**
+ * Runs `fn` holding `file`'s short lock, so a read-modify-write of an operator file (a stop, a
+ * resolution) cannot lose a command written meanwhile by another process. The lock is held for
+ * milliseconds; one left by a crashed holder is stale after 30 s and taken over.
+ */
+function withFileLock<T>(file: string, fn: () => T): T {
+  mkdirSync(join(file, '..'), { recursive: true, mode: 0o700 });
+  const lock = `${file}.lock`;
+  const mine = `${process.pid}.${randomBytes(6).toString('hex')}`;
+  const deadline = Date.now() + 5_000;
+  for (;;) {
+    try {
+      writeFileSync(lock, mine, { flag: 'wx', mode: 0o600 });
+      break;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      try {
+        if (Date.now() - statSync(lock).mtimeMs > 30_000) { unlinkSync(lock); continue; }
+      } catch { continue; /* gone meanwhile: the wx create decides */ }
+      if (Date.now() > deadline) throw new Error(`${file} is locked by another command (${lock}); try again in a moment`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try { if (readFileSync(lock, 'utf8') === mine) unlinkSync(lock); } catch { /* already gone */ }
+  }
 }
 
 /** stops.json: the allowance ids Drew stopped. Missing is nothing stopped; unreadable throws. */
@@ -61,9 +99,12 @@ export function readStops(dir: string): string[] {
 /** `stop <allowanceId>`. Written atomically; the loop never writes this file. */
 export function stopCommand(dir: string, id: string): void {
   if (!ALLOWANCE_ID.test(id)) throw new Error('an allowance id is 32 hex characters (lowercase)');
-  const s = readStops(dir);
-  if (!s.includes(id)) s.push(id);
-  writeAtomic(join(dir, 'stops.json'), JSON.stringify({ stopped: s }));
+  const file = join(dir, 'stops.json');
+  withFileLock(file, () => {
+    const s = readStops(dir);
+    if (!s.includes(id)) s.push(id);
+    writeAtomic(file, JSON.stringify({ stopped: s }));
+  });
 }
 
 /**
@@ -90,9 +131,12 @@ export function readResolutions(dir: string): Record<string, Outcome> {
 export function resolveRefundCommand(dir: string, id: string, outcome: Outcome): void {
   if (!ALLOWANCE_ID.test(id)) throw new Error('an allowance id is 32 hex characters (lowercase)');
   if (!OUTCOMES.includes(outcome)) throw new Error('the outcome is sent, unsent or abandon');
-  const r = readResolutions(dir);
-  r[id] = outcome;
-  writeAtomic(join(dir, 'resolutions.json'), JSON.stringify(r));
+  const file = join(dir, 'resolutions.json');
+  withFileLock(file, () => {
+    const r = readResolutions(dir);
+    r[id] = outcome;
+    writeAtomic(file, JSON.stringify(r));
+  });
 }
 
 /**
@@ -131,9 +175,14 @@ function applyResolutions(dir: string, state: AllowState, problem: (key: string,
     if (res[id] === 'sent') e.creditMicro = '0';
   }
   saveState(join(dir, 'state.json'), state);
-  const left = readResolutions(dir);
-  for (const id of ids) if (left[id] === res[id]) delete left[id];
-  writeAtomic(join(dir, 'resolutions.json'), JSON.stringify(left));
+  // Under the same lock the command takes, so a resolution written between the re-read and
+  // the rename is not overwritten by the older copy.
+  const file = join(dir, 'resolutions.json');
+  withFileLock(file, () => {
+    const left = readResolutions(dir);
+    for (const id of ids) if (left[id] === res[id]) delete left[id];
+    writeAtomic(file, JSON.stringify(left));
+  });
 }
 
 export interface Problem { key: string; msg: string; at: number }

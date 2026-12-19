@@ -1,7 +1,8 @@
 // The biller's own record of the money it holds for each allowance. The door's allowance log is the public
 // mirror; this file is what keeps the biller from pulling, paying or refunding twice, so a broken one stops
 // the biller rather than starting it fresh.
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { EndReason } from '../door/allowances.js';
 
@@ -127,8 +128,14 @@ export function loadState(file: string): AllowState {
 /** Written whole to a tmp file (0600) and renamed over the old one, so a crash leaves one or the other. */
 export function saveState(file: string, s: AllowState): void {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.tmp`;
-  writeFileSync(tmp, JSON.stringify(s), { mode: 0o600 });
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, file);
+  // A tmp name of this writer's own, as in main.ts writeAtomic: a shared `.tmp` lets one
+  // writer's rename move another's text and the other's rename fail with ENOENT.
+  const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify(s), { mode: 0o600 });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, file);
+  } finally {
+    try { unlinkSync(tmp); } catch { /* renamed, or never written */ }
+  }
 }

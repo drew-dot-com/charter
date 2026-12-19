@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -220,4 +221,25 @@ test('parseArgs and status', () => {
   assert.equal(r.entries[0].refundInFlight.micro, '5');
   assert.equal(r.healthAt, T0);
   assert.equal(existsSync(join(d, 'state.json')), true);
+});
+
+test('concurrent stop and resolve-refund commands lose none of them', async () => {
+  const d = dir();
+  const stops = Array.from({ length: 6 }, () => hex());
+  const resolves = Array.from({ length: 6 }, () => hex());
+  const mainUrl = new URL('./main.ts', import.meta.url).href;
+  const run = (fn: string, id: string) => new Promise<void>((resolve, reject) => {
+    const code = `const url = process.argv[1]; process.argv[1] = ''; const m = await import(url); m[process.argv[2]](process.argv[3], process.argv[4], 'sent');`;
+    const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', code, '--', mainUrl, fn, d, id], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let err = '';
+    child.stderr.on('data', (c) => (err += c));
+    child.on('error', reject);
+    child.on('close', (status) => (status === 0 ? resolve() : reject(new Error(`${fn} ${id} exited ${status}: ${err}`))));
+  });
+  await Promise.all([
+    ...stops.map((id) => run('stopCommand', id)),
+    ...resolves.map((id) => run('resolveRefundCommand', id)),
+  ]);
+  assert.deepEqual(new Set(readStops(d)), new Set(stops));
+  assert.deepEqual(new Set(Object.keys(readResolutions(d))), new Set(resolves));
 });
