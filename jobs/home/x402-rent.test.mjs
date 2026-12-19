@@ -141,7 +141,7 @@ import { mkdtempSync, mkdirSync as mkdir, readFileSync as readFile, statSync, wr
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { declareReceipt, fileToPin, listHome, main, RESIDENT_CATEGORIES, unlistHome, onlyPinataExact, pinFile, pinPrice, PINATA_402 } from './x402-rent.mjs';
+import { declareReceipt, fileToPin, hashFile, listHome, main, RESIDENT_CATEGORIES, unlistHome, onlyPinataExact, pinFile, pinPrice, PINATA_402 } from './x402-rent.mjs';
 
 const PINATA_PAYEE = '0xc900f41481B4F7C612AF9Ce3B1d16A7A1B6bd96E';
 const CID = 'bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy';
@@ -160,6 +160,21 @@ test('fileToPin hashes a regular file, and refuses a directory, a missing path a
   assert.throws(() => fileToPin(join(dir, 'nope')), /no file at/);
   assert.throws(() => fileToPin(join(dir, 'empty')), /empty/);
   assert.throws(() => fileToPin(undefined), /needs a file/);
+});
+
+test('hashFile hashes a file in chunks, and refuses a directory, a missing path and an empty file', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hash-'));
+  // Past one read chunk, so the streamed hash is exercised across chunk boundaries.
+  const data = Buffer.alloc(3 * 1024 * 1024 + 7, 0x61);
+  writeFile(join(dir, 'big.bin'), data);
+  writeFile(join(dir, 'empty'), '');
+  const f = await hashFile(join(dir, 'big.bin'));
+  assert.equal(f.bytes, data.length);
+  assert.equal(f.sha256, createHash('sha256').update(data).digest('hex'));
+  await assert.rejects(hashFile(dir), /not a regular file/);
+  await assert.rejects(hashFile(join(dir, 'nope')), /no file at/);
+  await assert.rejects(hashFile(join(dir, 'empty')), /empty/);
+  await assert.rejects(hashFile(undefined), /needs a file/);
 });
 
 test('pinPrice reads the exact USDC-on-Base price, and refuses any other offer', () => {

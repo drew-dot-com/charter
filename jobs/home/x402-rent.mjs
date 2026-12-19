@@ -22,7 +22,7 @@
 // it, and the wallet above pays (0.10 USDC per GiB, floor 0.001). CHARTER_X402_MAX_PIN: the most one pin may
 // cost, micro-USDC (default 10000 = 0.01 USDC, about 100 MiB). Receipts are kept in ~/.charter/receipts.
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -82,8 +82,7 @@ export function pinPrice(header) {
   return { amount: BigInt(offer.amount), payTo: offer.payTo };
 }
 
-/** A regular, non-empty file: its bytes and their SHA-256 as hex. */
-export function fileToPin(path) {
+function pinStat(path) {
   if (!path) throw new Error('this command needs a file: charter-x402 receipt <file> | pin <file>');
   let st;
   try {
@@ -93,8 +92,32 @@ export function fileToPin(path) {
   }
   if (!st.isFile()) throw new Error(`${path} is not a regular file`);
   if (st.size === 0) throw new Error(`${path} is empty`);
+  return st;
+}
+
+/** A regular, non-empty file: its bytes and their SHA-256 as hex. */
+export function fileToPin(path) {
+  pinStat(path);
   const bytes = readFileSync(path);
   return { bytes, sha256: createHash('sha256').update(bytes).digest('hex') };
+}
+
+/**
+ * A regular, non-empty file's size and SHA-256 as hex, read in chunks. A receipt declares only
+ * the hash and the size, so it must not hold the whole file in memory: in a 1 GiB home, receipting
+ * a dataset near the memory limit was killed instead of signed. The count is of the bytes actually
+ * hashed, so the two always describe the same read.
+ */
+export async function hashFile(path) {
+  pinStat(path);
+  const hash = createHash('sha256');
+  let bytes = 0;
+  for await (const chunk of createReadStream(path)) {
+    bytes += chunk.length;
+    hash.update(chunk);
+  }
+  if (bytes === 0) throw new Error(`${path} is empty`);
+  return { bytes, sha256: hash.digest('hex') };
 }
 
 /**
@@ -413,7 +436,9 @@ export async function main(argv, env) {
   }
   if (cmd === 'receipt' || cmd === 'pin') {
     const path = takesFile ? rest[0] : undefined;
-    const { bytes, sha256 } = fileToPin(path);
+    // A pin uploads the bytes; a receipt only declares their hash, so it streams (hashFile).
+    const { bytes, sha256 } = cmd === 'pin' ? fileToPin(path) : await hashFile(path);
+    const size = cmd === 'pin' ? bytes.length : bytes;
     const saveDir = join(homedir(), '.charter', 'receipts');
     // Before any money moves: a pin that is to end in a receipt needs a lease to ask for.
     const leaseId = cmd === 'pin' && f['no-receipt'] ? undefined : leaseOf();
@@ -426,19 +451,19 @@ export async function main(argv, env) {
       const { wrapFetchWithPaymentFromConfig } = await import('@x402/fetch');
       const paidFetchFor = (payTo, cap) =>
         wrapFetchWithPaymentFromConfig(fetch, { schemes: [{ network: BASE, client: new ExactEvmScheme(acct) }], policies: [onlyPinataExact(payTo, cap)] });
-      log(`pinning ${path} (${bytes.length} bytes, sha256 ${sha256}) through Pinata, paid from ${acct.address}, at most ${usdc(max)} USDC`);
+      log(`pinning ${path} (${size} bytes, sha256 ${sha256}) through Pinata, paid from ${acct.address}, at most ${usdc(max)} USDC`);
       const pinned = await pinFile({ bytes, name: basename(path), base: env.PINATA_402_URL?.trim() || PINATA_402, max }, { fetch, paidFetchFor, address: acct.address });
       cid = pinned.cid;
       log(`pinned for ${usdc(pinned.price)} USDC: ${cid}`);
       log(`public for twelve months at ${pinned.url} (Pinata's public gateway can take minutes to show a new pin, and rate-limits)`);
       if (f['no-receipt']) {
-        console.log(JSON.stringify({ sha256, bytes: bytes.length, cid, url: pinned.url }, null, 2));
+        console.log(JSON.stringify({ sha256, bytes: size, cid, url: pinned.url }, null, 2));
         return 0;
       }
     }
     let got;
     try {
-      got = await declareReceipt({ door, leaseId, sha256, bytes: bytes.length, cid }, { fetch, saveDir });
+      got = await declareReceipt({ door, leaseId, sha256, bytes: size, cid }, { fetch, saveDir });
     } catch (e) {
       // The pin is paid and done either way: say so before the failure.
       if (cid) console.error(`charter-x402: the file is pinned (${cid}) but no receipt was signed. Ask again with: charter-x402 receipt ${path} --cid ${cid}`);
