@@ -125,7 +125,10 @@ export async function runTick(s: TickState, deps: TickDeps): Promise<void> {
       switch (out.kind) {
         case 'paid': {
           s.resyncs = 0;
-          s.nextIndex = index + 1;
+          // A duplicate answer (another payer already paid this index, and more since) names a paid
+          // count past index + 1: the next tick is that count, as in run-lease, or this page sends
+          // already-paid indexes until a status read happens to heal it.
+          s.nextIndex = Math.max(index + 1, out.paidIntervals);
           const l = s.lease!;
           // An accepted tick names the new paid time. A running lease with no paid time is never scheduled,
           // so an answer without one stops the ticks until the next status.
