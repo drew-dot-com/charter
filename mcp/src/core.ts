@@ -24,6 +24,14 @@ export const LEASE_ID = /^[0-9a-f]{32}$/;
 
 /** Longest text handed back for one page or one stream, so a tool answer stays readable. */
 export const MAX_TEXT = 20_000;
+/** A decoded output is bounded as a whole, not field by field: the host that wrote it is unvetted, so every
+ * string it carries is cut, a fetch result keeps at most the five pages the fetch job can make, a python
+ * result keeps only the fields the python job writes, an unknown shape comes back as cut raw text, and the
+ * serialized answer is capped last, so JSON escaping cannot expand a cut field back past the bound. The
+ * door's decoder (src/door/mcp.ts) holds the same table; the two are separate packages. */
+const MAX_PAGES = 5;
+const MAX_FIELD = 2_048;
+const MAX_DECODED_CHARS = 128_000;
 /**
  * The most output parts and bytes read for one lease, whatever the door says there are: the host's own output
  * bound, 8 MiB in parts of 48 KiB, so 171 parts (the door's MAX_OUTPUT_PARTS in src/door/host-http.ts).
@@ -295,10 +303,28 @@ export async function rent(d: Deps, job: Job, referral?: string | null): Promise
 }
 
 const iso = (ms: unknown): string => (typeof ms === 'number' && Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 19) + 'Z' : 'unknown');
-const cut = (s: unknown): string => {
+const cut = (s: unknown, max = MAX_TEXT): string => {
   const t = typeof s === 'string' ? s : '';
-  return t.length > MAX_TEXT ? `${t.slice(0, MAX_TEXT)}\n[cut: ${t.length - MAX_TEXT} more characters]` : t;
+  if (t.length <= max) return t;
+  // Never inside a surrogate pair: a straddling astral character is dropped whole and counted in the note.
+  const end = t.charCodeAt(max - 1) >= 0xd800 && t.charCodeAt(max - 1) <= 0xdbff && t.charCodeAt(max) >= 0xdc00 && t.charCodeAt(max) <= 0xdfff ? max - 1 : max;
+  return `${t.slice(0, end)}\n[cut: ${t.length - end} more characters]`;
 };
+
+/** The fields the python job writes (jobs/python/run.py), each kept only in the shape it writes it. */
+function pythonOf(out: any): Record<string, unknown> {
+  const kept: Record<string, unknown> = {};
+  if (typeof out.kind === 'string') kept.kind = cut(out.kind, 64);
+  if (out.exitCode === null || (typeof out.exitCode === 'number' && Number.isFinite(out.exitCode))) kept.exitCode = out.exitCode;
+  if (out.signal === null || typeof out.signal === 'string') kept.signal = out.signal === null ? null : cut(out.signal, 64);
+  if (typeof out.timedOut === 'boolean') kept.timedOut = out.timedOut;
+  if (typeof out.seconds === 'number' && Number.isFinite(out.seconds)) kept.seconds = out.seconds;
+  kept.stdout = cut(out.stdout);
+  kept.stderr = cut(out.stderr);
+  if (typeof out.stdoutTruncated === 'boolean') kept.stdoutTruncated = out.stdoutTruncated;
+  if (typeof out.stderrTruncated === 'boolean') kept.stderrTruncated = out.stderrTruncated;
+  return kept;
+}
 
 export interface LeaseView {
   leaseId: string;
@@ -506,21 +532,25 @@ export async function output(d: Pick<Deps, 'get'>, leaseId: string, parts: numbe
   } catch {
     return { raw: cut(text) };
   }
+  let decoded: unknown;
   if (Array.isArray(out?.pages)) {
-    return {
-      pages: out.pages.map((p: any) => ({
-        url: p.url,
-        ...(p.error ? { error: p.error } : {}),
-        text: cut(p.text),
-        screenshot: p.jpegBase64 ? 'taken (not returned here; it is in the raw output part)' : 'none',
+    decoded = {
+      pages: out.pages.slice(0, MAX_PAGES).map((p: any) => ({
+        url: cut(p?.url, MAX_FIELD),
+        ...(typeof p?.error === 'string' && p.error ? { error: cut(p.error, MAX_FIELD) } : {}),
+        text: cut(p?.text),
+        screenshot: p?.jpegBase64 ? 'taken (not returned here; it is in the raw output part)' : 'none',
       })),
+      ...(out.pages.length > MAX_PAGES ? { note: `${out.pages.length - MAX_PAGES} more pages were dropped; the whole output is in the raw output parts` } : {}),
     };
+  } else if (out && typeof out === 'object' && ('stdout' in out || 'exitCode' in out)) {
+    decoded = pythonOf(out);
+  } else {
+    decoded = { raw: cut(text) };
   }
-  if (out && typeof out === 'object' && ('stdout' in out || 'exitCode' in out)) {
-    const { stdout, stderr, ...rest } = out;
-    return { ...rest, stdout: cut(stdout), stderr: cut(stderr) };
-  }
-  return out;
+  return JSON.stringify(decoded).length <= MAX_DECODED_CHARS
+    ? decoded
+    : { note: `the decoded output is over ${MAX_DECODED_CHARS} characters, more than this server returns; the whole output is in the raw output parts` };
 }
 
 /** How long one status read is given to answer before the wait gives up on it, in steps: the clock here is the injected one, so a single sleep to the deadline would let a fast read lose the race in tests, where a sleep resolves at once. The last step is shortened to land exactly on the deadline instead of up to one step past it. */

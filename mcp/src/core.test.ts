@@ -508,6 +508,36 @@ test('fetch output drops the screenshots and long text is cut', async () => {
   assert.equal(d.gets.length, 5);
 });
 
+test('a decoded output is bounded as a whole, whatever shape the host wrote', async () => {
+  const read = async (o: unknown) => output(fake({ [`/v1/leases/${ID}/output/0`]: part(o) }), ID, 1) as Promise<any>;
+  const huge = 'x'.repeat(1_900_000);
+  // A page's url and error are cut like its text; a genuine page beside them is untouched.
+  const pages = await read({ pages: [{ url: huge, error: huge, text: 'kept' }, { url: 'https://b.example', text: 'also kept' }] });
+  assert.ok(pages.pages[0].url.length < 2_200 && pages.pages[0].error.length < 2_200, 'url and error are cut');
+  assert.equal(pages.pages[0].text, 'kept');
+  assert.deepEqual(pages.pages[1], { url: 'https://b.example', text: 'also kept', screenshot: 'none' });
+  // Page count is capped at the five a fetch job can make, and the drop is named.
+  const many = await read({ pages: Array.from({ length: 20_000 }, () => ({})) });
+  assert.equal(many.pages.length, 5);
+  assert.match(many.note, /19995 more pages were dropped/);
+  assert.ok(JSON.stringify(many).length < 128_000);
+  // A python result keeps only the fields the python job writes, in their shapes.
+  const py = await read({ kind: 'python', exitCode: 0, signal: null, timedOut: false, seconds: 0.1, stdout: 'ok', stderr: '', blob: huge });
+  assert.deepEqual(py, { kind: 'python', exitCode: 0, signal: null, timedOut: false, seconds: 0.1, stdout: 'ok', stderr: '' });
+  const badCode = await read({ exitCode: huge, stdout: 'ok', stderr: '' });
+  assert.equal(badCode.exitCode, undefined);
+  // An unknown shape comes back as cut raw text, never whole.
+  const unknown = await read({ blob: huge });
+  assert.ok(unknown.raw.length <= MAX_TEXT + 100 && unknown.blob === undefined);
+  // A cut never lands inside a surrogate pair: the straddling character drops whole and is counted.
+  const astral = await read({ exitCode: 0, stdout: `${'a'.repeat(MAX_TEXT - 1)}\u{1F600}${'b'.repeat(10)}`, stderr: '' });
+  assert.equal(astral.stdout, `${'a'.repeat(MAX_TEXT - 1)}\n[cut: 12 more characters]`);
+  // JSON escaping cannot expand cut fields back past the bound: the whole answer falls back to a note.
+  const escaped = await read({ pages: Array.from({ length: 5 }, () => ({ url: 'https://a.example', text: '\u0001'.repeat(MAX_TEXT) })) });
+  assert.match(escaped.note, /over 128000 characters/);
+  assert.equal(escaped.pages, undefined);
+});
+
 test('an output the host may store whole, past 3 MiB, is read in every part the door serves', async () => {
   // The host keeps result.json up to 8 MiB in 48 KiB parts, and the door serves up to 171 of them.
   const PART = 48 * 1024;

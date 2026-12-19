@@ -23,6 +23,14 @@ const CALL_TIMEOUT_MS = 25_000;
 const MAX_PARTS = 16;
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 const MAX_TEXT = 20_000;
+/** A decoded output is bounded as a whole, not field by field: the host that wrote it is unvetted, so every
+ * string it carries is cut, a fetch result keeps at most the five pages the fetch job can make, a python
+ * result keeps only the fields the python job writes, an unknown shape comes back as cut raw text, and the
+ * serialized answer is capped last, so JSON escaping cannot expand a cut field back past the bound. The
+ * local server's decoder (mcp/src/core.ts) holds the same table; the two are separate packages. */
+const MAX_PAGES = 5;
+const MAX_FIELD = 2_048;
+const MAX_DECODED_CHARS = 128_000;
 
 const INSTRUCTIONS =
   'Charter rents a sandboxed machine by the hour, paid in USDC on Base over x402, with no account. This remote server is free and read-mostly: it lists the machines on sale, reads a lease, pitches the grant fund for a free month of a home, and reads a grant or a referral address. It holds no wallet and cannot pay. To rent, call charter_how_to_rent: either make one x402 call to POST https://charterhome.dev/v1/rent with your own wallet, or run the local server `npx -y charter-mcp`, which has paid tools and its own capped wallet. Hosts are run by independent operators, not vetted by Charter, and an operator can see what runs on its machine.';
@@ -85,10 +93,28 @@ function doorOf(req: express.Request): Door {
 }
 
 const errorOf = (r: Answer): string => (typeof r.body?.error === 'string' ? r.body.error.slice(0, 60) : `status ${r.status}`);
-const cut = (s: unknown): string => {
+const cut = (s: unknown, max = MAX_TEXT): string => {
   const t = typeof s === 'string' ? s : s === undefined || s === null ? '' : String(s);
-  return t.length > MAX_TEXT ? `${t.slice(0, MAX_TEXT)}\n[cut: ${t.length - MAX_TEXT} more characters; the whole output is at /v1/leases/<leaseId>/output/<part>]` : t;
+  if (t.length <= max) return t;
+  // Never inside a surrogate pair: a straddling astral character is dropped whole and counted in the note.
+  const end = t.charCodeAt(max - 1) >= 0xd800 && t.charCodeAt(max - 1) <= 0xdbff && t.charCodeAt(max) >= 0xdc00 && t.charCodeAt(max) <= 0xdfff ? max - 1 : max;
+  return `${t.slice(0, end)}\n[cut: ${t.length - end} more characters; the whole output is at /v1/leases/<leaseId>/output/<part>]`;
 };
+
+/** The fields the python job writes (jobs/python/run.py), each kept only in the shape it writes it. */
+function pythonOf(out: any): Record<string, unknown> {
+  const kept: Record<string, unknown> = {};
+  if (typeof out.kind === 'string') kept.kind = cut(out.kind, 64);
+  if (out.exitCode === null || (typeof out.exitCode === 'number' && Number.isFinite(out.exitCode))) kept.exitCode = out.exitCode;
+  if (out.signal === null || typeof out.signal === 'string') kept.signal = out.signal === null ? null : cut(out.signal, 64);
+  if (typeof out.timedOut === 'boolean') kept.timedOut = out.timedOut;
+  if (typeof out.seconds === 'number' && Number.isFinite(out.seconds)) kept.seconds = out.seconds;
+  kept.stdout = cut(out.stdout);
+  kept.stderr = cut(out.stderr);
+  if (typeof out.stdoutTruncated === 'boolean') kept.stdoutTruncated = out.stdoutTruncated;
+  if (typeof out.stderrTruncated === 'boolean') kept.stderrTruncated = out.stderrTruncated;
+  return kept;
+}
 
 /** A finished job's output, decoded: a python job's streams and exit code, or a fetch job's pages without the screenshots. */
 async function outputOf(door: Door, leaseId: string, parts: number): Promise<unknown> {
@@ -111,21 +137,25 @@ async function outputOf(door: Door, leaseId: string, parts: number): Promise<unk
   } catch {
     return { raw: cut(text) };
   }
+  let decoded: unknown;
   if (Array.isArray(out?.pages)) {
-    return {
-      pages: out.pages.map((p: any) => ({
-        url: p?.url,
-        ...(p?.error ? { error: p.error } : {}),
+    decoded = {
+      pages: out.pages.slice(0, MAX_PAGES).map((p: any) => ({
+        url: cut(p?.url, MAX_FIELD),
+        ...(typeof p?.error === 'string' && p.error ? { error: cut(p.error, MAX_FIELD) } : {}),
         text: cut(p?.text),
         screenshot: p?.jpegBase64 ? 'taken (not returned here; it is in the raw output part)' : 'none',
       })),
+      ...(out.pages.length > MAX_PAGES ? { note: `${out.pages.length - MAX_PAGES} more pages were dropped; ${raw}` } : {}),
     };
+  } else if (out && typeof out === 'object' && ('stdout' in out || 'exitCode' in out)) {
+    decoded = pythonOf(out);
+  } else {
+    decoded = { raw: cut(text) };
   }
-  if (out && typeof out === 'object' && ('stdout' in out || 'exitCode' in out)) {
-    const { stdout, stderr, ...rest } = out;
-    return { ...rest, stdout: cut(stdout), stderr: cut(stderr) };
-  }
-  return out;
+  return JSON.stringify(decoded).length <= MAX_DECODED_CHARS
+    ? decoded
+    : { note: `the decoded output is over ${MAX_DECODED_CHARS} characters, more than this server returns; ${raw}` };
 }
 
 const text = (o: unknown) => ({ content: [{ type: 'text' as const, text: typeof o === 'string' ? o : JSON.stringify(o, null, 2) }] });

@@ -159,6 +159,42 @@ test('charter_lease reads a lease the door knows, with a finished job\'s output 
   }
 });
 
+test('charter_lease bounds a finished job\'s decoded output as a whole, whatever shape the host wrote', async () => {
+  const done: Lease = { leaseId: LEASE, state: 'done', createdAt: 1_000, paidIntervals: 1, paidThrough: 31_000, outputParts: 1 } as Lease;
+  let written: unknown = { stdout: '45\n', stderr: '', exitCode: 0 };
+  const d = await start({}, host({
+    status: async () => done,
+    outputPart: async (_id, part) => ({ part, parts: 1, data: Buffer.from(JSON.stringify(written)).toString('base64') }),
+  }));
+  try {
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
+    const c = await d.client();
+    const read = async (o: unknown) => {
+      written = o;
+      const r = await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } });
+      assert.equal(isError(r), false, textOf(r));
+      return JSON.parse(textOf(r)).output;
+    };
+    const huge = 'x'.repeat(900_000);
+    // Positive control: a genuine python result is untouched, extra host fields are dropped.
+    assert.deepEqual(await read({ kind: 'python', exitCode: 0, seconds: 0.1, stdout: 'ok', stderr: '', blob: huge }),
+      { kind: 'python', exitCode: 0, seconds: 0.1, stdout: 'ok', stderr: '' });
+    const pages = await read({ pages: [{ url: huge, error: huge, text: 'kept' }] });
+    assert.ok(pages.pages[0].url.length < 2_200 && pages.pages[0].error.length < 2_200, 'url and error are cut');
+    assert.equal(pages.pages[0].text, 'kept');
+    const many = await read({ pages: Array.from({ length: 20_000 }, () => ({})) });
+    assert.equal(many.pages.length, 5);
+    assert.match(many.note, /19995 more pages were dropped/);
+    const unknown = await read({ blob: huge });
+    assert.ok(unknown.raw.length <= 20_100 && unknown.blob === undefined);
+    // A cut never lands inside a surrogate pair.
+    const astral = await read({ exitCode: 0, stdout: `${'a'.repeat(19_999)}\u{1F600}${'b'.repeat(10)}`, stderr: '' });
+    assert.ok(astral.stdout.startsWith(`${'a'.repeat(19_999)}\n[cut: 12 more characters;`));
+  } finally {
+    await d.close();
+  }
+});
+
 test('charter_grant_pitch and charter_grant_status go through the grant routes', async () => {
   const d = await start();
   try {
