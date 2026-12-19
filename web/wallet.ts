@@ -45,7 +45,7 @@ export interface ExpectedPayment {
   payTo: string;
 }
 
-const sameAddress = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+const sameAddress = (a: unknown, b: string): boolean => typeof a === 'string' && a.toLowerCase() === b.toLowerCase();
 
 /** The renter's batch-settlement channel: a session key for vouchers and the channel records, or batch off. */
 export interface ChannelOptions {
@@ -63,7 +63,7 @@ function matches(r: PaymentRequirements, e: ExpectedPayment): boolean {
     r.network === e.network &&
     sameAddress(r.asset, e.asset) &&
     sameAddress(r.payTo, e.payTo) &&
-    /^\d+$/.test(r.amount) &&
+    typeof r.amount === 'string' && /^\d+$/.test(r.amount) &&
     BigInt(r.amount) === e.amount
   );
 }
