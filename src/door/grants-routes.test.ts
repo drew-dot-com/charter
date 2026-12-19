@@ -201,6 +201,14 @@ test('a fund report older than 10 minutes reads closed: no pitches, open false, 
     // a fresh report opens it again
     assert.equal((await jpost(s, '/v1/fund/public', pub, auth, 'PUT')).status, 200);
     assert.equal((await s.post(body())).status, 201);
+    // a report stamped ahead of the door clock (clock step back, restored file) is not fresh
+    writeFileSync(join(s.dir, 'fund-public.json'), JSON.stringify({ ...pub, reportedAt: s.clock.t + 3_600_000 }));
+    const future = (await (await s.get('/v1/grants')).json()) as { fund: Record<string, unknown> };
+    assert.equal(future.fund.open, false);
+    assert.equal(future.fund.grantsLeft, 0);
+    assert.deepEqual(await (await s.post(body())).json(), { error: 'fund_closed' });
+    writeFileSync(join(s.dir, 'fund-public.json'), JSON.stringify({ ...pub, reportedAt: s.clock.t }));
+    assert.equal(((await (await s.get('/v1/grants')).json()) as { fund: { open: boolean } }).fund.open, true, 'age 0 is fresh');
   } finally {
     s.close();
   }

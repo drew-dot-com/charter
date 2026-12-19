@@ -255,7 +255,7 @@ export function readFundPublic(file: string, now: number): FundPublic | null {
   if (typeof f !== 'object' || f === null || Array.isArray(f)) return null;
   const r = f as Record<string, unknown>;
   if (typeof r.address !== 'string' || typeof r.balanceMicro !== 'string') return null;
-  const fresh = typeof r.reportedAt === 'number' && Number.isFinite(r.reportedAt) && now - r.reportedAt <= FUND_STALE_MS;
+  const fresh = typeof r.reportedAt === 'number' && Number.isFinite(r.reportedAt) && r.reportedAt <= now && now - r.reportedAt <= FUND_STALE_MS;
   const open = r.open === true && fresh;
   const left = typeof r.grantsLeft === 'number' && Number.isSafeInteger(r.grantsLeft) && r.grantsLeft > 0 ? r.grantsLeft : 0;
   return { address: r.address, balanceMicro: r.balanceMicro, grantsLeft: open ? left : 0, open };
