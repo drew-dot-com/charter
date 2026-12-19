@@ -76,6 +76,20 @@ test('leaseLive keeps a lease that paid ahead until its paid time runs out, plus
   assert.equal(leaseLive({ ...ahead, stopped: true }, start + 20 * H), false);
 });
 
+test('leaseLive counts a slept lease at the sleep rate, so a home asleep on paid time stays live', () => {
+  const H = 3_600_000;
+  const M = 60_000;
+  const start = 1_000 * H;
+  // 24 hourly ticks paid, then the home slept: each paid hour can last twelve (src/sleep.ts).
+  const slept = lease({ createdAt: start, lastTickAt: start + 5 * M, ticksPaidToHost: 24, slept: true });
+  assert.equal(leaseLive(slept, start + 100 * H), true);
+  assert.equal(leaseLive(slept, start + 289 * H + 10 * M), true);
+  assert.equal(leaseLive(slept, start + 289 * H + 10 * M + 1), false);
+  assert.equal(leaseLive({ ...slept, stopped: true }, start + 100 * H), false);
+  // The same lease awake is long over at +100h.
+  assert.equal(leaseLive({ ...slept, slept: false }, start + 100 * H), false);
+});
+
 test('leaseLive is false for a stopped lease and for one whose last tick is over two intervals and ten minutes old', () => {
   const H = 3_600_000;
   const M = 60_000;
