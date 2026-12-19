@@ -60,10 +60,13 @@ export function hoursPerPaidHour(l: Pick<Lease, 'sleep'>): number {
   return asleep(l) ? l.sleep!.hoursPerPaidHour : 1;
 }
 
-/** The schedule's next wake strictly after a repeat that has passed; a time still ahead is kept. Undefined: none. */
+/** The schedule's next wake strictly after a repeat that has passed; a time still ahead is kept, and a single wake already past is due, not dropped. Undefined: none. */
 export function nextWake(s: SleepRequest, now: number): number | undefined {
   if (s.wakeAt === undefined || s.wakeAt > now) return s.wakeAt;
-  if (s.everyMinutes === undefined) return undefined;
+  // The door judged this wake ahead on its clock; on a host clock ahead of the door's it is already past.
+  // Keeping it makes the home wake as soon as its box is gone, as reschedule() of a sleeping home does,
+  // instead of sleeping with no wake time at all.
+  if (s.everyMinutes === undefined) return s.wakeAt;
   const every = s.everyMinutes * MINUTE_MS;
   return s.wakeAt + (Math.floor((now - s.wakeAt) / every) + 1) * every;
 }
