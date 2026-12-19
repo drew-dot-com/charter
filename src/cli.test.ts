@@ -875,7 +875,7 @@ test('status says a static address serves files, not port 8080', async () => {
 
 test('a home web address on a non-public host is dropped, as a non-public ssh login is', () => {
   const ssh = { host: 'host.example.com', port: 22003, user: 'tenant' as const };
-  for (const url of ['https://127.0.0.1', 'https://10.0.0.5', 'https://192.168.1.1', 'https://169.254.169.254', 'https://0x7f.0.0.1', 'https://127.1', 'https://foo.localhost', 'https://router.local']) {
+  for (const url of ['https://127.0.0.1', 'https://10.0.0.5', 'https://192.168.1.1', 'https://169.254.169.254', 'https://0x7f.0.0.1', 'https://127.1', 'https://foo.localhost', 'https://router.local', 'https://router.home.arpa', 'https://nas.home.arpa', 'https://host.internal', 'https://db.corp.internal']) {
     assert.equal(validAccess({ ssh, http: { url, port: 8080 } })?.http, undefined, url);
   }
   for (const url of ['https://habc123.homes.example.com', 'https://37.27.86.235']) {
