@@ -62,6 +62,8 @@ test('geminiModel fails on a blocked prompt, a non-STOP finish, no text, or bad 
     { candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: '{}' }] } }] },
     { candidates: [{ content: { parts: [{ text: '{}' }] } }] },
     { candidates: [] },
+    { candidates: [null] },
+    { candidates: [{ finishReason: 'STOP', content: { parts: [null] } }] },
     {},
     ok(''),
     ok('not json'),
