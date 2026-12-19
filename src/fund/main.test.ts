@@ -40,6 +40,15 @@ test('a missing stops.json reads as nothing stopped; a broken one throws', () =>
   assert.throws(() => readStops(d), /stops\.json/);
 });
 
+test('a state path that cannot be read for a reason other than absence does not start fresh', () => {
+  const d = dir();
+  // The parent is a regular file, so the read fails ENOTDIR: existsSync answered false for
+  // that too, and loadState started fresh over a record it simply could not reach.
+  writeFileSync(join(d, 'not-a-dir'), 'x');
+  assert.throws(() => loadState(join(d, 'not-a-dir', 'state.json')), /does not read \(ENOTDIR\); refusing to start fresh/);
+  assert.deepEqual(loadState(join(d, 'missing.json')).grants, {});
+});
+
 test('status prints grants and balance without the key', () => {
   const d = dir();
   const s = emptyState();
