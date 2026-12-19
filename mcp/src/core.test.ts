@@ -494,6 +494,17 @@ test('fetch output drops the screenshots and long text is cut', async () => {
   assert.equal(d.gets.length, 5);
 });
 
+test('fetch output with a page entry that is not an object reads as an empty page', async () => {
+  const whole = Buffer.from(JSON.stringify({ pages: [null, 'x', { url: 'https://a.example', text: 'z' }] }));
+  const d = fake({ [`/v1/leases/${ID}/output/0`]: { status: 200, body: { part: 0, parts: 1, data: whole.toString('base64') } } });
+  const out = (await output(d, ID, 1)) as { pages: any[] };
+  assert.deepEqual(out.pages, [
+    { url: '', text: '', screenshot: 'none' },
+    { url: '', text: '', screenshot: 'none' },
+    { url: 'https://a.example', text: 'z', screenshot: 'none' },
+  ]);
+});
+
 test('an output the host may store whole, past 3 MiB, is read in every part the door serves', async () => {
   // The host keeps result.json up to 8 MiB in 48 KiB parts, and the door serves up to 171 of them.
   const PART = 48 * 1024;
