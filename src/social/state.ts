@@ -40,6 +40,12 @@ export interface SocialState {
 }
 
 export const LEAD_AUTHORS_MAX = 2000;
+/** Newest event ids kept; older events are stale (>6h) and are marked seen unposted if re-detected. */
+export const SEEN_MAX = 20_000;
+/** Newest replied conversations kept; older mentions are behind the cursor and past the 24h age gate. */
+export const REPLIED_MAX = 2000;
+/** Newest attempt keys kept; older keys belong to terminal events, mentions and leads. */
+export const ATTEMPTS_MAX = 5000;
 
 const LOG_MAX = 500;
 
@@ -82,6 +88,10 @@ export class StateStore {
     fn(s);
     if (s.log.length > LOG_MAX) s.log = s.log.slice(-LOG_MAX);
     if (s.leads.authors.length > LEAD_AUTHORS_MAX) s.leads.authors = s.leads.authors.slice(-LEAD_AUTHORS_MAX);
+    if (s.seen.length > SEEN_MAX) s.seen = s.seen.slice(-SEEN_MAX);
+    if (s.repliedConversations.length > REPLIED_MAX) s.repliedConversations = s.repliedConversations.slice(-REPLIED_MAX);
+    const attemptEntries = Object.entries(s.attempts);
+    if (attemptEntries.length > ATTEMPTS_MAX) s.attempts = Object.fromEntries(attemptEntries.slice(-ATTEMPTS_MAX));
     mkdirSync(dirname(this.file), { recursive: true });
     const tmp = `${this.file}.tmp`;
     writeFileSync(tmp, JSON.stringify(s, null, 2), { mode: 0o600 });

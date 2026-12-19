@@ -131,6 +131,22 @@ test('StateStore keeps only the last 500 log rows', () => {
   assert.equal(s.log[499]?.text, 't519');
 });
 
+test('StateStore caps seen, repliedConversations and attempts at the newest entries', () => {
+  const st = new StateStore(join(dir(), 'state.json'), () => D1);
+  st.update((s) => {
+    for (let i = 0; i < 20_005; i++) s.seen.push(`e${i}`);
+    for (let i = 0; i < 2005; i++) s.repliedConversations.push(`c${i}`);
+    for (let i = 0; i < 5005; i++) s.attempts[`k${i}`] = 1;
+  });
+  const s = st.get();
+  assert.equal(s.seen.length, 20_000);
+  assert.equal(s.seen[0], 'e5');
+  assert.equal(s.repliedConversations.length, 2000);
+  assert.equal(s.repliedConversations[0], 'c5');
+  assert.equal(Object.keys(s.attempts).length, 5000);
+  assert.equal(Object.keys(s.attempts)[0], 'k5');
+});
+
 test('the paused state written after a corrupt file survives further reads and new stores', () => {
   const d = dir();
   const f = join(d, 'state.json');
