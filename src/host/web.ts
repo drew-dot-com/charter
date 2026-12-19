@@ -29,7 +29,7 @@ export interface HomeWebDeps {
 }
 
 /** Headers that belong to one connection, not to the request or the answer. */
-const HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'upgrade']);
+const HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade']);
 
 function note(res: ServerResponse, status: number, text: string): void {
   if (res.headersSent) return void res.destroy();
