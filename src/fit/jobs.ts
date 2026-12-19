@@ -202,6 +202,7 @@ export class FitStore {
       j.status = 'no_home';
       j.finishedAt = now;
       j.reason = 'the service restarted during the run';
+      if (j.retries >= MAX_RETRIES) delete j.script;
       n++;
     }
     if (n) this.save(s);

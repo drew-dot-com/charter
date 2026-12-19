@@ -97,3 +97,23 @@ test('the file store survives a new process; recover turns a running job into a 
   assert.equal(b.retryBlocked(running.id, T0 + 5), undefined);
   assert.equal(b.get(done.id, T0 + KEEP_MS + 1), undefined);
 });
+
+test('recover drops the script when no retry is left, and keeps it while one is', () => {
+  const kept = new FitStore();
+  const first = kept.start(REQ, T0);
+  assert.equal(kept.recover(T0 + 1), 1);
+  assert.equal(kept.get(first.id, T0 + 1)!.script, 'echo hi');
+  assert.equal(kept.retryBlocked(first.id, T0 + 1), undefined);
+
+  const s = new FitStore();
+  const j = s.start(REQ, T0);
+  for (let i = 0; i < MAX_RETRIES; i++) {
+    s.noHome(j.id, 'again', T0);
+    s.retry(j.id, T0);
+  }
+  assert.equal(s.recover(T0 + 1), 1);
+  assert.equal(s.get(j.id, T0 + 1)!.status, 'no_home');
+  assert.equal(s.get(j.id, T0 + 1)!.script, undefined);
+  assert.equal(s.retryBlocked(j.id, T0 + 1), 'not_retryable');
+  assert.equal(publicJob(s.get(j.id, T0 + 1)!).retry, 'no retries left');
+});
