@@ -207,6 +207,14 @@ test('pendingGrowthBytes adds up what each home disk may still grow by, and is 0
   assert.ok(pending > 60 * 1024 * 1024 && pending <= 64 * 1024 * 1024, String(pending));
 });
 
+test('pendingGrowthBytes refuses a homes directory it cannot read, instead of counting no growth', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'homes-'));
+  const file = join(dir, 'file');
+  await writeFile(file, 'not a directory');
+  await assert.rejects(pendingGrowthBytes(file));
+  assert.equal(await pendingGrowthBytes(join(dir, 'absent')), 0, 'a missing directory still has no disks');
+});
+
 test('freeBytes reports a positive number for a real directory', async () => {
   assert.ok((await freeBytes(tmpdir())) > 0);
 });
