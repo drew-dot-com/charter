@@ -83,10 +83,15 @@ export function maxCostMicro(b: RecurringBounty): bigint {
 export function parseRecurringStarts(raw: string | undefined): Map<RecurringId, number> {
   const on = new Map<RecurringId, number>();
   for (const entry of (raw ?? '').split(',').map((e) => e.trim()).filter((e) => e !== '')) {
-    const [id = '', iso = ''] = entry.split('@');
+    const [id = '', iso = '', extra] = entry.split('@');
     const b = RECURRING_BOUNTIES.find((x) => x.id === id);
-    const start = Date.parse(iso);
-    if (!b || on.has(b.id) || !Number.isFinite(start) || start % DAY_MS !== 0) {
+    // Date.parse rolls a day that does not exist (2027-02-31) and an hour of 24 into the next day, and reads
+    // times that are not ISO at all: the written day must be a real one, or the periods start on another day.
+    const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(iso);
+    const day = m ? new Date(Date.UTC(+m[1]!, +m[2]! - 1, +m[3]!)) : undefined;
+    const real = m !== null && day!.getUTCFullYear() === +m[1]! && day!.getUTCMonth() === +m[2]! - 1 && day!.getUTCDate() === +m[3]! && +m[4]! < 24 && +m[5]! < 60 && +m[6]! < 60;
+    const start = real ? Date.parse(iso) : NaN;
+    if (!b || extra !== undefined || on.has(b.id) || !Number.isFinite(start) || start % DAY_MS !== 0) {
       throw new Error(`CHARTER_RECURRING_BOUNTIES must be <id>@<ISO time at 00:00 UTC>, comma separated, each of ${RECURRING_BOUNTIES.map((x) => x.id).join(', ')} at most once: ${JSON.stringify(entry)}`);
     }
     on.set(b.id, start);
