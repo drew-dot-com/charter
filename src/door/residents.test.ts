@@ -64,6 +64,21 @@ test('homeFacts adds paid hours over every lease of the home and takes the earli
   assert.deepEqual(homeFacts(ls, 'C'), { residentSince: 0, paidHours: 0 });
 });
 
+test('homeFacts counts a tick as its lease interval, not an hour, in both directions', () => {
+  const at = (ticks: number, intervalSeconds: number) =>
+    homeFacts([lease({ homeId: 'A', createdAt: 50, ticksPaidByRenter: ticks, offer: { intervalSeconds } as DoorLease['offer'] })], 'A').paidHours;
+  assert.equal(at(24, 60), 0); // 24 paid minutes, not the 24 hours the listing gate wants
+  assert.equal(at(24, 1800), 12);
+  assert.equal(at(24, 30), 0);
+  assert.equal(at(1, 86_400), 24); // one daily tick is a paid day
+  assert.equal(at(2, 7200), 4);
+  assert.equal(at(24, 3600), 24); // hourly control, unchanged
+  // Partial hours from different leases add up before the floor.
+  const halves = [1800, 1800].map((intervalSeconds, i) =>
+    lease({ leaseId: String(i), homeId: 'A', createdAt: 50, ticksPaidByRenter: 1, offer: { intervalSeconds } as DoorLease['offer'] }));
+  assert.equal(homeFacts(halves, 'A').paidHours, 1);
+});
+
 test('leaseLive keeps a lease that paid ahead until its paid time runs out, plus one interval and ten minutes', () => {
   const H = 3_600_000;
   const M = 60_000;
@@ -150,13 +165,36 @@ test('put lower-cases the wallet and a second put of the same home replaces it',
 test('countTick adds an hour only when the payer is the listed wallet, in any case', () => {
   const s = new ResidentStore();
   s.put(listing());
-  s.countTick('lease-1', '0xother');
-  s.countTick('lease-1', undefined);
-  s.countTick('nope', PAY);
+  s.countTick('lease-1', '0xother', 3600);
+  s.countTick('lease-1', undefined, 3600);
+  s.countTick('nope', PAY, 3600);
   assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 0);
-  s.countTick('lease-1', PAY);
-  s.countTick('lease-1', PAY.toUpperCase().replace('0X', '0x'));
+  s.countTick('lease-1', PAY, 3600);
+  s.countTick('lease-1', PAY.toUpperCase().replace('0X', '0x'), 3600);
   assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 2);
+});
+
+test('countTick counts a tick as its lease interval, accumulating seconds into whole hours', () => {
+  const id = 'a'.repeat(16);
+  const s = new ResidentStore();
+  s.put(listing());
+  for (let i = 0; i < 24; i++) s.countTick('lease-1', PAY, 1800);
+  assert.equal(s.get(id)?.selfPaidHours, 12); // 24 half-hour ticks, not 24 hours
+  const t = new ResidentStore();
+  t.put(listing());
+  t.countTick('lease-1', PAY, 1800);
+  assert.equal(t.get(id)?.selfPaidHours, 0); // a half hour is not rounded up or away
+  t.countTick('lease-1', PAY, 1800);
+  assert.equal(t.get(id)?.selfPaidHours, 1);
+  t.countTick('lease-1', PAY, 86_400);
+  assert.equal(t.get(id)?.selfPaidHours, 25); // one daily tick adds its day
+  // A listing written before selfPaidSeconds keeps its stored hours as the base.
+  const u = new ResidentStore();
+  u.put(listing({ selfPaidHours: 5 }));
+  u.countTick('lease-1', PAY, 1800);
+  assert.equal(u.get(id)?.selfPaidHours, 5);
+  u.countTick('lease-1', PAY, 1800);
+  assert.equal(u.get(id)?.selfPaidHours, 6);
 });
 
 test('cardFailed keeps the first failure time, and cardOk clears it', () => {
@@ -178,7 +216,7 @@ test('a store with a file gives back its listings and counters to a second insta
   const file = join(mkdtempSync(join(tmpdir(), 'residents-')), 'sub', 'residents.json');
   const a = new ResidentStore(file);
   a.put(listing());
-  a.countTick('lease-1', PAY);
+  a.countTick('lease-1', PAY, 3600);
   a.cardFailed('a'.repeat(16), 9);
   const b = new ResidentStore(file);
   assert.equal(b.get('a'.repeat(16))?.selfPaidHours, 1);
