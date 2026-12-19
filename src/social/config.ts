@@ -60,10 +60,10 @@ function hostOf(url: string): string {
   }
 }
 
-function positive(v: string | undefined, dflt: number, name: string, missing: string[]): number {
+function positive(v: string | undefined, dflt: number, name: string, missing: string[], integer = false): number {
   const s = v?.trim();
   if (!s) return dflt;
-  const n = Number(s);
+  const n = (integer ? /^\d+$/ : /^\d+(?:\.\d+)?$/).test(s) ? Number(s) : Number.NaN;
   if (!Number.isFinite(n) || n <= 0) {
     missing.push(`${name} must be a positive number`);
     return dflt;
@@ -98,7 +98,7 @@ export function parseSocialConfig(env: NodeJS.ProcessEnv, readFile: (p: string) 
 
   const spendCapUsdDay = positive(env.SPEND_CAP_USD_DAY, 2, 'SPEND_CAP_USD_DAY', missing);
   if (spendCapUsdDay < MIN_SPEND_CAP) missing.push(`SPEND_CAP_USD_DAY must be at least ${MIN_SPEND_CAP}, the cost of one post with a link`);
-  const geminiCallsCapDay = positive(env.GEMINI_CALLS_CAP_DAY, 200, 'GEMINI_CALLS_CAP_DAY', missing);
+  const geminiCallsCapDay = positive(env.GEMINI_CALLS_CAP_DAY, 200, 'GEMINI_CALLS_CAP_DAY', missing, true);
 
   // Leases paid by these wallets never produce a post; an empty list would make Drew's own leases outsiders.
   const firstParty = payers('FIRST_PARTY_PAYERS', env.FIRST_PARTY_PAYERS, missing);
