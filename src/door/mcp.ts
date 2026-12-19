@@ -92,7 +92,19 @@ function doorOf(req: express.Request): Door {
 const errorOf = (r: Answer): string => (typeof r.body?.error === 'string' ? r.body.error.slice(0, 60) : `status ${r.status}`);
 const cut = (s: unknown): string => {
   const t = typeof s === 'string' ? s : s === undefined || s === null ? '' : String(s);
-  return t.length > MAX_TEXT ? `${t.slice(0, MAX_TEXT)}\n[cut: ${t.length - MAX_TEXT} more characters; the whole output is at /v1/leases/<leaseId>/output/<part>]` : t;
+  if (t.length <= MAX_TEXT) return t;
+  // Never inside a surrogate pair: an astral character straddling the cap is dropped whole, and counted.
+  // A lone low surrogate at the cap (reachable through a JSON escape) is dropped the same way, so the
+  // kept text stays well-formed; a low surrogate completing a pair inside the cap is kept.
+  let end = MAX_TEXT;
+  const code = t.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end--;
+  if (end > 0) {
+    const last = t.charCodeAt(end - 1);
+    const before = end > 1 ? t.charCodeAt(end - 2) : 0;
+    if (last >= 0xdc00 && last <= 0xdfff && !(before >= 0xd800 && before <= 0xdbff)) end--;
+  }
+  return `${t.slice(0, end)}\n[cut: ${t.length - end} more characters; the whole output is at /v1/leases/<leaseId>/output/<part>]`;
 };
 
 /** A finished job's output, decoded: a python job's streams and exit code, or a fetch job's pages without the screenshots. */
