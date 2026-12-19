@@ -343,9 +343,9 @@ export function doorApp(deps: DoorDeps): express.Express {
     o.statusPrice <= MAX_STATUS_PRICE &&
     o.tickPrice <= MAX_TICK_PRICE;
   const overCap = (): boolean => ledger.unpaidToday(now()) >= DAILY_UNPAID_CAP;
-  /** Offers a renter can open a job on now: trusted, unexpired, carrying a job image, of a listed host. */
+  /** Offers a renter can open a job on now: trusted, unexpired, carrying a job image, of a listed host not waiting for funding. */
   const rentable = (list: Offer[]): Offer[] =>
-    list.filter((o) => trusted(o) && o.expiresAt > now() && o.images.some((i) => JOB_IMAGES.includes(i)) && listed(o.hostId));
+    list.filter((o) => trusted(o) && o.expiresAt > now() && o.images.some((i) => JOB_IMAGES.includes(i)) && listed(o.hostId) && !waiting(o.hostId));
 
   /** The id of the home a job is, or undefined for a job that is not a home. */
   const homeOf = (job: JobSpec | null): string | undefined =>
@@ -955,7 +955,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     } catch {
       return void res.status(502).json({ error: 'offers_unavailable' });
     }
-    let offer = findOfferExact(list.filter((o) => trusted(o) && listed(o.hostId)), offerId);
+    let offer = findOfferExact(list.filter((o) => trusted(o) && listed(o.hostId) && !waiting(o.hostId)), offerId);
     if (!offer || offer.expiresAt <= now()) return void res.status(404).json({ error: 'not_found' });
     if (!offer.images.includes(job.image)) return void res.status(400).json({ error: 'image_not_offered' });
     const pinned = pinnedOffer(rentable(list), job, offer);

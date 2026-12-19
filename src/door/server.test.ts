@@ -2759,6 +2759,10 @@ test('a proven host over the capital cap shows funding waiting and is never pick
     assert.deepEqual(list.map((o) => [o.offerId.slice(0, 4), o.record.funding]), [['cdcd', undefined], ['abab', 'waiting']]);
     assert.equal((await d.post('/v1/rent', { urls: URLS })).status, 200);
     assert.equal(m.built.at(-1)!.hostId, H2, 'the cheaper host waits for funding');
+    const opens = m.built.length;
+    assert.equal((await d.post('/v1/rent', { offerId: OFFER_ID, urls: URLS })).status, 404);
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS })).status, 404);
+    assert.equal(m.built.length, opens, 'no lease is opened on the waiting host');
   } finally {
     d.close();
   }
