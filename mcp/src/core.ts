@@ -463,6 +463,19 @@ async function sleepCall(d: Pick<Deps, 'post' | 'now'>, leaseId: string, what: '
   throw new Error(`${SLEEP_REFUSALS[code] ?? `the door refused the ${what} call`} (${code}). Nothing was changed.`);
 }
 
+/**
+ * An ISO wake time as epoch ms, or NaN: a zone is required, and the day as written must exist, since Date.parse
+ * alone rolls 31 February into March and a 24:00 into the next day. The same check as the charter CLI's sleep command (src/cli.ts), copied, since that is its own package.
+ */
+function wakeTimeOf(s: string): number {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):/.exec(s);
+  if (!m || Number(m[4]) > 23 || !/T.*(Z|[+-]\d\d:\d\d)$/.test(s)) return NaN;
+  const day = new Date(0);
+  day.setUTCFullYear(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const exists = day.getUTCFullYear() === Number(m[1]) && day.getUTCMonth() === Number(m[2]) - 1 && day.getUTCDate() === Number(m[3]);
+  return exists ? Date.parse(s) : NaN;
+}
+
 /** Puts a home to sleep, or changes a sleeping home's schedule. Free: the paid time left is stretched, nothing is paid. */
 export async function sleepHome(d: Pick<Deps, 'post' | 'now'>, leaseId: string, ask: SleepAsk = {}): Promise<LeaseView> {
   const { wakeInMinutes, wakeAt, everyMinutes, awakeMinutes } = ask;
@@ -473,7 +486,7 @@ export async function sleepHome(d: Pick<Deps, 'post' | 'now'>, leaseId: string, 
     at = d.now() + wakeInMinutes * 60_000;
   } else if (wakeAt !== undefined) {
     // A time with no zone would be read in this machine's own.
-    at = /T.*(Z|[+-]\d\d:\d\d)$/.test(wakeAt) ? Date.parse(wakeAt) : NaN;
+    at = wakeTimeOf(wakeAt);
     if (!Number.isFinite(at)) throw new Error('wakeAt is an ISO time with its zone, such as 2027-01-31T08:00:00Z; nothing was changed');
   }
   if ((everyMinutes === undefined) !== (awakeMinutes === undefined)) throw new Error('a repeating wake needs everyMinutes and awakeMinutes together; nothing was changed');
