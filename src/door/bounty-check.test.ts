@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { HOURLY } from '../tenant/test-host.js';
 import { BOUNTY_CLAIMS_FILE, BountyStore } from './bounties.js';
-import { bountyCheckCommand, checkNetworkWeek, NETWORK_TARGETS } from './bounty-check.js';
+import { bountyCheckCommand, checkNetworkWeek, liveCheckDeps, NETWORK_TARGETS } from './bounty-check.js';
 import { DoorLedger, LEDGER_FILE, snapshotOffer } from './ledger.js';
 import { buildReceipt, leaseRefOf, signReceipt, type ReceiptSigner } from './receipts.js';
 
@@ -120,4 +120,19 @@ test('bounties check: a weekly-fault claim passes the limits and is left to a pe
   assert.equal(await s.run(c.claimId, async () => assert.fail('nothing to fetch')), 0);
   assert.match(s.out.join('\n'), /READ IT: /);
   assert.equal(await s.run('nope', async () => ''), 1);
+});
+
+test('the live signer read times out and names a door error, instead of hanging or blaming the file', async () => {
+  const real = globalThis.fetch;
+  try {
+    let signal: unknown;
+    globalThis.fetch = (async (_u: unknown, init?: { signal?: unknown }) => {
+      signal = init?.signal;
+      return { ok: false, status: 503, json: async () => ({}) };
+    }) as typeof fetch;
+    await assert.rejects(liveCheckDeps.signer(), /the door answered 503/);
+    assert.ok(signal instanceof AbortSignal);
+  } finally {
+    globalThis.fetch = real;
+  }
 });
