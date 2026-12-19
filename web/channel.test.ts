@@ -40,6 +40,17 @@ test('sessionSigner: a store that throws (private mode) still yields a signer, j
   assert.match(sessionSigner(A, broken).address, /^0x[0-9a-fA-F]{40}$/);
 });
 
+test('sessionSigner: a stored key that is not a valid scalar is replaced, not thrown on every lease', () => {
+  for (const bad of ['0x' + '0'.repeat(64), '0x' + 'f'.repeat(64)]) {
+    const store = memoryStore();
+    store.setItem(`charter.x402.${A.toLowerCase()}.key`, bad);
+    const signer = sessionSigner(A, store);
+    assert.match(signer.address, /^0x[0-9a-fA-F]{40}$/);
+    assert.equal(sessionSigner(A, store).address, signer.address, 'the replacement is kept');
+    assert.notEqual(store.getItem(`charter.x402.${A.toLowerCase()}.key`), bad);
+  }
+});
+
 test('channelStorage: get, set and delete round-trip per wallet, and two wallets do not share a channel record', async () => {
   const store = memoryStore();
   const a = channelStorage(A, store);
