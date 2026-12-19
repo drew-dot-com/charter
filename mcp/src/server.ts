@@ -421,7 +421,9 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
       if (!account) {
         return { address: null, paidTools: 'off', why: `no key at ${o.keyFile} and CHARTER_MCP_NO_NEW_KEY is set. Put a key there (0x and 64 hex digits, mode 600) or unset the variable to have one made.`, ...caps() };
       }
-      const usdc = await balance().catch((e: Error) => `unavailable (${e.message.slice(0, 80)})`);
+      // Never repeat the error: viem's transport errors carry the request URL, and a
+      // CHARTER_BASE_RPC URL may hold the provider's API key (see src/door/redact.ts).
+      const usdc = await balance().catch((e: Error) => `unavailable (balance read failed: ${e.constructor.name})`);
       return {
         address: account.address,
         usdcOnBase: usdc,
