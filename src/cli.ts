@@ -66,6 +66,28 @@ const defaultDeps: CliDeps = {
 
 class UsageError extends Error {}
 
+/**
+ * parseArgs, but a repeated flag is a usage error instead of silently last-wins: `rent --referral A
+ * --referral B` paid the referral share to B, `grant pitch --keys mine.pub --keys theirs.pub` pitched a
+ * home for their keys, and a second --door quietly re-aimed every call. The same rule charter-mcp's CLI
+ * and charter-x402's flags keep.
+ */
+function parseOnce<T extends Record<string, { type: 'string' | 'boolean' }>>(config: {
+  args: string[];
+  options: T;
+  allowPositionals?: boolean;
+  strict: true;
+}): { values: { [K in keyof T]: T[K]['type'] extends 'boolean' ? boolean | undefined : string | undefined }; positionals: string[] } {
+  const parsed = parseArgs({ ...config, tokens: true });
+  const seen = new Set<string>();
+  for (const t of parsed.tokens) {
+    if (t.kind !== 'option') continue;
+    if (seen.has(t.name)) throw new UsageError(`--${t.name} given more than once`);
+    seen.add(t.name);
+  }
+  return parsed as never;
+}
+
 /** 1000000n -> "1", 5000n -> "0.005". */
 export function formatUsdc(n: Micro): string {
   const whole = n / 1_000_000n;
@@ -283,7 +305,7 @@ function checkPrice(o: DoorOffer, cap: Micro): void {
 }
 
 async function offersCommand(rest: string[], env: Env, d: CliDeps): Promise<number> {
-  const { values } = parseArgs({ args: rest, options: { door: { type: 'string' } }, strict: true });
+  const { values } = parseOnce({ args: rest, options: { door: { type: 'string' } }, strict: true });
   const c = await d.client({ doorUrl: doorUrl(values.door, env), maxTickMicro: maxTick(env) });
   const offers = (await read(c, '/v1/offers')) as DoorOffer[];
   if (offers.length === 0) {
@@ -349,7 +371,7 @@ function pickOffer(offers: DoorOffer[], job: JobSpec, ref: string | undefined, c
 }
 
 async function rentCommand(rest: string[], env: Env, d: CliDeps): Promise<number> {
-  const { values } = parseArgs({
+  const { values } = parseOnce({
     args: rest,
     options: {
       offer: { type: 'string' },
@@ -407,7 +429,7 @@ export function idleWaitMs(paidThrough: number | undefined, intervalSeconds: num
 }
 
 async function renewCommand(rest: string[], env: Env, d: CliDeps): Promise<number> {
-  const { values } = parseArgs({
+  const { values } = parseOnce({
     args: rest,
     options: {
       lease: { type: 'string' },
@@ -496,7 +518,7 @@ function moreAccessLines(a: HomeAccess): string[] {
 }
 
 async function statusCommand(rest: string[], env: Env, d: CliDeps): Promise<number> {
-  const { values, positionals } = parseArgs({
+  const { values, positionals } = parseOnce({
     args: rest,
     options: { door: { type: 'string' }, json: { type: 'boolean' } },
     allowPositionals: true,
@@ -584,7 +606,7 @@ interface ReferralAnswer {
  * it pays nothing. A malformed address exits 1 before any request; an address the door never saw prints zeros.
  */
 async function referralCommand(rest: string[], env: Env, d: CliDeps): Promise<number> {
-  const { values, positionals } = parseArgs({
+  const { values, positionals } = parseOnce({
     args: rest,
     options: { door: { type: 'string' }, json: { type: 'boolean' } },
     allowPositionals: true,
@@ -647,7 +669,7 @@ function readNamedFile(flag: string, file: string): string {
  * it is the only way to read the lease id later.
  */
 async function grantPitchCommand(rest: string[], env: Env, d: CliDeps): Promise<number> {
-  const { values } = parseArgs({
+  const { values } = parseOnce({
     args: rest,
     options: {
       name: { type: 'string' },
@@ -727,7 +749,7 @@ interface GrantAnswer {
  * printed with the only copy of its owner token.
  */
 async function grantStatusCommand(rest: string[], env: Env, d: CliDeps): Promise<number> {
-  const { values, positionals } = parseArgs({
+  const { values, positionals } = parseOnce({
     args: rest,
     options: { token: { type: 'string' }, door: { type: 'string' }, json: { type: 'boolean' } },
     allowPositionals: true,
@@ -779,7 +801,7 @@ async function grantCommand(rest: string[], env: Env, d: CliDeps): Promise<numbe
 }
 
 function addressCommand(rest: string[], env: Env, d: CliDeps): number {
-  parseArgs({ args: rest, options: {}, strict: true });
+  parseOnce({ args: rest, options: {}, strict: true });
   d.out(privateKeyToAccount(keyFrom(env)).address);
   return 0;
 }
