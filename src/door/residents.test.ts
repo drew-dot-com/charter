@@ -167,12 +167,14 @@ test('put lower-cases the wallet and a second put of the same home replaces it',
 test('countTick adds an hour only when the payer is the listed wallet, in any case', () => {
   const s = new ResidentStore();
   s.put(listing());
-  s.countTick('lease-1', '0xother');
-  s.countTick('lease-1', undefined);
-  s.countTick('nope', PAY);
+  s.countTick('lease-1', '0xother', 3600);
+  s.countTick('lease-1', undefined, 3600);
+  s.countTick('nope', PAY, 3600);
+  // A missing interval (lease/offer not found) counts nothing, not an invented hour.
+  s.countTick('lease-1', PAY, undefined);
   assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 0);
-  s.countTick('lease-1', PAY);
-  s.countTick('lease-1', PAY.toUpperCase().replace('0X', '0x'));
+  s.countTick('lease-1', PAY, 3600);
+  s.countTick('lease-1', PAY.toUpperCase().replace('0X', '0x'), 3600);
   assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 2);
 });
 
@@ -219,7 +221,7 @@ test('a store with a file gives back its listings and counters to a second insta
   const file = join(mkdtempSync(join(tmpdir(), 'residents-')), 'sub', 'residents.json');
   const a = new ResidentStore(file);
   a.put(listing());
-  a.countTick('lease-1', PAY);
+  a.countTick('lease-1', PAY, 3600);
   a.cardFailed('a'.repeat(16), 9);
   const b = new ResidentStore(file);
   assert.equal(b.get('a'.repeat(16))?.selfPaidHours, 1);
