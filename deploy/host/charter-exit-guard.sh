@@ -10,7 +10,9 @@
 #   JSON back (400 "API key not valid", whatever the code)      -> ok: Google answers this exit
 #   Google's HTML error page (403 "Error 403 (Forbidden)!!1",
 #   or a 429 "unusual traffic" page)                             -> blocked: Google refuses the exit
-#   anything else (no answer, a SOCKS error, a timeout)          -> unknown: said, nothing done
+#   anything else (no answer, a SOCKS error, a timeout)          -> unknown: said, and with
+#                                                                    --act it breaks the blocked
+#                                                                    run count (see below)
 #
 # Why: on 2026-12-03 every Gemini call from a hel1 home got Google's HTML 403 page, even with a
 # bogus key, because the exit was 212.232.18.219. Hermes reported it as a rejected sign-in. A
@@ -38,7 +40,9 @@
 # With --act it also tells charter-alert.sh, under the key anon-exit: nothing while reloads clear
 # it (each reload is one line in exit-guard.log), one "fail" when the exit has been blocked
 # EXIT_GUARD_ALERT_RUNS runs in a row (default 3, so about 15 minutes at the timer's 5), one "ok"
-# when Google answers again. Without --act it probes, prints one line and changes nothing.
+# when Google answers again. An unknown --act run clears the count too: the blocked runs either
+# side of it were not observed in a row, so they must not add up to the alert. Without --act it
+# probes, prints one line and changes nothing.
 #
 # Config: $CHARTER_OPS_ENV (default ~/.config/charter/ops.env), the keys charter-alert.sh reads,
 # plus EXIT_GUARD_SOCKS (default 127.0.0.1:9152; empty asks directly, for tests), EXIT_GUARD_URL,
@@ -134,7 +138,8 @@ case "$verdict" in
     [ "$act" = 1 ] && rm -f "$ST/exit-guard.runs"
     say ok "Google answers through charter-anon" "$got from $URL with a bogus key" ;;
   unknown)
-    echo "unknown anon-exit: $got from $URL; not a Google block, nothing done" ;;
+    [ "$act" = 1 ] && rm -f "$ST/exit-guard.runs"
+    echo "unknown anon-exit: $got from $URL; not a Google block" ;;
   blocked)
     if [ "$act" = 0 ]; then echo "blocked anon-exit: Google's error page ($got) through charter-anon; without --act nothing is done"; exit 0; fi
     runs=$(( $(cat "$ST/exit-guard.runs" 2>/dev/null || echo 0) + 1 ))
