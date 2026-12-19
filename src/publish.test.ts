@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { collectSite, publishSite, REMOTE_SCRIPT, SITE_MAX_BYTES, SITE_MAX_FILES, uploadOf, type PublishIo } from './publish.js';
@@ -35,6 +35,13 @@ test('collectSite: a symlink anywhere is refused by name, whether it leaves the 
     symlinkSync(target, join(dir, 'sub', name));
     assert.throws(() => collectSite(dir), new RegExp(`sub/${name} is a symlink`));
   }
+});
+
+test('collectSite: a hard link to a file outside the folder is refused by name, like a symlink', () => {
+  const secret = join(site({ key: 'secret' }), 'key');
+  const dir = site({ 'index.html': 'hi' });
+  linkSync(secret, join(dir, 'leak.txt'));
+  assert.throws(() => collectSite(dir), /leak\.txt is a hard link/);
 });
 
 test('collectSite: a special file, a name with a control character or backslash, an empty folder, a file and a missing folder are refused', () => {
