@@ -91,6 +91,19 @@ test('createDisk refuses an existing file and labels a truncate failure', async 
   );
 });
 
+test('createDisk stops when it cannot tell whether the image exists, instead of truncating', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'charter-disk-'));
+  const ok = fake();
+  const blocker = join(dir, 'file');
+  await writeFile(blocker, 'not a directory');
+  // Looking under a regular file fails with ENOTDIR, which is not proof the image is absent.
+  await assert.rejects(
+    createDisk({ truncate: ok.exec, mkfs: ok.exec }, join(blocker, 'disk.img'), 2),
+    (e: unknown) => e instanceof HomeError && e.code === 'mkfs_failed',
+  );
+  assert.equal(ok.calls.length, 0, 'neither truncate nor mkfs ran');
+});
+
 test('ensureVolume throws volume_failed when create fails', async () => {
   const f = fake(() => ({ code: 1, stderr: ' boom\n' }));
   await assert.rejects(
