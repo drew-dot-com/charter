@@ -73,7 +73,7 @@ function world(o: { leases?: unknown[]; grants?: unknown[]; hosts?: unknown[]; o
   const x = {
     async post(text: string, replyTo?: string) { posts.push({ text, replyTo }); return String(1900000000000000000n + BigInt(posts.length)); },
     async delete() {},
-    async mentions() { return { mentions: next }; },
+    async mentions() { return { mentions: next, truncated: false }; },
   };
   const prompts: string[] = [];
   const model: Model = { async json<T>(_m: string, prompt: string): Promise<T> { prompts.push(prompt); throw new Error('the model must not be called'); } };

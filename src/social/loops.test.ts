@@ -61,11 +61,13 @@ function fakeTg(): Telegram & { sent: string[] } {
 function fakeX() {
   const posts: { text: string; replyTo?: string }[] = [];
   const reads: (string | undefined)[] = [];
-  let next: { mentions: Mention[]; newestId?: string } = { mentions: [] };
+  const readPages: (number | undefined)[] = [];
+  let next: { mentions: Mention[]; newestId?: string; truncated?: boolean } = { mentions: [] };
   return {
     posts,
     reads,
-    setMentions(m: { mentions: Mention[]; newestId?: string }) {
+    readPages,
+    setMentions(m: { mentions: Mention[]; newestId?: string; truncated?: boolean }) {
       next = m;
     },
     async post(text: string, replyTo?: string) {
@@ -73,9 +75,10 @@ function fakeX() {
       return String(1900000000000000000n + BigInt(posts.length));
     },
     async delete() {},
-    async mentions(sinceId?: string) {
+    async mentions(sinceId?: string, maxPages?: number) {
       reads.push(sinceId);
-      return next;
+      readPages.push(maxPages);
+      return { ...next, truncated: next.truncated ?? false };
     },
   };
 }
@@ -385,6 +388,43 @@ test('a mentionTick at the spend cap reads nothing and alerts once', async () =>
   await mentionTick(t.deps);
   assert.deepEqual(t.x.reads, []);
   assert.equal(t.tg.sent.filter((m) => m.startsWith('spend cap reached')).length, 1);
+});
+
+test('a truncated mentions read handles nothing and keeps the since id, so the oldest mentions are not dropped', async () => {
+  const t = setup({});
+  t.state.update((s) => {
+    s.mentionsInitialized = true;
+    s.mentionSinceId = '100';
+  });
+  t.x.setMentions({ mentions: [mention('300'), mention('200')], newestId: '300', truncated: true });
+  await mentionTick(t.deps);
+  const s = t.state.get();
+  assert.deepEqual(t.x.readPages, [4], 'the $2 cap covers four full pages of 100 at $0.005 a read');
+  assert.equal(t.x.posts.length, 0, 'the newest slice is not handled past the unread older mentions');
+  assert.equal(t.model.prompts.length, 0);
+  assert.equal(s.mentionSinceId, '100');
+  assert.ok(Math.abs(s.spendUsdToday - 0.01) < 1e-9, 'the returned mentions are still paid reads');
+  assert.ok(s.log.some((r) => r.kind === 'error' && /mentions truncated/.test(r.text)));
+  assert.ok(t.tg.sent.some((m) => m.startsWith('mentions backlog')));
+});
+
+test('a mentions read the remaining spend cannot cover a full page of is not made', async () => {
+  const t = setup({});
+  t.state.update((s) => {
+    s.mentionsInitialized = true;
+    s.mentionSinceId = '100';
+    s.spendUsdToday = 1.79;
+  });
+  t.x.setMentions({ mentions: [mention('200')], newestId: '200' });
+  await mentionTick(t.deps);
+  assert.deepEqual(t.x.reads, [], 'a full page costs $0.50 and $0.21 of the cap is left');
+  assert.equal(t.state.get().mentionSinceId, '100');
+  assert.ok(t.tg.sent.some((m) => m.startsWith('mentions not read')));
+
+  t.state.update((s) => void (s.spendUsdToday = 1.5));
+  await mentionTick(t.deps);
+  assert.deepEqual(t.x.readPages, [1], 'exactly one full page fits the remaining $0.50');
+  assert.equal(t.state.get().mentionSinceId, '200');
 });
 
 // weeklyTick

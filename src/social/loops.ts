@@ -7,7 +7,7 @@ import { handleMention, type LoopDeps } from './replies.js';
 import type { Sources } from './sources.js';
 import type { LogRow, SocialState } from './state.js';
 import { HEARTBEAT_MAX_AGE_MS } from './telegram.js';
-import { costOf, type Mention } from './x.js';
+import { costOf, X_MAX_PAGES, X_PAGE, type Mention } from './x.js';
 
 export const EVENT_TICK_MS = 5 * 60_000;
 export const MENTION_TICK_MS = 10 * 60_000;
@@ -284,8 +284,26 @@ export async function mentionTick(deps: LoopDeps): Promise<void> {
   if (await blocked(deps, now)) return;
 
   const st = deps.state.get();
-  const r = await deps.x.mentions(st.mentionSinceId);
+  // The read is paged, and every returned mention is charged: only as many whole pages are read as
+  // the day's remaining spend covers at a full page's price, so the read itself cannot pass the cap
+  // the pre-check reserved only a post against. No page affordable: no read, and the cursor stays.
+  const pageCost = costOf('read', { count: X_PAGE.mentions });
+  const maxPages = Math.min(X_MAX_PAGES.mentions, Math.floor((deps.cfg.spendCapUsdDay - st.spendUsdToday + 1e-9) / pageCost));
+  if (maxPages < 1) {
+    await alertHourly(deps, 'mentions_read_cap', `mentions not read: a full page of ${X_PAGE.mentions} costs ${pageCost.toFixed(2)} USD and only ${(deps.cfg.spendCapUsdDay - st.spendUsdToday).toFixed(3)} of the ${deps.cfg.spendCapUsdDay} USD daily cap is left. The since id is kept, so the mentions are read when the cap resets or is raised.`, now);
+    return;
+  }
+  const r = await deps.x.mentions(st.mentionSinceId, maxPages);
   deps.state.update((s) => void (s.spendUsdToday += costOf('read', { count: r.mentions.length })));
+  if (r.truncated) {
+    // More mentions wait past the pages the budget covered. The ones returned are the newest slice;
+    // handling them would move the cursor past the older ones X never returned, so nothing is
+    // handled and the cursor stays where it was: the whole backlog is read again when the budget
+    // (tomorrow's cap, or a raised one) covers it, instead of the oldest mentions dropping silently.
+    log(deps, { at: now, kind: 'error', text: `mentions truncated: more than ${maxPages} page(s) since ${st.mentionSinceId ?? 'the start'}, cursor kept` });
+    await alertHourly(deps, 'mentions_truncated', `mentions backlog: more than ${maxPages} page(s) of ${X_PAGE.mentions} since the cursor, past what today's spend cap covers. Nothing was handled and the cursor is kept, so no mention is dropped; the backlog is read when the cap resets or SPEND_CAP_USD_DAY is raised.`, now);
+    return;
+  }
 
   if (!st.mentionsInitialized) {
     // Ruling R16: an empty first read still counts, so the account's first real mentions are answered.

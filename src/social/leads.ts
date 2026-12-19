@@ -4,13 +4,15 @@ import { alertHourly, blocked, loadFiles } from './loops.js';
 import { countAttempt, MAX_ATTEMPTS, tell } from './publish.js';
 import { preFilter, type LoopDeps } from './replies.js';
 import type { SocialState } from './state.js';
-import { costOf, XError, type Mention, type XClient } from './x.js';
+import { costOf, XError, X_MAX_PAGES, type Mention, type XClient } from './x.js';
 
 export const LEADS_TICK_MS = 10 * 60_000;
 export const LEAD_MAX_AGE_MS = 24 * 3_600_000;
 const HOUR_MS = 3_600_000;
 /** X's smallest search page: a search is only made when the day's read budget can cover a full one. */
 const PAGE = 10;
+/** A full search page's read price, for bounding pages by the day's spend cap as well as the read budget. */
+const PAGE_COST = costOf('read', { count: PAGE });
 
 export type LeadsDeps = Omit<LoopDeps, 'x'> & { x: LoopDeps['x'] & Pick<XClient, 'search'> };
 
@@ -26,12 +28,13 @@ async function searchFrom(
   x: LeadsDeps['x'],
   query: string,
   sinceId: string | undefined,
-): Promise<{ posts: Mention[]; newestId?: string; cursorRefused: boolean }> {
+  maxPages: number,
+): Promise<{ posts: Mention[]; newestId?: string; truncated: boolean; cursorRefused: boolean }> {
   try {
-    return { ...(await x.search(query, sinceId)), cursorRefused: false };
+    return { ...(await x.search(query, sinceId, maxPages)), cursorRefused: false };
   } catch (e) {
     if (!sinceId || !(e instanceof XError) || e.status !== 400 || !/since_id/.test(e.message)) throw e;
-    return { ...(await x.search(query, undefined)), cursorRefused: true };
+    return { ...(await x.search(query, undefined, maxPages)), cursorRefused: true };
   }
 }
 
@@ -116,9 +119,17 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
     if (st.leads.sentToday >= cfg.maxPerDay || st.leads.readsToday + PAGE > cfg.maxReadsPerDay) return;
     if (await blocked(deps, deps.now())) return;
 
+    // Pages are followed, so a busy query's older posts are returned too, but only as many whole
+    // pages as both budgets cover: the day's read budget and the day's remaining spend at a full
+    // page's price. The pre-check above guarantees at least one page of each.
+    const maxPages = Math.min(
+      X_MAX_PAGES.search,
+      Math.floor((cfg.maxReadsPerDay - st.leads.readsToday) / PAGE),
+      Math.floor((deps.cfg.spendCapUsdDay - st.spendUsdToday + 1e-9) / PAGE_COST),
+    );
     let r: Awaited<ReturnType<typeof searchFrom>>;
     try {
-      r = await searchFrom(deps.x, query, st.leads.cursors[query]);
+      r = await searchFrom(deps.x, query, st.leads.cursors[query], maxPages);
     } catch (e) {
       // No query read yet: the run never happened, so its slot is not spent either (as with a facts
       // failure above) and the next tick retries. Once a search has answered, the run stands.
@@ -143,6 +154,15 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
       // A query taken out of leads.json loses its cursor.
       for (const q of Object.keys(s.leads.cursors)) if (!cfg.queries.includes(q)) delete s.leads.cursors[q];
     });
+    if (r.truncated) {
+      // More posts wait past the pages the budgets covered. The ones returned are the newest slice;
+      // judging them would move the cursor past the older ones X never returned, so this query is
+      // left unjudged with its cursor kept (the reads are still charged above) and the backlog is
+      // read when a budget covers it, instead of the oldest posts dropping silently.
+      deps.state.update((s) => void s.log.push({ at: now, kind: 'error', text: `lead search truncated (${query}): more than ${maxPages} page(s) since the cursor, cursor kept` }));
+      await alertHourly(deps, 'leads_truncated', `leads backlog (${query}): more than ${maxPages} page(s) of ${PAGE} since the cursor, past today's read or spend budget. Nothing was judged and the cursor is kept, so no post is dropped; raise maxReadsPerDay or SPEND_CAP_USD_DAY, or wait for the day to reset.`, now);
+      continue;
+    }
     /** This post is settled: the next search starts after it. */
     const advance = (p: Mention): void => {
       if (/^\d+$/.test(p.id)) deps.state.update((s) => void (s.leads.cursors[query] = p.id));

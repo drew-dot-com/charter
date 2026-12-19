@@ -59,7 +59,7 @@ function fakeModel(o: { lead?: (prompt: string) => unknown; write?: unknown; cap
   };
 }
 
-function setup(o: { model?: Model; files?: () => ConfigFiles; results?: Record<string, { posts: Mention[]; newestId?: string }> } = {}) {
+function setup(o: { model?: Model; files?: () => ConfigFiles; results?: Record<string, { posts: Mention[]; newestId?: string; truncated?: boolean }> } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'social-leads-data-'));
   writeFileSync(join(dataDir, 'door-ledger.json'), '[]');
   const clock = { now: NOW };
@@ -67,13 +67,14 @@ function setup(o: { model?: Model; files?: () => ConfigFiles; results?: Record<s
   const sent: string[] = [];
   const tg: Telegram = { async send(t) { sent.push(t); }, async updates() { return []; } };
   const searches: { query: string; sinceId?: string }[] = [];
+  const searchPages: (number | undefined)[] = [];
   const posts: string[] = [];
   const results = o.results ?? { 'host my agent': { posts: [post()], newestId: '100' } };
   const x = {
     async post(text: string) { posts.push(text); return '1'; },
     async delete() {},
-    async mentions() { return { mentions: [] }; },
-    async search(query: string, sinceId?: string) { searches.push({ query, sinceId }); return results[query] ?? { posts: [] }; },
+    async mentions() { return { mentions: [], truncated: false }; },
+    async search(query: string, sinceId?: string, maxPages?: number) { searches.push({ query, sinceId }); searchPages.push(maxPages); const r = results[query] ?? { posts: [] }; return { ...r, truncated: r.truncated ?? false }; },
   };
   const model = (o.model ?? fakeModel()) as Model & { prompts: string[] };
   const deps: LeadsDeps = {
@@ -83,7 +84,7 @@ function setup(o: { model?: Model; files?: () => ConfigFiles; results?: Record<s
   };
   const beat = () => state.update((s) => void (s.heartbeatAt = clock.now));
   beat();
-  return { deps, state, sent, searches, posts, model, clock, beat };
+  return { deps, state, sent, searches, searchPages, posts, model, clock, beat };
 }
 
 test('no leads.json: the loop reads nothing', async () => {
@@ -404,4 +405,26 @@ test('leads.json: defaults, bounds, and a bad file throws', () => {
     writeFileSync(join(d, 'leads.json'), JSON.stringify(bad));
     assert.throws(() => loadConfigFiles(d), /leads\.json/);
   }
+});
+
+test('a truncated search judges nothing and keeps the cursor, so the oldest posts are not dropped', async () => {
+  const t = setup({ results: { 'host my agent': { posts: [post()], newestId: '100', truncated: true } } });
+  await leadsTick(t.deps);
+  const s = t.state.get();
+  assert.equal(t.sent.length, 1);
+  assert.ok(t.sent[0]!.startsWith('leads backlog'), t.sent[0]);
+  assert.equal(s.leads.cursors['host my agent'], undefined);
+  assert.equal(s.leads.readsToday, 1, 'the returned post is still a paid read');
+  assert.ok(s.log.some((r) => r.kind === 'error' && /lead search truncated/.test(r.text)));
+});
+
+test('search pages are bounded by the read budget left today', async () => {
+  const t = setup();
+  await leadsTick(t.deps);
+  assert.deepEqual(t.searchPages, [4], 'maxReadsPerDay 40 covers four pages of 10');
+
+  const u = setup();
+  u.state.update((s) => void (s.leads.readsToday = 30));
+  await leadsTick(u.deps);
+  assert.deepEqual(u.searchPages, [1], '10 reads left cover one page');
 });

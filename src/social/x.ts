@@ -76,7 +76,24 @@ const BASE = 'https://api.x.com';
 interface MentionsBody {
   data?: { id: string; text: string; author_id: string; conversation_id: string; created_at: string }[];
   includes?: { users?: { id: string; username: string }[] };
-  meta?: { newest_id?: string };
+  meta?: { newest_id?: string; next_token?: string };
+}
+
+/** Posts per page on each paged read: the mentions endpoint's largest page, recent search's smallest. */
+export const X_PAGE = { mentions: 100, search: 10 } as const;
+/** Safety bound on pages followed in one read, whatever budget the caller allows. */
+export const X_MAX_PAGES = { mentions: 10, search: 20 } as const;
+
+/**
+ * One paged read, whole. `truncated` is true when the page bound stopped the read while X still
+ * offered a next page (or offered the same page again): the posts returned are then the newest
+ * slice only, older posts since the cursor were never returned, and the caller must not move its
+ * cursor past them.
+ */
+export interface PagedRead {
+  posts: Mention[];
+  newestId?: string;
+  truncated: boolean;
 }
 
 export class XClient {
@@ -115,50 +132,76 @@ export class XClient {
     await this.call('DELETE', `/2/tweets/${encodeURIComponent(id)}`);
   }
 
-  async mentions(sinceId?: string): Promise<{ mentions: Mention[]; newestId?: string }> {
+  /**
+   * The one paged read behind mentions and search. X answers newest first, one page at a time, and
+   * offers the next (older) page as `meta.next_token`; following it is the only way the posts past
+   * the first page are ever returned, since the caller's cursor ends at the newest id. Pages are
+   * followed until X offers no next page, up to `maxPages` (the caller's read budget, at least one
+   * page) and the safety bound. A post returned twice across a page seam is kept once.
+   */
+  private async readPages(path: string, query: Record<string, string>, maxPages: number): Promise<PagedRead> {
+    const bound = Math.max(1, Math.floor(maxPages) || 1);
+    const byId = new Map<string, Mention>();
+    const seenTokens = new Set<string>();
+    let newestId: string | undefined;
+    let token: string | undefined;
+    let truncated = false;
+    for (let page = 0; page < bound; page++) {
+      const q = token ? { ...query, pagination_token: token } : query;
+      const r = (await this.call('GET', path, q)) as MentionsBody;
+      if (page === 0) newestId = r.meta?.newest_id;
+      const handles = new Map((r.includes?.users ?? []).map((u) => [u.id, u.username]));
+      for (const t of r.data ?? []) {
+        if (!byId.has(t.id)) {
+          byId.set(t.id, {
+            id: t.id,
+            text: t.text,
+            authorId: t.author_id,
+            authorHandle: handles.get(t.author_id) ?? '',
+            conversationId: t.conversation_id,
+            createdAt: Date.parse(t.created_at),
+          });
+        }
+      }
+      token = r.meta?.next_token;
+      if (!token) break;
+      if (seenTokens.has(token)) {
+        // X offered a page already read: following it would loop, and what lies past it is unread.
+        truncated = true;
+        break;
+      }
+      seenTokens.add(token);
+      if (page === bound - 1) truncated = true;
+    }
+    return { posts: [...byId.values()], newestId, truncated };
+  }
+
+  async mentions(sinceId?: string, maxPages: number = X_MAX_PAGES.mentions): Promise<{ mentions: Mention[]; newestId?: string; truncated: boolean }> {
     const q: Record<string, string> = {
       'tweet.fields': 'conversation_id,created_at,author_id',
       expansions: 'author_id',
       'user.fields': 'username',
-      max_results: '100',
+      max_results: String(X_PAGE.mentions),
     };
     if (sinceId) q.since_id = sinceId;
-    const r = (await this.call('GET', `/2/users/${encodeURIComponent(this.keys.userId)}/mentions`, q)) as MentionsBody;
-    const handles = new Map((r.includes?.users ?? []).map((u) => [u.id, u.username]));
-    const mentions = (r.data ?? []).map((t) => ({
-      id: t.id,
-      text: t.text,
-      authorId: t.author_id,
-      authorHandle: handles.get(t.author_id) ?? '',
-      conversationId: t.conversation_id,
-      createdAt: Date.parse(t.created_at),
-    }));
-    return { mentions, newestId: r.meta?.newest_id };
+    const r = await this.readPages(`/2/users/${encodeURIComponent(this.keys.userId)}/mentions`, q, Math.min(maxPages, X_MAX_PAGES.mentions));
+    return { mentions: r.posts, newestId: r.newestId, truncated: r.truncated };
   }
 
   /**
    * Recent search (the last 7 days): original posts in English that match `query`, never a repost or a reply.
-   * Ten posts at most, the endpoint's smallest page, since every returned post is charged as a read.
+   * Ten posts a page, the endpoint's smallest, since every returned post is charged as a read; pages are
+   * followed up to the caller's `maxPages` read budget, so a busy query's older posts are returned too.
    */
-  async search(query: string, sinceId?: string): Promise<{ posts: Mention[]; newestId?: string }> {
+  async search(query: string, sinceId?: string, maxPages: number = X_MAX_PAGES.search): Promise<PagedRead> {
     const q: Record<string, string> = {
       query: `(${query}) -is:retweet -is:reply lang:en`,
       'tweet.fields': 'conversation_id,created_at,author_id',
       expansions: 'author_id',
       'user.fields': 'username',
-      max_results: '10',
+      max_results: String(X_PAGE.search),
     };
     if (sinceId) q.since_id = sinceId;
-    const r = (await this.call('GET', '/2/tweets/search/recent', q)) as MentionsBody;
-    const handles = new Map((r.includes?.users ?? []).map((u) => [u.id, u.username]));
-    const posts = (r.data ?? []).map((t) => ({
-      id: t.id,
-      text: t.text,
-      authorId: t.author_id,
-      authorHandle: handles.get(t.author_id) ?? '',
-      conversationId: t.conversation_id,
-      createdAt: Date.parse(t.created_at),
-    }));
-    return { posts, newestId: r.meta?.newest_id };
+    return this.readPages('/2/tweets/search/recent', q, Math.min(maxPages, X_MAX_PAGES.search));
   }
 }

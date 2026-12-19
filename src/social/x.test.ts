@@ -81,7 +81,7 @@ test('mentions returns newestId from meta.newest_id, and empty is fine', async (
   const a = await new XClient(keys, fake(200, mentionsBody).fn).mentions();
   assert.equal(a.newestId, '10');
   const b = await new XClient(keys, fake(200, { meta: { result_count: 0 } }).fn).mentions();
-  assert.deepEqual(b, { mentions: [], newestId: undefined });
+  assert.deepEqual(b, { mentions: [], newestId: undefined, truncated: false });
 });
 
 test('a non-2xx answer throws XError with the status and no secrets', async () => {
@@ -93,6 +93,63 @@ test('a non-2xx answer throws XError with the status and no secrets', async () =
     assert.ok(!e.message.includes('oauth_signature'));
     return true;
   });
+});
+
+const pageOf = (ids: string[], nextToken?: string) => ({
+  data: ids.map((id) => ({ id, text: `post ${id}`, author_id: 'a1', conversation_id: id, created_at: '2026-11-24T10:00:00.000Z' })),
+  includes: { users: [{ id: 'a1', username: 'alice' }] },
+  meta: { newest_id: ids[0], ...(nextToken ? { next_token: nextToken } : {}) },
+});
+
+function fakePages(bodies: unknown[]) {
+  const calls: string[] = [];
+  const fn = (async (url: string) => {
+    calls.push(url);
+    return new Response(JSON.stringify(bodies[Math.min(calls.length - 1, bodies.length - 1)]), { status: 200 });
+  }) as unknown as typeof fetch;
+  return { fn, calls };
+}
+
+test('mentions follows next_token, so mentions past the first page are returned too', async () => {
+  const { fn, calls } = fakePages([pageOf(['102', '101'], 'older'), pageOf(['100'])]);
+  const r = await new XClient(keys, fn).mentions('99');
+  assert.equal(calls.length, 2);
+  assert.equal(new URL(calls[0]!).searchParams.get('pagination_token'), null);
+  assert.equal(new URL(calls[1]!).searchParams.get('pagination_token'), 'older');
+  assert.equal(new URL(calls[1]!).searchParams.get('since_id'), '99');
+  assert.deepEqual(r.mentions.map((m) => m.id), ['102', '101', '100']);
+  assert.equal(r.newestId, '102');
+  assert.equal(r.truncated, false);
+});
+
+test('mentions past the page bound reads truncated, and a post on both pages is kept once', async () => {
+  const { fn, calls } = fakePages([pageOf(['103', '102'], 'p2'), pageOf(['102', '101'], 'p3'), pageOf(['100'])]);
+  const r = await new XClient(keys, fn).mentions('99', 2);
+  assert.equal(calls.length, 2, 'the bound stops the read');
+  assert.deepEqual(r.mentions.map((m) => m.id), ['103', '102', '101']);
+  assert.equal(r.truncated, true, 'a next page was still offered');
+});
+
+test('a next_token X offers twice stops the read truncated instead of looping', async () => {
+  const { fn, calls } = fakePages([pageOf(['102'], 'same'), pageOf(['101'], 'same'), pageOf(['100'])]);
+  const r = await new XClient(keys, fn).mentions('99');
+  assert.equal(calls.length, 2);
+  assert.deepEqual(r.mentions.map((m) => m.id), ['102', '101']);
+  assert.equal(r.truncated, true);
+});
+
+test('search follows next_token within its page bound, and reads truncated past it', async () => {
+  const whole = fakePages([pageOf(['12', '11'], 'older'), pageOf(['10'])]);
+  const r = await new XClient(keys, whole.fn).search('host my agent', '9');
+  assert.equal(new URL(whole.calls[1]!).searchParams.get('pagination_token'), 'older');
+  assert.deepEqual(r.posts.map((p) => p.id), ['12', '11', '10']);
+  assert.equal(r.truncated, false);
+
+  const cut = fakePages([pageOf(['12', '11'], 'older'), pageOf(['10'])]);
+  const c = await new XClient(keys, cut.fn).search('host my agent', '9', 1);
+  assert.equal(cut.calls.length, 1);
+  assert.deepEqual(c.posts.map((p) => p.id), ['12', '11']);
+  assert.equal(c.truncated, true);
 });
 
 test('costOf counts a URL post at postWithUrl', () => {
@@ -118,5 +175,5 @@ test('search asks recent search for original English posts and maps them like me
   assert.equal(u.searchParams.get('query'), '(host my agent) -is:retweet -is:reply lang:en');
   assert.equal(u.searchParams.get('since_id'), '5');
   assert.equal(u.searchParams.get('max_results'), '10');
-  assert.deepEqual(r, { posts: [{ id: '7', text: 'where do I host my agent', authorId: 'u1', authorHandle: 'ada', conversationId: '7', createdAt: Date.parse('2026-11-26T10:00:00.000Z') }], newestId: '7' });
+  assert.deepEqual(r, { posts: [{ id: '7', text: 'where do I host my agent', authorId: 'u1', authorHandle: 'ada', conversationId: '7', createdAt: Date.parse('2026-11-26T10:00:00.000Z') }], newestId: '7', truncated: false });
 });
