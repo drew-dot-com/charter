@@ -32,14 +32,20 @@ export function yesterdayFacts(src: Sources, excluded: ReadonlySet<string>, now:
   const end = Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), new Date(now).getUTCDate());
   const start = end - DAY_MS;
   const grantLeases = new Set(src.grants.map((g) => g.leaseId).filter((x): x is string => !!x));
-  const opened = src.leases.filter(
-    (l) => l.payer && !excluded.has(l.payer.toLowerCase()) && !grantLeases.has(l.leaseId) && Number(l.ticksPaidByRenter) > 0 && l.createdAt >= start && l.createdAt < end,
-  );
-  if (opened.length < floors.yesterdayLeases) return []; // a weak day is not posted
-  const python = opened.filter((l) => l.image === PYTHON_IMAGE).length;
-  const fetch = opened.filter((l) => l.image === FETCH_IMAGE).length;
-  const homes = opened.filter((l) => l.homeId !== undefined || (l.image !== undefined && HOME_IMAGES.includes(l.image))).length;
-  const facts: Fact[] = [{ id: 'yesterday:leases', text: `Yesterday (${utcDay(start)} UTC) outside renters opened ${plural(opened.length, 'lease', 'leases')}.` }];
+  // One pass over the retained leases counts yesterday's outside leases and their kinds together.
+  let opened = 0;
+  let python = 0;
+  let fetch = 0;
+  let homes = 0;
+  for (const l of src.leases) {
+    if (!l.payer || excluded.has(l.payer.toLowerCase()) || grantLeases.has(l.leaseId) || Number(l.ticksPaidByRenter) <= 0 || l.createdAt < start || l.createdAt >= end) continue;
+    opened++;
+    if (l.image === PYTHON_IMAGE) python++;
+    if (l.image === FETCH_IMAGE) fetch++;
+    if (l.homeId !== undefined || (l.image !== undefined && HOME_IMAGES.includes(l.image))) homes++;
+  }
+  if (opened < floors.yesterdayLeases) return []; // a weak day is not posted
+  const facts: Fact[] = [{ id: 'yesterday:leases', text: `Yesterday (${utcDay(start)} UTC) outside renters opened ${plural(opened, 'lease', 'leases')}.` }];
   const kinds = [
     python && plural(python, 'Python job', 'Python jobs'),
     fetch && plural(fetch, 'fetch job', 'fetch jobs'),
