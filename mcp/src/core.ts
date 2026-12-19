@@ -219,12 +219,12 @@ function pickFitOffer(list: unknown[], job: Job, maxHour: bigint): Offer {
   const image = IMAGE_OF(job);
   const usable = (list as Offer[]).filter(
     (o) =>
-      Array.isArray(o?.images) && o.images.includes(image) && /^\d{1,12}$/.test(String(o.tickPrice)) && BigInt(o.tickPrice) > 0n &&
+      Array.isArray(o?.images) && o.images.includes(image) && /^\d{1,12}$/.test(String(o.tickPrice)) && BigInt(String(o.tickPrice)) > 0n &&
       (o.record as { funding?: unknown } | undefined)?.funding !== 'waiting' &&
       !('home' in job && (o.home as { free?: unknown } | undefined)?.free === 0),
   );
   if (usable.length === 0) throw new Error(`no machine on sale runs ${image} right now (GET /v1/offers lists ${list.length}). Try again later; nothing was paid.`);
-  return usable.find((o) => BigInt(o.tickPrice) <= maxHour) ?? usable[0]!;
+  return usable.find((o) => BigInt(String(o.tickPrice)) <= maxHour) ?? usable[0]!;
 }
 
 /**
@@ -239,7 +239,7 @@ function homeReserveCeiling(list: unknown[], job: Job, fallback: bigint, maxHour
     if (!Array.isArray(o?.images) || !o.images.includes(image)) continue;
     if ((o.record as { funding?: unknown } | undefined)?.funding === 'waiting') continue;
     if (!/^\d{1,12}$/.test(String(o.tickPrice))) continue;
-    const p = BigInt(o.tickPrice);
+    const p = BigInt(String(o.tickPrice));
     if (p > top && p <= maxHour) top = p;
   }
   return top;
