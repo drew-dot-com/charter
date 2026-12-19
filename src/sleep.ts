@@ -87,9 +87,11 @@ export function fallAsleep(l: Lease, now: number, schedule: SleepRequest = l.sle
   };
 }
 
-/** A home asleep or falling asleep, on another schedule. The paid time is not touched. */
+/** A home asleep or falling asleep, on another schedule. The paid time is not touched. The last wake's
+ * error goes with the old schedule: kept, it would read as a wake that failed under the new one (the
+ * outside SSH check counts a wakeError as a miss, so a home rescheduled to tomorrow would alert). */
 export function reschedule(l: Lease, schedule: SleepRequest): Lease {
-  const { wakeAt: _w, everyMinutes: _e, awakeMinutes: _a, retryAt: _r, ...kept } = l.sleep!;
+  const { wakeAt: _w, everyMinutes: _e, awakeMinutes: _a, retryAt: _r, wakeError: _we, ...kept } = l.sleep!;
   return { ...l, sleep: { ...kept, ...scheduleOf(schedule) } };
 }
 
