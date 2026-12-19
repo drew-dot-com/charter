@@ -6,8 +6,7 @@
 // a live pid means a loop is running; a pid that is gone, or our own pid (the container restarted and this is
 // pid 1 again), is stale. A pid from another container (a `docker compose run` beside the service) cannot be
 // checked, so the holder rewrites `at` every 30 s and a lock from elsewhere is stale only when `at` is older
-// than 5 minutes. The same age bounds a same-host lock too: a live pid whose holder has not beaten for
-// 5 minutes is a hung loop or a pid reused by another process, not a running biller.
+// than 5 minutes.
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
@@ -83,7 +82,13 @@ function staleWhy(file: string, b: Body | undefined, w: LockWho): string | undef
   if (b.host === w.host) {
     if (b.pid === w.pid) return 'left by an earlier run with this pid';
     if (!w.alive(b.pid)) return `pid ${b.pid} is gone`;
-    return w.now() - b.at > LOCK_STALE_MS ? `pid ${b.pid} has not beaten for over ${LOCK_STALE_MS / 60_000} minutes` : undefined;
+    // A live pid is not proof the holder lives: the pid may have been reused
+    // after the loop died, and a holder that stopped beating for over the
+    // stale age (its beat is a 30 s interval) is not booking anything. The
+    // old holder's mine() check stops it before its next cycle either way.
+    return w.now() - b.at > LOCK_STALE_MS
+      ? `pid ${b.pid} has not beaten for over ${LOCK_STALE_MS / 60_000} minutes`
+      : undefined;
   }
   return w.now() - b.at > LOCK_STALE_MS ? `its holder on ${b.host} has not beaten for over ${LOCK_STALE_MS / 60_000} minutes` : undefined;
 }
