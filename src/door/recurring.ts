@@ -173,7 +173,7 @@ export function recurringRefusal(
   return undefined;
 }
 
-const plain = (report: string): string => report.trim().replace(/\s+/g, ' ').toLowerCase();
+const plain = (report: string): string => report.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
 const place = (url: string): string => {
   const u = new URL(url);
   return u.origin + u.pathname;
