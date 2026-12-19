@@ -137,6 +137,7 @@ export async function halt(deps: ResidentDeps, reason: string): Promise<void> {
   const scrub = scrubber(secretsOf(deps.cfg));
   const now = deps.now();
   let announce = true;
+  let announceReason = reason;
   try {
     deps.store.update((s) => {
       // Set true only once the pause below is written; until then an unpaused kill switch is not /resume.
@@ -150,7 +151,10 @@ export async function halt(deps: ResidentDeps, reason: string): Promise<void> {
         s.haltedAt = now;
         s.haltReason = reason;
       }
-      s.haltAnnounced = true;
+      announceReason = s.haltReason ?? reason;
+      // Not announced yet: haltAnnounced is set only once the send below lands, so a failed
+      // Telegram send leaves it false and the next halt call retries the announcement.
+      s.haltAnnounced = false;
     });
   } catch {
     // best effort: the pause below still stops every send
@@ -169,7 +173,19 @@ export async function halt(deps: ResidentDeps, reason: string): Promise<void> {
   } catch {
     // best effort: haltPauseSeen stays false, so the next tick pauses again
   }
-  if (announce) await tell(deps.tg, scrub(`resident halted: ${reason}. Nothing is sent until /resume.`));
+  if (announce) {
+    try {
+      // Direct send, not tell(): tell swallows the failure this announcement must not lose.
+      await deps.tg.send(scrub(`resident halted: ${announceReason}. Nothing is sent until /resume.`));
+      try {
+        deps.store.update((s) => void (s.haltAnnounced = true));
+      } catch {
+        // best effort: left false, the next tick announces again rather than never
+      }
+    } catch {
+      // The halt itself is already in force above; only the announcement waits for the next tick.
+    }
+  }
 }
 
 /**
