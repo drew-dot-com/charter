@@ -266,8 +266,13 @@ export function parseOffer(o: unknown): PublicOffer | undefined {
     pos(x.cpu) &&
     pos(x.memoryMiB) &&
     pos(x.intervalSeconds) &&
+    // The door's own cap (src/offer.ts MAX_INTERVAL_SECONDS): past a day the page would poll
+    // almost never and pay the next tick at once, its lead being half the interval.
+    x.intervalSeconds <= 86_400 &&
     typeof x.tickPrice === 'string' &&
     /^\d+$/.test(x.tickPrice) &&
+    // Only ticks are paid, so a tick priced at 0 is not a well-formed offer (src/offer.ts).
+    BigInt(x.tickPrice) > 0n &&
     typeof x.hiddenHost === 'boolean'
   ) {
     const { offerId, cpu, memoryMiB, intervalSeconds, tickPrice, hiddenHost } = x;
