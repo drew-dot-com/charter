@@ -177,11 +177,14 @@ export async function fetchOffers(doorUrl: string, fetchFn: typeof fetch = fetch
   if (!Array.isArray(body)) throw new Error('/v1/offers is not a list');
   const out: OfferLite[] = [];
   for (const o of body as Record<string, unknown>[]) {
-    if (!o || typeof o.offerId !== 'string' || typeof o.tickPrice !== 'string' || typeof o.intervalSeconds !== 'number') continue;
+    // priceText takes BigInt of both: a tick price that is not decimal digits, or an interval that is
+    // not a whole count of seconds, would throw there and take the whole fact sheet with it.
+    if (!o || typeof o.offerId !== 'string' || typeof o.tickPrice !== 'string' || !/^\d+$/.test(o.tickPrice) || typeof o.intervalSeconds !== 'number' || !Number.isSafeInteger(o.intervalSeconds) || o.intervalSeconds <= 0) continue;
     const lite: OfferLite = { offerId: o.offerId, tickPrice: o.tickPrice, intervalSeconds: o.intervalSeconds, images: Array.isArray(o.images) ? o.images.filter((i): i is string => typeof i === 'string') : [] };
     const h = o.home as Record<string, unknown> | undefined;
-    if (h && typeof h.diskGiB === 'number' && typeof h.slots === 'number') {
-      lite.home = { diskGiB: h.diskGiB, slots: h.slots, free: typeof h.free === 'number' ? h.free : 0, root: h.root === true };
+    const pos = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
+    if (h && pos(h.diskGiB) && pos(h.slots)) {
+      lite.home = { diskGiB: h.diskGiB, slots: h.slots, free: typeof h.free === 'number' && Number.isSafeInteger(h.free) && h.free >= 0 ? h.free : 0, root: h.root === true };
     }
     out.push(lite);
   }
