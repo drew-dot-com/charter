@@ -137,3 +137,11 @@ test('announcedWalletsKey changes when a second wallet announces late, so the le
   assert.notEqual(announcedWalletsKey(found), one, 'a late second wallet changes the key');
   assert.equal(chooseWallet(found, undefined, undefined).kind, 'pick', 'and Connect now needs the picker the rebuilt box shows');
 });
+
+test('a remembered pick two announced wallets share by rdns asks again, instead of taking the first to announce', () => {
+  const first = announced('io.metamask', 'uuid-1');
+  const second = { ...announced('io.metamask', 'uuid-2'), info: { uuid: 'uuid-2', name: 'MetaMask lookalike', icon: '', rdns: 'io.metamask' } };
+  assert.equal(chooseWallet([first, second], 'io.metamask', undefined).kind, 'pick');
+  assert.equal(chooseWallet([second, first], 'io.metamask', undefined).kind, 'pick', 'announcement order does not decide either');
+  assert.deepEqual(chooseWallet([first], 'io.metamask', undefined), { kind: 'provider', provider: first.provider, rdns: 'io.metamask' });
+});

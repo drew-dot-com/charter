@@ -64,8 +64,10 @@ export type WalletChoice =
  * One announced wallet is used as is; several need a pick; none falls back to `window.ethereum`.
  */
 export function chooseWallet(found: readonly AnnouncedWallet[], chosen: string | undefined, injected: Eip1193 | undefined): WalletChoice {
-  const picked = chosen ? found.find((w) => w.info.rdns === chosen) : undefined;
-  if (picked) return { kind: 'provider', provider: picked.provider, rdns: picked.info.rdns };
+  // A pick is remembered by rdns alone, so it names a wallet only when one announced wallet
+  // carries it: two can announce the same rdns, and the first to announce is not the one picked.
+  const picked = chosen ? found.filter((w) => w.info.rdns === chosen) : [];
+  if (picked.length === 1) return { kind: 'provider', provider: picked[0]!.provider, rdns: picked[0]!.info.rdns };
   if (found.length === 1) return { kind: 'provider', provider: found[0]!.provider, rdns: found[0]!.info.rdns };
   if (found.length > 1) return { kind: 'pick', wallets: [...found] };
   return injected ? { kind: 'provider', provider: injected } : { kind: 'none' };
