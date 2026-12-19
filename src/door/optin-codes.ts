@@ -54,8 +54,13 @@ export class OptinCodes {
     }
     for (const line of text.split('\n')) {
       try {
-        const r = JSON.parse(line) as { kind?: unknown; id?: unknown };
-        if (typeof r.kind === 'string' && typeof r.id === 'string') this.served.add(`${r.kind}:${r.id}`);
+        const r = JSON.parse(line) as { kind?: unknown; id?: unknown; hash?: unknown };
+        // Only a row carrying this subject's real hash counts as served: a torn or stale row with the
+        // hash missing or wrong would otherwise block codeFor from ever appending the hash social
+        // compares against, and every opt-in post for the subject would be refused as unknown.
+        if ((r.kind === 'lease' || r.kind === 'grant') && typeof r.id === 'string' && r.hash === optinHash(optinCodeOf(this.key, r.kind, r.id))) {
+          this.served.add(`${r.kind}:${r.id}`);
+        }
       } catch {
         // a blank or torn line
       }

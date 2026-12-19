@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OPTIN_CODES_FILE, OptinCodes, optinCodeOf, optinHash, optinKey, parseXHandle, socialView } from './optin-codes.js';
@@ -46,6 +46,18 @@ test('the first serve of a code appends its hash, and only the hash, once, acros
   const b = new OptinCodes(file, KEY);
   assert.equal(b.codeFor('lease', 'L1'), code);
   assert.equal(lines(file).length, 2);
+});
+
+test('a row whose hash is missing or wrong does not count as served, so the correct hash is appended', () => {
+  for (const row of [{ kind: 'lease', id: 'L1' }, { kind: 'lease', id: 'L1', hash: '0'.repeat(64) }]) {
+    const file = join(mkdtempSync(join(tmpdir(), 'optin-')), OPTIN_CODES_FILE);
+    writeFileSync(file, JSON.stringify(row) + '\n');
+    const code = new OptinCodes(file, KEY).codeFor('lease', 'L1');
+    assert.deepEqual(lines(file).at(-1), { kind: 'lease', id: 'L1', hash: optinHash(code) });
+    // And once the correct row is there, a restart appends nothing more.
+    new OptinCodes(file, KEY).codeFor('lease', 'L1');
+    assert.equal(lines(file).length, 2);
+  }
 });
 
 test('a hash file that cannot be written never fails the read', () => {
