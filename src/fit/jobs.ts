@@ -63,6 +63,32 @@ export function parseRequest(body: unknown): Request {
   return { ok: true, script, as: as === 'root' ? 'root' : 'tenant' };
 }
 
+const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
+const isCount = (x: unknown) => typeof x === 'number' && Number.isSafeInteger(x) && x >= 0;
+const isTime = (x: unknown) => typeof x === 'number' && Number.isFinite(x);
+const optString = (x: unknown) => x === undefined || typeof x === 'string';
+
+/** Why a parsed state file is not the shape `save` writes, or undefined when it is. */
+function check(s: unknown): string | undefined {
+  if (!isObj(s)) return 'state';
+  if (typeof s.day !== 'string') return 'day';
+  if (!isCount(s.runs)) return 'runs';
+  if (!isCount(s.homes)) return 'homes';
+  if (!Array.isArray(s.jobs)) return 'jobs';
+  for (const j of s.jobs as unknown[]) {
+    if (!isObj(j) || typeof j.id !== 'string' || j.id === '') return 'job id';
+    if (j.status !== 'running' && j.status !== 'done' && j.status !== 'no_home') return `job ${j.id} status`;
+    if (j.as !== 'tenant' && j.as !== 'root') return `job ${j.id} as`;
+    if (!isTime(j.createdAt)) return `job ${j.id} createdAt`;
+    if (j.finishedAt !== undefined && !isTime(j.finishedAt)) return `job ${j.id} finishedAt`;
+    if (!isCount(j.retries)) return `job ${j.id} retries`;
+    if (![j.script, j.payer, j.tx, j.reason].every(optString)) return `job ${j.id} strings`;
+    if (j.secondsToSsh !== undefined && !isTime(j.secondsToSsh)) return `job ${j.id} secondsToSsh`;
+    if (j.report !== undefined && !(isObj(j.report) && typeof j.report.verdict === 'string' && typeof j.report.summary === 'string')) return `job ${j.id} report`;
+  }
+  return undefined;
+}
+
 /** The state file, read on every use and written whole. With no path it is memory only (tests). */
 export class FitStore {
   private mem: FitState = { day: '', runs: 0, homes: 0, jobs: [] };
@@ -71,12 +97,26 @@ export class FitStore {
 
   private load(now: number): FitState {
     let s = this.mem;
-    if (this.file) {
+    const file = this.file;
+    if (file) {
+      let raw: string | undefined;
       try {
-        s = JSON.parse(readFileSync(this.file, 'utf8')) as FitState;
+        raw = readFileSync(file, 'utf8');
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+      }
+      if (raw === undefined) {
         s = { day: '', runs: 0, homes: 0, jobs: [] };
+      } else {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          throw new Error(`fit state ${file} is not JSON; refusing to reset the daily caps`);
+        }
+        const bad = check(parsed);
+        if (bad) throw new Error(`fit state ${file} is not valid (${bad}); refusing to reset the daily caps`);
+        s = parsed as FitState;
       }
     }
     const day = utcDay(now);
