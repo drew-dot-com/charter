@@ -42,18 +42,30 @@ export function execBytes(bin: string): ExecBytes {
       let size = 0;
       let stderr = '';
       let over = false;
-      const timer = setTimeout(() => p.kill('SIGKILL'), timeoutMs);
+      let finished = false;
       const done = (code: number) => {
+        if (finished) return;
+        finished = true;
         clearTimeout(timer);
         resolve({ code, stdout: over ? Buffer.alloc(0) : Buffer.concat(chunks), stderr, over });
       };
+      // Killing the program is not enough on its own: a child it spawned can hold the pipes
+      // open long after it is gone, and 'close' waits for the pipes, not the program. Drop
+      // our ends too, so the timeout (and the size limit) bound this call, not the grandchild.
+      const stop = () => {
+        p.kill('SIGKILL');
+        p.stdout.destroy();
+        p.stderr.destroy();
+        done(1);
+      };
+      const timer = setTimeout(stop, timeoutMs);
       p.stdout.on('data', (c: Buffer) => {
         if (over) return;
         size += c.length;
         if (size > maxBytes) {
           over = true;
           chunks.length = 0;
-          p.kill('SIGKILL');
+          stop();
         } else chunks.push(c);
       });
       p.stderr.on('data', (c: Buffer) => (stderr = (stderr + c.toString('utf8')).slice(-4000)));
