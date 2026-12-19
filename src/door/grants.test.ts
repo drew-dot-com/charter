@@ -275,6 +275,9 @@ test('grantWeb: static while a grant is live and unpaid by the grantee, on once 
   assert.equal(s.grantWeb(g.homeId), 'on');
   s.update(g.grantId, { state: 'completed' });
   assert.equal(s.grantWeb(g.homeId), 'on', 'the grantee paid: their lease keeps its address after the grant');
+  const again = s.add(pitch(good()), 'tok-again');
+  s.update(again.grantId, { state: 'approved_waiting' });
+  assert.equal(s.grantWeb(g.homeId), 'on', 'a second live grant on the same home does not turn the address back to static');
   const h = s.add(pitch({ ...good(), sshKeys: [KEY2] }), 'tok2');
   s.update(h.grantId, { state: 'approved_waiting' });
   s.update(h.grantId, { state: 'active' });
