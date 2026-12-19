@@ -11,7 +11,7 @@ export const OFFER_KEEP_MS = 10 * 60_000;
 export const LISTED_INTERVAL_SECONDS = 3600;
 
 /** Why the door refuses a host's offer. */
-export type OfferRefusal = `status_${number}` | 'pay_to' | 'unparseable' | 'url_mismatch' | 'open_price' | 'status_price' | 'interval';
+export type OfferRefusal = `status_${number}` | 'pay_to' | 'unparseable' | 'url_mismatch' | 'open_price' | 'status_price' | 'interval' | 'expired';
 
 /**
  * A host's offer from `GET {url}/v1/offer`, where `url` is the host's normalized URL, or why it is refused: a
@@ -20,7 +20,7 @@ export type OfferRefusal = `status_${number}` | 'pay_to' | 'unparseable' | 'url_
  * is not one hour (the door prices a tick as an hour everywhere, so a shorter tick is not a cheaper hour).
  * Throws when the fetch does.
  */
-export async function checkHostOffer(url: string, f: typeof fetch): Promise<Offer | { refused: OfferRefusal }> {
+export async function checkHostOffer(url: string, f: typeof fetch, now: number = Date.now()): Promise<Offer | { refused: OfferRefusal }> {
   const res = await f(`${url}/v1/offer`, { headers: { accept: 'application/json' } });
   const text = await res.text();
   if (res.status !== 200) return { refused: `status_${res.status}` };
@@ -42,6 +42,10 @@ export async function checkHostOffer(url: string, f: typeof fetch): Promise<Offe
   if (o.openPrice !== 0n) return { refused: 'open_price' };
   if (o.statusPrice !== 0n) return { refused: 'status_price' };
   if (o.intervalSeconds !== LISTED_INTERVAL_SECONDS) return { refused: 'interval' };
+  // A host's own offer to a box may carry no expiry (0), but a listed offer is the host's
+  // GET /v1/offer answer, valid 45 minutes: one already expired names a price the host no
+  // longer honours (its clock is behind, or a cache served a stale answer).
+  if (o.expiresAt <= now) return { refused: 'expired' };
   return o;
 }
 
