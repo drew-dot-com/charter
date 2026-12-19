@@ -144,8 +144,15 @@ export async function createDisk(
   /** uid:gid of the disk's top folder: the tenant's for the first layout, root's for a root home. */
   owner = '10001:10001',
 ): Promise<void> {
-  // Never touch an existing image: mkfs would wipe a paid home.
-  const exists = await access(file).then(() => true, () => false);
+  // Never touch an existing image: mkfs would wipe a paid home. Only ENOENT means there is none: any
+  // other failure to look (a permission or IO error) must stop here, not read as missing and truncate.
+  const exists = await access(file).then(
+    () => true,
+    (e: NodeJS.ErrnoException) => {
+      if (e.code === 'ENOENT') return false;
+      throw new HomeError('mkfs_failed', `${file}: ${e.message}`);
+    },
+  );
   if (exists) throw new HomeError('disk_exists', file);
   const t = await tools.truncate(['-s', `${gib}G`, file], {});
   if (t.code !== 0) throw new HomeError('mkfs_failed', `truncate: ${t.stderr}`);
