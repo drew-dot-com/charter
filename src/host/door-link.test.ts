@@ -21,6 +21,29 @@ test('doorWatch reads the payer from GET {door}/v1/door, keeps the last good one
   answer = () => Response.json({ payer: 'not an address' });
   await w.refresh();
   assert.equal(w.door(), PAYER, 'a malformed answer keeps the address');
+  let cancelled = false;
+  const chunk = new TextEncoder().encode(' '.repeat(16 * 1024));
+  answer = () =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.enqueue(chunk);
+        },
+        cancel() {
+          cancelled = true;
+        },
+      }),
+      { headers: { 'content-type': 'application/json' } },
+    );
+  await w.refresh();
+  assert.equal(w.door(), PAYER, 'an answer past 64 KiB keeps the address');
+  assert.equal(cancelled, true, 'the reader is cancelled once the cap is crossed');
+  answer = () =>
+    new Response(JSON.stringify({ payer: `0x${'cd'.repeat(20)}` }), {
+      headers: { 'content-type': 'application/json', 'content-length': String(128 * 1024) },
+    });
+  await w.refresh();
+  assert.equal(w.door(), PAYER, 'a declared length over the cap is refused before reading');
   w.stop();
 });
 

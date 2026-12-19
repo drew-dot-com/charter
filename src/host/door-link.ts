@@ -8,6 +8,45 @@ export const REGISTER_RETRY_MS = 60_000;
 export const DOOR_LINK_TIMEOUT_MS = 20_000;
 
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+/** The most of a door's /v1/door answer read: its payer, terms and referral note are a few kilobytes. */
+const MAX_DOOR_BYTES = 64 * 1024;
+
+/**
+ * `res`'s JSON, read a chunk at a time and refused past MAX_DOOR_BYTES instead of buffered whole; null
+ * when it is not JSON or is over the cap. A read the caller's signal cut short throws that signal's reason.
+ */
+async function doorJson(res: Response, signal: AbortSignal): Promise<unknown> {
+  const declared = Number(res.headers.get('content-length'));
+  const encoding = res.headers.get('content-encoding');
+  if ((!encoding || encoding === 'identity') && Number.isFinite(declared) && declared > MAX_DOOR_BYTES) {
+    await res.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  if (!res.body) return null;
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > MAX_DOOR_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch (e) {
+    if (signal.aborted) throw signal.reason ?? e;
+    return null;
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * The door's payer address, from `GET {doorUrl}/v1/door` field `payer`: the only caller the host answers.
@@ -27,10 +66,7 @@ export function doorWatch(o: { doorUrl: string; fetch?: typeof fetch; timeoutMs?
     const signal = AbortSignal.timeout(timeoutMs);
     try {
       const res = await f(`${o.doorUrl}/v1/door`, { headers: { accept: 'application/json' }, signal });
-      const body = (await res.json().catch((e) => {
-        if (signal.aborted) throw signal.reason ?? e;
-        return null;
-      })) as { payer?: unknown } | null;
+      const body = (await doorJson(res, signal)) as { payer?: unknown } | null;
       if (!res.ok || typeof body?.payer !== 'string' || !ADDRESS.test(body.payer)) {
         o.log(`door ${o.doorUrl} gave no payer address (status ${res.status}); keeping ${door ?? 'none'}`);
         return;
