@@ -95,7 +95,9 @@ export function loadConfigFiles(dir: string): ConfigFiles {
   const banned = [...new Set([...DEFAULT_BANNED, ...(fromFile ?? []), 'toon'].map((w) => w.trim().toLowerCase()).filter(Boolean))];
 
   const optText = read(dir, 'optins.json');
-  const optRaw = (optText === undefined ? {} : parseFile('optins.json', optText)) as Record<string, unknown>;
+  const optParsed = optText === undefined ? {} : parseFile('optins.json', optText);
+  if (!optParsed || typeof optParsed !== 'object' || Array.isArray(optParsed)) throw new Error('optins.json must be an object');
+  const optRaw = optParsed as Record<string, unknown>;
   const optins: Optins = { renters: optinMap(optRaw.renters), grants: optinMap(optRaw.grants), hosts: optinMap(optRaw.hosts) };
 
   const blockText = read(dir, 'blocklist.json');
