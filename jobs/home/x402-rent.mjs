@@ -233,8 +233,19 @@ export async function renewLoop({ leaseId, maxIntervals = 720, once = false }, d
     }
     const interval = (st.body.offer?.intervalSeconds ?? 3600) * 1000;
     // The box's own file is rewritten by the host on every tick, so it is never behind the door's cached read.
-    const through = Math.max(lease.paidThrough ?? 0, paidThroughFile() ?? 0);
-    const due = through - interval / 2;
+    // Either source may name no real time (the contract makes paidThrough optional, and a host's value
+    // reaches the lease read): Math.max over a missing or malformed one read as 0 or NaN, so a running
+    // lease paid every interval at once, and an out-of-range one slept forever and never paid. Only a
+    // real time counts, from either source.
+    const named = [paidThroughOf(lease.paidThrough), paidThroughOf(paidThroughFile())].filter((v) => v !== undefined);
+    const through = named.length ? Math.max(...named) : undefined;
+    if (lease.state === 'running' && through === undefined) {
+      // No paid time named: when the next tick is due is unknown, so sign nothing and read again.
+      log(`renew: the lease read names no paid time, ${soon()}`);
+      await retry();
+      continue;
+    }
+    const due = (through ?? 0) - interval / 2;
     if (lease.state === 'running' && now() < due) {
       await sleep(Math.min(due - now(), NAP_MS));
       continue;
@@ -245,7 +256,7 @@ export async function renewLoop({ leaseId, maxIntervals = 720, once = false }, d
       t = await pay(`/v1/leases/${leaseId}/ticks`, { index });
     } catch (e) {
       // The x402 client throws when the policy left nothing to sign, or the wallet could not sign.
-      log(`renew: tick ${index} not paid: ${String(e?.message ?? e).slice(0, 200)}; ${left(through, now())}, ${soon()}`);
+      log(`renew: tick ${index} not paid: ${String(e?.message ?? e).slice(0, 200)}; ${left(through ?? 0, now())}, ${soon()}`);
       await retry();
       continue;
     }
@@ -276,7 +287,7 @@ export async function renewLoop({ leaseId, maxIntervals = 720, once = false }, d
     }
     // 402 after a signed payment: the facilitator refused it, most often an empty wallet.
     const why = t.status === 402 ? `payment refused${t.reason ? ` (${t.reason})` : ''}: does the wallet hold USDC on Base?` : error;
-    log(`renew: tick ${index} not paid: ${why}; ${left(through, now())}, ${soon()}`);
+    log(`renew: tick ${index} not paid: ${why}; ${left(through ?? 0, now())}, ${soon()}`);
     await retry();
   }
 }
