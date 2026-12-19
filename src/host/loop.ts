@@ -64,7 +64,7 @@ export interface LoopDeps {
  * sleeping home holds none, until it is due to wake.
  */
 export function homesFree(store: LeaseStore, maxHomes: number, disksFit = Infinity, now = Date.now()): number {
-  return Math.max(0, Math.min(disksFit, maxHomes - store.all().filter((l) => isLive(l) && isHome(l) && (holdsBox(l) || wakeDue(l, now))).length));
+  return Math.max(0, Math.min(disksFit, maxHomes - store.all().filter((l) => isHome(l) && (boxLeft(l) || (isLive(l) && (holdsBox(l) || wakeDue(l, now))))).length));
 }
 
 function liveHomeIds(deps: LoopDeps): Set<string> {
@@ -243,7 +243,7 @@ function startWakes(deps: LoopDeps): void {
   const waking = (deps.waking ??= new Map());
   const due = deps.store.all().filter((l) => isLive(l) && wakeDue(l, deps.now())).sort((a, b) => a.sleep!.wakeAt! - b.sleep!.wakeAt!);
   for (const { id } of due) {
-    const boxes = deps.store.all().filter((l) => isLive(l) && holdsBox(l));
+    const boxes = deps.store.all().filter((l) => boxLeft(l) || (isLive(l) && holdsBox(l)));
     if (boxes.length >= (deps.maxLeases ?? Infinity) || boxes.filter(isHome).length >= (deps.maxHomes ?? Infinity)) return;
     // Counted and claimed with no await in between, so a slot is never given twice.
     if (!patchSleep(deps, id, 'asleep', { phase: 'waking', retryAt: undefined })) continue;
