@@ -191,7 +191,9 @@ export async function publishSite(io: PublishIo, dir: string, to: PublishTarget,
   if (r.code !== 0) throw new Error(`the files were not published: ssh ended with ${r.code}: ${r.stderr.trim().slice(-500) || 'no reason given'}`);
   const index = site.files.find((f) => f.path === 'index.html');
   const probe = index ?? site.files[0]!;
-  const probeUrl = `${to.url}/${index ? '' : probe.path.split('/').map(encodeURIComponent).join('/')}`;
+  // A target url spelled with a trailing slash must not probe a double slash: the host serves
+  // no name with an empty part, so the check would answer 404 for a site that is live.
+  const probeUrl = `${to.url.replace(/\/+$/, '')}/${index ? '' : probe.path.split('/').map(encodeURIComponent).join('/')}`;
   const until = io.now() + LIVE_WAIT_MS;
   let live = false;
   for (;;) {
