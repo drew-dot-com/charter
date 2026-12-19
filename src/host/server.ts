@@ -27,6 +27,8 @@ export interface HostDeps {
   homes?: HomeStore;
   /** The loop's set of published homes, shared so a release here clears it there. */
   published?: Set<string>;
+  /** The loop's set of closed leases whose container would not be removed, shared so the tick retries them. */
+  stopRetry?: Set<string>;
 }
 
 const LEASE_ID = /^[0-9a-f]{32}$/;
@@ -99,7 +101,12 @@ export function openHandler(deps: HostDeps): express.RequestHandler {
       const cur = store.get(leaseId)!;
       const closed = onBootFailed(cur);
       if (closed !== cur) store.put(closed);
-      if (stop) await runner.stop(leaseId).catch(() => undefined);
+      if (stop) {
+        await runner.stop(leaseId).catch((e) => {
+          deps.log?.(`stop ${leaseId} failed: ${String(e)}`);
+          (deps.stopRetry ??= new Set()).add(leaseId);
+        });
+      }
       res.json({ leaseId, state: 'closed', closedReason: 'boot_failed', error });
     };
 
@@ -176,13 +183,16 @@ export function tickHandler(deps: HostDeps): express.RequestHandler {
       } catch {
         // The 409 below settles nothing, so tick 0 was never paid: close the lease as it was before
         // the tick, so a never-paid home is removed instead of kept as paid.
-        const loopDeps = { store, runner, now, log, ...(deps.homes ? { homes: deps.homes } : {}), ...(deps.published ? { published: deps.published } : {}) };
+        const loopDeps = { store, runner, now, log, ...(deps.homes ? { homes: deps.homes } : {}), ...(deps.published ? { published: deps.published } : {}), ...(deps.stopRetry ? { stopRetry: deps.stopRetry } : {}) };
         await closeAndStop(loopDeps, lease, 'boot_failed', now());
         return void res.status(409).json({ error: 'not_running' });
       }
       const cur = store.get(leaseId)!;
       if (cur.state !== 'running') {
-        await runner.stop(leaseId).catch(() => undefined);
+        await runner.stop(leaseId).catch((e) => {
+          log(`stop ${leaseId} failed: ${String(e)}`);
+          (deps.stopRetry ??= new Set()).add(leaseId);
+        });
         return void res.status(409).json({ error: 'not_running' });
       }
       store.put({ ...cur, startedAt: now() });

@@ -72,29 +72,52 @@ export async function publishHiddenService(d: AnonDeps, homeId: string, port: nu
   const tmp = join(d.hsDir, `.${homeId}.conf.tmp-${randomBytes(6).toString('hex')}`);
   const conf = hiddenServiceConf(d.homesDir, homeId, port) + '\n';
   const path = join(d.hsDir, `${homeId}.conf`);
+  // A reload still owed, persisted across the rename/HUP gap: dot-prefixed, so anon's `%include`
+  // skips it. Written before the conf changes and cleared only once anon has re-read its config,
+  // so a crash between the rename and the HUP is retried instead of reading as already published.
+  const pending = join(d.hsDir, `.${homeId}.conf.pending`);
+  const owed = await readFile(pending, 'utf8').then(() => true, () => false);
   // A HUP resets anon's circuits, so an unchanged conf must not trigger one.
   const prev = await readFile(path, 'utf8').catch(() => undefined);
-  if (prev === conf) return;
+  if (prev === conf) {
+    if (owed) {
+      await reloadAnon(d);
+      await rm(pending, { force: true });
+    }
+    return;
+  }
+  await writeFile(pending, '');
   await writeFile(tmp, conf);
   await rename(tmp, path);
   try {
     await reloadAnon(d);
   } catch (e) {
     // Roll back the conf so a subsequent retry still reloads anon instead of returning early.
+    let rolledBack = true;
     if (prev === undefined) {
-      await rm(path, { force: true }).catch(() => undefined);
+      await rm(path, { force: true }).catch(() => (rolledBack = false));
     } else {
       const rollback = join(d.hsDir, `.${homeId}.conf.tmp-${randomBytes(6).toString('hex')}`);
-      await writeFile(rollback, prev).then(() => rename(rollback, path)).catch(() => undefined);
+      await writeFile(rollback, prev).then(() => rename(rollback, path)).catch(() => (rolledBack = false));
     }
+    // Anon still serves the rolled-back conf, so no reload is owed; a failed rollback keeps the marker.
+    if (rolledBack) await rm(pending, { force: true }).catch(() => undefined);
     throw e;
   }
+  await rm(pending, { force: true });
 }
 
 /** Drops the service from anon but keeps the keys, so the onion address survives a re-publish. */
 export async function retireHiddenService(d: AnonDeps, homeId: string): Promise<void> {
+  await mkdir(d.hsDir, { recursive: true });
+  // The same owed-reload marker as publish: a crash between dropping the conf and the HUP leaves
+  // anon serving a service whose conf is gone, and the marker makes the next publish or retire
+  // HUP again instead of reading the absent conf as already retired.
+  const pending = join(d.hsDir, `.${homeId}.conf.pending`);
+  await writeFile(pending, '');
   await rm(join(d.hsDir, `${homeId}.conf`), { force: true });
   await reloadAnon(d);
+  await rm(pending, { force: true });
 }
 
 /** The home's onion address once anon has published it; undefined before then. */
