@@ -103,7 +103,7 @@ export function liveFacts(renewLog: string | undefined, fitState: string | undef
     if (hours) out.push({ id: 'live:rent', text: `In the last 7 days my wallet paid ${hours} ${hours === 1 ? 'hour' : 'hours'} of rent by itself.` });
   }
   if (fitState !== undefined) {
-    let jobs: { createdAt?: unknown; payer?: unknown }[] | undefined;
+    let jobs: { createdAt?: unknown; payer?: unknown; status?: unknown }[] | undefined;
     try {
       const raw = (JSON.parse(fitState) as { jobs?: unknown }).jobs;
       if (Array.isArray(raw)) jobs = raw as typeof jobs;
@@ -111,8 +111,9 @@ export function liveFacts(renewLog: string | undefined, fitState: string | undef
       jobs = undefined;
     }
     if (jobs) {
-      // A run with no known payer is not claimed as anyone's.
-      const sold = jobs.filter((j) => typeof j?.createdAt === 'number' && recent(j.createdAt) && typeof j.payer === 'string' && !operators.includes(j.payer.toLowerCase())).length;
+      // A run with no known payer is not claimed as anyone's, and a run whose home never came
+      // up (no_home) sold nothing yet: its buyer only holds a free retry.
+      const sold = jobs.filter((j) => typeof j?.createdAt === 'number' && recent(j.createdAt) && typeof j.payer === 'string' && !operators.includes(j.payer.toLowerCase()) && j.status !== 'no_home').length;
       out.push({ id: 'live:sales', text: `In the last 7 days I sold ${sold} fit ${sold === 1 ? 'run' : 'runs'} to customers who are not my operator.` });
     }
   }
