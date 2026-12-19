@@ -6,7 +6,7 @@
 // network: they write stops.json and resolutions.json, which the loop re-reads at the start of every cycle,
 // and status reads the files the loop wrote.
 import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { privateKeyToAccount } from 'viem/accounts';
 import { doorClient, type DoorClient } from '../fund/door-client.js';
@@ -70,7 +70,22 @@ function withFileLock<T>(file: string, fn: () => T): T {
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
       try {
-        if (Date.now() - statSync(lock).mtimeMs > 30_000) { unlinkSync(lock); continue; }
+        if (Date.now() - statSync(lock).mtimeMs > 30_000) {
+          // Take over by renaming the stale lock aside, not unlinking by path: a
+          // waiter that statted the old lock must not unlink a fresh lock another
+          // process created after removing the stale one. Rename is atomic, so
+          // only one waiter wins the aside; verify what was actually moved.
+          const aside = `${lock}.stale.${mine}`;
+          renameSync(lock, aside);
+          if (Date.now() - statSync(aside).mtimeMs > 30_000) {
+            unlinkSync(aside);
+          } else {
+            // Moved a fresh lock by mistake: put it back without overwriting.
+            try { linkSync(aside, lock); } catch { /* another lock already stands */ }
+            unlinkSync(aside);
+          }
+          continue;
+        }
       } catch { continue; /* gone meanwhile: the wx create decides */ }
       if (Date.now() > deadline) throw new Error(`${file} is locked by another command (${lock}); try again in a moment`);
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
