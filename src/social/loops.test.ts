@@ -62,12 +62,14 @@ function fakeX() {
   const posts: { text: string; replyTo?: string }[] = [];
   const reads: (string | undefined)[] = [];
   const readPages: (number | undefined)[] = [];
-  let next: { mentions: Mention[]; newestId?: string; truncated?: boolean } = { mentions: [] };
+  const readTokens: (string | undefined)[] = [];
+  let next: { mentions: Mention[]; newestId?: string; truncated?: boolean; nextToken?: string } = { mentions: [] };
   return {
     posts,
     reads,
     readPages,
-    setMentions(m: { mentions: Mention[]; newestId?: string; truncated?: boolean }) {
+    readTokens,
+    setMentions(m: { mentions: Mention[]; newestId?: string; truncated?: boolean; nextToken?: string }) {
       next = m;
     },
     async post(text: string, replyTo?: string) {
@@ -75,9 +77,10 @@ function fakeX() {
       return String(1900000000000000000n + BigInt(posts.length));
     },
     async delete() {},
-    async mentions(sinceId?: string, maxPages?: number) {
+    async mentions(sinceId?: string, maxPages?: number, startToken?: string) {
       reads.push(sinceId);
       readPages.push(maxPages);
+      readTokens.push(startToken);
       return { ...next, truncated: next.truncated ?? false };
     },
   };
@@ -406,6 +409,39 @@ test('a truncated mentions read handles nothing and keeps the since id, so the o
   assert.ok(Math.abs(s.spendUsdToday - 0.01) < 1e-9, 'the returned mentions are still paid reads');
   assert.ok(s.log.some((r) => r.kind === 'error' && /mentions truncated/.test(r.text)));
   assert.ok(t.tg.sent.some((m) => m.startsWith('mentions backlog')));
+});
+
+test('a mentions backlog past the bound drains over ticks from the kept token, then handles whole oldest first', async () => {
+  const t = setup({});
+  t.state.update((s) => {
+    s.mentionsInitialized = true;
+    s.mentionSinceId = '100';
+  });
+  t.x.setMentions({ mentions: [mention('300'), mention('200')], newestId: '300', truncated: true, nextToken: 'older' });
+  await mentionTick(t.deps);
+  let s = t.state.get();
+  assert.equal(s.mentionSinceId, '100');
+  assert.equal(s.mentionBacklog?.token, 'older');
+  assert.deepEqual(s.mentionBacklog?.posts.map((m) => m.id), ['300', '200']);
+  assert.equal(t.model.prompts.length, 0, 'nothing handled before the cursor is reached');
+
+  t.x.setMentions({ mentions: [mention('150')], truncated: false });
+  await mentionTick(t.deps);
+  s = t.state.get();
+  assert.deepEqual(t.x.readTokens, [undefined, 'older'], 'the second tick continues paging, not re-reading the newest slice');
+  assert.equal(s.mentionBacklog, undefined);
+  assert.equal(s.mentionSinceId, '300', 'the whole backlog was handled, cursor at its newest');
+});
+
+test('a truncated first mentions read still initializes at the newest id', async () => {
+  const t = setup({});
+  t.x.setMentions({ mentions: [mention('300'), mention('200')], newestId: '300', truncated: true, nextToken: 'older' });
+  await mentionTick(t.deps);
+  const s = t.state.get();
+  assert.equal(s.mentionsInitialized, true);
+  assert.equal(s.mentionSinceId, '300');
+  assert.equal(s.mentionBacklog, undefined);
+  assert.equal(t.model.prompts.length, 0);
 });
 
 test('a mentions read the remaining spend cannot cover a full page of is not made', async () => {
