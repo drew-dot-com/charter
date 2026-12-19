@@ -191,7 +191,7 @@ const plain = (report: string): string => report.trim().replace(/\s+/g, ' ').toL
  * an address already used is the same proof, however it is written. Names stay a list, so a decoded
  * slash inside one name (`%2f`, which the site never serves) is not a path separator.
  */
-const place = (url: string): string => {
+const places = (url: string): string[] => {
   const u = new URL(url);
   const names = u.pathname
     .slice(1)
@@ -203,18 +203,27 @@ const place = (url: string): string => {
         return n;
       }
     });
-  if (names.at(-1) === '') names[names.length - 1] = 'index.html';
   const host = u.hostname.replace(/\.$/, '');
   const origin = `${u.protocol}//${host.includes(':') ? `[${host}]` : host}${u.port ? `:${u.port}` : ''}`;
-  return JSON.stringify([origin, ...names]);
+  if (names.at(-1) === '') {
+    names[names.length - 1] = 'index.html';
+    return [JSON.stringify([origin, ...names])];
+  }
+  // A folder asked for without its slash is answered with a redirect to
+  // the slash form (serveSite), so `/week` may name `week/index.html`
+  // exactly as `/week/` does; without the site's file list the address
+  // alone cannot say whether `week` is a file or that folder, so it
+  // names both and a proof matches on either.
+  return [JSON.stringify([origin, ...names]), JSON.stringify([origin, ...names, 'index.html'])];
 };
 
 /** Whether one of `claims` already used this transaction, web address (its query aside) or report (its spacing and case aside). */
 export function proofReused(claims: BountyClaim[], proof: Pick<BountyClaim, 'txHash' | 'url' | 'report'>): boolean {
+  const proofPlaces = proof.url === undefined ? [] : places(proof.url);
   return claims.some(
     (c) =>
       (proof.txHash !== undefined && c.txHash === proof.txHash) ||
-      (proof.url !== undefined && c.url !== undefined && place(c.url) === place(proof.url)) ||
+      (proof.url !== undefined && c.url !== undefined && places(c.url).some((p) => proofPlaces.includes(p))) ||
       (proof.report !== undefined && c.report !== undefined && plain(c.report) === plain(proof.report)),
   );
 }

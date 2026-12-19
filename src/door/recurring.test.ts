@@ -230,6 +230,7 @@ test('proofReused reads a respelled address as the file the site serves', () => 
     'https://h1.x.test/%6cog.json',
     'https://h1.x.test/log%2ejson',
     'https://h1.x.test/week/',
+    'https://h1.x.test/week',
     'https://h1.x.test/',
     'https://h1.x.test./log.json',
     'https://h1.x.test/log.json?week=2',
