@@ -66,10 +66,12 @@ export function parseSite(tar: Buffer): Site | 'too_big' {
     const name = longName ?? (prefix ? `${prefix}/` : '') + text(h.subarray(0, 100));
     longName = undefined;
     if (type !== '0' && type !== '\0') continue;
-    total += size;
-    if (++count > SITE_MAX_FILES || total > SITE_MAX_BYTES) return 'too_big';
     const [top, ...names] = name.split('/');
     if (top !== SITE_DIR || names.length === 0 || !names.every(servedName)) continue;
+    // Only what is served counts toward the cap, as in collectSite: a hidden cache
+    // folder beside a small site is left out, not a reason to answer 503 for the site.
+    total += size;
+    if (++count > SITE_MAX_FILES || total > SITE_MAX_BYTES) return 'too_big';
     // A copy, so a small file does not keep the whole archive in memory.
     site.set(names.join('/'), Buffer.from(data));
   }
