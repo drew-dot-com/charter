@@ -23,7 +23,7 @@ export function campaignSink(next: RequestSink, write: (r: CampaignRow) => void)
       day = d;
       seen = new Set();
     }
-    if (e.p === CAMPAIGN_PATH && e.m === 'GET') {
+    if (e.p === CAMPAIGN_PATH && e.m === 'GET' && e.s >= 200 && e.s < 400) {
       if (e.v !== undefined) {
         if (seen.has(e.v)) return;
         seen.add(e.v);
