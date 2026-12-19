@@ -55,11 +55,24 @@ const errText = (e: unknown): string => String((e as Error)?.message ?? e).slice
 const errOf = (a: Answer): string => (isObj(a.body) && typeof a.body.error === 'string' ? a.body.error.slice(0, 64) : 'no error field');
 const short = (id: string): string => id.slice(0, 8);
 
-/** A tick price the biller will pay: a decimal string, more than 0, at most MAX_TICK_MICRO. */
-export function billablePrice(x: unknown): bigint | undefined {
+/** A tick price the biller will pay: a decimal string, more than 0, at most MAX_TICK_MICRO or the approved price. */
+export function billablePrice(x: unknown, approved?: bigint): bigint | undefined {
+  const p = approvedPrice(x);
+  // The signing cap still bounds a price nobody approved; a price at or
+  // below what the person approved is paid, so activation and payment agree.
+  return p !== undefined && (p <= MAX_TICK_MICRO || (approved !== undefined && p <= approved)) ? p : undefined;
+}
+
+/**
+ * The price a person approved, read without the biller's signing cap: the
+ * door lists offers up to 50000 micro an hour plus its fee, so an approved
+ * tick can pass MAX_TICK_MICRO. The cap limits what the biller pays now,
+ * never what was approved, so a later price drop inside the cap is a drop.
+ */
+export function approvedPrice(x: unknown): bigint | undefined {
   if (typeof x !== 'string' || !/^\d{1,12}$/.test(x)) return undefined;
   const p = BigInt(x);
-  return p > 0n && p <= MAX_TICK_MICRO ? p : undefined;
+  return p > 0n ? p : undefined;
 }
 
 /**
@@ -499,8 +512,8 @@ class One {
   // ---- approval ----
 
   private async activate(st: Status): Promise<void> {
-    const tick = billablePrice(this.a.tickMicro);
-    if (tick === undefined) return this.problem('allowance', `allowance ${short(this.id)}: tickMicro ${String(this.a.tickMicro)} is not a price the biller pays; not activated`);
+    const tick = approvedPrice(this.a.tickMicro);
+    if (tick === undefined) return this.problem('allowance', `allowance ${short(this.id)}: tickMicro ${String(this.a.tickMicro)} is not a price; not activated`);
     const seen = { account: this.p.permission.account, remainingMicro: st.remainingMicro.toString(), periodEndsAt: st.periodEndsAt };
     const c = await this.d.chain.canPull(this.p, tick);
     if (c.ok) {
@@ -561,10 +574,10 @@ class One {
       if (this.t - this.e.lapsedSince > LAPSE_END_MS) return this.finish({ state: 'ended', endReason: 'home_gone' }, st);
       return this.reopen(h, leaseId, interval, st);
     }
-    const tick = isObj(body.offer) ? billablePrice(body.offer.tickPrice) : undefined;
+    const approved = approvedPrice(this.a.tickMicro);
+    const tick = isObj(body.offer) ? billablePrice(body.offer.tickPrice, approved) : undefined;
     // Never more an hour than the price the person saw when they approved.
-    const approved = billablePrice(this.a.tickMicro);
-    if (tick !== undefined && (approved === undefined || tick > approved)) {
+        if (tick !== undefined && (approved === undefined || tick > approved)) {
       await this.post({ reason: PRICE_ROSE });
       return this.backOff('price', `lease ${short(leaseId)} asks ${tick} micro-USDC an hour, above the ${String(this.a.tickMicro)} the person approved; nothing paid or re-opened`);
     }
@@ -720,8 +733,8 @@ class One {
     }
     const row = listed.status === 200 && Array.isArray(listed.body) ? listed.body.find((o: unknown) => isObj(o) && o.offerId === offerId) : undefined;
     if (!isObj(row)) return this.backOff('open', `offer ${offerId} is not listed now (GET /v1/offers answered ${listed.status}); not re-opened`);
-    const now = billablePrice(row.tickPrice);
-    const approved = billablePrice(this.a.tickMicro);
+    const approved = approvedPrice(this.a.tickMicro);
+    const now = billablePrice(row.tickPrice, approved);
     if (now === undefined || approved === undefined || now > approved) {
       await this.post({ reason: PRICE_ROSE });
       return this.backOff('price', `offer ${offerId} asks ${String(row.tickPrice)} micro-USDC an hour, above the ${String(this.a.tickMicro)} the person approved; not re-opened`);

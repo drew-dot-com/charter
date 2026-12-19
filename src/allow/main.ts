@@ -9,7 +9,6 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { join } from 'node:path';
 import { privateKeyToAccount } from 'viem/accounts';
 import { doorClient, type DoorClient } from '../fund/door-client.js';
-import { MAX_TICK_MICRO } from '../fund/paymaster.js';
 import { cycle, type BillerDeps } from './biller.js';
 import { baseChain, type Chain } from './chain.js';
 import { LOCK_BEAT_MS, takeLock } from './lock.js';
@@ -332,7 +331,7 @@ async function run(env: NodeJS.ProcessEnv): Promise<void> {
   beat.unref();
   // A state file that does not read back stops the process here: starting fresh could pull or refund twice.
   const state = bootState(dir);
-  const door = await doorClient({ doorUrl: env.CHARTER_ALLOW_DOOR_URL?.trim() || DEFAULT_DOOR, key, fundToken: allowToken, maxTickMicro: MAX_TICK_MICRO });
+  const door = await doorClient({ doorUrl: env.CHARTER_ALLOW_DOOR_URL?.trim() || DEFAULT_DOOR, key, fundToken: allowToken, maxTickMicro: 50000n /* the door's listing cap; the biller bounds each payment by the approved price */ });
   const chain = baseChain({ key, rpcUrl });
   const signal = { stopped: false };
   let wake: (() => void) | undefined;
