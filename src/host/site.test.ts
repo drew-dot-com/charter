@@ -57,6 +57,11 @@ test('parseSite: over the size cap or the file cap the whole site is too big', (
   assert.equal(parseSite(archive(many)), 'too_big');
 });
 
+test('parseSite: hidden and outside files do not count toward the cap, only what is served does', () => {
+  const hidden = Object.fromEntries(Array.from({ length: SITE_MAX_FILES + 1 }, (_, i) => [`.cache/f${i}`, '']));
+  assert.deepEqual(files(parseSite(archive({ 'index.html': 'hi', '.cache/blob': Buffer.alloc(SITE_MAX_BYTES), ...hidden }))), { 'index.html': 'hi' });
+});
+
 test('parseSite: a cut or damaged archive throws, so it is never served as a whole site', () => {
   const tar = archive({ a: 'x'.repeat(2000) });
   assert.throws(() => parseSite(tar.subarray(0, 1024)));
