@@ -63,6 +63,11 @@ test('parseSite: a cut or damaged archive throws, so it is never served as a who
   const bad = Buffer.from(tar);
   bad.write('zzzzzzzz', 124);
   assert.throws(() => parseSite(bad));
+  // A header byte flipped after the archive was written: its checksum no longer matches, so the
+  // file is not served under the flipped name.
+  const flipped = Buffer.from(tar);
+  flipped[15] = 'b'.charCodeAt(0);
+  assert.throws(() => parseSite(flipped), /checksum/);
 });
 
 test('siteReader: one copy serves every request until it is old, and requests at once share it', async () => {
