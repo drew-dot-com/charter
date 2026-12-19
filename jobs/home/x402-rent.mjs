@@ -82,8 +82,8 @@ export function pinPrice(header) {
   return { amount: BigInt(offer.amount), payTo: offer.payTo };
 }
 
-/** A regular, non-empty file: its bytes and their SHA-256 as hex. */
-export function fileToPin(path) {
+/** A regular, non-empty file's size, without reading it: all a pin's price probe needs. */
+export function pinFileSize(path) {
   if (!path) throw new Error('this command needs a file: charter-x402 receipt <file> | pin <file>');
   let st;
   try {
@@ -93,24 +93,38 @@ export function fileToPin(path) {
   }
   if (!st.isFile()) throw new Error(`${path} is not a regular file`);
   if (st.size === 0) throw new Error(`${path} is empty`);
+  return st.size;
+}
+
+/** A regular, non-empty file: its bytes and their SHA-256 as hex. */
+export function fileToPin(path) {
+  pinFileSize(path);
   const bytes = readFileSync(path);
   return { bytes, sha256: createHash('sha256').update(bytes).digest('hex') };
 }
 
 /**
- * Pins `bytes` through Pinata's x402 door: an unpaid POST answers the price, the paid POST answers a signed
+ * Pins a file through Pinata's x402 door: an unpaid POST answers the price, the paid POST answers a signed
  * upload address, and a multipart POST there answers the CID. Nothing is signed for a price over `max`.
+ * The probe needs only the file's `size`, so `load()` (which reads the bytes) runs only once the price is
+ * within the cap, and before anything is paid: a file too dear to pin is never read into memory at all,
+ * and a file that changed size since it was measured is refused rather than paid for at the old size's
+ * price. `bytes` may be given instead of `size`/`load` when the caller already holds them.
  *
  * deps: `fetch`; `paidFetchFor(payTo, max)` answers a fetch that pays under that policy; `address` is the
  * wallet that pays. Returns `{ cid, url, price }`.
  */
-export async function pinFile({ bytes, name, base = PINATA_402, max }, deps) {
-  const door = `${base.replace(/\/$/, '')}/v1/pin/public?fileSize=${bytes.length}`;
+export async function pinFile({ bytes: given, size = given?.length, load, name, base = PINATA_402, max }, deps) {
+  const door = `${base.replace(/\/$/, '')}/v1/pin/public?fileSize=${size}`;
   const probe = await deps.fetch(door, { method: 'POST' });
   if (probe.status !== 402) throw new Error(`Pinata's price probe answered ${probe.status}, not 402: nothing signed`);
   const price = pinPrice(probe.headers.get('payment-required'));
   if (price.amount > max) {
-    throw new Error(`pinning ${bytes.length} bytes costs ${usdc(price.amount)} USDC, over the cap of ${usdc(max)} (CHARTER_X402_MAX_PIN, micro-USDC): nothing signed`);
+    throw new Error(`pinning ${size} bytes costs ${usdc(price.amount)} USDC, over the cap of ${usdc(max)} (CHARTER_X402_MAX_PIN, micro-USDC): nothing signed`);
+  }
+  const bytes = given ?? (await load()).bytes;
+  if (bytes.length !== size) {
+    throw new Error(`the file changed size while its pin was priced (${size} bytes then, ${bytes.length} now): nothing signed`);
   }
   // The paid leg may sign the quoted price and no more, even when the cap would allow it.
   const paid = await deps.paidFetchFor(price.payTo, price.amount)(door, { method: 'POST' });
@@ -413,7 +427,10 @@ export async function main(argv, env) {
   }
   if (cmd === 'receipt' || cmd === 'pin') {
     const path = takesFile ? rest[0] : undefined;
-    const { bytes, sha256 } = fileToPin(path);
+    // A pin is priced from the file's size alone, so its bytes are read only once the price is within
+    // the cap (pinFile's `load`); a receipt declares the hash, so it reads the file up front.
+    let loaded = cmd === 'receipt' ? fileToPin(path) : undefined;
+    const size = cmd === 'pin' ? pinFileSize(path) : loaded.bytes.length;
     const saveDir = join(homedir(), '.charter', 'receipts');
     // Before any money moves: a pin that is to end in a receipt needs a lease to ask for.
     const leaseId = cmd === 'pin' && f['no-receipt'] ? undefined : leaseOf();
@@ -426,16 +443,20 @@ export async function main(argv, env) {
       const { wrapFetchWithPaymentFromConfig } = await import('@x402/fetch');
       const paidFetchFor = (payTo, cap) =>
         wrapFetchWithPaymentFromConfig(fetch, { schemes: [{ network: BASE, client: new ExactEvmScheme(acct) }], policies: [onlyPinataExact(payTo, cap)] });
-      log(`pinning ${path} (${bytes.length} bytes, sha256 ${sha256}) through Pinata, paid from ${acct.address}, at most ${usdc(max)} USDC`);
-      const pinned = await pinFile({ bytes, name: basename(path), base: env.PINATA_402_URL?.trim() || PINATA_402, max }, { fetch, paidFetchFor, address: acct.address });
+      log(`pinning ${path} (${size} bytes) through Pinata, paid from ${acct.address}, at most ${usdc(max)} USDC`);
+      const pinned = await pinFile(
+        { size, load: () => (loaded = fileToPin(path)), name: basename(path), base: env.PINATA_402_URL?.trim() || PINATA_402, max },
+        { fetch, paidFetchFor, address: acct.address },
+      );
       cid = pinned.cid;
-      log(`pinned for ${usdc(pinned.price)} USDC: ${cid}`);
+      log(`pinned for ${usdc(pinned.price)} USDC: ${cid} (sha256 ${loaded.sha256})`);
       log(`public for twelve months at ${pinned.url} (Pinata's public gateway can take minutes to show a new pin, and rate-limits)`);
       if (f['no-receipt']) {
-        console.log(JSON.stringify({ sha256, bytes: bytes.length, cid, url: pinned.url }, null, 2));
+        console.log(JSON.stringify({ sha256: loaded.sha256, bytes: loaded.bytes.length, cid, url: pinned.url }, null, 2));
         return 0;
       }
     }
+    const { bytes, sha256 } = loaded;
     let got;
     try {
       got = await declareReceipt({ door, leaseId, sha256, bytes: bytes.length, cid }, { fetch, saveDir });

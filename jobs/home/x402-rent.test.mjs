@@ -141,7 +141,7 @@ import { mkdtempSync, mkdirSync as mkdir, readFileSync as readFile, statSync, wr
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { declareReceipt, fileToPin, listHome, main, RESIDENT_CATEGORIES, unlistHome, onlyPinataExact, pinFile, pinPrice, PINATA_402 } from './x402-rent.mjs';
+import { declareReceipt, fileToPin, listHome, main, pinFileSize, RESIDENT_CATEGORIES, unlistHome, onlyPinataExact, pinFile, pinPrice, PINATA_402 } from './x402-rent.mjs';
 
 const PINATA_PAYEE = '0xc900f41481B4F7C612AF9Ce3B1d16A7A1B6bd96E';
 const CID = 'bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy';
@@ -218,6 +218,41 @@ test('pin signs nothing when the price is over the cap', async () => {
   await assert.rejects(pinFile({ bytes: BYTES, name: 'a.txt', base: PINATA_402, max: 10_000n }, w.deps), /0\.02 USDC, over the cap of 0\.01/);
   assert.equal(w.policy, null);
   assert.equal(w.calls.length, 1);
+});
+
+test('pin prices from the size alone: a file over the cap is never read, and one within it is read before paying', async () => {
+  const dear = pinata({ price: '20000' });
+  let loads = 0;
+  const load = () => { loads++; return { bytes: BYTES, sha256: 'ab'.repeat(32) }; };
+  await assert.rejects(pinFile({ size: BYTES.length, load, name: 'a.txt', base: PINATA_402, max: 10_000n }, dear.deps), /over the cap/);
+  assert.equal(loads, 0, 'the price probe needed only the size, so the bytes were never read');
+  assert.deepEqual(dear.calls, [`POST ${PINATA_402}/v1/pin/public?fileSize=5`]);
+  const w = pinata();
+  const r = await pinFile({ size: BYTES.length, load: () => (w.calls.push('LOAD'), { bytes: BYTES, sha256: 'ab'.repeat(32) }), name: 'a.txt', base: PINATA_402, max: 10_000n }, w.deps);
+  assert.equal(r.cid, CID);
+  assert.deepEqual(w.calls, [`POST ${PINATA_402}/v1/pin/public?fileSize=5`, 'LOAD', `PAID POST ${PINATA_402}/v1/pin/public?fileSize=5`, 'POST https://uploads.example/signed'],
+    'read once the price is within the cap, before anything is paid');
+});
+
+test('pin signs nothing when the file changed size while it was priced', async () => {
+  const w = pinata();
+  await assert.rejects(
+    pinFile({ size: 5, load: () => ({ bytes: Buffer.from('hello!'), sha256: 'ab'.repeat(32) }), name: 'a.txt', base: PINATA_402, max: 10_000n }, w.deps),
+    /changed size.*nothing signed/,
+  );
+  assert.equal(w.policy, null, 'nothing was signed for a size the price did not name');
+  assert.equal(w.calls.length, 1, 'only the price probe ran');
+});
+
+test('pinFileSize measures a regular file without reading it, and refuses the same shapes fileToPin does', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pin-'));
+  writeFile(join(dir, 'a.txt'), 'hello');
+  writeFile(join(dir, 'empty'), '');
+  assert.equal(pinFileSize(join(dir, 'a.txt')), 5);
+  assert.throws(() => pinFileSize(dir), /not a regular file/);
+  assert.throws(() => pinFileSize(join(dir, 'nope')), /no file at/);
+  assert.throws(() => pinFileSize(join(dir, 'empty')), /empty/);
+  assert.throws(() => pinFileSize(undefined), /needs a file/);
 });
 
 test('pin names the wallet to fund when the payment is refused, and fails loudly on a bad upload answer', async () => {
