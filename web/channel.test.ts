@@ -66,4 +66,10 @@ test('readChannels and channelSummary: deposited, owed (charged minus claimed) a
   assert.equal(channelSummary(readChannels(B, store))?.balance, 999n);
   assert.equal(channelSummary([]), undefined);
   assert.deepEqual(channelSummary([{ chargedCumulativeAmount: '50', balance: '10' }]), { channels: 1, balance: 10n, owed: 50n, back: 0n }, 'never negative');
+  // A channel vouchered past its balance does not eat another channel's refund: the untouched
+  // channel's whole 100 comes back, not 110 - 50.
+  assert.deepEqual(
+    channelSummary([{ chargedCumulativeAmount: '50', balance: '10' }, { balance: '100' }]),
+    { channels: 2, balance: 110n, owed: 50n, back: 100n },
+  );
 });

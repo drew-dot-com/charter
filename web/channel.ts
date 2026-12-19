@@ -138,11 +138,15 @@ export function channelSummary(channels: BatchSettlementClientContext[]): Channe
   if (channels.length === 0) return undefined;
   let balance = 0n;
   let owed = 0n;
+  let back = 0n;
   for (const c of channels) {
-    balance += micro(c.balance);
+    const held = micro(c.balance);
     const unclaimed = micro(c.chargedCumulativeAmount) - micro(c.totalClaimed);
+    balance += held;
     if (unclaimed > 0n) owed += unclaimed;
+    // What comes back is settled per channel: a channel vouchered past its balance (the door refunded
+    // part of it, say) returns nothing, and its shortfall does not eat another channel's refund.
+    if (held > unclaimed) back += held - (unclaimed > 0n ? unclaimed : 0n);
   }
-  const back = balance > owed ? balance - owed : 0n;
   return { channels: channels.length, balance, owed, back };
 }
