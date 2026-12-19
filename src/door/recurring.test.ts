@@ -230,6 +230,13 @@ test('publicRecurring shows the period, the places left and when the next one op
   const full = row(START + 6.6 * DAY);
   assert.equal(full.status, 'full');
   assert.equal(full.period.placesLeft, 0);
+  // In week 1's grace a claim still counts for week 1: week 2's empty places do not open it.
+  const graceFull = row(START + 8 * DAY);
+  assert.equal(graceFull.status, 'full');
+  assert.equal(graceFull.slotsLeft, 0);
+  assert.equal(graceFull.period.number, 2);
+  assert.equal(graceFull.period.placesLeft, 2);
+  assert.deepEqual(graceFull.claimsCountFor, { number: 1, placesLeft: 0, claimBy: START + 9 * DAY });
   assert.equal(JSON.stringify(full).includes(w(1)), false);
 });
 
