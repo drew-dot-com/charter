@@ -162,6 +162,18 @@ test('a job exiting 0 makes the lease done with its output part count', async ()
   assert.equal(store.get('a')!.outputParts, 3);
 });
 
+test('a finished job is forgotten by the exit watch set', async () => {
+  const store = new LeaseStore();
+  store.put(lease({ id: 'a', paidThrough: T0 + 30_000, bootedAt: T0 }));
+  const { r } = fakeRunner({ exited: async () => 0, output: async () => Buffer.alloc(0) });
+  const deps: LoopDeps = { store, runner: r, now: () => T0 + 1000 };
+  await windowTick(deps);
+  await tick();
+  await tick();
+  assert.equal(store.get('a')!.state, 'done');
+  assert.equal(deps.watched?.size, 0);
+});
+
 test('a finished job container is removed once its exit is recorded; its output stays readable', async () => {
   const store = new LeaseStore();
   store.put(lease({ id: 'a', paidThrough: T0 + 30_000, bootedAt: T0 }));

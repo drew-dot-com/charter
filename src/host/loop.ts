@@ -213,14 +213,21 @@ function watchExit(deps: LoopDeps, id: string): void {
       deps.log?.(`exit watch ${id} failed: ${String(e)}; retrying next tick`);
       return;
     }
-    const parts = code === 0 ? await partsFor(deps, id) : 0;
-    const cur = deps.store.get(id);
-    if (!cur) return;
-    const next = onJobExit(cur, parts);
-    if (next !== cur) deps.store.put(next);
-    // The output lives in the host's own out dir, not the container: an exited job's container holds
-    // nothing anyone reads, so remove it (and the old image it pins) instead of keeping it forever.
-    await stop(deps, id);
+    try {
+      const parts = code === 0 ? await partsFor(deps, id) : 0;
+      const cur = deps.store.get(id);
+      if (!cur) return;
+      const next = onJobExit(cur, parts);
+      if (next !== cur) deps.store.put(next);
+      // The output lives in the host's own out dir, not the container: an exited job's container holds
+      // nothing anyone reads, so remove it (and the old image it pins) instead of keeping it forever.
+      await stop(deps, id);
+    } finally {
+      // The wait is over either way. Keeping the id would grow `watched` by one entry per job for
+      // the life of the host process; dropping it cannot re-watch a done/closed/home lease, and
+      // lets a still-running lease retry exit handling on the next tick after a failed write.
+      deps.watched?.delete(id);
+    }
   })();
 }
 
