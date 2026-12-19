@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FIRST_TICK_GRACE_MS, GRACE_MS, LeaseError, due, leaseTickPrice, newLease, onBootFailed, onBooted, onHomeRestarted, onJobExit, onTick, isHome, tickLeadMs } from './lease.js';
+import { FIRST_TICK_GRACE_MS, GRACE_MS, LeaseError, due, leaseIntervalSeconds, leaseTickPrice, newLease, onBootFailed, onBooted, onHomeRestarted, onJobExit, onTick, isHome, tickLeadMs } from './lease.js';
 import { readFileSync } from 'node:fs';
 import { homeIdOf, homeJob, normalizeSshKeys } from './jobs.js';
 import type { Offer, JobSpec } from './types.js';
@@ -50,6 +50,7 @@ test('newLease starts booting with no paid intervals', () => {
   assert.equal(l.createdAt, t0);
   assert.equal(l.paidIntervals, 0);
   assert.equal(l.tickPrice, offer.tickPrice.toString());
+  assert.equal(l.intervalSeconds, offer.intervalSeconds);
 });
 
 test('leaseTickPrice keeps the price fixed at open through a rise, follows a cut, and falls back to the current price', () => {
@@ -59,6 +60,13 @@ test('leaseTickPrice keeps the price fixed at open through a rise, follows a cut
   assert.equal(leaseTickPrice({}, 11000n), 11000n);
   assert.equal(leaseTickPrice({ tickPrice: 'x' }, 11000n), 11000n);
   assert.equal(leaseTickPrice({ tickPrice: '-1' }, 11000n), 11000n);
+});
+
+test('leaseIntervalSeconds keeps the interval fixed at open through a config change, and falls back when none is fixed', () => {
+  assert.equal(leaseIntervalSeconds({ intervalSeconds: 3600 }, 1800), 3600);
+  assert.equal(leaseIntervalSeconds({ intervalSeconds: 1800 }, 3600), 1800);
+  assert.equal(leaseIntervalSeconds({}, 1800), 1800);
+  for (const bad of [0, -1, 1.5]) assert.equal(leaseIntervalSeconds({ intervalSeconds: bad }, 1800), 1800);
 });
 
 test('onBooted moves to awaiting_first_tick and records bootedAt', () => {

@@ -32,7 +32,7 @@ export class LeaseError extends Error {
 
 /** A home's id comes from the caller: computing it here would pull node:crypto into the browser bundle. */
 export function newLease(id: string, offer: Offer, job: JobSpec, now: number, homeId?: string): Lease {
-  const l: Lease = { id, offerId: offer.id, job, state: 'booting', createdAt: now, paidIntervals: 0, tickPrice: offer.tickPrice.toString() };
+  const l: Lease = { id, offerId: offer.id, job, state: 'booting', createdAt: now, paidIntervals: 0, tickPrice: offer.tickPrice.toString(), intervalSeconds: offer.intervalSeconds };
   if (isHome(l)) {
     if (!homeId) throw new Error('homeId required for a home');
     return { ...l, homeId, restarts: 0, access: null };
@@ -45,6 +45,17 @@ export function newLease(id: string, offer: Offer, job: JobSpec, now: number, ho
  * `current` if that is lower. The door refuses to pay more than the price it saw at open, so a host that
  * asked a running lease for a raised price would stop it. A lease with no fixed price pays `current`.
  */
+/**
+ * How long one interval of this lease lasts when the host's offer now says `current`: the interval
+ * fixed at open, so an operator's config change and restart neither shortens paid time the door
+ * already bought nor gives free time. A lease with no usable fixed interval follows `current`.
+ */
+export function leaseIntervalSeconds(l: Pick<Lease, 'intervalSeconds'>, current: number): number {
+  return typeof l.intervalSeconds === 'number' && Number.isSafeInteger(l.intervalSeconds) && l.intervalSeconds > 0
+    ? l.intervalSeconds
+    : current;
+}
+
 export function leaseTickPrice(l: Pick<Lease, 'tickPrice'>, current: Micro): Micro {
   if (l.tickPrice === undefined || !/^\d{1,15}$/.test(l.tickPrice)) return current;
   const fixed = BigInt(l.tickPrice);

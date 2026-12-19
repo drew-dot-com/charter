@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Offer } from './types.js';
-import { offerFromJson, offerToJson } from './offer.js';
+import { boundedIntervalSeconds, offerFromJson, offerToJson } from './offer.js';
 
 const NOW = 1_800_000_000_000;
 
@@ -67,6 +67,14 @@ test('intervalSeconds is at most a day: 86400 parses, 86401 does not', () => {
   assert.equal(offerFromJson(json({ intervalSeconds: 86_400 }))!.intervalSeconds, 86_400);
   assert.equal(offerFromJson(json({ intervalSeconds: 86_401 })), null);
   assert.equal(offerFromJson(json({ intervalSeconds: 1_000_000_000 })), null);
+});
+
+test('boundedIntervalSeconds caps a stored interval at a day and refuses anything not a positive safe integer', () => {
+  assert.equal(boundedIntervalSeconds(3600), 3600);
+  assert.equal(boundedIntervalSeconds(86_400), 86_400);
+  assert.equal(boundedIntervalSeconds(86_401), 86_400);
+  assert.equal(boundedIntervalSeconds(1_000_000_000), 86_400);
+  for (const bad of [0, -1, 1.5, 2 ** 60, '3600', null, undefined]) assert.equal(boundedIntervalSeconds(bad), undefined, String(bad));
 });
 
 test('missing fields, a bad expiresAt and junk all return null', () => {

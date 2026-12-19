@@ -16,6 +16,13 @@ const MAX_URL_CHARS = 2048;
  */
 export const MAX_INTERVAL_SECONDS = 86_400;
 
+/**
+ * The longest first-tick grace a listed offer may advertise: the host closes an awaiting-first-tick
+ * lease at FIRST_TICK_GRACE_MS (90 s, src/lease.ts) whatever the offer says, so a longer advertised
+ * grace is a promise the host will not keep.
+ */
+export const MAX_FIRST_TICK_GRACE_SECONDS = 90;
+
 /** An http(s) URL of sane length. The door checks a host's URL further against its registry. */
 function isHttpUrl(v: unknown): v is string {
   if (typeof v !== 'string' || v.length > MAX_URL_CHARS) return false;
@@ -40,6 +47,16 @@ function isPositiveInt(v: unknown): v is number {
 
 function isIntervalSeconds(v: unknown): v is number {
   return isPositiveInt(v) && v <= MAX_INTERVAL_SECONDS;
+}
+
+/**
+ * An interval read back from a stored snapshot or a door answer, held to the same bound new offers
+ * are: a positive safe integer, capped at one day, or undefined for anything else. Snapshots written
+ * before the cap can carry an interval of years; every consumer of a stored interval goes through
+ * here, so none of them can be stretched by one.
+ */
+export function boundedIntervalSeconds(v: unknown): number | undefined {
+  return isPositiveInt(v) ? Math.min(v, MAX_INTERVAL_SECONDS) : undefined;
 }
 
 function isStringArray(v: unknown): v is string[] {

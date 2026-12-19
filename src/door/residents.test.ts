@@ -64,6 +64,30 @@ test('homeFacts adds paid hours over every lease of the home and takes the earli
   assert.deepEqual(homeFacts(ls, 'C'), { residentSince: 0, paidHours: 0 });
 });
 
+test('homeFacts counts the seconds each tick bought, not one hour per tick', () => {
+  const at = (intervalSeconds: number, ticksPaidByRenter: number, leaseId: string) =>
+    lease({ leaseId, homeId: 'A', createdAt: 100, ticksPaidByRenter, offer: { intervalSeconds } as DoorLease['offer'] });
+  // 24 ticks of a minute are 24 minutes, not the 24 paid hours listing needs.
+  assert.equal(homeFacts([at(60, 24, '1')], 'A').paidHours, 0);
+  // One daily tick is a full day.
+  assert.equal(homeFacts([at(86_400, 1, '1')], 'A').paidHours, 24);
+  // Partial hours from different leases add up before flooring; a poisoned interval caps at a day.
+  assert.equal(homeFacts([at(1800, 1, '1'), at(1800, 1, '2')], 'A').paidHours, 1);
+  assert.equal(homeFacts([at(1_000_000_000, 1, '1')], 'A').paidHours, 24);
+  // A malformed stored interval or tick count counts nothing, and hourly leases are unchanged.
+  assert.equal(homeFacts([at(0, 99, '1'), at(3600, 3, '2')], 'A').paidHours, 3);
+});
+
+test('leaseLive caps a pre-cap poisoned interval at one day, so a stale lease does not stay live for decades', () => {
+  const H = 3_600_000;
+  const now = 10_000 * H;
+  const poisoned = lease({ createdAt: now - 365 * 24 * H, lastTickAt: now - 365 * 24 * H, ticksPaidToHost: 1, offer: { intervalSeconds: 1_000_000_000 } as DoorLease['offer'] });
+  assert.equal(leaseLive(poisoned, now), false);
+  // At the cap the same shape is live inside two days and ten minutes, and not past it.
+  const daily = lease({ createdAt: now - 30 * H, lastTickAt: now - 30 * H, ticksPaidToHost: 1, offer: { intervalSeconds: 86_400 } as DoorLease['offer'] });
+  assert.equal(leaseLive(daily, now), true);
+});
+
 test('leaseLive keeps a lease that paid ahead until its paid time runs out, plus one interval and ten minutes', () => {
   const H = 3_600_000;
   const M = 60_000;

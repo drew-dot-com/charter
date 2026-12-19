@@ -1,5 +1,5 @@
 // The offers the door lists: each listed host's own `GET /v1/offer`, kept fresh.
-import { MAX_INTERVAL_SECONDS, offerFromJson } from '../offer.js';
+import { MAX_FIRST_TICK_GRACE_SECONDS, MAX_INTERVAL_SECONDS, offerFromJson } from '../offer.js';
 import type { Offer } from '../types.js';
 import { hostIdOf, normalizeHostUrl, type HostRegistry } from './hosts.js';
 
@@ -11,7 +11,7 @@ export const OFFER_KEEP_MS = 10 * 60_000;
 export const LISTED_INTERVAL_SECONDS = 3600;
 
 /** Why the door refuses a host's offer. */
-export type OfferRefusal = `status_${number}` | 'pay_to' | 'unparseable' | 'url_mismatch' | 'open_price' | 'status_price' | 'interval';
+export type OfferRefusal = `status_${number}` | 'pay_to' | 'unparseable' | 'url_mismatch' | 'open_price' | 'status_price' | 'interval' | 'first_tick_grace';
 
 /**
  * A host's offer from `GET {url}/v1/offer`, where `url` is the host's normalized URL, or why it is refused: a
@@ -42,6 +42,9 @@ export async function checkHostOffer(url: string, f: typeof fetch): Promise<Offe
   if (o.openPrice !== 0n) return { refused: 'open_price' };
   if (o.statusPrice !== 0n) return { refused: 'status_price' };
   if (o.intervalSeconds !== LISTED_INTERVAL_SECONDS) return { refused: 'interval' };
+  // The host closes an awaiting-first-tick lease at its fixed 90 s grace whatever the offer
+  // advertises, so a longer advertised grace would send a tenant in trusting time it does not have.
+  if (o.firstTickGraceSeconds > MAX_FIRST_TICK_GRACE_SECONDS) return { refused: 'first_tick_grace' };
   return o;
 }
 

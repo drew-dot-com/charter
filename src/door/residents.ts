@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { boundedIntervalSeconds } from '../offer.js';
 import type { DoorLease } from './ledger.js';
 import { safeFetch } from './safe-fetch.js';
 
@@ -157,13 +158,18 @@ export function parseCard(raw: string): { payTo: string } | undefined {
 /** Earliest start and paid hours over every lease of one home. */
 export function homeFacts(leases: DoorLease[], homeId: string): { residentSince: number; paidHours: number } {
   let residentSince = 0;
-  let paidHours = 0;
+  let paidSeconds = 0;
   for (const l of leases) {
     if (l.homeId !== homeId) continue;
     if (residentSince === 0 || l.createdAt < residentSince) residentSince = l.createdAt;
-    paidHours += l.ticksPaidByRenter;
+    // A tick buys one interval, which is an hour only at a 3600 s interval: count the seconds each
+    // tick bought (bounded, as stored), and floor once at the end so partial hours still add up.
+    const interval = boundedIntervalSeconds(l.offer?.intervalSeconds);
+    if (interval !== undefined && Number.isSafeInteger(l.ticksPaidByRenter) && l.ticksPaidByRenter > 0) {
+      paidSeconds += l.ticksPaidByRenter * interval;
+    }
   }
-  return { residentSince, paidHours };
+  return { residentSince, paidHours: Math.floor(paidSeconds / 3600) };
 }
 
 /**
@@ -173,7 +179,7 @@ export function homeFacts(leases: DoorLease[], homeId: string): { residentSince:
  */
 export function leaseLive(l: DoorLease, now: number): boolean {
   if (l.stopped) return false;
-  const interval = l.offer.intervalSeconds * 1000;
+  const interval = (boundedIntervalSeconds(l.offer?.intervalSeconds) ?? 0) * 1000;
   if (l.lastTickAt !== undefined && now - l.lastTickAt <= 2 * interval + LIVE_SLACK_MS) return true;
   return l.ticksPaidToHost > 0 && now <= l.createdAt + l.ticksPaidToHost * interval + interval + LIVE_SLACK_MS;
 }
