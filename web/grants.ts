@@ -39,7 +39,9 @@ export function formatBalance(micro: string | number): string {
 }
 
 function day(ms: number): string {
-  return Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 10) : '';
+  // Finite is not enough: past the Date range toISOString throws, and one such row would blank the page.
+  const d = new Date(ms);
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
 }
 
 function row(g: GrantRow): string {
