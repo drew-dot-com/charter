@@ -55,7 +55,42 @@ export class ResidentStore {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') return new Map();
       throw e;
     }
-    return new Map((JSON.parse(raw) as ResidentListing[]).map((l) => [l.homeId, l]));
+    // A file that does not read back as the listings put() writes throws, instead of
+    // being half-read: a duplicate homeId silently dropped a listing, a string
+    // selfPaidHours turned countTick's += 1 into string concatenation, a string
+    // cardFailingSince made now - since NaN so the listing was never taken down,
+    // and a non-array (or a null entry) crashed with an opaque TypeError.
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) throw new Error(`${RESIDENTS_FILE} must be an array of resident listings`);
+    const nonNegInt = (v: unknown): boolean => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+    const map = new Map<string, ResidentListing>();
+    for (const l of parsed as unknown[]) {
+      const e = l as Partial<ResidentListing> | null;
+      if (
+        typeof e !== 'object' ||
+        e === null ||
+        Array.isArray(e) ||
+        typeof e.homeId !== 'string' ||
+        !/^[0-9a-f]{16}$/.test(e.homeId) ||
+        typeof e.leaseId !== 'string' ||
+        e.leaseId === '' ||
+        typeof e.web !== 'string' ||
+        e.web === '' ||
+        typeof e.category !== 'string' ||
+        !(RESIDENT_CATEGORIES as readonly string[]).includes(e.category) ||
+        typeof e.wallet !== 'string' ||
+        !/^0x[0-9a-f]{40}$/.test(e.wallet) ||
+        !nonNegInt(e.listedAt) ||
+        !nonNegInt(e.selfPaidHours) ||
+        (e.cardSeenAt !== undefined && !nonNegInt(e.cardSeenAt)) ||
+        (e.cardFailingSince !== undefined && !nonNegInt(e.cardFailingSince)) ||
+        map.has(e.homeId)
+      ) {
+        throw new Error(`${RESIDENTS_FILE} holds an entry that is not a resident listing put() writes`);
+      }
+      map.set(e.homeId, e as ResidentListing);
+    }
+    return map;
   }
 
   private save(map: Map<string, ResidentListing>): void {

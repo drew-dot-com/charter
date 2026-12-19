@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, statSync } from 'node:fs';
+import { mkdtempSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DoorLease } from './ledger.js';
@@ -355,4 +355,31 @@ test('residents remove <homeId> removes it and says so; a bad id prints the usag
   assert.equal(residentsCommand([], env, (m) => out.push(m)), 2);
   assert.equal(residentsCommand(['list'], {}, (m) => out.push(m)), 2);
   assert.equal(out.at(-1), 'CHARTER_DATA_DIR is required');
+});
+
+test('a residents file that is not the listings put() writes throws, instead of dropping or half-reading a listing', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'residents-bad-'));
+  const file = join(dir, RESIDENTS_FILE);
+  const store = new ResidentStore(file);
+  const valid = { ...listing(), wallet: PAY.toLowerCase() };
+  for (const body of [
+    JSON.stringify(valid),
+    JSON.stringify([null]),
+    JSON.stringify([valid, valid]),
+    JSON.stringify([{ ...valid, homeId: 'xyz' }]),
+    JSON.stringify([{ ...valid, leaseId: '' }]),
+    JSON.stringify([{ ...valid, category: 'nope' }]),
+    JSON.stringify([{ ...valid, wallet: PAY }]),
+    JSON.stringify([{ ...valid, listedAt: 'now' }]),
+    JSON.stringify([{ ...valid, selfPaidHours: '5' }]),
+    JSON.stringify([{ ...valid, selfPaidHours: 1.5 }]),
+    JSON.stringify([{ ...valid, cardFailingSince: 'now' }]),
+    JSON.stringify([{ ...valid, cardSeenAt: -1 }]),
+  ]) {
+    writeFileSync(file, body);
+    assert.throws(() => store.all(), /residents\.json/, body);
+  }
+  writeFileSync(file, JSON.stringify([valid]));
+  assert.equal(store.all().length, 1, 'a listing put() writes still loads');
+  assert.equal(store.get(valid.homeId)?.wallet, PAY.toLowerCase());
 });
