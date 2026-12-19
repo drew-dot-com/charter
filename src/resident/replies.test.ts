@@ -601,6 +601,11 @@ test('halt tells Drew once and keeps the first halt time', async () => {
   assert.equal(tg.sent.filter((m) => m.startsWith('resident halted')).length, 1);
   assert.equal(store.get().haltedAt, NOW);
   assert.equal(kill.get().paused, true);
+  // The extra halt call must not un-announce the halt, and a further call sends nothing.
+  assert.equal(store.get().haltAnnounced, true);
+  await halt(deps, 'once more');
+  assert.equal(store.get().haltAnnounced, true);
+  assert.equal(tg.sent.filter((m) => m.startsWith('resident halted')).length, 1);
 });
 
 test('halt announces a halt the store set itself but never told', async () => {
