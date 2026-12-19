@@ -139,6 +139,14 @@ function subjectFor(p: Exclude<ParsedOptin, { kind: 'malformed' }>, handle: stri
   const hash = optinHash(p.code);
   const row = src.optinCodes.find((c) => c.hash === hash);
   if (!row) return { refused: 'unknown code' };
+  // Revoking checks the stored binding, as for hosts: a renter binding is keyed by the payer at bind time,
+  // and a later tick from another wallet overwrites the lease payer, so resolving a stop from current state
+  // (payer, grant, exclusion) can strand it. A known code of the right kind plus the bound-handle check in
+  // the update is enough: only the poster's own bindings in that section are removed, nothing new is stored.
+  if (p.stop) {
+    if (row.kind === 'lease' && src.grants.some((g) => g.leaseId === row.id)) return { refused: 'a grant lease: the grant has its own code' };
+    return { section: row.kind === 'grant' ? 'grants' : 'renters', key: '' };
+  }
   if (row.kind === 'grant') {
     const g = src.grants.find((x) => x.grantId === row.id);
     return g ? { section: 'grants', key: g.grantId.toLowerCase() } : { refused: 'unknown grant' };
@@ -196,13 +204,20 @@ export async function handleOptin(deps: LoopDeps, m: Mention, parsed: ParsedOpti
   if ('refused' in subject) return skip(subject.refused);
 
   let outcome: 'bound' | 'unbound' | string = '';
+  let actedKey = subject.key;
   try {
     deps.selfOptins.update((s) => {
       const cur = s[subject.section][subject.key];
       const mine = cur !== undefined && cur.handle.toLowerCase() === handle.toLowerCase();
       if (parsed.stop) {
-        if (!mine) return void (outcome = 'stop from a handle that is not opted in');
-        delete s[subject.section][subject.key];
+        // Code stops carry no key (see subjectFor): remove every binding of the poster's in the section,
+        // so one stop also clears a second binding the same code made after the payer changed.
+        const keys = parsed.kind === 'code'
+          ? Object.keys(s[subject.section]).filter((k) => s[subject.section][k]!.handle.toLowerCase() === handle.toLowerCase())
+          : mine ? [subject.key] : [];
+        if (keys.length === 0) return void (outcome = 'stop from a handle that is not opted in');
+        for (const k of keys) delete s[subject.section][k];
+        actedKey = keys[0]!;
         outcome = 'unbound';
       } else {
         if (mine) return void (outcome = 'already opted in');
@@ -216,7 +231,7 @@ export async function handleOptin(deps: LoopDeps, m: Mention, parsed: ParsedOpti
   }
   if (outcome !== 'bound' && outcome !== 'unbound') return skip(outcome);
 
-  const who = `${NOUN[subject.section]} (${subject.key.slice(0, 10)})`;
+  const who = `${NOUN[subject.section]} (${actedKey.slice(0, 10)})`;
   note(`${outcome} @${handle} as ${who}`);
   await tell(deps.tg, outcome === 'bound' ? `opt-in: @${handle} is now named as ${who}. To undo it, add the handle to blocklist.json.` : `opt-out: @${handle} is no longer named as ${who}.`);
 

@@ -348,6 +348,32 @@ test('a bound host can still opt out after being dropped, removed, or changing i
   }
 });
 
+test('a bound renter can still opt out after a tick from another wallet changes the lease payer, while another handle cannot', async () => {
+  const other = '0x' + '2'.repeat(40);
+  for (const [label, payer] of [['another wallet', other], ['a first-party wallet', FUND], ['no payer', undefined]] as [string, string | undefined][]) {
+    const w = world();
+    const code = w.door.codeFor('lease', 'L1');
+    assert.equal(await handleMention(w.deps, mention({ text: `@charterbox ${code}` })), 'replied', label);
+    // A later tick paid from elsewhere: renterTick overwrites the lease payer.
+    writeFileSync(join(w.dataDir, 'door-ledger.json'), JSON.stringify([lease({ payer })]));
+    assert.equal(await handleMention(w.deps, mention({ id: 'm2', conversationId: 'c2', authorId: 'a2', authorHandle: 'eve', text: `@charterbox ${code} stop` })), 'skipped', `${label}: stranger stop refused`);
+    assert.equal(w.selfOptins.read().renters[RENTER]?.handle, 'Ada_X', `${label}: binding kept after stranger stop`);
+    assert.equal(await handleMention(w.deps, mention({ id: 'm3', conversationId: 'c3', authorHandle: 'ada_x', text: `@charterbox ${code} stop` })), 'replied', `${label}: bound handle stop succeeds`);
+    assert.deepEqual(w.selfOptins.read().renters, {}, `${label}: binding removed`);
+  }
+});
+
+test('a bound grantee can still opt out after the grant is gone, while another handle cannot', async () => {
+  const w = world({ leases: [lease({ payer: '0x' + '9'.repeat(40) })], grants: [{ grantId: 'G1', state: 'active', leaseId: 'L1' }] });
+  const code = w.door.codeFor('grant', 'G1');
+  assert.equal(await handleMention(w.deps, mention({ text: `@charterbox ${code}` })), 'replied');
+  writeFileSync(join(w.dataDir, 'grants.jsonl'), '');
+  assert.equal(await handleMention(w.deps, mention({ id: 'm2', conversationId: 'c2', authorId: 'a2', authorHandle: 'eve', text: `@charterbox ${code} stop` })), 'skipped');
+  assert.equal(w.selfOptins.read().grants['g1']?.handle, 'Ada_X');
+  assert.equal(await handleMention(w.deps, mention({ id: 'm3', conversationId: 'c3', text: `@charterbox ${code} stop` })), 'replied');
+  assert.deepEqual(w.selfOptins.read().grants, {});
+});
+
 test("Drew's blocklist added after an opt-in stops the naming on the next config load", async () => {
   const w = world();
   await handleMention(w.deps, mention({ text: w.door.codeFor('lease', 'L1') }));
