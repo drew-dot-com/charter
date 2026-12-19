@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { DoorLease } from './ledger.js';
+import { cappedIntervalSeconds } from '../offer.js';
 import { safeFetch } from './safe-fetch.js';
 
 export const RESIDENTS_FILE = 'residents.json';
@@ -173,7 +174,8 @@ export function homeFacts(leases: DoorLease[], homeId: string): { residentSince:
  */
 export function leaseLive(l: DoorLease, now: number): boolean {
   if (l.stopped) return false;
-  const interval = l.offer.intervalSeconds * 1000;
+  // Capped as in leasesTicking: a pre-bound snapshot cannot keep a stale lease listed for decades.
+  const interval = cappedIntervalSeconds(l.offer.intervalSeconds) * 1000;
   if (l.lastTickAt !== undefined && now - l.lastTickAt <= 2 * interval + LIVE_SLACK_MS) return true;
   return l.ticksPaidToHost > 0 && now <= l.createdAt + l.ticksPaidToHost * interval + interval + LIVE_SLACK_MS;
 }

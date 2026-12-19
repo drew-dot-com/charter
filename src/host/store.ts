@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { isLive, leaseTickPrice } from '../lease.js';
+import { boundedIntervalSeconds } from '../offer.js';
 import type { Lease, Micro } from '../types.js';
 
 /**
@@ -53,6 +54,16 @@ export class LeaseStore {
  */
 export function fixTickPrices(store: LeaseStore, current: Micro): void {
   for (const l of store.all()) if (isLive(l) && l.tickPrice === undefined) store.put({ ...l, tickPrice: current.toString() });
+}
+
+/**
+ * Fixes the interval of every live lease that has none a consumer may trust (opened before intervals
+ * were fixed per lease) at `current`, the interval this host runs at now. Run at start beside
+ * fixTickPrices, so a host that changes CHARTER_INTERVAL_SECONDS after this build keeps those leases
+ * at the old interval. Deploy this build before changing the interval.
+ */
+export function fixLeaseIntervals(store: LeaseStore, current: number): void {
+  for (const l of store.all()) if (isLive(l) && boundedIntervalSeconds(l.intervalSeconds) === undefined) store.put({ ...l, intervalSeconds: current });
 }
 
 /** What a tick on lease `id` costs: its fixed price (`leaseTickPrice`), or `current()` for a lease the store does not hold. */

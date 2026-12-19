@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Offer } from './types.js';
-import { offerFromJson, offerToJson } from './offer.js';
+import { boundedIntervalSeconds, cappedIntervalSeconds, leaseIntervalSeconds, offerFromJson, offerToJson } from './offer.js';
 
 const NOW = 1_800_000_000_000;
 
@@ -67,6 +67,27 @@ test('intervalSeconds is at most a day: 86400 parses, 86401 does not', () => {
   assert.equal(offerFromJson(json({ intervalSeconds: 86_400 }))!.intervalSeconds, 86_400);
   assert.equal(offerFromJson(json({ intervalSeconds: 86_401 })), null);
   assert.equal(offerFromJson(json({ intervalSeconds: 1_000_000_000 })), null);
+});
+
+test('firstTickGraceSeconds promises no more than the host enforces: 90 parses, 91 and 3600 do not, a shorter promise does', () => {
+  assert.equal(offerFromJson(json({ firstTickGraceSeconds: 90 }))!.firstTickGraceSeconds, 90);
+  assert.equal(offerFromJson(json({ firstTickGraceSeconds: 30 }))!.firstTickGraceSeconds, 30, 'control: a shorter promise is conservative');
+  assert.equal(offerFromJson(json({ firstTickGraceSeconds: 91 })), null);
+  assert.equal(offerFromJson(json({ firstTickGraceSeconds: 3600 })), null);
+});
+
+test('boundedIntervalSeconds trusts only an interval inside the bound; cappedIntervalSeconds caps a window at a day; leaseIntervalSeconds keeps the pinned interval', () => {
+  assert.equal(boundedIntervalSeconds(3600), 3600);
+  assert.equal(boundedIntervalSeconds(86_400), 86_400, 'control: the bound itself is trusted');
+  for (const bad of [86_401, 1_000_000_000, 0, -1, 1.5, '3600', null, undefined]) {
+    assert.equal(boundedIntervalSeconds(bad), undefined, String(bad));
+  }
+  assert.equal(cappedIntervalSeconds(3600), 3600);
+  assert.equal(cappedIntervalSeconds(86_400), 86_400);
+  assert.equal(cappedIntervalSeconds(1_000_000_000), 86_400);
+  assert.equal(leaseIntervalSeconds({ intervalSeconds: 3600 }, 1800), 3600, 'the interval fixed at open, not the live config');
+  assert.equal(leaseIntervalSeconds({}, 1800), 1800, 'control: a lease opened before pinning pays the current interval');
+  assert.equal(leaseIntervalSeconds({ intervalSeconds: 1_000_000_000 }, 1800), 1800, 'a pinned value past the bound is not trusted');
 });
 
 test('missing fields, a bad expiresAt and junk all return null', () => {

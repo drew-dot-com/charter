@@ -1,4 +1,5 @@
-import type { Micro, Offer } from './types.js';
+import { FIRST_TICK_GRACE_MS } from './lease.js';
+import type { Lease, Micro, Offer } from './types.js';
 
 /** A host's offer as JSON (what `GET /v1/offer` answers): bigint prices as decimal strings. */
 export function offerToJson(o: Offer): string {
@@ -38,8 +39,38 @@ function isPositiveInt(v: unknown): v is number {
   return typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
 }
 
-function isIntervalSeconds(v: unknown): v is number {
-  return isPositiveInt(v) && v <= MAX_INTERVAL_SECONDS;
+/**
+ * The interval a consumer may trust, or undefined for anything outside the bound new offers are held to.
+ * A lease snapshot written before the bound existed (or any other unvalidated copy) can carry an
+ * interval past a day; a consumer that pays or schedules by it must fall back, not trust it.
+ */
+export function boundedIntervalSeconds(v: unknown): number | undefined {
+  return isPositiveInt(v) && v <= MAX_INTERVAL_SECONDS ? v : undefined;
+}
+
+/**
+ * An interval capped at the bound, for a consumer that derives a window from it (liveness, idle,
+ * budget): a snapshot written before the bound existed cannot stretch the window past a day's worth.
+ */
+export function cappedIntervalSeconds(v: number): number {
+  return Math.min(v, MAX_INTERVAL_SECONDS);
+}
+
+/**
+ * The interval a lease's ticks buy: the one fixed when it opened, or `current` for a lease opened
+ * before intervals were fixed per lease (or whose fixed value is not one a consumer may trust).
+ */
+export function leaseIntervalSeconds(l: Pick<Lease, 'intervalSeconds'>, current: number): number {
+  return boundedIntervalSeconds(l.intervalSeconds) ?? current;
+}
+
+/**
+ * The first-tick grace an offer may promise: no more than the host enforces (FIRST_TICK_GRACE_MS in
+ * lease.ts, where due() closes an awaiting_first_tick lease). A shorter promise is conservative and
+ * passes; a longer one would have a tenant schedule its first tick inside a grace that is not there.
+ */
+function isFirstTickGraceSeconds(v: unknown): v is number {
+  return isPositiveInt(v) && v * 1000 <= FIRST_TICK_GRACE_MS;
 }
 
 function isStringArray(v: unknown): v is string[] {
@@ -71,7 +102,8 @@ export function offerFromJson(text: string): Offer | null {
   const statusPrice = parsePrice(c.statusPrice, true);
   if (tickPrice === null || openPrice === null || statusPrice === null) return null;
 
-  if (!isPositiveInt(c.cpu) || !isPositiveInt(c.memoryMiB) || !isIntervalSeconds(c.intervalSeconds) || !isPositiveInt(c.firstTickGraceSeconds)) {
+  const intervalSeconds = boundedIntervalSeconds(c.intervalSeconds);
+  if (!isPositiveInt(c.cpu) || !isPositiveInt(c.memoryMiB) || intervalSeconds === undefined || !isFirstTickGraceSeconds(c.firstTickGraceSeconds)) {
     return null;
   }
   if (!isStringArray(c.images)) return null;
@@ -119,7 +151,7 @@ export function offerFromJson(text: string): Offer | null {
     payTo: c.payTo as `0x${string}`,
     cpu: c.cpu,
     memoryMiB: c.memoryMiB,
-    intervalSeconds: c.intervalSeconds,
+    intervalSeconds,
     firstTickGraceSeconds: c.firstTickGraceSeconds,
     tickPrice,
     openPrice,

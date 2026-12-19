@@ -96,6 +96,15 @@ test('a lease with a 24 hour interval is still live 30 hours after its last tick
   assert.equal(leaseLive(daily(now - 48 * H - 10 * 60_000 - 1), now), false);
 });
 
+test('leaseLive caps a pre-bound poisoned interval at a day, so a stale lease does not stay live for decades', () => {
+  const H = 3_600_000;
+  const now = 10_000 * H;
+  const poison = (lastTickAt: number) => lease({ createdAt: lastTickAt, lastTickAt, ticksPaidToHost: 1, offer: { intervalSeconds: 1_000_000_000 } as DoorLease['offer'] });
+  assert.equal(leaseLive(poison(now - 365 * 24 * H), now), false, 'a year after its only tick the lease is long dead at the cap');
+  assert.equal(leaseLive(poison(now - 30 * H), now), true, 'control: inside two capped intervals it is still live, as a daily lease is');
+  assert.equal(leaseLive(poison(now - 48 * H - 10 * 60_000 - 1), now), false, 'and not past two capped intervals plus the slack');
+});
+
 test('homeWebOrigin takes only the bare https origin on the home\'s own name', () => {
   const id = '0123456789abcdef';
   assert.equal(homeWebOrigin(`https://h${id}.example.test`, id), `https://h${id}.example.test`);

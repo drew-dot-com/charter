@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import express from 'express';
 import { homeIdOf, normalizeSshKeys } from '../jobs.js';
 import { isHome, isLive, LeaseError, newLease, onBootFailed, onBooted, onTick } from '../lease.js';
+import { leaseIntervalSeconds } from '../offer.js';
 import type { CloseReason, JobSpec, Lease, Offer } from '../types.js';
 import { HomeError, type HomeStore } from './homes.js';
 import { closeAndStop, OUTPUT_PART_BYTES } from './loop.js';
@@ -131,7 +132,6 @@ export function openHandler(deps: HostDeps): express.RequestHandler {
 /** `POST` tick of `:id`, body `{ index }`: records a paid interval, and on tick 0 starts the job. */
 export function tickHandler(deps: HostDeps): express.RequestHandler {
   const { store, runner, offer, now } = deps;
-  const intervalMs = offer.intervalSeconds * 1000;
   const log = deps.log ?? ((msg: string) => console.error(msg));
 
   return async (req, res) => {
@@ -146,7 +146,9 @@ export function tickHandler(deps: HostDeps): express.RequestHandler {
     if (lease.state === 'done') return void res.status(409).json({ error: 'lease_done' });
     let r: ReturnType<typeof onTick>;
     try {
-      r = onTick(lease, index, now(), intervalMs);
+      // The interval fixed at open, not the live config: the door pays this tick at the interval it
+      // saw when the lease opened, so a config change must not shorten or stretch what it buys.
+      r = onTick(lease, index, now(), leaseIntervalSeconds(lease, offer.intervalSeconds) * 1000);
     } catch (e) {
       if (e instanceof LeaseError) return void res.status(409).json({ error: e.code });
       throw e;

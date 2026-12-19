@@ -10,7 +10,7 @@ import type { JobSpec, Offer } from '../types.js';
 import { RunnerError, type Runner } from './runner.js';
 import { hostHttpApp } from './http.js';
 import { OUTPUT_PART_BYTES } from './server.js';
-import { LeaseStore } from './store.js';
+import { fixLeaseIntervals, LeaseStore } from './store.js';
 import { HomeError, HomeStore } from './homes.js';
 
 const OFFER: Offer = {
@@ -205,6 +205,37 @@ test('POST /tick: index 0 pays one interval, a repeat is a duplicate, index 3 is
   } finally {
     t.done();
   }
+});
+
+test('POST /tick buys the interval fixed when the lease opened, not the live config interval', async () => {
+  const t = await setup();
+  try {
+    const leaseId = await opened(t);
+    // Opened under an hourly config; the host restarted with this setup's 30 s offer. The door pays
+    // the tick as an hour, so it must buy an hour, not 30 s.
+    t.store.put({ ...t.store.get(leaseId)!, intervalSeconds: 3600 });
+    const first = await t.post(t.urls.tick, '/tick', { leaseId, index: 0 });
+    assert.equal(first.status, 200);
+    assert.deepEqual(first.body, { paidIntervals: 1, paidThrough: T0 + 3_600_000, duplicate: false });
+    const second = await t.post(t.urls.tick, '/tick', { leaseId, index: 1 });
+    assert.equal(second.body.paidThrough, T0 + 7_200_000, 'every later tick buys the pinned interval too');
+  } finally {
+    t.done();
+  }
+});
+
+test('fixLeaseIntervals pins a live lease with no trusted interval at the current one, and leaves pinned and closed leases alone', () => {
+  const store = new LeaseStore();
+  const base = { offerId: 'o1', job: JOB, createdAt: T0, paidIntervals: 1 };
+  store.put({ ...base, id: 'a'.repeat(32), state: 'running' });
+  store.put({ ...base, id: 'b'.repeat(32), state: 'running', intervalSeconds: 3600 });
+  store.put({ ...base, id: 'c'.repeat(32), state: 'running', intervalSeconds: 1_000_000_000 });
+  store.put({ ...base, id: 'd'.repeat(32), state: 'closed' });
+  fixLeaseIntervals(store, 1800);
+  assert.equal(store.get('a'.repeat(32))!.intervalSeconds, 1800, 'a lease opened before pinning is fixed at the current interval');
+  assert.equal(store.get('b'.repeat(32))!.intervalSeconds, 3600, 'control: a pinned interval is kept through a config change');
+  assert.equal(store.get('c'.repeat(32))!.intervalSeconds, 1800, 'a pinned value past the bound is not trusted');
+  assert.equal(store.get('d'.repeat(32))!.intervalSeconds, undefined, 'a closed lease is left alone');
 });
 
 test('F-C3: the paid tick 0 starts the container, once; later and duplicate ticks never start it again', async () => {

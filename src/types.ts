@@ -72,6 +72,13 @@ export interface Lease {
    * the host never reaches a running lease; a cut does (`leaseTickPrice`).
    */
   tickPrice?: string;
+  /**
+   * Seconds one paid interval buys, fixed when the lease opened (like tickPrice): a later change to
+   * the host's CHARTER_INTERVAL_SECONDS never reaches a running lease, whose ticks the door pays at
+   * the interval it saw at open. Absent on a lease opened before intervals were fixed per lease;
+   * the host fixes it at its current interval on the first start that runs this build.
+   */
+  intervalSeconds?: number;
   closedReason?: CloseReason;
   outputParts?: number;
   /** Home lease only: the id of the persistent home (from the key set), so a later lease finds the same disk. */

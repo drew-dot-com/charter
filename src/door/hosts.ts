@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFil
 import { isIP } from 'node:net';
 import { dirname } from 'node:path';
 import type { Offer } from '../types.js';
-import { MAX_INTERVAL_SECONDS } from '../offer.js';
+import { cappedIntervalSeconds } from '../offer.js';
 import type { CapitalBook } from './capital.js';
 import type { ChannelChain, DoorChannel } from './channel-chain.js';
 import type { DepositFor } from './host-http.js';
@@ -471,13 +471,13 @@ export const TICKING_GRACE_MS = 10_000;
  * start) plus the grace. Two intervals, because a renter may pay an interval ahead; the paid-time rule,
  * because a renter may pay several ticks ahead in one go (the README's own advice), so its last tick can
  * be days old while the lease still has paid time to run and a next tick to pay through this channel.
- * The interval is capped at MAX_INTERVAL_SECONDS, as in idleMsFor: a lease snapshot written before the
+ * The interval is capped at a day (cappedIntervalSeconds), as in idleMsFor: a lease snapshot written before the
  * bound existed cannot stretch either window.
  */
 export function leasesTicking(leases: DoorLease[], hostId: string, now: number): boolean {
   return leases.some((l) => {
     if (l.offer.hostId !== hostId || l.stopped || l.lastTickAt === undefined) return false;
-    const intervalMs = Math.min(l.offer.intervalSeconds, MAX_INTERVAL_SECONDS) * 1000;
+    const intervalMs = cappedIntervalSeconds(l.offer.intervalSeconds) * 1000;
     if (now - l.lastTickAt < 2 * intervalMs + TICKING_GRACE_MS) return true;
     return l.ticksPaidToHost > 0 && now < Math.min(l.createdAt, l.lastTickAt) + l.ticksPaidToHost * intervalMs + TICKING_GRACE_MS;
   });

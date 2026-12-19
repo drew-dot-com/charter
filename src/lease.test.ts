@@ -50,6 +50,7 @@ test('newLease starts booting with no paid intervals', () => {
   assert.equal(l.createdAt, t0);
   assert.equal(l.paidIntervals, 0);
   assert.equal(l.tickPrice, offer.tickPrice.toString());
+  assert.equal(l.intervalSeconds, offer.intervalSeconds, 'the interval is fixed at open, like the price');
 });
 
 test('leaseTickPrice keeps the price fixed at open through a rise, follows a cut, and falls back to the current price', () => {

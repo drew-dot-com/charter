@@ -1,4 +1,5 @@
 import { due, isHome, isLive, onBootFailed, onHomeRestarted, onJobExit, webOff, webStatic } from '../lease.js';
+import { leaseIntervalSeconds } from '../offer.js';
 import type { Lease } from '../types.js';
 import { isSweepDue, sweepDue, type HomeStore } from './homes.js';
 import { RunnerError, type Runner } from './runner.js';
@@ -73,8 +74,11 @@ function markPaidClosed(deps: LoopDeps, homeId: string, now: number): boolean {
   const rec = deps.homes?.get(homeId);
   if (!rec) return false;
   if (!rec.paidOnce || rec.lastClosedAt !== now) {
-    const intervals = deps.store.all().reduce((n, l) => (l.homeId === homeId ? n + l.paidIntervals : n), 0);
-    const paidMs = intervals * (deps.intervalMs ?? 3_600_000);
+    // Each lease's paid time at the interval fixed when it opened, not the live config interval.
+    const paidMs = deps.store.all().reduce(
+      (n, l) => (l.homeId === homeId ? n + l.paidIntervals * leaseIntervalSeconds(l, (deps.intervalMs ?? 3_600_000) / 1000) * 1000 : n),
+      0,
+    );
     deps.homes!.put({ ...rec, paidOnce: true, lastClosedAt: now, paidMs });
   }
   return true;

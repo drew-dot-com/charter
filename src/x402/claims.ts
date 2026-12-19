@@ -1,5 +1,5 @@
 import type { BatchSettlementChannelManager, Channel, ChannelStorage } from '@x402/evm/batch-settlement/server';
-import { MAX_INTERVAL_SECONDS } from '../offer.js';
+import { cappedIntervalSeconds } from '../offer.js';
 
 /**
  * The door's side of renters' batch-settlement channels: claim the vouchers it holds, settle the claimed
@@ -18,13 +18,13 @@ export const REFUND_INTERVAL_SECONDS = 600;
  * The idle window the door uses, given the `intervalSeconds` of every lease it has opened: twice the
  * longest interval, never under REFUND_IDLE_MS. An hourly payer is quiet for about half an hour between
  * ticks; the 10 minute default would refund its deposit mid-lease. Intervals are capped at
- * MAX_INTERVAL_SECONDS (offers past it are refused), and the cap is applied again here so a lease
+ * a day (offers past it are refused), and the cap is applied again here (cappedIntervalSeconds) so a lease
  * snapshot written before the bound existed cannot stretch the window past two days.
  */
 export function idleMsFor(intervalSeconds: Iterable<number>): number {
   let longest = 0;
   for (const s of intervalSeconds) if (s > longest) longest = s;
-  return Math.max(REFUND_IDLE_MS, 2 * 1000 * Math.min(longest, MAX_INTERVAL_SECONDS));
+  return Math.max(REFUND_IDLE_MS, 2 * 1000 * cappedIntervalSeconds(longest));
 }
 
 /** The slice of BatchSettlementChannelManager the command and the timers use. */

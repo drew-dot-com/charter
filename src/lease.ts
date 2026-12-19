@@ -31,7 +31,7 @@ export class LeaseError extends Error {
 
 /** A home's id comes from the caller: computing it here would pull node:crypto into the browser bundle. */
 export function newLease(id: string, offer: Offer, job: JobSpec, now: number, homeId?: string): Lease {
-  const l: Lease = { id, offerId: offer.id, job, state: 'booting', createdAt: now, paidIntervals: 0, tickPrice: offer.tickPrice.toString() };
+  const l: Lease = { id, offerId: offer.id, job, state: 'booting', createdAt: now, paidIntervals: 0, tickPrice: offer.tickPrice.toString(), intervalSeconds: offer.intervalSeconds };
   if (isHome(l)) {
     if (!homeId) throw new Error('homeId required for a home');
     return { ...l, homeId, restarts: 0, access: null };

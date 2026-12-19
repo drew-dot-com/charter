@@ -10,6 +10,7 @@
 import { permissionKey, type AllowanceState, type EndReason, type SignedPermission } from '../door/allowances.js';
 import { BASE_USDC, type Answer, type DoorClient } from '../fund/door-client.js';
 import { MAX_TICK_MICRO, tickDue } from '../fund/paymaster.js';
+import { boundedIntervalSeconds } from '../offer.js';
 import { NotSent, Unencodable, type Chain } from './chain.js';
 import type { AllowEntry, AllowState, Ending } from './state.js';
 
@@ -552,7 +553,10 @@ class One {
       return this.backOff('lease', `reading lease ${short(leaseId)} failed (${errText(e)}); trying again in 5 minutes`);
     }
     delete this.e.nextReadAttemptAt;
-    const interval = isObj(body.offer) && Number.isSafeInteger(body.offer.intervalSeconds) && body.offer.intervalSeconds > 0 ? (body.offer.intervalSeconds as number) : 3600;
+    // The offer here is the door's stored snapshot, unvalidated: an interval past the bound new
+    // offers are held to (a pre-bound snapshot) falls back to the hourly interval, never to a cap
+    // whose half-interval due window would still pay ticks early.
+    const interval = boundedIntervalSeconds(isObj(body.offer) ? body.offer.intervalSeconds : undefined) ?? 3600;
     if (lease.state === 'closed' || lease.state === 'done') {
       if (this.e.lapsedSince === undefined) {
         this.e.lapsedSince = this.t;
