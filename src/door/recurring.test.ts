@@ -235,7 +235,7 @@ test('publicRecurring shows the period, the places left and when the next one op
   assert.equal(graceFull.status, 'full');
   assert.equal(graceFull.slotsLeft, 0);
   assert.equal(graceFull.period.number, 2);
-  assert.equal(graceFull.period.placesLeft, 2);
+  assert.equal(graceFull.period.placesLeft, 1); // week 2 is empty, but the cap has one payout left
   assert.deepEqual(graceFull.claimsCountFor, { number: 1, placesLeft: 0, claimBy: START + 9 * DAY });
   assert.equal(JSON.stringify(full).includes(w(1)), false);
 });
