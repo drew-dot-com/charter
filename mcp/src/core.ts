@@ -509,10 +509,10 @@ export async function output(d: Pick<Deps, 'get'>, leaseId: string, parts: numbe
   if (Array.isArray(out?.pages)) {
     return {
       pages: out.pages.map((p: any) => ({
-        url: p.url,
-        ...(p.error ? { error: p.error } : {}),
-        text: cut(p.text),
-        screenshot: p.jpegBase64 ? 'taken (not returned here; it is in the raw output part)' : 'none',
+        url: p?.url,
+        ...(p?.error ? { error: p.error } : {}),
+        text: cut(p?.text),
+        screenshot: p?.jpegBase64 ? 'taken (not returned here; it is in the raw output part)' : 'none',
       })),
     };
   }

@@ -506,6 +506,17 @@ test('fetch output drops the screenshots and long text is cut', async () => {
   await assert.rejects(output(d, ID, MAX_PARTS + 1), new RegExp(`at most ${MAX_PARTS} are read`));
   await assert.rejects(output(d, ID, 1e9), new RegExp(`at most ${MAX_PARTS} are read`));
   assert.equal(d.gets.length, 5);
+  // A host's output is relayed as stored: a null page entry reads as an empty page, not a TypeError
+  // the agent is told to retry for ever (the door's own copy, src/door/mcp.ts, already reads it so).
+  const withNull = Buffer.from(JSON.stringify({ pages: [null, { url: 'https://b.example', text: 'hi' }] }));
+  const dn = fake({
+    [`/v1/leases/${ID}/output/0`]: { status: 200, body: { part: 0, parts: 1, data: withNull.toString('base64') } },
+  });
+  const outNull = (await output(dn, ID, 1)) as { pages: any[] };
+  assert.deepEqual(outNull.pages, [
+    { url: undefined, text: '', screenshot: 'none' },
+    { url: 'https://b.example', text: 'hi', screenshot: 'none' },
+  ]);
 });
 
 test('an output the host may store whole, past 3 MiB, is read in every part the door serves', async () => {
