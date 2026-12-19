@@ -168,3 +168,25 @@ test('doorWatch and hostRegistrar time out a door that accepts but never finishe
   assert.ok(regLogs.some((m) => m.includes(`register with ${doorUrl} failed:`)));
   r.stop();
 });
+
+test('doorWatch: a slow stale refresh does not overwrite a newer payer', async () => {
+  const NEW = `0x${'cd'.repeat(20)}`;
+  let release!: (r: Response) => void;
+  let calls = 0;
+  const w = doorWatch({
+    doorUrl: DOOR_URL,
+    log: () => undefined,
+    fetch: (async () => {
+      calls += 1;
+      if (calls === 1) return new Promise<Response>((res) => { release = res; });
+      return Response.json({ payer: NEW });
+    }) as typeof fetch,
+  });
+  const stale = w.refresh();
+  await w.refresh();
+  assert.equal(w.door(), NEW);
+  release(Response.json({ payer: PAYER }));
+  await stale;
+  assert.equal(w.door(), NEW, 'the older answer arriving last must not replace the newer one');
+  w.stop();
+});
