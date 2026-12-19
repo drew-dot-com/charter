@@ -62,6 +62,7 @@ test('replyGate refuses self, a replied conversation, a third reply to one autho
   assert.match(refused(mention(), day), /replies today|daily/);
 
   assert.match(refused(mention({ createdAt: NOW - MENTION_MAX_AGE_MS - 1 }), fresh()), /old/);
+  assert.match(refused(mention({ createdAt: NOW + MENTION_MAX_AGE_MS + 1 }), fresh()), /old/, 'a mention dated more than a day in the future is not fresh');
   assert.match(refused(mention({ authorHandle: 'Ada_X' }), fresh(), ctx(['ada_x'])), /blocklist/);
 });
 
