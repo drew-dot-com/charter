@@ -247,3 +247,12 @@ test('recordLabel says what a renter can check about a host', () => {
   assert.equal(recordLabel({ probesPassed: 4, leasesFinished: 12, successRate: 0.917, new: false }), '12 leases finished, 92% success, 4 probes passed');
   assert.equal(recordLabel({ probesPassed: 2, leasesFinished: 1, successRate: 1, new: false }), '1 lease finished, 100% success, 2 probes passed');
 });
+
+test('decodeOutput refuses more fetch pages than a fetch job can return', () => {
+  const page = { url: 'u', text: 't' };
+  const five = decodeOutput([b64(JSON.stringify({ pages: Array.from({ length: 5 }, () => page) }))]);
+  assert.ok(five.kind === 'fetch');
+  assert.equal(five.pages.length, 5);
+  assert.throws(() => decodeOutput([b64(JSON.stringify({ pages: Array.from({ length: 6 }, () => page) }))]), /too many pages/);
+  assert.throws(() => decodeOutput([b64(JSON.stringify({ pages: Array.from({ length: 1_000 }, () => page) }))]), /too many pages/);
+});

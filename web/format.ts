@@ -175,6 +175,10 @@ export function decodeOutput(parts: string[]): JobOutput {
   }
   const pages = (parsed as { pages?: unknown } | null)?.pages;
   if (!Array.isArray(pages)) throw new Error('the output has no pages');
+  // A fetch job takes at most five URLs (MAX_URLS in src/jobs.ts), so it returns at most five
+  // pages. More is a host inventing output: refusing it keeps a few megabytes of tiny page
+  // objects from becoming a hundred thousand panels that freeze the lease page.
+  if (pages.length > 5) throw new Error('the output has too many pages');
   return {
     kind: 'fetch',
     pages: pages.map((p): OutputPage => {
