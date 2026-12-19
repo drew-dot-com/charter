@@ -14,6 +14,7 @@
  * by the wallet's balance, not by this book. Keep the wallet small.
  */
 
+import { isSshKeyBlob } from '../../src/shared/ssh-key.js';
 import { isDeepStrictEqual } from 'node:util';
 import { verifyMessage } from 'viem';
 
@@ -638,41 +639,6 @@ export async function extend(d: Deps, leaseId: string, hours: number): Promise<E
 // The comment, when present, is printable ASCII only: the same rule as the door's normalizeSshKeys
 // (src/jobs.ts) and the browser copy (web/keys.ts), so a key this client passes is not refused there.
 const SSH_KEY = /^(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) ([A-Za-z0-9+/]+={0,2})(?: [\x20-\x7e]*)?$/;
-
-/**
- * Whether `b64` is a real SSH public key blob of `type` — the same rules as the door's src/jobs.ts
- * isSshKeyBlob: canonical base64 that decodes to length-prefixed wire-format fields which exactly
- * consume the blob, the first naming the declared type, and the fields that key type requires.
- */
-function isSshKeyBlob(type: string, b64: string): boolean {
-  const raw = Buffer.from(b64, 'base64');
-  if (raw.toString('base64') !== b64) return false; // non-canonical base64
-  const fields: Buffer[] = [];
-  let off = 0;
-  while (off < raw.length) {
-    if (off + 4 > raw.length) return false;
-    const n = raw.readUInt32BE(off);
-    off += 4;
-    if (off + n > raw.length) return false;
-    fields.push(raw.subarray(off, off + n));
-    off += n;
-  }
-  if (fields.length < 2 || fields[0]?.toString('utf8') !== type) return false;
-  if (type === 'ssh-ed25519') return fields.length === 2 && fields[1]?.length === 32;
-  if (type === 'ssh-rsa') return fields.length === 3 && (fields[1]?.length ?? 0) > 0 && (fields[2]?.length ?? 0) > 0;
-  const ECDSA: Record<string, { curve: string; point: number }> = {
-    'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65 },
-    'ecdsa-sha2-nistp384': { curve: 'nistp384', point: 97 },
-    'ecdsa-sha2-nistp521': { curve: 'nistp521', point: 133 },
-  };
-  const ecdsa = ECDSA[type];
-  if (!ecdsa) return false;
-  const curveField = fields[1];
-  const pointField = fields[2];
-  if (curveField === undefined || pointField === undefined) return false;
-  return fields.length === 3 && curveField.toString('utf8') === ecdsa.curve
-    && pointField.length === ecdsa.point && pointField[0] === 0x04;
-}
 
 /** Whether a line is one real SSH public key: the right shape and a real key blob behind it. */
 export function isSshKeyLine(k: string): boolean {

@@ -38,6 +38,21 @@ test('parseSshKeys refuses a base64 payload that is not an SSH key blob', () => 
   );
 });
 
+test('parseSshKeys refuses an ECDSA point that is not on its curve (#592)', () => {
+  // Same blob rules as src/jobs.ts: a flipped character keeps the point length but moves it off the
+  // curve, so the browser must refuse the line before anything is paid, like the door does.
+  const corrupt = (line: string) => {
+    const [type, b64] = line.split(' ');
+    const raw = Buffer.from(b64!, 'base64');
+    let off = 0;
+    for (let i = 0; i < 2; i++) off += 4 + raw.readUInt32BE(off);
+    raw[off + 4 + 1 + 5]! ^= 0x01;
+    return `${type} ${raw.toString('base64')}`;
+  };
+  assert.equal(parseSshKeys(corrupt(EC)), 'Line 1 is not an SSH public key.', 'corrupted p256 point');
+  assert.deepEqual(parseSshKeys(EC), [EC], 'the real key still passes');
+});
+
 test('sshLine gives the exact line for a plain access and nothing for anything else', () => {
   const host = `${'a2'.repeat(28)}.anyone`;
   const ok = { ssh: { host, port: 22, user: 'tenant' } };

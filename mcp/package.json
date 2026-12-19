@@ -32,7 +32,7 @@
     "ssh"
   ],
   "bin": {
-    "charter-mcp": "dist/main.js"
+    "charter-mcp": "dist/mcp/src/main.js"
   },
   "files": [
     "dist",
@@ -44,7 +44,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.json && chmod +x dist/main.js",
+    "build": "rm -rf dist && tsc -p tsconfig.json && chmod +x dist/mcp/src/main.js",
     "test": "node --test --import tsx 'src/**/*.test.ts'",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "prepublishOnly": "npm run typecheck && npm test && npm run build"

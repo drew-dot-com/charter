@@ -94,6 +94,42 @@ test('normalizeSshKeys takes ecdsa-sha2-nistp384 and ecdsa-sha2-nistp521', () =>
   assert.deepEqual(normalizeSshKeys([p384, p521]), [p384, p521]);
 });
 
+test('normalizeSshKeys refuses an ECDSA point that is not on its curve (#592)', () => {
+  // A flipped base64 character keeps the point length, so the old length-only check passed it;
+  // sshd refuses it as not a public key file, so the renter would pay for a home they cannot log into.
+  const corrupt = (line: string) => {
+    const [type, b64] = line.split(' ');
+    const raw = Buffer.from(b64!, 'base64');
+    // Flip a byte inside x: the point field starts after [type][curve] plus their length prefixes.
+    let off = 0;
+    for (let i = 0; i < 2; i++) off += 4 + raw.readUInt32BE(off);
+    raw[off + 4 + 1 + 5]! ^= 0x01;
+    return `${type} ${raw.toString('base64')}`;
+  };
+  const p256 = 'ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBHt7GpVzPt4+kVo4+9CGPk+wIaaZDudWGnoHtwR/EcQQPaQqUn4/HnOLlNohJjDLYMSwjzL7hkxYWsLX81tAiNE=';
+  const p384 = 'ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBIdXcrG70OPBH05TgwIFmC7Hh9kLC1pj+orv+iFBvwqxWTvJTMhUhOvclTkF1rW9V7OF+m3ALzHnqQ3twOj7uxnLuhGNv84fDKJp9gTTOLfQtrnZT+6LHKZF+LOxeXTEQQ==';
+  const p521 = 'ecdsa-sha2-nistp521 AAAAE2VjZHNhLXNoYTItbmlzdHA1MjEAAAAIbmlzdHA1MjEAAACFBAEWmD1VJvYj3EzGNF3rfXPr+6q1I2OGmhnFh+rTtGqt+M61Ke8fpouy0qkq4CH9EMbf0o+6yWXV3+3oC3TTM68MBwAF0YuVdaK8S6sk/9LhwWqFBXF5O+HVl09X5Yra2rdAMkYKduBc33+scc8pDRmyrwyV7kfAg6+AIcz677eFS65OFQ==';
+  for (const k of [p256, p384, p521]) assert.equal(normalizeSshKeys([corrupt(k)]), null, k.slice(0, 22));
+  // The point at infinity's shape (0x04 followed by zeros) and a coordinate at or above p are off-curve too.
+  const str = (s: string) => {
+    const b = Buffer.alloc(4 + Buffer.byteLength(s));
+    b.writeUInt32BE(Buffer.byteLength(s), 0);
+    b.write(s, 4);
+    return b;
+  };
+  const field = (b: Buffer) => {
+    const h = Buffer.alloc(4);
+    h.writeUInt32BE(b.length, 0);
+    return Buffer.concat([h, b]);
+  };
+  const blob = (...parts: Buffer[]) => Buffer.concat(parts).toString('base64');
+  const ec = (type: string, curve: string, pt: Buffer) => `${type} ` + blob(str(type), str(curve), field(pt));
+  const zero = Buffer.concat([Buffer.from([0x04]), Buffer.alloc(64, 0)]);
+  assert.equal(normalizeSshKeys([ec('ecdsa-sha2-nistp256', 'nistp256', zero)]), null, 'zero point');
+  const bigX = Buffer.concat([Buffer.from([0x04]), Buffer.alloc(32, 0xff), Buffer.alloc(32, 1)]);
+  assert.equal(normalizeSshKeys([ec('ecdsa-sha2-nistp256', 'nistp256', bigX)]), null, 'x at or above p');
+});
+
 test('normalizeSshKeys without the blob check takes keys the strict check refuses (host restart)', () => {
   // A live home opened with a junk key before the blob check: the host re-validates the stored job on
   // every create, including a restart, so the legacy shape must still pass it.

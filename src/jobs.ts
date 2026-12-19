@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { FETCH_IMAGE, HERMES_IMAGE, HOME_IMAGE, HOME_IMAGES, JOB_IMAGES, PYTHON_IMAGE } from './images.js';
+import { isSshKeyBlob } from './shared/ssh-key.js';
 import type { JobSpec } from './types.js';
 
 export { FETCH_IMAGE, HERMES_IMAGE, HOME_IMAGE, HOME_IMAGES, JOB_IMAGES, PYTHON_IMAGE };
@@ -14,45 +15,6 @@ export const MAX_SSH_KEY_BYTES = 1024;
 
 // The key types a home takes; ssh-dss is long dead and security-key types are not supported.
 const SSH_KEY = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) ([A-Za-z0-9+/]+={0,2})(?: [\x20-\x7e]*)?$/;
-
-/**
- * Whether `b64` is a real SSH public key blob of `type`: canonical base64 that decodes to
- * length-prefixed wire-format fields which exactly consume the blob, the first naming the
- * declared type, and the fields that key type requires: an ed25519 key is exactly one 32-byte
- * field, an RSA key is exactly the two mpints (e, n), and an ECDSA key is exactly its curve
- * name and one uncompressed point of that curve's length (65 bytes for nistp256, 97 for
- * nistp384, 133 for nistp521). Without this, `ssh-ed25519 AAAA` or a payload whose embedded
- * type differs from the declared one would pass, get hashed into a homeId, and provision a
- * paid home whose authorized_keys sshd rejects — the renter pays for a box they cannot log
- * into (#43).
- */
-function isSshKeyBlob(type: string, b64: string): boolean {
-  const raw = Buffer.from(b64, 'base64');
-  if (raw.toString('base64') !== b64) return false; // non-canonical base64
-  const fields: Buffer[] = [];
-  let off = 0;
-  while (off < raw.length) {
-    if (off + 4 > raw.length) return false;
-    const n = raw.readUInt32BE(off);
-    off += 4;
-    if (off + n > raw.length) return false;
-    fields.push(raw.subarray(off, off + n));
-    off += n;
-  }
-  if (fields.length < 2 || fields[0].toString('utf8') !== type) return false;
-  if (type === 'ssh-ed25519') return fields.length === 2 && fields[1].length === 32;
-  if (type === 'ssh-rsa') return fields.length === 3 && fields[1].length > 0 && fields[2].length > 0;
-  // ecdsa-sha2-nistp{256,384,521}: the curve name, then one uncompressed point.
-  const ECDSA: Record<string, { curve: string; point: number }> = {
-    'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65 },
-    'ecdsa-sha2-nistp384': { curve: 'nistp384', point: 97 },
-    'ecdsa-sha2-nistp521': { curve: 'nistp521', point: 133 },
-  };
-  const ecdsa = ECDSA[type];
-  if (!ecdsa) return false;
-  return fields.length === 3 && fields[1].toString('utf8') === ecdsa.curve
-    && fields[2].length === ecdsa.point && fields[2][0] === 0x04;
-}
 
 /**
  * The key set a home is for: `v` must be an array of 1 to MAX_SSH_KEYS authorized_keys lines. Each is cut to
