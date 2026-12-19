@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { collectSite, publishSite, REMOTE_SCRIPT, SITE_MAX_BYTES, SITE_MAX_FILES, uploadOf, type PublishIo } from './publish.js';
+import { collectSite, publishSite, REMOTE_SCRIPT, SITE_MAX_BYTES, SITE_MAX_ENTRIES, SITE_MAX_FILES, uploadOf, type PublishIo } from './publish.js';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'publish-'));
 const site = (files: Record<string, string>): string => {
@@ -124,4 +124,13 @@ test('publishSite: a failed ssh is an error with ssh\'s own words, and a bad fol
   const g = fakeIo();
   await assert.rejects(publishSite(g.io, tmp(), TO), /no files/);
   assert.deepEqual(g.ssh, []);
+});
+
+test('collectSite: empty folders and hidden names count toward an entry cap, so the walk itself is bounded', () => {
+  const dir = site({ 'index.html': 'hi' });
+  for (let i = 0; i < SITE_MAX_ENTRIES; i++) mkdirSync(join(dir, `d${i}`));
+  assert.throws(() => collectSite(dir), new RegExp(`over ${SITE_MAX_ENTRIES} entries`));
+  const hidden = site({ 'index.html': 'hi' });
+  for (let i = 0; i < SITE_MAX_ENTRIES; i++) writeFileSync(join(hidden, `.h${i}`), '');
+  assert.throws(() => collectSite(hidden), new RegExp(`over ${SITE_MAX_ENTRIES} entries`));
 });
