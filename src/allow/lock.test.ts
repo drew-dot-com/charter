@@ -139,6 +139,36 @@ test('a beat after a takeover during the write does not overwrite the successor'
   assert.equal(first.mine(), false);
 });
 
+test('a third loop starting mid-beat is refused: the lock path never disappears', () => {
+  const d = dir();
+  const file = join(d, LOCK_FILE);
+  const clock = { t: T0 };
+  let armed = false;
+  let refused = false;
+  const first = takeLock(d, who({
+    pid: 100,
+    now: () => {
+      // The interloper starts while beat() is between its ownership snapshot and putting the new body
+      // back — the gap where claiming by rename used to leave loop.lock absent for its wx create.
+      if (armed) {
+        armed = false;
+        assert.equal(existsSync(file), true, 'the lock path is present throughout the beat');
+        try {
+          takeLock(d, who({ pid: 200, alive: (p) => p === 100 }));
+        } catch (e) {
+          refused = e instanceof LockHeld;
+        }
+      }
+      return clock.t;
+    },
+  }));
+  armed = true;
+  clock.t += LOCK_BEAT_MS;
+  assert.equal(first.beat(), true);
+  assert.equal(refused, true, 'the interloper was refused while the first loop still holds');
+  assert.equal(first.mine(), true);
+});
+
 test('beat rewrites at and keeps the lock ours (positive control)', () => {
   const d = dir();
   const file = join(d, LOCK_FILE);

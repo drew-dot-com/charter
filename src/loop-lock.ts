@@ -10,11 +10,14 @@
 //
 // Ownership is never acted on by path alone: checking the file and then unlinking or renaming over that path
 // lets a paused ex-holder delete or overwrite a successor's fresh lock, and two loops judging the same stale
-// lock can both "take over" it. So every removal first claims the file by renaming it to a name only this
-// process uses — the rename is atomic, exactly one claimer gets the file that was there — then verifies the
-// claimed body is the one it meant to remove. A claimed lock that turns out to be someone else's goes back
-// with link(), which refuses to clobber a lock created in the gap; if one was, the displaced holder sees
-// mine() turn false and stops, which is the safe direction.
+// lock can both "take over" it. While a holder is live the lock path is never renamed away either: that gap
+// would let any third loop's exclusive create succeed, with no staleness judgement at all. So beat() and
+// release() first hard-link the current file to a name only this process uses — the path stays present the
+// whole time — verify the linked body is ours, and check the path still links that same inode immediately
+// before the atomic rename (beat) or unlink (release). Only stale takeover claims by renaming, because the
+// holder there is already judged gone and the exclusive create arbitrates between claimants; a claimed lock
+// that turns out to be someone else's goes back with link(), which refuses to clobber a lock created in the
+// gap, and the displaced holder sees mine() turn false and stops, which is the safe direction.
 import { randomBytes } from 'node:crypto';
 import { linkSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
@@ -120,6 +123,34 @@ function claim(file: string, nonce: string): string | undefined {
   }
 }
 
+/**
+ * Hard-links whatever lock file is at `file` to a name only this process uses, returning where it went, or
+ * undefined when there was none. Unlike claim(), the lock path itself never disappears, so no third loop can
+ * slip an exclusive create into a gap while the holder is live; the link is a snapshot to verify against.
+ */
+function linkAside(file: string, nonce: string): string | undefined {
+  const aside = `${file}.${nonce}.claim`;
+  drop(aside); // our nonce name: a leftover snapshot from an earlier beat must not block this one
+  try {
+    linkSync(file, aside);
+    return aside;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw e;
+  }
+}
+
+/** Whether two paths currently link the same inode (the same lock file, not a successor's). */
+function sameInode(a: string, b: string): boolean {
+  try {
+    const sa = statSync(a);
+    const sb = statSync(b);
+    return sa.dev === sb.dev && sa.ino === sb.ino;
+  } catch {
+    return false;
+  }
+}
+
 /** Puts a claimed lock back without clobbering one created in the gap; that holder stopping is the safe side. */
 function restore(aside: string, file: string): void {
   try {
@@ -178,34 +209,34 @@ export function takeLock(
     mine,
     beat: () => {
       if (!mine()) return false;
-      const tmp = `${file}.${nonce}.tmp`;
-      writeFileSync(tmp, body(), { mode: 0o600 });
-      // Re-verify by claiming, not by path: a takeover during the write above must not be renamed over.
-      const aside = claim(file, nonce);
+      // Snapshot by hard link, never by renaming the path away: loop.lock stays present for the whole
+      // beat, so a third loop starting mid-beat still meets the exclusive-create refusal instead of an
+      // absent path it can take without any staleness judgement.
+      const aside = linkAside(file, nonce);
       if (aside === undefined || read(aside)?.nonce !== nonce) {
-        if (aside !== undefined) restore(aside, file);
-        drop(tmp);
+        if (aside !== undefined) drop(aside);
         return false;
       }
-      try {
-        // link(), not rename(): a lock created in the gap is a successor, and clobbering it would let
-        // both loops run; losing to it and stopping is the safe side.
-        linkSync(tmp, file);
-      } catch (e) {
+      const tmp = `${file}.${nonce}.tmp`;
+      writeFileSync(tmp, body(), { mode: 0o600 });
+      // A takeover during the write above replaced the path: it no longer links the verified inode, and
+      // renaming over it would clobber the successor and let both loops run.
+      if (read(file)?.nonce !== nonce || !sameInode(file, aside)) {
         drop(tmp);
         drop(aside);
-        if ((e as NodeJS.ErrnoException).code === 'EEXIST') return false;
-        throw e;
+        return false;
       }
-      drop(tmp);
+      renameSync(tmp, file);
       drop(aside);
       return true;
     },
     release: () => {
-      const aside = claim(file, nonce);
+      // Same link-then-verify shape: a successor's lock is never claimed aside, so no gap opens for a
+      // third loop either; only the verified inode is unlinked.
+      const aside = linkAside(file, nonce);
       if (aside === undefined) return;
-      if (read(aside)?.nonce === nonce) drop(aside);
-      else restore(aside, file);
+      if (read(aside)?.nonce === nonce && read(file)?.nonce === nonce && sameInode(file, aside)) drop(file);
+      drop(aside);
     },
   };
 }
