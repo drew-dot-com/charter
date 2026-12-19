@@ -190,8 +190,11 @@ export async function publishSite(io: PublishIo, dir: string, to: PublishTarget,
   );
   if (r.code !== 0) throw new Error(`the files were not published: ssh ended with ${r.code}: ${r.stderr.trim().slice(-500) || 'no reason given'}`);
   const index = site.files.find((f) => f.path === 'index.html');
-  const probe = index ?? site.files[0]!;
-  const probeUrl = `${to.url}/${index ? '' : probe.path.split('/').map(encodeURIComponent).join('/')}`;
+  // Probe the smallest non-empty file: the check reads the whole answer to compare it,
+  // so probing a 20 MiB index.html would download it again every few seconds. An empty
+  // file proves nothing (any empty 200 would match), so it is probed only if all are empty.
+  const probe = site.files.filter((f) => f.data.length > 0).sort((a, b) => a.data.length - b.data.length)[0] ?? index ?? site.files[0]!;
+  const probeUrl = `${to.url}/${probe === index ? '' : probe.path.split('/').map(encodeURIComponent).join('/')}`;
   const until = io.now() + LIVE_WAIT_MS;
   let live = false;
   for (;;) {
