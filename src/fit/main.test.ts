@@ -11,12 +11,16 @@ test('priceMicro reads x402 dollars', () => {
 
 test('homeFree needs two free homes on some offer, and is false on any failure', async () => {
   const f = (body: unknown, ok = true) => (async () => ({ ok, json: async () => body })) as unknown as typeof fetch;
-  assert.equal(await homeFree('d', f([{ home: { free: 2 } }])), true);
-  assert.equal(await homeFree('d', f([{ home: { free: 1 } }, {}])), false);
-  assert.equal(await homeFree('d', f([{ home: { slots: 6 } }])), false);
-  assert.equal(await homeFree('d', f({}, true)), false);
-  assert.equal(await homeFree('d', f([], false)), false);
-  assert.equal(await homeFree('d', (async () => { throw new Error('down'); }) as unknown as typeof fetch), false);
+  assert.equal(await homeFree('d', 'tenant', f([{ home: { free: 2 } }])), true);
+  // A root run needs a root home: two free tenant-only homes do not serve it.
+  assert.equal(await homeFree('d', 'root', f([{ home: { free: 2 } }])), false);
+  assert.equal(await homeFree('d', 'root', f([{ home: { free: 2 } }, { home: { free: 2, root: true } }])), true);
+  assert.equal(await homeFree('d', 'root', f([{ home: { free: 1, root: true } }])), false);
+  assert.equal(await homeFree('d', 'tenant', f([{ home: { free: 1 } }, {}])), false);
+  assert.equal(await homeFree('d', 'tenant', f([{ home: { slots: 6 } }])), false);
+  assert.equal(await homeFree('d', 'tenant', f({}, true)), false);
+  assert.equal(await homeFree('d', 'tenant', f([], false)), false);
+  assert.equal(await homeFree('d', 'tenant', (async () => { throw new Error('down'); }) as unknown as typeof fetch), false);
 });
 
 test('exec feeds stdin, returns the exit code, and kills at the timeout', async () => {
