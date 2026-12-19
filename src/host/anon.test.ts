@@ -129,3 +129,11 @@ test('publishHiddenService rolls back conf on reloadAnon failure so a retry stil
   assert.equal(kills.length, 2);
   assert.match(await readFile(join(d.hsDir, 'h1.conf'), 'utf8'), /127\.0\.0\.1:2202/);
 });
+
+test('publishHiddenService refuses a conf it cannot read instead of treating it as missing', async () => {
+  const { d, kills } = await setup();
+  await mkdir(join(d.hsDir, 'h1.conf'));
+  await assert.rejects(publishHiddenService(d, 'h1', 2201));
+  assert.deepEqual(await readdir(d.hsDir), ['h1.conf'], 'no temp file is left beside it');
+  assert.deepEqual(kills, []);
+});
