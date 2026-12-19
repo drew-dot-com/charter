@@ -427,9 +427,16 @@ export function doorApp(deps: DoorDeps): express.Express {
   /**
    * The offer a rent body opens on, and its job (null for an empty body: a probe, priced at the default).
    * A home goes to the host that holds it (pinnedOffer). Else a named offerId must be listed; with none, the
-   * first offer that runs the job as rankOffers orders them.
+   * first offer that runs the job as rankOffers orders them. A home job with no offerId skips an offer that
+   * publishes no free home slot (`home.free: 0`): the host could only answer the open `closed` / `busy`.
+   * When every offer that runs the home is full that way the pick is 'busy' (409), as a full host answered
+   * before this skip, not 'not_found': the offers exist, they are full. `free` is the host's published
+   * count, re-registered when it changes, but it can lag a just-freed slot (and the offers cache adds its
+   * own minute), so a stale zero can answer busy for a rent that would now fit — busy is the retryable
+   * answer, and a named offerId is never skipped, so naming the host still lets its own answer decide.
+   * An offer that publishes no `free` is still tried (its answer decides), so older hosts keep working.
    */
-  const pickRentOffer = (list: Offer[], body: unknown): { offer: Offer; job: JobSpec | null } | 'bad_request' | 'not_found' | 'image_not_offered' | 'home_host_gone' => {
+  const pickRentOffer = (list: Offer[], body: unknown): { offer: Offer; job: JobSpec | null } | 'bad_request' | 'not_found' | 'busy' | 'image_not_offered' | 'home_host_gone' => {
     if (body !== undefined && (typeof body !== 'object' || body === null || Array.isArray(body))) return 'bad_request';
     const b = (body ?? {}) as { offerId?: unknown; urls?: unknown; python?: unknown; home?: unknown };
     const empty = Object.keys(b).length === 0;
@@ -446,12 +453,16 @@ export function doorApp(deps: DoorDeps): express.Express {
     if (typeof pinned === 'string') return pinned;
     if (pinned) return { offer: pinned, job };
     if (named) return { offer: named, job };
+    const runs = open.filter((o) => !job || o.images.includes(job.image));
     const fits = rankOffers(
-      open.filter((o) => !job || o.images.includes(job.image)),
+      runs.filter((o) => !(job && isHomeImage(job.image) && o.home?.free === 0)),
       registry,
       { home: homeOf(job) !== undefined, waiting },
     );
-    return fits[0] ? { offer: fits[0], job } : 'not_found';
+    if (fits[0]) return { offer: fits[0], job };
+    // A funded offer runs this home but publishes no free slot: full, not missing.
+    // A host merely waiting for funding keeps the old not_found: it is not full.
+    return job && isHomeImage(job.image) && runs.some((o) => o.home?.free === 0 && !waiting(o.hostId)) ? 'busy' : 'not_found';
   };
   /**
    * True when the home already has a lease paid into the future that the door has not seen end: its host
@@ -1248,6 +1259,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     }
     const pick = pickRentOffer(list, body);
     if (pick === 'not_found') return void res.status(404).json({ error: 'not_found' });
+    if (pick === 'busy') return void res.status(409).json({ error: 'busy' });
     if (pick === 'home_host_gone') return void res.status(409).json({ error: pick });
     if (typeof pick === 'string') return void res.status(400).json({ error: pick });
     const { offer, job } = pick;
