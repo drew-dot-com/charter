@@ -54,3 +54,25 @@ test('a close that throws does not mask the navigation error', async () => {
     /Timeout 30000ms/,
   );
 });
+
+test('a close that never settles does not hold a page that loaded', async () => {
+  const page = { close: () => new Promise(() => {}) };
+  const pages = await collectPages(['https://a.example/'], (url) =>
+    loadPage(page, async () => ({ url, text: 'loaded text', jpegBase64: 'AAAA' }), 20),
+  );
+  assert.deepEqual(pages, [{ url: 'https://a.example/', text: 'loaded text', jpegBase64: 'AAAA' }]);
+});
+
+test('a close that never settles does not mask the navigation error', async () => {
+  const page = { close: () => new Promise(() => {}) };
+  await assert.rejects(
+    loadPage(
+      page,
+      async () => {
+        throw new Error('page.goto: Timeout 30000ms exceeded');
+      },
+      20,
+    ),
+    /Timeout 30000ms/,
+  );
+});
