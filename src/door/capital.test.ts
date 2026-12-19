@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CapitalBook, capitalAtRisk } from './capital.js';
@@ -53,3 +53,24 @@ test('R10: a host whose deposits are mostly charged still gets a top-up, and the
   assert.equal(atRisk(a), 0n);
 });
 
+test('a capital file that is not host ids to decimal strings throws, instead of understating locked', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'capital-'));
+  const file = join(dir, 'capital.json');
+  // A negative locked swallows the next deposit (locked stays 0 after 500_000 in), so the cap
+  // would sign a second deposit; "" and false read as 0 and erase the host's locked outright.
+  for (const raw of [
+    JSON.stringify({ [A]: '-500000' }),
+    JSON.stringify({ [A]: '' }),
+    JSON.stringify({ [A]: false }),
+    JSON.stringify({ [A]: null }),
+    JSON.stringify({ [A]: '0x7a120' }),
+    JSON.stringify({ [A]: 500_000 }),
+    JSON.stringify(['500000']),
+    JSON.stringify('500000'),
+  ]) {
+    writeFileSync(file, raw);
+    assert.throws(() => new CapitalBook(file), /capital file/, raw);
+  }
+  writeFileSync(file, JSON.stringify({ [A]: '500000', [B]: '0' }));
+  assert.equal(new CapitalBook(file).locked(A), 500_000n);
+});
