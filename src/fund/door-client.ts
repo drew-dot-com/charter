@@ -12,6 +12,8 @@ export const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 const PAID_MS = 60_000;
 const FREE_MS = 20_000;
+/** The most a door answer may hold: an offers list or one output part is far under this. */
+export const MAX_ANSWER_BYTES = 16 * 1024 * 1024;
 
 /** `paid`: micro-USDC this call signed, on a 2xx answer (what an `exact` payment settles). */
 export interface Answer { status: number; body: any; tx?: string; paid?: bigint }
@@ -52,7 +54,35 @@ function signedAmount(header: string): bigint | undefined {
 }
 
 async function answer(res: Response): Promise<Answer> {
-  const text = await res.text();
+  // The timeouts bound time, not bytes: stream the answer and stop at the cap instead of
+  // buffering a broken or hostile door's endless body whole (the fund and the CLI hold keys).
+  const declared = Number(res.headers.get('content-length'));
+  const encoding = res.headers.get('content-encoding');
+  if ((!encoding || encoding === 'identity') && Number.isFinite(declared) && declared > MAX_ANSWER_BYTES) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new Error(`door answer over ${MAX_ANSWER_BYTES} bytes`);
+  }
+  let text = '';
+  if (res.body) {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > MAX_ANSWER_BYTES) {
+          await reader.cancel().catch(() => undefined);
+          throw new Error(`door answer over ${MAX_ANSWER_BYTES} bytes`);
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+      text += decoder.decode();
+    } finally {
+      reader.releaseLock();
+    }
+  }
   let body: any = null;
   try {
     body = JSON.parse(text);

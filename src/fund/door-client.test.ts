@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { doorClient, onlyDoorExact, usdcBalance, BASE, BASE_USDC } from './door-client.js';
+import { doorClient, onlyDoorExact, usdcBalance, BASE, BASE_USDC, MAX_ANSWER_BYTES } from './door-client.js';
 
 const PAYTO = '0x1111111111111111111111111111111111111111';
 const KEY = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d' as const;
@@ -182,4 +182,40 @@ test('pay() reports the exact amount it signed on a 2xx answer, and none on a re
   assert.equal(refused.paid, undefined, 'a non-2xx answer settles nothing');
   const { f: free } = fake({}, (u) => (u.endsWith('/v1/free') ? json(200, {}) : undefined));
   assert.equal((await (await mk(free)).pay('/v1/free', {})).paid, undefined, 'nothing asked, nothing paid');
+});
+
+test('get() stops an answer past the cap instead of buffering it whole', async () => {
+  let cancelled = false;
+  const chunk = new Uint8Array(1024 * 1024).fill(0x61);
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      controller.enqueue(chunk);
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const { f } = fake({}, (u) => (u.endsWith('/v1/offers') ? new Response(body, { status: 200 }) : undefined));
+  const c = await mk(f);
+  await assert.rejects(c.get('/v1/offers'), new RegExp(`door answer over ${MAX_ANSWER_BYTES} bytes`));
+  assert.equal(cancelled, true);
+});
+
+test('get() refuses a declared identity length past the cap before reading', async () => {
+  let pulled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulled = true;
+      controller.enqueue(new TextEncoder().encode('{}'));
+      controller.close();
+    },
+  });
+  const { f } = fake({}, (u) =>
+    u.endsWith('/v1/offers')
+      ? new Response(body, { status: 200, headers: { 'content-length': String(MAX_ANSWER_BYTES + 1) } })
+      : undefined,
+  );
+  const c = await mk(f);
+  await assert.rejects(c.get('/v1/offers'), /door answer over/);
+  assert.equal(pulled, false);
 });
