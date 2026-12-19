@@ -4,7 +4,8 @@
 #   bash charter-exit-guard.test.sh
 # Part 1 fakes the probe (EXIT_GUARD_PROBE, answers taken in order from a list), the reload
 # (EXIT_GUARD_RELOAD) and charter-alert.sh, and walks: ok, a block a reload clears, blocks held
-# by the rate limit until the third run alerts, recovery, a one-off block, no answer, a JSON 403,
+# by the rate limit until the third run alerts, an unknown run breaking the count, recovery,
+# a one-off block, no answer, a JSON 403,
 # a reload that does not clear it, a reload that fails, and a run without --act.
 # Part 2 runs the real probe (curl, no SOCKS) against a local server that answers like Google
 # does: its HTML 403 page, then the JSON 400 for a bad key.
@@ -64,6 +65,18 @@ echo "== part 1: blocked, run 3"
 answers "$H" "$H"; out=$(run --act); echo "$out"
 want "$out" '^fail anon-exit Google refuses charter-anon.s exits: .* in 3 runs in a row' "third run says fail"
 want "$(cat "$T/alerts")" "^anon-exit fail Google refuses charter-anon's exits " "fail told to charter-alert"
+echo "== part 1: an unknown run breaks the blocked count"
+answers '000 -'; out=$(run --act); echo "$out"
+want "$out" '^unknown anon-exit: 000 - from https://generativelanguage\.googleapis\.com/v1beta/models; not a Google block$' "unknown after three blocked runs"
+[ -e "$T/state/exit-guard.runs" ] && { echo "  FAIL: runs left after unknown"; fails=$((fails + 1)); } || echo "  pass: unknown cleared the runs"
+answers "$H" "$H"; out=$(run --act); echo "$out"
+want "$out" "^blocked anon-exit: Google's error page \\(403 text/html; charset=UTF-8\\), run 1;" "the next block starts again at run 1, not run 4"
+echo "== part 1: an unknown run without --act changes nothing"
+answers '000 -'; out=$(run); echo "$out"
+want "$out" '^unknown anon-exit: ' "unknown, said only"
+[ "$(cat "$T/state/exit-guard.runs")" = 1 ] && echo "  pass: read-only unknown kept the count" || { echo "  FAIL: read-only unknown changed the count"; fails=$((fails + 1)); }
+answers "$H" "$H"; out=$(run --act); echo "$out"
+want "$out" "^blocked anon-exit: .* run 2;" "so the next block is run 2"
 echo "== part 1: Google answers again"
 answers "$J"; out=$(run --act); echo "$out"
 want "$out" '^ok anon-exit ' "ok again"
@@ -75,7 +88,7 @@ want "$out" '^flake anon-exit: 403 text/html; charset=UTF-8, then 400 applicatio
 want "$out" '^ok anon-exit ' "the flake ends ok"
 echo "== part 1: no answer"
 answers '000 -'; out=$(run --act); echo "$out"
-want "$out" '^unknown anon-exit: 000 - from https://generativelanguage\.googleapis\.com/v1beta/models; not a Google block, nothing done' "no answer is unknown"
+want "$out" '^unknown anon-exit: 000 - from https://generativelanguage\.googleapis\.com/v1beta/models; not a Google block$' "no answer is unknown"
 echo "== part 1: a JSON 403 (a key refused, not the exit)"
 answers '403 application/json; charset=UTF-8'; out=$(run --act); echo "$out"
 want "$out" '^ok anon-exit ' "JSON 403 is ok"
