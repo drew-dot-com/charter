@@ -249,6 +249,13 @@ test('similarity reads numbers as one token, so a post that only bumps a count i
   assert.equal(repeats('A home keeps its disk for 7 days after the lease closes.', [a]), undefined);
 });
 
+test('repeats finds the first recent post at or over the threshold, and none below it', () => {
+  const recent = ['Leases running now: 2. Rent is current.', 'A home keeps its disk for 7 days after the lease closes.'];
+  assert.equal(repeats('Leases running now: 9. Rent is current.', recent), recent[0]);
+  assert.equal(repeats('Something else entirely about hosts and offers today.', recent), undefined);
+  assert.equal(repeats('Leases running now: 9. Rent is current.', []), undefined);
+});
+
 test('compose drops a candidate that repeats a recent post and shows the writer the recent posts', async () => {
   const recent = ['Leases running now: 2. Rent is current.'];
   const m = fake({ write: { candidates: ['Leases running now: 2. Rent is current.', 'Two leases run tonight.'] }, check: sourced });

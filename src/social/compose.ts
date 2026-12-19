@@ -49,19 +49,22 @@ function wordPairs(text: string): Set<string> {
   return out;
 }
 
-/** Jaccard overlap of word pairs, 0 to 1. */
-export function similarity(a: string, b: string): number {
-  const x = wordPairs(a);
-  const y = wordPairs(b);
+function pairOverlap(x: Set<string>, y: Set<string>): number {
   if (!x.size || !y.size) return 0;
   let both = 0;
   for (const p of x) if (y.has(p)) both++;
   return both / (x.size + y.size - both);
 }
 
-/** The recent post this text repeats, if any. */
+/** Jaccard overlap of word pairs, 0 to 1. */
+export function similarity(a: string, b: string): number {
+  return pairOverlap(wordPairs(a), wordPairs(b));
+}
+
+/** The recent post this text repeats, if any. The candidate's word pairs are built once, not once per recent post. */
 export function repeats(text: string, recent: readonly string[]): string | undefined {
-  return recent.find((r) => similarity(text, r) >= REPEAT_THRESHOLD);
+  const pairs = wordPairs(text);
+  return recent.find((r) => pairOverlap(pairs, wordPairs(r)) >= REPEAT_THRESHOLD);
 }
 
 const CANDIDATES = 3;
