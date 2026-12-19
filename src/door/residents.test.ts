@@ -79,7 +79,7 @@ test('homeFacts counts a tick at its lease interval, not as an hour', () => {
   assert.equal(homeFacts([at(1, 1800), at(1, 3600, { leaseId: '2' })], 'A').paidHours, 1);
   // A poisoned stored snapshot counts nothing for that lease, never NaN or negative hours, and does not
   // poison the leases beside it.
-  for (const bad of [at(24, 0), at(24, -3600), at(24, Number.NaN), at(24, Number.POSITIVE_INFINITY), at(Number.NaN, 3600), at(-24, 3600), at(Number.POSITIVE_INFINITY, 3600)]) {
+  for (const bad of [at(24, 0), at(24, -3600), at(24, Number.NaN), at(24, Number.POSITIVE_INFINITY), at(Number.NaN, 3600), at(-24, 3600), at(Number.POSITIVE_INFINITY, 3600), at(1, 1e9), at(1, 86_401), at(24, 0.5), at(1.5, 3600), at(24, 3600.5)]) {
     assert.equal(homeFacts([bad], 'A').paidHours, 0);
     assert.equal(homeFacts([bad, at(2, 3600, { leaseId: '2' })], 'A').paidHours, 2);
   }
@@ -214,6 +214,12 @@ test('countTick counts a tick at its interval, accumulating sub-hour seconds', (
   assert.equal(legacy.get('a'.repeat(16))?.selfPaidSeconds, 19_800);
   legacy.countTick('lease-1', PAY, 1800);
   assert.equal(legacy.get('a'.repeat(16))?.selfPaidHours, 6);
+  // Stored counters that disagree (partial write / downgrade) keep the larger base, never regress.
+  const split = new ResidentStore();
+  split.put(listing({ selfPaidHours: 5, selfPaidSeconds: 0 }));
+  split.countTick('lease-1', PAY, 1800);
+  assert.equal(split.get('a'.repeat(16))?.selfPaidHours, 5);
+  assert.equal(split.get('a'.repeat(16))?.selfPaidSeconds, 19_800);
 });
 
 test('cardFailed keeps the first failure time, and cardOk clears it', () => {

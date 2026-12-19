@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { DoorLease } from './ledger.js';
 import { safeFetch } from './safe-fetch.js';
+import { MAX_INTERVAL_SECONDS } from '../offer.js';
 
 export const RESIDENTS_FILE = 'residents.json';
 export const RESIDENT_CATEGORIES = ['inference', 'data', 'search', 'compute', 'agent', 'other'] as const;
@@ -44,11 +45,14 @@ export interface ResidentListing {
 
 /**
  * Paid seconds `ticks` ticks of `intervalSeconds` buy. A tick is an hour only at a 3600 second interval, so
- * every paid-hours count in this file goes through here instead of counting ticks as hours. A count or an
- * interval that is not a positive finite number (a poisoned stored snapshot) buys nothing, never NaN hours.
+ * every paid-hours count in this file goes through here instead of counting ticks as hours. The guard mirrors
+ * the offer parser (`isIntervalSeconds` in offer.ts): integer ticks and an integer interval within
+ * MAX_INTERVAL_SECONDS, so a poisoned stored snapshot (huge or fractional interval, fractional ticks) that
+ * bypassed that parse buys nothing, never NaN or inflated hours.
  */
 function paidTickSeconds(ticks: number, intervalSeconds: number): number {
-  if (!Number.isFinite(ticks) || !Number.isFinite(intervalSeconds) || ticks <= 0 || intervalSeconds <= 0) return 0;
+  if (!Number.isSafeInteger(ticks) || ticks <= 0) return 0;
+  if (!Number.isSafeInteger(intervalSeconds) || intervalSeconds <= 0 || intervalSeconds > MAX_INTERVAL_SECONDS) return 0;
   return ticks * intervalSeconds;
 }
 
@@ -123,12 +127,12 @@ export class ResidentStore {
     const map = this.load();
     const l = [...map.values()].find((x) => x.leaseId === leaseId);
     if (!l || l.wallet !== payer.toLowerCase()) return;
-    const base =
-      l.selfPaidSeconds !== undefined && Number.isFinite(l.selfPaidSeconds) && l.selfPaidSeconds >= 0
-        ? l.selfPaidSeconds
-        : Number.isFinite(l.selfPaidHours) && l.selfPaidHours > 0
-          ? l.selfPaidHours * 3600
-          : 0;
+    // Take the larger of the two stored counters: a partial write or downgrade can leave them
+    // disagreeing (hours 5, seconds 0), and picking seconds alone would silently lose paid hours.
+    const storedSeconds =
+      l.selfPaidSeconds !== undefined && Number.isFinite(l.selfPaidSeconds) && l.selfPaidSeconds >= 0 ? l.selfPaidSeconds : 0;
+    const storedHoursSeconds = Number.isFinite(l.selfPaidHours) && l.selfPaidHours > 0 ? l.selfPaidHours * 3600 : 0;
+    const base = Math.max(storedSeconds, storedHoursSeconds);
     l.selfPaidSeconds = base + seconds;
     l.selfPaidHours = wholePaidHours(l.selfPaidSeconds);
     this.save(map);
