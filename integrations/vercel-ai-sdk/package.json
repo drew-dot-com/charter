@@ -1,0 +1,27 @@
+{
+  "name": "charter-vercel-ai-sdk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A Vercel AI SDK agent that rents a Linux home from Charter through charter-mcp, reads its SSH address, and extends it one hour.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "rent": "tsx rent-home.ts",
+    "test": "node --test --import tsx 'test/**/*.test.ts'",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@ai-sdk/mcp": "^2.0.115",
+    "@ai-sdk/provider": "^4.0.40",
+    "ai": "^7.1.5",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.6.0"
+  }
+}
