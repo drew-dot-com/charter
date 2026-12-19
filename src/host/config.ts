@@ -90,6 +90,22 @@ function price(env: Record<string, string | undefined>, name: string, dflt: Micr
   return BigInt(v);
 }
 
+/** X402_FACILITATOR_URL: an https URL with no userinfo, query or fragment; a path prefix is kept, a trailing slash dropped. */
+function facilitatorUrl(env: Record<string, string | undefined>): string {
+  const v = env.X402_FACILITATOR_URL?.trim();
+  if (!v) return 'https://facilitator.payai.network';
+  let u: URL;
+  try {
+    u = new URL(v);
+  } catch {
+    throw new Error('X402_FACILITATOR_URL must be an https:// URL, such as https://facilitator.payai.network');
+  }
+  if (u.protocol !== 'https:' || u.username || u.password || u.search || u.hash) {
+    throw new Error('X402_FACILITATOR_URL must be an https:// URL, such as https://facilitator.payai.network');
+  }
+  return u.href.replace(/\/+$/, '');
+}
+
 function flag(env: Record<string, string | undefined>, name: string): boolean {
   const v = env[name]?.trim().toLowerCase();
   return v === '1' || v === 'true' || v === 'yes';
@@ -208,7 +224,7 @@ export function loadConfig(env: Record<string, string | undefined>): HostConfig 
     port,
     doorUrl,
     claimKeyFile: need(env, 'CHARTER_CLAIM_KEY_FILE'),
-    facilitatorUrl: env.X402_FACILITATOR_URL?.trim() || 'https://facilitator.payai.network',
+    facilitatorUrl: facilitatorUrl(env),
     dataDir,
     allowImages,
     proxy,
