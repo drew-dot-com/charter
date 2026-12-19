@@ -37,7 +37,8 @@
 #
 # With --act it also tells charter-alert.sh, under the key anon-exit: nothing while reloads clear
 # it (each reload is one line in exit-guard.log), one "fail" when the exit has been blocked
-# EXIT_GUARD_ALERT_RUNS runs in a row (default 3, so about 15 minutes at the timer's 5), one "ok"
+# EXIT_GUARD_ALERT_RUNS runs in a row (default 3, so about 15 minutes at the timer's 5; an
+# unknown run breaks the row, since the exit was not observed blocked through it), one "ok"
 # when Google answers again. Without --act it probes, prints one line and changes nothing.
 #
 # Config: $CHARTER_OPS_ENV (default ~/.config/charter/ops.env), the keys charter-alert.sh reads,
@@ -134,6 +135,9 @@ case "$verdict" in
     [ "$act" = 1 ] && rm -f "$ST/exit-guard.runs"
     say ok "Google answers through charter-anon" "$got from $URL with a bogus key" ;;
   unknown)
+    # Not observed blocked, so it breaks any blocked streak: "in a row" counts
+    # only consecutive blocked runs. Read-only runs still change nothing.
+    [ "$act" = 1 ] && rm -f "$ST/exit-guard.runs"
     echo "unknown anon-exit: $got from $URL; not a Google block, nothing done" ;;
   blocked)
     if [ "$act" = 0 ]; then echo "blocked anon-exit: Google's error page ($got) through charter-anon; without --act nothing is done"; exit 0; fi

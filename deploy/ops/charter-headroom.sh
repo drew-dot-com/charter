@@ -15,7 +15,10 @@
 # unpaid half only.
 #
 # Fails when unpaid >= UNPAID_MAX (default 400000, of the door's fixed 500000
-# daily cap). With --alert it goes through charter-alert.sh under the unpaid key.
+# daily cap), and when the unpaid file exists but is not the {day, micro} the door
+# writes: an unreadable figure is unknown, not 0, and could already be past the
+# cap. A missing file still counts as 0. With --alert it goes through
+# charter-alert.sh under the unpaid key.
 set -uo pipefail
 export PATH="/usr/local/bin:/usr/bin:/bin"
 ENV_FILE="${CHARTER_OPS_ENV:-/etc/charter-ops/env}"
@@ -36,8 +39,21 @@ rc=0
 
 today=$(date -u +%Y-%m-%d)
 unpaid=0
-if [ -r "$DATA/door-ledger.json.unpaid" ]; then
-  unpaid=$(jq -r --arg d "$today" 'if .day == $d then .micro else "0" end' "$DATA/door-ledger.json.unpaid" 2>/dev/null || echo 0)
+if [ -e "$DATA/door-ledger.json.unpaid" ]; then
+  # The file the door writes is one object, a YYYY-MM-DD day and a whole micro
+  # count (bounded so the arithmetic below stays exact). Anything else — a
+  # truncated write, a wrong shape — fails instead of reading as 0 spent.
+  if ! unpaid=$(jq -er --arg d "$today" '
+      if type == "object"
+         and (.day | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))
+         and (.micro | type == "number" and . == floor and . >= 0 and . <= 1000000000000000)
+      then if .day == $d then .micro else 0 end
+      else error("shape") end' "$DATA/door-ledger.json.unpaid" 2>/dev/null); then
+    msg="unpaid door spend today is unknown: $DATA/door-ledger.json.unpaid does not parse as {day, micro}, so the day's spend cannot be checked against the 500000 cap"
+    echo "FAIL: $msg"
+    [ "$alert" = 1 ] && "$here/charter-alert.sh" unpaid fail "Charter door daily spend high" "$msg"
+    exit 1
+  fi
 fi
 unpaid_msg="unpaid door spend today $unpaid micro-USDC of the 500000 cap"
 if [ "$unpaid" -ge "$UNPAID_MAX" ]; then

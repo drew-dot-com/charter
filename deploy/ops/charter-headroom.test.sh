@@ -50,5 +50,25 @@ out=$(run); rc=$?
 [ "$rc" = 0 ] && echo "PASS exit 0 without unpaid file" || { echo "FAIL exit $rc without unpaid file"; echo "$out"; fails=1; }
 expect '^ok: unpaid door spend today 0 micro-USDC' "$out"
 
+# 5. A well-formed file for another day counts as 0 for today.
+echo '{"day":"2000-01-01","micro":450000}' > "$T/data/door-ledger.json.unpaid"
+out=$(run); rc=$?
+[ "$rc" = 0 ] && echo "PASS exit 0 on another day's file" || { echo "FAIL exit $rc on another day's file"; echo "$out"; fails=1; }
+expect '^ok: unpaid door spend today 0 micro-USDC' "$out"
+
+# 6. An unpaid file that does not parse, or is not the {day, micro} the door
+# writes, fails: the figure is unknown, not 0, and the alert is not cleared.
+echo '{"day":"'"$today"'","micro":1000}' > "$T/data/door-ledger.json.unpaid"
+out=$(run --alert); rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$T/state/unpaid.state" 2>/dev/null)" = ok ] && echo "PASS ok state before the malformed file" || { echo "FAIL ok state before the malformed file (rc $rc)"; echo "$out"; fails=1; }
+for bad in '{"day":"'"$today"'","micro":45' '{"day":"'"$today"'","micro":"450000"}' '{"day":"'"$today"'","micro":-1}' '{"day":"'"$today"'","micro":1.5}' '{"day":"today","micro":450000}' '{"micro":450000}' '[{"day":"'"$today"'","micro":450000}]' 'null'; do
+  echo "$bad" > "$T/data/door-ledger.json.unpaid"
+  out=$(run --alert); rc=$?
+  [ "$rc" = 1 ] && echo "PASS exit 1 on malformed unpaid file: $bad" || { echo "FAIL exit $rc on malformed unpaid file: $bad"; echo "$out"; fails=1; }
+  expect '^FAIL: unpaid door spend today is unknown' "$out"
+  expect_absent '^ok:' "$out"
+  [ "$(cat "$T/state/unpaid.state" 2>/dev/null)" = fail ] && echo "PASS alert state is fail, not cleared: $bad" || { echo "FAIL alert state not fail: $bad"; fails=1; }
+done
+
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED"; exit 1; fi
