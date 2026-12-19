@@ -1,6 +1,6 @@
 #!/bin/bash
-# Base install for a public Charter host (hel1: Ubuntu 24.04 "noble", amd64; arm64 too), before
-# install-home.sh. Run as root from a checkout of the repo:
+# Base install for a public Charter host (hel1: Ubuntu 24.04 "noble"; Debian 12 "bookworm" too; amd64
+# and arm64), before install-home.sh. Run as root from a checkout of the repo:
 #   sudo HOST_NAME=<the DNS name of CHARTER_HOST_URL> bash deploy/host/install-host.sh
 # It installs, each from its vendor's signed apt repository:
 #   docker (Docker's repo), gVisor's runsc (gVisor's repo, then registered with
@@ -50,6 +50,13 @@ ANON_DEB_SHA256_amd64=67d68c053d1f9eb4faa57e7f0275bc845b64a3db917b37ef18becfc98b
 ANON_DEB_SHA256_arm64=711d31f8701966a7b810bdb437601a821b038ef0d72059e37b148c2a50df324e
 ANON_GEOIPDB_SHA256=74d3bf029e7190dbb74d630a7810fe6baf2ed1ee50cc1ba1f638a11118f77e4e
 ANON_KEY_FPR=DC73B31AA1F797B180A87CBC7571AA42A0CBEFE9
+# Debian 12: the same repository's anon-live-bookworm suite, pinned the same way. The sha256 values
+# are the ones that suite's signed index gives for that version's .deb (the index signed
+# 2026-12-14 23:12 UTC). picks() below takes these four for bookworm and the four above for noble.
+ANON_VERSION_bookworm=0.4.11.1-live-1~d12.bookworm+1
+ANON_DEB_SHA256_amd64_bookworm=a8898285c0d7ae46843232a44dd463247d1066069fdeb49d410e32b27452eada
+ANON_DEB_SHA256_arm64_bookworm=3ac6e3b100be1fd44c7fbb48b4b80bc3cb7fef4bb5e383c57e9a7cdf348708c5
+ANON_GEOIPDB_SHA256_bookworm=30105dee46be84f243ec4e747a7a1213edaaa0071ccb98bf012e3791f882ccf4
 # Docker Release (CE deb), gVisor Authors, NodeSource (NSolid): primary key fingerprints.
 DOCKER_KEY_FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
 GVISOR_KEY_FPR=6F1DF85E3A71C24918E727D56FC6D554E32BD943
@@ -66,9 +73,25 @@ say() { echo "install-host: $*"; }
 die() { echo "install-host: $*" >&2; exit 1; }
 
 [ "$(id -u)" = 0 ] || die "run as root (sudo bash install-host.sh)"
-# shellcheck disable=SC1091
-. /etc/os-release
-[ "${ID:-}" = ubuntu ] && [ "${VERSION_CODENAME:-}" = noble ] || die "made for Ubuntu 24.04 (noble), this is ${PRETTY_NAME:-unknown}"
+# picks <os-release>: the system, from its os-release: codename (the suite of every repository that
+# has one per system), distro (the apt path of Docker's repository), and anon's pins for it: Debian 12
+# takes the four _bookworm ones above, Ubuntu 24.04 the four others. Any other system stops here with
+# the line that says so. Every repository below and the pinned Caddy image serve amd64 and arm64; anon's
+# .deb differs per architecture too, so its sha256 is picked for the machine's after this.
+picks() {
+  # shellcheck disable=SC1090
+  . "$1"
+  case "${ID:-}:${VERSION_CODENAME:-}" in
+    ubuntu:noble) codename=noble distro=ubuntu ;;
+    debian:bookworm)
+      codename=bookworm distro=debian
+      ANON_VERSION=$ANON_VERSION_bookworm ANON_GEOIPDB_SHA256=$ANON_GEOIPDB_SHA256_bookworm
+      ANON_DEB_SHA256_amd64=$ANON_DEB_SHA256_amd64_bookworm ANON_DEB_SHA256_arm64=$ANON_DEB_SHA256_arm64_bookworm ;;
+    *) die "made for Ubuntu 24.04 (noble) and Debian 12 (bookworm), this is ${PRETTY_NAME:-unknown}" ;;
+  esac
+  say "${PRETTY_NAME:-unknown}: Docker's $distro repository, anon-live-$codename, anon $ANON_VERSION"
+}
+picks /etc/os-release
 arch=$(dpkg --print-architecture)
 # Every repository below and the pinned Caddy image serve amd64 and arm64; anon's
 # .deb differs per architecture, so the sha256 pin is the one for this machine's.
@@ -146,15 +169,15 @@ repo() {
   put "$tmp/$name.pref" "/etc/apt/preferences.d/$name.pref" 0644 || true
 }
 
-repo docker https://download.docker.com/linux/ubuntu/gpg "$DOCKER_KEY_FPR" \
-  download.docker.com/linux/ubuntu "noble stable" \
+repo docker "https://download.docker.com/linux/$distro/gpg" "$DOCKER_KEY_FPR" \
+  "download.docker.com/linux/$distro" "$codename stable" \
   docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras
 repo gvisor https://gvisor.dev/archive.key "$GVISOR_KEY_FPR" \
   storage.googleapis.com/gvisor/releases "release main" runsc
 repo nodesource https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key "$NODESOURCE_KEY_FPR" \
   "deb.nodesource.com/node_$NODE_MAJOR.x" "nodistro main" nodejs
 repo anon https://deb.en.anyone.tech/anon.asc "$ANON_KEY_FPR" \
-  deb.en.anyone.tech "anon-live-noble main" anon anon-geoipdb
+  deb.en.anyone.tech "anon-live-$codename main" anon anon-geoipdb
 apt-get update -q
 
 # docker, then gVisor registered with it.
