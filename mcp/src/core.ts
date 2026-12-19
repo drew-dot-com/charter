@@ -455,8 +455,8 @@ async function sleepCall(d: Pick<Deps, 'post' | 'now'>, leaseId: string, what: '
   if (r.status === 200 && r.body?.lease) return viewOf(leaseId, r.body.lease, d.now());
   const code = typeof r.body?.error === 'string' ? r.body.error : `status ${r.status}`;
   if (code === 'not_enough_paid') {
-    const n = Number.isSafeInteger(r.body.ticksNeeded) ? r.body.ticksNeeded : undefined;
-    throw new Error(`the hours paid so far do not reach that wake time (not_enough_paid). Pay ${n === undefined ? 'more' : n} more hour${n === 1 ? '' : 's'} first with extend, then ask again. The home was not put to sleep.`);
+    const n = Number.isSafeInteger(r.body.ticksNeeded) && r.body.ticksNeeded > 0 ? r.body.ticksNeeded : undefined;
+    throw new Error(`the hours paid so far do not reach that wake time (not_enough_paid). Pay ${n === undefined ? '' : `${n} `}more hour${n === 1 ? '' : 's'} first with extend, then ask again. The home was not put to sleep.`);
   }
   // An answer that never came from the host may still have been acted on, so it is not called a refusal.
   if (r.status === 502) throw new Error(`the host gave no usable answer (${code}), so the home may or may not have changed. Read the lease before asking again.`);
