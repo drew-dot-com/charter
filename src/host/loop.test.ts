@@ -426,6 +426,37 @@ test('a failed stop on close is retried next tick, and the home is released only
   assert.equal(stops.length, 3, 'a landed stop is not retried again');
 });
 
+test('a home closed while waking is released once its retried stop lands and the box is cleared', async () => {
+  const store = new LeaseStore();
+  store.put(homeLease({
+    id: 'waking', state: 'closed', closedReason: 'missed_tick', paidIntervals: 0,
+    paidThrough: undefined, startedAt: undefined,
+    sleep: { phase: 'waking', hoursPerPaidHour: 12 },
+  }));
+  const homes = homeStore({ homeId: HOME_ID });
+  const removed: string[] = [];
+  let stopFails = true;
+  const { r, stops } = fakeRunner({
+    stop: async (id) => {
+      stops.push(id);
+      if (stopFails) throw new RunnerError('stop_failed', 'cannot remove container');
+    },
+    alive: async () => stopFails,
+    removeHome: async (id) => void removed.push(id),
+  });
+  const deps = { store, runner: r, homes, now: () => T0 + 90_001, stopRetry: new Set(['waking']) };
+  await windowTick(deps);
+  assert.deepEqual(removed, [], 'not released while the box may still be up');
+  assert.ok(homes.get(HOME_ID));
+  stopFails = false;
+  await windowTick(deps);
+  assert.deepEqual(removed, [HOME_ID], 'released on the tick the retried stop lands');
+  assert.equal(homes.get(HOME_ID), undefined);
+  assert.equal(store.get('waking')!.sleep, undefined);
+  await windowTick(deps);
+  assert.deepEqual(removed, [HOME_ID], 'released once, not again on later ticks');
+});
+
 test('closing a home leaves its disk and onion alone while another live lease holds the same home', async () => {
   const store = new LeaseStore();
   store.put(homeLease({ id: 'old', paidIntervals: 0, state: 'awaiting_first_tick', paidThrough: undefined, startedAt: undefined }));
