@@ -16,12 +16,16 @@ export interface CampaignRow { t: string; what: 'visit' | 'rent' | 'grant' }
 export function campaignSink(next: RequestSink, write: (r: CampaignRow) => void): RequestSink {
   let day = '';
   let seen = new Set<string>();
+  // A visitor counts once per kind, as a visit does: a second rent or grant by the same visitor that
+  // day is the same conversion, not another visitor who converted.
+  let counted = new Set<string>();
   return (e: RequestEntry) => {
     next(e);
     const d = e.t.slice(0, 10);
     if (d !== day) {
       day = d;
       seen = new Set();
+      counted = new Set();
     }
     if (e.p === CAMPAIGN_PATH && e.m === 'GET') {
       if (e.v !== undefined) {
@@ -31,8 +35,10 @@ export function campaignSink(next: RequestSink, write: (r: CampaignRow) => void)
       return write({ t: e.t, what: 'visit' });
     }
     if (e.v === undefined || !seen.has(e.v) || e.m !== 'POST' || e.s < 200 || e.s >= 300) return;
-    if (e.p === '/v1/rent' && e.paid) write({ t: e.t, what: 'rent' });
-    else if (e.p === '/v1/grants') write({ t: e.t, what: 'grant' });
+    const what = e.p === '/v1/rent' && e.paid ? 'rent' : e.p === '/v1/grants' ? 'grant' : undefined;
+    if (what === undefined || counted.has(`${e.v}:${what}`)) return;
+    counted.add(`${e.v}:${what}`);
+    write({ t: e.t, what });
   };
 }
 
