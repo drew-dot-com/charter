@@ -121,7 +121,13 @@ export function fileRequestSink(file: string, maxBytes: number = REQUEST_LOG_MAX
     const line = `${JSON.stringify(e)}\n`;
     const bytes = Buffer.byteLength(line);
     if (size > 0 && size + bytes > maxBytes) {
-      renameSync(file, `${file}.1`);
+      try {
+        renameSync(file, `${file}.1`);
+      } catch (e) {
+        // The log was removed or rotated away since the size was read: there is nothing to roll,
+        // and keeping the stale size would make every later entry fail the same rename.
+        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+      }
       size = 0;
     }
     appendFileSync(file, line, { mode: 0o600 });
