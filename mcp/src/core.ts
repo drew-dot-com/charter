@@ -444,12 +444,17 @@ export async function output(d: Pick<Deps, 'get'>, leaseId: string, parts: numbe
   }
   if (Array.isArray(out?.pages)) {
     return {
-      pages: out.pages.map((p: any) => ({
-        url: p.url,
-        ...(p.error ? { error: p.error } : {}),
-        text: cut(p.text),
-        screenshot: p.jpegBase64 ? 'taken (not returned here; it is in the raw output part)' : 'none',
-      })),
+      // A page entry that is not an object (a host writes this output, and hosts are not
+      // vetted) reads as an empty page, instead of throwing the whole output away.
+      pages: out.pages.map((raw: any) => {
+        const p = raw && typeof raw === 'object' ? raw : {};
+        return {
+          url: typeof p.url === 'string' ? p.url : '',
+          ...(p.error ? { error: p.error } : {}),
+          text: cut(p.text),
+          screenshot: p.jpegBase64 ? 'taken (not returned here; it is in the raw output part)' : 'none',
+        };
+      }),
     };
   }
   if (out && typeof out === 'object' && ('stdout' in out || 'exitCode' in out)) {
