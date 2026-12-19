@@ -139,6 +139,11 @@ test('the payment policy signs only exact USDC on Base to the door payee, at or 
   ]);
   assert.deepEqual(kept, [ok]);
   assert.deepEqual(policy(2, [{ ...ok, extra: { assetTransferMethod: 'eip3009' } }]).length, 1);
+  // An array amount is read as its string form, as in the TypeScript copies: no TypeError
+  // inside the filter, and the cap still applies to the amount it names.
+  assert.deepEqual(policy(2, [{ ...ok, amount: ['7000'] }]).length, 1);
+  assert.deepEqual(policy(2, [{ ...ok, amount: ['10001'] }]), []);
+  assert.deepEqual(policy(2, [{ ...ok, amount: ['7', '000'] }]), []);
 });
 
 // ---- receipt and pin ----
@@ -174,6 +179,7 @@ test('pinPrice reads the exact USDC-on-Base price, and refuses any other offer',
   for (const bad of [offer({ asset: '0x' + '1'.repeat(40) }), offer({ network: 'eip155:1' }), offer({ scheme: 'upto' }), offer({ amount: '1.5' }), offer({ payTo: 'pinata' }), offer({ amount: '0' }), offer({ extra: { assetTransferMethod: 'permit2' } }), offer({ maxTimeoutSeconds: 315360000 })]) {
     assert.throws(() => pinPrice(header([bad])), /no exact USDC price on Base/, JSON.stringify(bad));
   }
+  assert.deepEqual(pinPrice(header([offer({ amount: ['1200'] })])), { amount: 1200n, payTo: PINATA_PAYEE });
   assert.throws(() => pinPrice(null), /no price/);
   assert.throws(() => pinPrice('not base64 json'), /no price/);
 });
@@ -182,6 +188,8 @@ test('the pin policy signs only exact USDC on Base to the quoted payee, at or un
   const policy = onlyPinataExact(PINATA_PAYEE, 10_000n);
   const all = [offer(), offer({ amount: '10001' }), offer({ payTo: '0x' + '9'.repeat(40) }), offer({ scheme: 'upto' }), offer({ network: 'eip155:1' }), offer({ asset: '0x' + '1'.repeat(40) }), offer({ amount: '0' }), offer({ extra: { assetTransferMethod: 'permit2' } }), offer({ maxTimeoutSeconds: 315360000 })];
   assert.deepEqual(policy(2, all), [offer()]);
+  assert.deepEqual(policy(2, [offer({ amount: ['1200'] })]).length, 1);
+  assert.deepEqual(policy(2, [offer({ amount: ['10001'] })]), []);
 });
 
 /** Pinata's door and upload host, scripted. `paid` answers the paid POST. */
