@@ -702,16 +702,6 @@ export function httpHostApi(
   const price = d.tickPrice ?? o.tickPrice;
   const base = o.url.replace(/\/+$/, '');
   const free = d.fetch ?? fetch;
-  // Ticks run one at a time per host (the queue), so one flag serves the tick in flight.
-  let depositing = false;
-  let extend: (() => void) | undefined;
-  let unanswered = false;
-  const paid = d.payer.paidFetch(o, price, () => {
-    depositing = true;
-    extend?.();
-  }, () => {
-    unanswered = true;
-  });
   let spent: Micro = 0n;
   const counted = new Set<string>();
 
@@ -774,12 +764,25 @@ export function httpHostApi(
           }
         };
         let a: Answer;
-        depositing = false;
-        unanswered = false;
+        // Per-tick callbacks and flags: a timed-out tick's fetch may still unwind after the queue starts the next tick.
+        let depositing = false;
+        let extend: (() => void) | undefined;
+        let unanswered = false;
+        let active = true;
+        const paid = d.payer.paidFetch(o, price, () => {
+          if (!active) return;
+          depositing = true;
+          extend?.();
+        }, () => {
+          if (!active) return;
+          unanswered = true;
+        });
         try {
           a = await send('POST', `/v1/leases/${leaseId}/ticks`, { index }, paid, deadline, (x) => (extend = x));
+          active = false;
           extend = undefined;
         } catch (e) {
+          active = false;
           extend = undefined;
           if (e instanceof SendTimeoutError) {
             // No answer, so no record of a charge: it may have been paid.

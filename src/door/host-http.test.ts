@@ -104,12 +104,13 @@ function askChannelId(hostId = HOST_ID): string {
   return computeChannelId(config, ASK.network).toLowerCase();
 }
 
-async function setup(tickGate: Gate = stubGate(() => PRICE), output?: Buffer) {
+async function setup(tickGate: Gate = stubGate(() => PRICE), output?: Buffer, maxLeases?: number) {
   const store = new LeaseStore();
   let base = '';
   const app = hostHttpApp({
     store, runner: fakeRunner(output), offer: offerAt('https://unused'), now: () => T0, log: () => undefined,
     door: () => DOOR.address, origin: () => base, tickGate, offerJson: () => ({}),
+    ...(maxLeases === undefined ? {} : { maxLeases }),
   });
   const server = app.listen(0, '127.0.0.1');
   await new Promise((res) => server.once('listening', res));
@@ -117,10 +118,10 @@ async function setup(tickGate: Gate = stubGate(() => PRICE), output?: Buffer) {
   const channelDir = mkdtempSync(join(tmpdir(), 'door-host-http-'));
   const offer = offerAt(base);
   type DepositHook = (hostId: string, channelId: string, amount: bigint) => void;
-  const payerFor = (o: { depositFor?: DepositFor; atRisk?: (hostId: string) => bigint; onDeposit?: DepositHook; onDepositLapsed?: DepositHook; readContract?: ReadContract; now?: () => number } = {}) =>
+  const payerFor = (o: { depositFor?: DepositFor; atRisk?: (hostId: string) => bigint; onDeposit?: DepositHook; onDepositLapsed?: DepositHook; readContract?: ReadContract; now?: () => number; fetch?: typeof fetch } = {}) =>
     doorPayer({
       key: KEY, channelDir, depositFor: o.depositFor ?? (() => 500_000n), atRisk: o.atRisk ?? (() => 0n),
-      ...(o.onDeposit ? { onDeposit: o.onDeposit } : {}), ...(o.onDepositLapsed ? { onDepositLapsed: o.onDepositLapsed } : {}), ...(o.readContract ? { readContract: o.readContract } : {}), ...(o.now ? { now: o.now } : {}),
+      ...(o.onDeposit ? { onDeposit: o.onDeposit } : {}), ...(o.onDepositLapsed ? { onDepositLapsed: o.onDepositLapsed } : {}), ...(o.readContract ? { readContract: o.readContract } : {}), ...(o.now ? { now: o.now } : {}), ...(o.fetch ? { fetch: o.fetch } : {}),
     });
   const apiFor = (o: { depositFor?: DepositFor; timeoutMs?: number; depositTimeoutMs?: number; payer?: DoorPayer } = {}) =>
     httpHostApi(offer, {
@@ -943,6 +944,106 @@ test('a paid tick whose answer is lost is booked at once, and the honest host th
     const api = t.apiFor({ payer });
     assert.equal((await api.tick(leaseId, 0)).paidIntervals, 1);
     assert.equal(signedMax(g.vouchers), 50_000n + 2n * PRICE, 'two ticks sent, two prices signed');
+  } finally {
+    t.done();
+  }
+});
+
+test('a timed-out tick\'s late unanswered callback does not book or duplicate-lock the next queued tick', async () => {
+  const g = challengeGate([ASK], { settle: 'on2xx' });
+  const t = await setup(g.gate, undefined, 2);
+  let releaseA!: () => void;
+  const holdA = new Promise<void>((r) => (releaseA = r));
+  try {
+    const channelId = askChannelId();
+    const storage = new FileClientChannelStorage({ directory: join(t.channelDir, HOST_ID) });
+    await storage.set(channelId, { chargedCumulativeAmount: '50000', balance: '500000', totalClaimed: '0' });
+    let leaseA = '';
+    let leaseB = '';
+    let failedBOnce = false;
+    const wrappedFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+      const hasPayment = headers.has('payment-signature') || headers.has('x-payment');
+      if (leaseA && url.includes(`/v1/leases/${leaseA}/ticks`) && hasPayment) {
+        // Hold Tick A's paid request past its timeout so its abort unwinds after Tick B has started.
+        await holdA;
+        throw new Error('aborted late');
+      }
+      if (leaseB && url.includes(`/v1/leases/${leaseB}/ticks`) && !hasPayment && !failedBOnce) {
+        failedBOnce = true;
+        // Tick B is now in flight (before any 402 or payment signature); let Tick A's late unwind run onUnanswered().
+        releaseA();
+        await new Promise((r) => setTimeout(r, 15));
+        throw new Error('connection reset before 402');
+      }
+      return fetch(input, init);
+    };
+    const payer = t.payerFor({
+      readContract: fakeChain(new Map([[channelId, [500_000n, 0n]]])).readContract,
+      fetch: wrappedFetch,
+    });
+    const api = t.apiFor({ payer, timeoutMs: 50, depositTimeoutMs: 500 });
+    leaseA = (await api.open(JOB)).leaseId;
+    leaseB = (await api.open(JOB)).leaseId;
+
+    const tickA = api.tick(leaseA, 0);
+    // Queue Tick B right behind Tick A on the same HostQueue.
+    const tickB = api.tick(leaseB, 0);
+    await assert.rejects(tickA, SendTimeoutError);
+    await assert.rejects(tickB, /connection reset before 402/);
+
+    // Tick A timed out after sending a voucher (PRICE), but Tick B failed before any 402 or payment:
+    // spent must stay PRICE and leaseB:0 must remain retryable instead of locked as duplicate.
+    assert.equal(api.spent(), PRICE, 'Tick B failed before paying and must not be booked');
+    assert.equal((await api.tick(leaseB, 0)).paidIntervals, 1);
+  } finally {
+    releaseA();
+    t.done();
+  }
+});
+
+test('a timed-out tick\'s late deposit callback does not extend or reclassify the next queued tick', async () => {
+  const g = challengeGate([ASK], { settle: 'on2xx' });
+  const t = await setup(g.gate, undefined, 2);
+  let fireLateDeposit!: () => void;
+  let heldB = false;
+  let leaseA = '';
+  let leaseB = '';
+  try {
+    const basePayer = t.payerFor();
+    const payer: DoorPayer = {
+      ...basePayer,
+      paidFetch(offer, tickPrice, onDepositSigned, onUnanswered) {
+        const inner = basePayer.paidFetch(offer, tickPrice, onDepositSigned, onUnanswered);
+        return (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+          if (leaseA && url.includes(`/v1/leases/${leaseA}/ticks`)) {
+            // Capture Tick A's onDepositSigned callback and hang past Tick A's timeout.
+            fireLateDeposit = () => onDepositSigned?.();
+            return await new Promise<Response>(() => undefined);
+          }
+          if (leaseB && url.includes(`/v1/leases/${leaseB}/ticks`) && !heldB) {
+            heldB = true;
+            // Tick B is now in flight (no deposit of its own): fire Tick A's stale onDepositSigned callback,
+            // then let Tick B time out on its own short voucher budget.
+            fireLateDeposit();
+            return await new Promise<Response>(() => undefined);
+          }
+          return inner(input, init);
+        }) as typeof fetch;
+      },
+    };
+    const api = t.apiFor({ payer, timeoutMs: 60, depositTimeoutMs: 600 });
+    leaseA = (await api.open(JOB)).leaseId;
+    leaseB = (await api.open(JOB)).leaseId;
+
+    const tickA = api.tick(leaseA, 0);
+    const tickB = api.tick(leaseB, 0);
+    await assert.rejects(tickA, (e: unknown) => e instanceof SendTimeoutError && !(e instanceof DepositTimeoutError));
+    const startedB = Date.now();
+    await assert.rejects(tickB, (e: unknown) => e instanceof SendTimeoutError && !(e instanceof DepositTimeoutError));
+    assert.ok(Date.now() - startedB < 300, 'Tick B must keep its short voucher budget instead of being extended by Tick A');
   } finally {
     t.done();
   }
