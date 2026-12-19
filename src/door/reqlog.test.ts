@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -122,6 +122,19 @@ test('the file sink picks up the size of a log left by the last run', () => {
   assert.ok(!existsSync(`${file}.1`));
   again(entry('/c'));
   assert.ok(existsSync(`${file}.1`));
+});
+
+test('the file sink keeps writing after the log file is removed under it', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'reqlog-')), 'requests.jsonl');
+  const one = Buffer.byteLength(`${JSON.stringify(entry('/a'))}\n`);
+  const sink = fileRequestSink(file, one * 2);
+  sink(entry('/a'));
+  sink(entry('/b'));
+  unlinkSync(file);
+  // Past the cap with nothing to roll: the entry starts a fresh log instead of throwing on the rename.
+  sink(entry('/c'));
+  sink(entry('/d'));
+  assert.deepEqual(readFileSync(file, 'utf8').trim().split('\n').map((l) => (JSON.parse(l) as RequestEntry).p), ['/c', '/d']);
 });
 
 test('a visitor code is short, steady within a UTC day, new the next day, and never the IP', () => {
