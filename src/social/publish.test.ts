@@ -8,6 +8,7 @@ import { XError, X_PRICE_USD } from './x.js';
 import type { Telegram } from './telegram.js';
 import {
   publish,
+  hourlyAlertDue,
   hasLink,
   MAX_ATTEMPTS,
   MAX_EVENT_POSTS_DAY,
@@ -255,4 +256,13 @@ test('a state write that fails posts nothing', async () => {
   const broken = { ...deps, state: { get: deps.state.get.bind(deps.state), update: () => { throw new Error('disk full'); } } as unknown as StateStore };
   assert.equal(await publish(broken, event('e1')), 'failed');
   assert.equal(x.posts.length, 0);
+});
+
+test('hourlyAlertDue: a last-alert time in the future does not silence the alert', async () => {
+  const { state } = setup();
+  let due = false;
+  state.update((s) => { s.alertedAt['k'] = NOW + 24 * 3_600_000; });
+  state.update((s) => void (due = hourlyAlertDue(s, 'k', NOW)));
+  assert.equal(due, true);
+  assert.equal(state.get().alertedAt['k'], NOW, 'the future stamp is replaced by now');
 });
