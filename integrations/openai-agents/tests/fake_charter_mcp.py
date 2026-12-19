@@ -31,10 +31,13 @@ def record(name: str, arguments: dict[str, Any]) -> None:
 
 
 def lease_payload(
-    *, with_ssh: bool, ssh_how: str = "Plain SSH: ssh -p 22000 tenant@192.0.2.10"
+    *,
+    with_ssh: bool,
+    ssh_how: str = "Plain SSH: ssh -p 22000 tenant@192.0.2.10",
+    lease_id: str = LEASE_ID,
 ) -> dict[str, Any]:
     lease: dict[str, Any] = {
-        "leaseId": LEASE_ID,
+        "leaseId": lease_id,
         "state": "running",
         "paidIntervals": 1,
         "paidThrough": "2026-12-06T15:00:00Z",
@@ -72,6 +75,8 @@ def charter_lease(leaseId: str) -> str:
     global lease_calls
     lease_calls += 1
     record("charter_lease", {"leaseId": leaseId})
+    if SCENARIO == "wrong_lease":
+        return json.dumps(lease_payload(with_ssh=True, lease_id="f" * 32))
     if SCENARIO == "never_ssh":
         return json.dumps(lease_payload(with_ssh=False))
     if SCENARIO == "invalid_ssh":
