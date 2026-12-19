@@ -93,8 +93,8 @@ export class ResidentStore {
     return true;
   }
 
-  /** One paid tick on a lease counts toward the listing only when the payer is the listed wallet, and counts its interval: a tick is an hour only at a 3600 s interval. */
-  countTick(leaseId: string, payer: string | undefined, intervalSeconds = 3600): void {
+  /** One paid tick on a lease counts toward the listing only when the payer is the listed wallet, and counts its interval: a tick is an hour only at a 3600 s interval, and a missing interval counts nothing rather than an invented hour. */
+  countTick(leaseId: string, payer: string | undefined, intervalSeconds: number | undefined): void {
     if (payer === undefined) return;
     const seconds = paidSeconds(1, intervalSeconds);
     if (seconds === 0) return;
