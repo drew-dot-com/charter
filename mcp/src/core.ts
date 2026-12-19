@@ -391,7 +391,11 @@ const way = (a: { host?: unknown; port?: unknown; user?: unknown }) => ({ host: 
 function httpAccess(h: { url?: unknown; port?: unknown; static?: unknown } | null | undefined): LeaseView['http'] {
   if (typeof h?.url !== 'string' || !h.url.startsWith('https://')) return undefined;
   const name = h.url.slice('https://'.length);
-  if (!HOSTNAME.test(name) || !name.includes('.') || name.toLowerCase().endsWith('.anyone')) return undefined;
+  // The name is host-sent, like access.ssh: only a public one is repeated, so a host cannot aim
+  // the renter's browser or agent at loopback, a private address, or a name on their own network.
+  const lower = name.toLowerCase();
+  const publicName = IPV4.test(name) ? isPublicIPv4(name) : HOSTNAME.test(name) && isPublicHostname(name) && !lower.endsWith('.internal') && lower !== 'home.arpa' && !lower.endsWith('.home.arpa');
+  if (!publicName || lower.endsWith('.anyone')) return undefined;
   return { url: h.url, port: typeof h.port === 'number' && Number.isInteger(h.port) && h.port >= 1 && h.port <= 65535 ? h.port : 8080, ...(h.static === true ? { static: true as const } : {}) };
 }
 
