@@ -64,6 +64,23 @@ test('homeFacts adds paid hours over every lease of the home and takes the earli
   assert.deepEqual(homeFacts(ls, 'C'), { residentSince: 0, paidHours: 0 });
 });
 
+test('homeFacts counts a tick as its interval, not an hour, and sums seconds before rounding down', () => {
+  const at = (intervalSeconds: number, ticksPaidByRenter: number, leaseId = 'x') =>
+    lease({ leaseId, homeId: 'A', createdAt: 10, ticksPaidByRenter, offer: { intervalSeconds } as DoorLease['offer'] });
+  // 24 half-hour ticks are 12 paid hours, so the 24-hour listing gate stays shut; 24 minute ticks are 24 minutes.
+  assert.equal(homeFacts([at(1800, 24)], 'A').paidHours, 12);
+  assert.equal(homeFacts([at(60, 24)], 'A').paidHours, 0);
+  // One daily tick is a full day paid, not one hour.
+  assert.equal(homeFacts([at(86_400, 1)], 'A').paidHours, 24);
+  // Partial hours from different leases add up before the floor: two half hours are one paid hour.
+  assert.equal(homeFacts([at(1800, 1, '1'), at(1800, 1, '2')], 'A').paidHours, 1);
+  // An hourly lease is unchanged, and a stored snapshot with a malformed interval or tick count adds nothing.
+  assert.equal(homeFacts([at(3600, 24)], 'A').paidHours, 24);
+  for (const bad of [at(0, 24), at(-3600, 24), at(Number.NaN, 24), at(3600, -3), at(3600, Number.NaN)]) {
+    assert.equal(homeFacts([bad], 'A').paidHours, 0);
+  }
+});
+
 test('leaseLive keeps a lease that paid ahead until its paid time runs out, plus one interval and ten minutes', () => {
   const H = 3_600_000;
   const M = 60_000;
@@ -157,6 +174,30 @@ test('countTick adds an hour only when the payer is the listed wallet, in any ca
   s.countTick('lease-1', PAY);
   s.countTick('lease-1', PAY.toUpperCase().replace('0X', '0x'));
   assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 2);
+});
+
+test('countTick counts a tick as its interval, so 24 half-hour ticks are 12 self-paid hours', () => {
+  const s = new ResidentStore();
+  s.put(listing());
+  for (let i = 0; i < 24; i++) s.countTick('lease-1', PAY, 1800);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 12);
+  // A malformed interval counts nothing, and a tick from another wallet counts nothing whatever its interval.
+  s.countTick('lease-1', PAY, 0);
+  s.countTick('lease-1', PAY, Number.NaN);
+  s.countTick('lease-1', '0xother', 86_400);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 12);
+  // One daily tick adds a full day.
+  s.countTick('lease-1', PAY, 86_400);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 36);
+});
+
+test('countTick keeps a pre-seconds listing\'s stored hours as the base, then adds intervals on top', () => {
+  const s = new ResidentStore();
+  s.put(listing({ selfPaidHours: 5 }));
+  s.countTick('lease-1', PAY, 1800);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 5);
+  s.countTick('lease-1', PAY, 1800);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 6);
 });
 
 test('cardFailed keeps the first failure time, and cardOk clears it', () => {
