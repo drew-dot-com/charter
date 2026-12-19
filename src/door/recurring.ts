@@ -198,7 +198,7 @@ export function proofReused(claims: BountyClaim[], proof: Pick<BountyClaim, 'txH
     (c) =>
       (proof.txHash !== undefined && c.txHash === proof.txHash) ||
       (proofPlace !== undefined && c.url !== undefined && place(c.url) === proofPlace) ||
-      (proofPlain !== undefined && c.report !== undefined && c.report.length >= proofPlain.length && plain(c.report) === proofPlain),
+      (proofPlain !== undefined && c.report !== undefined && plain(c.report) === proofPlain),
   );
 }
 

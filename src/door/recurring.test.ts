@@ -220,6 +220,9 @@ test('proofReused compares a tx, an address without its query, and a report with
   const many = [...Array.from({ length: 50 }, (_, i) => ({ claimId: String(i), state: 'paid', report: `other ${i}`, url: `https://h${i}.x.test/log.json` })), ...live] as BountyClaim[];
   assert.equal(proofReused(many, { report: 'ONE   two', url: 'https://h1.x.test/log.json?week=9' }), true);
   assert.equal(proofReused(many, { report: 'one two three' }), false);
+  // U+0130 lowercases to two code units, so no raw-length pre-filter may skip it.
+  assert.equal(proofReused([{ claimId: 'i', state: 'paid', report: '\u0130' }] as BountyClaim[], { report: '\u0130' }), true);
+  assert.equal(proofReused([{ claimId: 'i', state: 'paid', report: '\u0130stanbul report' }] as BountyClaim[], { report: '\u0130STANBUL REPORT' }), true);
 });
 
 test('claim records from before recurring bounties load and keep their rules', () => {
