@@ -13,7 +13,7 @@ const DAY_MS = 24 * HOUR_MS;
 /** A week's file: six lines an hour with its receipts is about 80 KB. */
 const MAX_FILE_BYTES = 1_000_000;
 const MAX_DAYS = 14;
-const LINE = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) (\S+) (\d{3}|ERR) (\d{1,7})$/;
+const LINE = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) (\S+) ([1-5]\d\d|ERR) (\d{1,7})$/;
 
 export interface NetworkCheck {
   ok: boolean;
