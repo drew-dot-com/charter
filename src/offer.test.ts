@@ -124,4 +124,6 @@ test('an offer carries home.staticWeb, only as true', () => {
   assert.deepEqual(offerFromJson(offerToJson(o)), o);
   assert.equal('staticWeb' in offerFromJson(offerToJson(offer({ home })))!.home!, false);
   assert.equal(offerFromJson(json({ home: { ...home, staticWeb: 'yes' } })), null);
+  const { http: _http, ...noHttp } = home;
+  assert.equal(offerFromJson(json({ home: { ...noHttp, staticWeb: true } })), null, 'static files without a web address');
 });
