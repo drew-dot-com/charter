@@ -275,6 +275,32 @@ test('POST /tick: unknown or malformed lease 404, bad indexes 400, done 409 leas
   }
 });
 
+test('POST /tick: a running lease past paidThrough plus grace refuses the next tick; within grace it still extends', async () => {
+  const t = await setup();
+  try {
+    const leaseId = await opened(t);
+    await t.post(t.urls.tick, '/tick', { leaseId, index: 0 });
+    const running = t.store.get(leaseId)!;
+    // one full interval plus grace already elapsed: the next tick would buy no time
+    t.store.put({ ...running, paidThrough: T0 - 31_000 });
+    const late = await t.post(t.urls.tick, '/tick', { leaseId, index: 1 });
+    assert.equal(late.status, 409);
+    assert.deepEqual(late.body, { error: 'not_running' });
+    assert.equal(t.store.get(leaseId)!.paidIntervals, 1);
+    // a duplicate of the paid tick still answers duplicate
+    const dup = await t.post(t.urls.tick, '/tick', { leaseId, index: 0 });
+    assert.equal(dup.status, 200);
+    assert.equal(dup.body.duplicate, true);
+    // inside grace (and exactly at its edge) the tick still extends from paidThrough
+    t.store.put({ ...running, paidThrough: T0 - 10_000 });
+    const grace = await t.post(t.urls.tick, '/tick', { leaseId, index: 1 });
+    assert.equal(grace.status, 200);
+    assert.deepEqual(grace.body, { paidIntervals: 2, paidThrough: T0 + 20_000, duplicate: false });
+  } finally {
+    t.done();
+  }
+});
+
 test('POST /tick on a booting lease is 409 not_running', async () => {
   const t = await setup();
   try {

@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import express from 'express';
 import { homeIdOf, normalizeSshKeys } from '../jobs.js';
-import { isHome, isLive, LeaseError, newLease, onBootFailed, onBooted, onTick } from '../lease.js';
+import { due, isHome, isLive, LeaseError, newLease, onBootFailed, onBooted, onTick } from '../lease.js';
 import type { CloseReason, JobSpec, Lease, Offer } from '../types.js';
 import { HomeError, type HomeStore } from './homes.js';
 import { closeAndStop, OUTPUT_PART_BYTES } from './loop.js';
@@ -144,6 +144,12 @@ export function tickHandler(deps: HostDeps): express.RequestHandler {
     if (!lease) return void res.status(404).json({ error: 'not_found' });
     // A job only runs once tick 0 is paid, so a done lease always has its ticks: nothing more is owed.
     if (lease.state === 'done') return void res.status(409).json({ error: 'lease_done' });
+    // Past paidThrough plus grace the lease is already due missed_tick: refuse the next tick, so
+    // nothing settles for an interval that elapsed while the host was away. A duplicate of an
+    // already-paid tick still answers as before, and a late first tick still starts the job.
+    if (lease.state === 'running' && index === lease.paidIntervals && due(lease, now()) !== null) {
+      return void res.status(409).json({ error: 'not_running' });
+    }
     let r: ReturnType<typeof onTick>;
     try {
       r = onTick(lease, index, now(), intervalMs);
