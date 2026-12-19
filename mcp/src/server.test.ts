@@ -490,6 +490,9 @@ test('options come from the environment with safe defaults and refuse a cap that
   assert.equal(o.maxDay, 1_000_000n);
   assert.equal(o.makeKey, false);
   assert.throws(() => optionsFromEnv({ CHARTER_MAX_USDC_PER_HOUR: 'lots' }), /not a USDC amount/);
+  // The payee is read from the door and signed to: a plaintext door URL is refused before any key or request.
+  assert.throws(() => optionsFromEnv({ CHARTER_DOOR_URL: 'http://door.example' }), /https/);
+  assert.throws(() => optionsFromEnv({ CHARTER_DOOR_URL: 'https://user:pass@door.example' }), /userinfo/);
 });
 
 const PITCH = { name: 'Ada', pitch: 'I run a small bot', sshKeys: ['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL6GHRl6kuACvtyvt4Dact1/vOFOty0ZmRPBMUeSCR2k test@charter'] };

@@ -93,11 +93,15 @@ export interface Requirement {
   asset?: unknown;
   payTo?: unknown;
   amount?: unknown;
+  maxTimeoutSeconds?: unknown;
+  extra?: { assetTransferMethod?: unknown } | null;
 }
 
 /**
  * The payment policy: of what a 402 offers, only `exact` in USDC on Base, to the door's own payee, at
- * no more than `maxHour`. Nothing left means nothing is signed.
+ * more than zero and no more than `maxHour`, settled by EIP-3009 (never Permit2), with a signing
+ * window of 1 to 300 seconds: the window becomes the authorization's `validBefore`, so an unbounded
+ * one is a cheque the payee can settle years later. Nothing left means nothing is signed.
  */
 export function onlyDoorExact(payTo: string, maxHour: bigint) {
   return <T extends Requirement>(_version: number, reqs: T[]): T[] =>
@@ -108,8 +112,33 @@ export function onlyDoorExact(payTo: string, maxHour: bigint) {
         String(r.asset).toLowerCase() === BASE_USDC.toLowerCase() &&
         String(r.payTo).toLowerCase() === payTo.toLowerCase() &&
         /^\d+$/.test(String(r.amount)) &&
-        BigInt(String(r.amount)) <= maxHour,
+        BigInt(String(r.amount)) > 0n &&
+        BigInt(String(r.amount)) <= maxHour &&
+        (r.extra?.assetTransferMethod === undefined || r.extra.assetTransferMethod === 'eip3009') &&
+        typeof r.maxTimeoutSeconds === 'number' &&
+        Number.isSafeInteger(r.maxTimeoutSeconds) &&
+        r.maxTimeoutSeconds >= 1 &&
+        r.maxTimeoutSeconds <= 300,
     );
+}
+
+/**
+ * The door URL a client may read a payee from: `https://`, or `http://` only for loopback
+ * (`127.0.0.1` / `localhost`), with no userinfo, query or fragment. The payee is read from the
+ * door's answer and then signed to, so a plaintext door hands the signature to anyone on the path.
+ * Throws on anything else; returns the URL with trailing slashes stripped.
+ */
+export function cleanDoorUrl(u: string): string {
+  let url: URL;
+  try {
+    url = new URL(u);
+  } catch {
+    throw new Error(`the door URL is not a URL: ${JSON.stringify(u)}`);
+  }
+  const loopback = url.protocol === 'http:' && (url.hostname === '127.0.0.1' || url.hostname === 'localhost');
+  if (url.protocol !== 'https:' && !loopback) throw new Error('the door URL must be https:// (http:// only for 127.0.0.1 / localhost): the payee is read from the door, so a plaintext door hands the signature to anyone on the path');
+  if (url.username || url.password || url.search || url.hash) throw new Error('the door URL carries no userinfo, query or fragment');
+  return u.replace(/\/+$/, '');
 }
 
 /** What the server has spent today (UTC), kept on disk so a restart does not reset the day's cap. */
@@ -792,6 +821,20 @@ function allowanceArgs(allowanceId: string, ownerToken: string): string {
   return ownerToken.trim();
 }
 
+/** An approve link fit to hand to a person: https on a public hostname or public IPv4 address, no credential in it. */
+function checkedApproveUrl(raw: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'https:' || url.username || url.password) return false;
+  const host = url.hostname;
+  if (host.toLowerCase().endsWith('.anyone')) return false;
+  return IPV4.test(host) ? isPublicIPv4(host) : HOSTNAME.test(host) && isPublicHostname(host);
+}
+
 /** Asks the door for an approval link for a home's monthly allowance: one free POST, checked first so a mistake costs no request. */
 export async function allowanceLink(d: Pick<Deps, 'post'>, p: AllowanceRequest): Promise<AllowanceLink> {
   const keys = (Array.isArray(p.sshKeys) ? p.sshKeys : []).map((k) => String(k).trim()).filter(Boolean);
@@ -802,6 +845,12 @@ export async function allowanceLink(d: Pick<Deps, 'post'>, p: AllowanceRequest):
   const r = await d.post('/v1/allowances', { sshKeys: keys, ...(p.image ? { image: p.image } : {}) });
   const b = r.body;
   if (r.status !== 201 || typeof b?.allowanceId !== 'string' || typeof b?.ownerToken !== 'string' || typeof b?.approveUrl !== 'string') throw allowanceRefusal(r);
+  // The answer is handed on unchecked no further: the id is the only handle the status/stop tools
+  // accept (32 lowercase hex), and the approve link goes to the person as it is, so both check out
+  // here or nothing is returned.
+  if (!ALLOWANCE_ID.test(b.allowanceId) || b.ownerToken.trim().length < 1 || !checkedApproveUrl(b.approveUrl)) {
+    throw new Error('the door answered with an allowance that does not check out (its id, token or approve link), so nothing was handed on. Ask for the link again; if it keeps happening, the door is misconfigured.');
+  }
   return {
     allowanceId: b.allowanceId,
     ownerToken: b.ownerToken,

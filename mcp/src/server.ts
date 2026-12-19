@@ -24,6 +24,7 @@ import {
   BASE_USDC,
   CapError,
   DEFAULT_DOOR,
+  cleanDoorUrl,
   PayError,
   extend,
   grantStatus,
@@ -70,7 +71,7 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv): Options {
   const dir = join(homedir(), '.charter');
   const v = (k: string): string | undefined => env[k]?.trim() || undefined;
   return {
-    door: (v('CHARTER_DOOR_URL') ?? DEFAULT_DOOR).replace(/\/+$/, ''),
+    door: cleanDoorUrl(v('CHARTER_DOOR_URL') ?? DEFAULT_DOOR),
     keyFile: v('CHARTER_MCP_KEY_FILE') ?? join(dir, 'mcp.key'),
     spendFile: v('CHARTER_MCP_SPEND_FILE') ?? join(dir, 'mcp-spend.json'),
     maxHour: usdcToMicro(v('CHARTER_MAX_USDC_PER_HOUR') ?? '0.02'),

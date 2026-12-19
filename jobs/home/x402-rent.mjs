@@ -40,8 +40,39 @@ const RETRY_MAX_MS = 10 * 60_000;
 const NAP_MS = 10 * 60_000;
 
 /**
- * The payment policy: of what a 402 offers, only `exact` in USDC on Base, to the door's own payee, at no
- * more than `maxTick`. Nothing left means nothing is signed.
+ * The door URL a client may read a payee from: `https://`, or `http://` only for loopback
+ * (`127.0.0.1` / `localhost`), with no userinfo, query or fragment. The payee is read from the
+ * door's answer and then signed to, so a plaintext door hands the signature to anyone on the path.
+ * Throws on anything else; returns the URL with trailing slashes stripped.
+ */
+export function cleanDoorUrl(u) {
+  let url;
+  try {
+    url = new URL(u);
+  } catch {
+    throw new Error(`the door URL is not a URL: ${JSON.stringify(u)}`);
+  }
+  const loopback = url.protocol === 'http:' && (url.hostname === '127.0.0.1' || url.hostname === 'localhost');
+  if (url.protocol !== 'https:' && !loopback) throw new Error('the door URL must be https:// (http:// only for 127.0.0.1 / localhost): the payee is read from the door, so a plaintext door hands the signature to anyone on the path');
+  if (url.username || url.password || url.search || url.hash) throw new Error('the door URL carries no userinfo, query or fragment');
+  return u.replace(/\/+$/, '');
+}
+
+/** A requirement's terms check out: more than zero, EIP-3009 (never Permit2), a signing window of 1 to 300 seconds. */
+const checkedTerms = (r) =>
+  /^\d+$/.test(String(r.amount)) &&
+  BigInt(r.amount) > 0n &&
+  (r.extra?.assetTransferMethod === undefined || r.extra.assetTransferMethod === 'eip3009') &&
+  typeof r.maxTimeoutSeconds === 'number' &&
+  Number.isSafeInteger(r.maxTimeoutSeconds) &&
+  r.maxTimeoutSeconds >= 1 &&
+  r.maxTimeoutSeconds <= 300;
+
+/**
+ * The payment policy: of what a 402 offers, only `exact` in USDC on Base, to the door's own payee, at
+ * more than zero and no more than `maxTick`, on checked terms (see `checkedTerms`: the window becomes
+ * the authorization's `validBefore`, so an unbounded one is a cheque the payee can settle years
+ * later). Nothing left means nothing is signed.
  */
 export function onlyDoorExact(payTo, maxTick) {
   return (_version, reqs) =>
@@ -51,7 +82,7 @@ export function onlyDoorExact(payTo, maxTick) {
         r.network === BASE &&
         String(r.asset).toLowerCase() === BASE_USDC.toLowerCase() &&
         String(r.payTo).toLowerCase() === String(payTo).toLowerCase() &&
-        /^\d+$/.test(String(r.amount)) &&
+        checkedTerms(r) &&
         BigInt(r.amount) <= maxTick,
     );
 }
@@ -62,7 +93,7 @@ const PINATA_GATEWAY = 'https://gateway.pinata.cloud/ipfs/';
 const CID = /^(Qm[1-9A-HJ-NP-Za-km-z]{44}|b[a-z2-7]{58})$/;
 
 const isBaseUsdcExact = (r) =>
-  r?.scheme === 'exact' && r.network === BASE && String(r.asset).toLowerCase() === BASE_USDC.toLowerCase() && /^\d+$/.test(String(r.amount));
+  r?.scheme === 'exact' && r.network === BASE && String(r.asset).toLowerCase() === BASE_USDC.toLowerCase() && checkedTerms(r);
 
 /** The pin policy: of what Pinata's 402 offers, only `exact` in USDC on Base, to the payee its price named, at no more than `max`. */
 export function onlyPinataExact(payTo, max) {
@@ -350,7 +381,8 @@ export async function main(argv, env) {
   const takesFile = (cmd === 'receipt' || cmd === 'pin') && rest[0] !== undefined && !rest[0].startsWith('--');
   const spec = COMMAND_FLAGS[cmd];
   const f = spec ? flags(takesFile ? rest.slice(1) : rest, spec) : {};
-  const door = (f.door ?? env.CHARTER_DOOR_URL ?? DEFAULT_DOOR).replace(/\/$/, '');
+  // Checked before any key is read or request made, for every command that talks to the door.
+  const door = spec?.value.includes('door') ? cleanDoorUrl(f.door ?? env.CHARTER_DOOR_URL ?? DEFAULT_DOOR) : DEFAULT_DOOR;
   const log = (line) => console.log(`${utc(Date.now())} ${line}`);
   const get = async (path) => {
     const res = await fetch(`${door}${path}`);

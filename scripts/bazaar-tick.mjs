@@ -18,7 +18,31 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { ExactEvmScheme } from '@x402/evm/exact/client';
 import { decodePaymentResponseHeader, wrapFetchWithPaymentFromConfig } from '@x402/fetch';
 
-const DOOR = (process.env.CHARTER_DOOR_URL ?? 'https://charterhome.dev').replace(/\/$/, '');
+const BASE = 'eip155:8453';
+const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
+
+/** The door URL a client may read a payee from: https, or http only for loopback, no userinfo/query/fragment. */
+function cleanDoorUrl(u) {
+  let url;
+  try {
+    url = new URL(u);
+  } catch {
+    console.error(`the door URL is not a URL: ${JSON.stringify(u)}`);
+    process.exit(1);
+  }
+  const loopback = url.protocol === 'http:' && (url.hostname === '127.0.0.1' || url.hostname === 'localhost');
+  if (url.protocol !== 'https:' && !loopback) {
+    console.error('the door URL must be https:// (http:// only for 127.0.0.1 / localhost): the payee is read from the door, so a plaintext door hands the signature to anyone on the path');
+    process.exit(1);
+  }
+  if (url.username || url.password || url.search || url.hash) {
+    console.error('the door URL carries no userinfo, query or fragment');
+    process.exit(1);
+  }
+  return u.replace(/\/+$/, '');
+}
+
+const DOOR = cleanDoorUrl(process.env.CHARTER_DOOR_URL ?? 'https://charterhome.dev');
 const CATALOG = 'https://facilitator.payai.network/discovery/resources';
 const dryRun = process.argv.includes('--dry-run');
 const viaRent = process.argv.includes('--rent');
@@ -61,6 +85,43 @@ async function listed(payTo) {
 const door = await json(await fetch(`${DOOR}/v1/door`));
 log(`door pays to ${door.payTo} on ${door.network}`);
 const offer = await pickOffer();
+
+/**
+ * The one tick this script may sign: `exact` USDC on Base, to the payee the door itself named, at
+ * more than zero and no more than the offer's checked tick price, settled by EIP-3009 (never
+ * Permit2), with a signing window of 1 to 300 seconds. Anything else a 402 asks for is not signed.
+ */
+function onlyDoorExact(payTo, maxTick) {
+  return (_version, reqs) =>
+    reqs.filter(
+      (r) =>
+        r.scheme === 'exact' &&
+        r.network === BASE &&
+        String(r.asset).toLowerCase() === BASE_USDC.toLowerCase() &&
+        String(r.payTo).toLowerCase() === String(payTo).toLowerCase() &&
+        /^\d+$/.test(String(r.amount)) &&
+        BigInt(r.amount) > 0n &&
+        BigInt(r.amount) <= maxTick &&
+        (r.extra?.assetTransferMethod === undefined || r.extra.assetTransferMethod === 'eip3009') &&
+        typeof r.maxTimeoutSeconds === 'number' &&
+        Number.isSafeInteger(r.maxTimeoutSeconds) &&
+        r.maxTimeoutSeconds >= 1 &&
+        r.maxTimeoutSeconds <= 300,
+    );
+}
+
+/** The checked tick: the door's payee and the offer's price, or exit 1 with nothing signed. */
+function checkedTick(doorAnswer, offerAnswer) {
+  if (!/^0x[0-9a-fA-F]{40}$/.test(doorAnswer?.payTo ?? '') || doorAnswer.network !== BASE) {
+    console.error(`the door named no usable payee on ${BASE} (payTo ${doorAnswer?.payTo}, network ${doorAnswer?.network}); nothing signed`);
+    process.exit(1);
+  }
+  if (!/^\d+$/.test(String(offerAnswer?.tickPrice)) || BigInt(offerAnswer.tickPrice) <= 0n) {
+    console.error(`the offer states no usable tick price (${JSON.stringify(offerAnswer?.tickPrice)}); nothing signed`);
+    process.exit(1);
+  }
+  return { payTo: doorAnswer.payTo, tickPrice: BigInt(offerAnswer.tickPrice) };
+}
 
 const job = { offerId: offer.offerId, python: { script: `print("charter bazaar ${viaRent ? 'rent' : 'tick'}")\n` } };
 
@@ -110,8 +171,14 @@ if (!existsSync(keyFile)) {
 const account = privateKeyToAccount(readFileSync(keyFile, 'utf8').trim());
 log(`paying from ${account.address}; this spends one tick, ${offer.tickPrice} micro-USDC, and nothing more`);
 
-// Exact only: one EIP-3009 authorization for the tick, no channel deposit to refund later.
-const paidFetch = wrapFetchWithPaymentFromConfig(fetch, { schemes: [{ network: 'eip155:8453', client: new ExactEvmScheme(account) }] });
+// Exact only, on checked terms: one EIP-3009 authorization for the tick, to the door's own payee at
+// no more than the checked tick price, no channel deposit to refund later. A 402 asking for anything
+// else (another payee, a dearer amount, Permit2, an unbounded window) is not signed.
+const tick = checkedTick(door, offer);
+const paidFetch = wrapFetchWithPaymentFromConfig(fetch, {
+  schemes: [{ network: BASE, client: new ExactEvmScheme(account) }],
+  policies: [onlyDoorExact(tick.payTo, tick.tickPrice)],
+});
 
 let id;
 if (viaRent) {

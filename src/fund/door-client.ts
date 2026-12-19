@@ -25,9 +25,22 @@ export interface DoorClient {
   payTo: string;
 }
 
-interface Requirement { scheme?: string; network?: string; asset?: string; payTo?: string; amount?: string }
+interface Requirement {
+  scheme?: string;
+  network?: string;
+  asset?: string;
+  payTo?: string;
+  amount?: string;
+  maxTimeoutSeconds?: unknown;
+  extra?: { assetTransferMethod?: unknown } | null;
+}
 
-/** Of what a 402 offers, only `exact` USDC on Base, to `payTo`, at a decimal amount no more than `maxTick`. */
+/**
+ * Of what a 402 offers, only `exact` USDC on Base, to `payTo`, at a decimal amount above zero and no
+ * more than `maxTick`, settled by EIP-3009 (never Permit2), with a signing window of 1 to 300 seconds:
+ * the window becomes the authorization's `validBefore`, so an unbounded one is a cheque the payee can
+ * settle years later. The door's own tick policy (`isTheTick`) already holds this line.
+ */
 export function onlyDoorExact(payTo: string, maxTick: bigint) {
   return (_version: number, reqs: Requirement[]) =>
     reqs.filter(
@@ -37,7 +50,13 @@ export function onlyDoorExact(payTo: string, maxTick: bigint) {
         String(r.asset).toLowerCase() === BASE_USDC.toLowerCase() &&
         String(r.payTo).toLowerCase() === String(payTo).toLowerCase() &&
         /^\d+$/.test(String(r.amount)) &&
-        BigInt(String(r.amount)) <= maxTick,
+        BigInt(String(r.amount)) > 0n &&
+        BigInt(String(r.amount)) <= maxTick &&
+        (r.extra?.assetTransferMethod === undefined || r.extra.assetTransferMethod === 'eip3009') &&
+        typeof r.maxTimeoutSeconds === 'number' &&
+        Number.isSafeInteger(r.maxTimeoutSeconds) &&
+        r.maxTimeoutSeconds >= 1 &&
+        r.maxTimeoutSeconds <= 300,
     );
 }
 
@@ -70,7 +89,8 @@ function cleanUrl(u: string): string {
     throw new Error('doorUrl is not a URL');
   }
   const loopback = url.protocol === 'http:' && (url.hostname === '127.0.0.1' || url.hostname === 'localhost');
-  if (url.protocol !== 'https:' && !loopback) throw new Error('doorUrl must be https://');
+  if (url.protocol !== 'https:' && !loopback) throw new Error('doorUrl must be https:// (http:// only for 127.0.0.1 / localhost): the payee is read from the door, so a plaintext door hands the signature to anyone on the path');
+  if (url.username || url.password || url.search || url.hash) throw new Error('doorUrl carries no userinfo, query or fragment');
   return u.replace(/\/+$/, '');
 }
 

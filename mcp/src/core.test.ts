@@ -19,6 +19,7 @@ import {
   output,
   pitch,
   allowanceLink,
+  cleanDoorUrl,
   allowanceStatus,
   allowanceStop,
   rent,
@@ -113,7 +114,7 @@ test('USDC amounts convert both ways and refuse anything that is not a plain dec
 });
 
 test('the policy signs only exact USDC on Base to the door payee, within the hourly cap', () => {
-  const ok = { scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAY_TO, amount: '7000' };
+  const ok = { scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAY_TO, amount: '7000', maxTimeoutSeconds: 300 };
   const pick = onlyDoorExact(PAY_TO.toLowerCase(), 10_000n);
   assert.deepEqual(pick(2, [ok]), [ok]);
   const refused = [
@@ -125,6 +126,13 @@ test('the policy signs only exact USDC on Base to the door payee, within the hou
     { ...ok, amount: '-1' },
     { ...ok, amount: '7e3' },
     { ...ok, amount: undefined },
+    { ...ok, amount: '0' },
+    { ...ok, extra: { assetTransferMethod: 'permit2' } },
+    { ...ok, maxTimeoutSeconds: 315360000 },
+    { ...ok, maxTimeoutSeconds: 301 },
+    { ...ok, maxTimeoutSeconds: '300' },
+    { ...ok, maxTimeoutSeconds: 0 },
+    { ...ok, maxTimeoutSeconds: undefined },
   ];
   assert.deepEqual(pick(2, refused), []);
   assert.deepEqual(pick(2, [...refused, ok]), [ok]);
@@ -693,6 +701,37 @@ test('allowanceLink checks keys before any request, refuses private keys, and ma
   });
   d.postAnswer = { status: 429, body: { error: 'rate_limited' } };
   await assert.rejects(allowanceLink(d, { sshKeys: [KEY] }), /rate_limited/);
+});
+
+test('allowanceLink hands on no allowance that does not check out', async () => {
+  const bad = [
+    { ...LINK, allowanceId: 'not-an-id' },
+    { ...LINK, allowanceId: 'A'.repeat(32) },
+    { ...LINK, ownerToken: '  ' },
+    { ...LINK, approveUrl: 'http://charterhome.dev/allow/' + AID },
+    { ...LINK, approveUrl: 'https://user:pass@charterhome.dev/allow/' + AID },
+    { ...LINK, approveUrl: 'https://router.local/allow/' + AID },
+    { ...LINK, approveUrl: 'https://127.0.0.1/allow/' + AID },
+    { ...LINK, approveUrl: 'https://10.0.0.9/allow/' + AID },
+    { ...LINK, approveUrl: 'not a url' },
+  ];
+  for (const body of bad) {
+    const d = fake({});
+    d.postAnswer = { status: 201, body };
+    await assert.rejects(allowanceLink(d, { sshKeys: [KEY] }), /does not check out/, JSON.stringify(body));
+  }
+  const d = fake({});
+  d.postAnswer = { status: 201, body: LINK };
+  assert.equal((await allowanceLink(d, { sshKeys: [KEY] })).approveUrl, LINK.approveUrl);
+});
+
+test('cleanDoorUrl: https, or http only for loopback, and no userinfo, query or fragment', () => {
+  assert.equal(cleanDoorUrl('https://charterhome.dev/'), 'https://charterhome.dev');
+  assert.equal(cleanDoorUrl('http://127.0.0.1:8787'), 'http://127.0.0.1:8787');
+  assert.equal(cleanDoorUrl('http://localhost:8787/'), 'http://localhost:8787');
+  for (const bad of ['http://charterhome.dev', 'https://user:pass@charterhome.dev', 'https://charterhome.dev/?x=1', 'https://charterhome.dev/#f', 'door', 'ftp://charterhome.dev']) {
+    assert.throws(() => cleanDoorUrl(bad), Error, bad);
+  }
 });
 
 test('allowanceStatus reads the owner view with the token header', async () => {
