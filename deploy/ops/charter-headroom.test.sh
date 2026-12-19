@@ -74,5 +74,14 @@ out=$(run); rc=$?
 [ "$rc" = 0 ] && echo "PASS exit 0 on another day's unpaid file" || { echo "FAIL exit $rc on another day's unpaid file"; echo "$out"; fails=1; }
 expect '^ok: unpaid door spend today 0 micro-USDC' "$out"
 
+# 8. Empty, whitespace-only and concatenated-object files: jq alone exits 0 on
+# these, but they are torn/corrupt writes, not a zero.
+for body in "" "   " "{\"day\":\"$today\",\"micro\":450000}{\"day\":\"$today\",\"micro\":7}"; do
+  printf '%s' "$body" > "$T/data/door-ledger.json.unpaid"
+  out=$(run); rc=$?
+  [ "$rc" = 1 ] && echo "PASS exit 1 on empty/concatenated unpaid file" || { echo "FAIL exit $rc on empty/concatenated unpaid file: [$body]"; echo "$out"; fails=1; }
+  expect_absent '^ok:' "$out"
+done
+
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED"; exit 1; fi
