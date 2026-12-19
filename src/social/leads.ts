@@ -29,11 +29,13 @@ async function searchFrom(
   query: string,
   sinceId: string | undefined,
   maxPages: number,
-): Promise<{ posts: Mention[]; newestId?: string; truncated: boolean; cursorRefused: boolean }> {
+  startToken?: string,
+): Promise<{ posts: Mention[]; newestId?: string; truncated: boolean; nextToken?: string; cursorRefused: boolean }> {
   try {
-    return { ...(await x.search(query, sinceId, maxPages)), cursorRefused: false };
+    return { ...(await x.search(query, sinceId, maxPages, startToken)), cursorRefused: false };
   } catch (e) {
     if (!sinceId || !(e instanceof XError) || e.status !== 400 || !/since_id/.test(e.message)) throw e;
+    // The cursor is refused, so any kept backlog paging from it is void too: read the last 7 days fresh.
     return { ...(await x.search(query, undefined, maxPages)), cursorRefused: true };
   }
 }
@@ -121,15 +123,22 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
 
     // Pages are followed, so a busy query's older posts are returned too, but only as many whole
     // pages as both budgets cover: the day's read budget and the day's remaining spend at a full
-    // page's price. The pre-check above guarantees at least one page of each.
+    // page's price. The pre-check above guarantees a page of read budget, not of spend: remaining
+    // spend below one page's price must skip the query, never pass 0 pages on (the paged read
+    // clamps its bound to at least one page, which would read and charge past the cap).
     const maxPages = Math.min(
       X_MAX_PAGES.search,
       Math.floor((cfg.maxReadsPerDay - st.leads.readsToday) / PAGE),
       Math.floor((deps.cfg.spendCapUsdDay - st.spendUsdToday + 1e-9) / PAGE_COST),
     );
+    if (maxPages < 1) {
+      await alertHourly(deps, 'leads_read_cap', `leads not read (${query}): a full page of ${PAGE} costs ${PAGE_COST.toFixed(2)} USD and only ${(deps.cfg.spendCapUsdDay - st.spendUsdToday).toFixed(3)} of the ${deps.cfg.spendCapUsdDay} USD daily cap is left. The cursor is kept, so the posts are read when the cap resets or is raised.`, now);
+      continue;
+    }
+    const backlog = st.leads.backlogs[query];
     let r: Awaited<ReturnType<typeof searchFrom>>;
     try {
-      r = await searchFrom(deps.x, query, st.leads.cursors[query], maxPages);
+      r = await searchFrom(deps.x, query, st.leads.cursors[query], maxPages, backlog?.token);
     } catch (e) {
       // No query read yet: the run never happened, so its slot is not spent either (as with a facts
       // failure above) and the next tick retries. Once a search has answered, the run stands.
@@ -142,27 +151,42 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
       throw e;
     }
     searched = true;
-    const posts = [...r.posts].sort((a, b) => (idNum(a.id) < idNum(b.id) ? -1 : 1));
-    const newest = r.newestId ?? posts[posts.length - 1]?.id;
+    const kept = r.cursorRefused ? [] : (backlog?.posts ?? []);
+    const posts = [...new Map([...kept, ...r.posts].map((m) => [m.id, m])).values()].sort((a, b) => (idNum(a.id) < idNum(b.id) ? -1 : 1));
+    const newest = (r.cursorRefused ? undefined : backlog?.newestId) ?? r.newestId ?? posts[posts.length - 1]?.id;
     deps.state.update((s) => {
       s.spendUsdToday += costOf('read', { count: r.posts.length });
       s.leads.readsToday += r.posts.length;
       // The cursor is not moved to the page's newest id here: it advances below, one post at a time, only past a
       // post with a terminal outcome, so a post a transient model failure left undecided is read again next run.
       // A refused (too-old) cursor is still forgotten up front; handled posts set it again.
-      if (r.cursorRefused) delete s.leads.cursors[query];
-      // A query taken out of leads.json loses its cursor.
+      if (r.cursorRefused) {
+        delete s.leads.cursors[query];
+        delete s.leads.backlogs[query];
+      }
+      // A query taken out of leads.json loses its cursor and any kept backlog.
       for (const q of Object.keys(s.leads.cursors)) if (!cfg.queries.includes(q)) delete s.leads.cursors[q];
+      for (const q of Object.keys(s.leads.backlogs)) if (!cfg.queries.includes(q)) delete s.leads.backlogs[q];
     });
     if (r.truncated) {
-      // More posts wait past the pages the budgets covered. The ones returned are the newest slice;
-      // judging them would move the cursor past the older ones X never returned, so this query is
-      // left unjudged with its cursor kept (the reads are still charged above) and the backlog is
-      // read when a budget covers it, instead of the oldest posts dropping silently.
-      deps.state.update((s) => void s.log.push({ at: now, kind: 'error', text: `lead search truncated (${query}): more than ${maxPages} page(s) since the cursor, cursor kept` }));
-      await alertHourly(deps, 'leads_truncated', `leads backlog (${query}): more than ${maxPages} page(s) of ${PAGE} since the cursor, past today's read or spend budget. Nothing was judged and the cursor is kept, so no post is dropped; raise maxReadsPerDay or SPEND_CAP_USD_DAY, or wait for the day to reset.`, now);
+      // More posts wait past the pages this read covered, and the ones returned are a newer slice
+      // than the ones still unread: judging them would move the cursor past the older ones. So the
+      // slice and the next page's token are kept per query, and the next run continues paging
+      // toward the cursor instead of re-reading the same newest slice; the backlog is judged whole,
+      // oldest first, once a read reaches the cursor. No token (X repeated a page): the kept slice
+      // is dropped and the next run starts the read again, as before.
+      deps.state.update((s) => {
+        if (r.nextToken) s.leads.backlogs[query] = { token: r.nextToken, newestId: newest, posts };
+        else delete s.leads.backlogs[query];
+        s.log.push({ at: now, kind: 'error', text: `lead search truncated (${query}): more than ${maxPages} page(s) since the cursor, ${posts.length} kept, cursor kept` });
+      });
+      await alertHourly(deps, 'leads_truncated', `leads backlog (${query}): more than ${maxPages} page(s) of ${PAGE} since the cursor. Nothing was judged yet and the cursor is kept, so no post is dropped; paging continues toward the cursor on the next runs and the backlog is judged whole once it is reached.`, now);
       continue;
     }
+    // The read reached the cursor: the kept slice above is part of `posts` now. Clearing the
+    // backlog is safe: the cursor advances per judged post below, so a post left undecided is
+    // read again since the cursor next run.
+    if (backlog && !r.cursorRefused) deps.state.update((s) => void delete s.leads.backlogs[query]);
     /** This post is settled: the next search starts after it. */
     const advance = (p: Mention): void => {
       if (/^\d+$/.test(p.id)) deps.state.update((s) => void (s.leads.cursors[query] = p.id));
