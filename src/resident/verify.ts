@@ -40,7 +40,10 @@ async function ask(model: Model, name: string, challengeText: string): Promise<n
   const res = await model.json<{ answer?: unknown } | null>(name, prompt(challengeText), SYSTEM);
   const a = res?.answer;
   if (typeof a === 'number') return Number.isFinite(a) ? a : undefined;
-  if (typeof a === 'string' && NUMERIC.test(a.trim())) return Number(a.trim());
+  if (typeof a === 'string' && NUMERIC.test(a.trim())) {
+    const n = Number(a.trim());
+    return Number.isFinite(n) ? n : undefined;
+  }
   return undefined;
 }
 
@@ -68,6 +71,8 @@ export async function solveChallenge(
   if (first === undefined || second === undefined) return { noAnswer: 'an answer is not a number' };
   const a = first.toFixed(2);
   const b = second.toFixed(2);
+  // Past 1e21 toFixed answers in exponent form ('1e+21'), which is not the two-decimal answer sent on.
+  if (!/^-?\d+\.\d\d$/.test(a) || !/^-?\d+\.\d\d$/.test(b)) return { noAnswer: 'an answer is not a number' };
   if (a !== b) return { noAnswer: 'the models disagree' };
   return { answer: a === '-0.00' ? '0.00' : a };
 }
