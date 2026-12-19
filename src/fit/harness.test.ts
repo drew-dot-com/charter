@@ -47,6 +47,49 @@ test('the output tail is cut to its limit', () => {
   assert.equal(Buffer.byteLength(r.outputTail!), OUTPUT_TAIL_BYTES);
 });
 
+// Production disk_used reads df for the whole volume, so a concurrent job's
+// writes would land in this fixture's delta. In the test shell only, df
+// reports the fixture home's own size instead (TMPDIR stays inside HOME, so
+// the harness's capture file is still measured); production is unchanged.
+const DF_SHIM = 'df() { du -sm "$HOME" | awk \'{print "header"; print "fixture 0 " $1 " 0 0 home"}\'; }\n';
+
+test('the disk reading does not count the harness\'s own captured output', () => {
+  const home = mkdtempSync(join(tmpdir(), 'fit-home-'));
+  // 24 MiB of output and nothing written to disk: the report's disk delta
+  // must stay small, and the tail must still be the end of the output.
+  writeFileSync(join(home, 'fit-script'), 'head -c 25165824 /dev/zero | tr "\\0" x\necho FIT-END\n');
+  const raw = execFileSync('sh', ['-s'], {
+    input: DF_SHIM + harnessScript(0),
+    env: { ...process.env, HOME: home, TMPDIR: home },
+    encoding: 'utf8',
+    timeout: 60_000,
+  });
+  const r = parseReport(raw);
+  assert.equal(r.verdict, 'fits');
+  assert.ok(r.diskMiB!.after - r.diskMiB!.before < 8, `disk delta ${r.diskMiB!.after - r.diskMiB!.before} MiB counts captured output`);
+  assert.equal(Buffer.byteLength(r.outputTail!), OUTPUT_TAIL_BYTES);
+  assert.ok(r.outputTail!.endsWith('FIT-END\n'));
+});
+
+test('output a leftover process writes during the settle is not disk use, and is in the tail', () => {
+  const home = mkdtempSync(join(tmpdir(), 'fit-home-'));
+  // The script exits at once; a background writer emits 24 MiB during the
+  // settle window. That output is still the harness's capture, not disk the
+  // script used, and the tail must end with the late output.
+  writeFileSync(join(home, 'fit-script'), '(sleep 1; head -c 25165824 /dev/zero | tr "\\0" x; echo LATE-END) &\necho EARLY\n');
+  const raw = execFileSync('sh', ['-s'], {
+    input: DF_SHIM + harnessScript(3),
+    env: { ...process.env, HOME: home, TMPDIR: home },
+    encoding: 'utf8',
+    timeout: 60_000,
+  });
+  const r = parseReport(raw);
+  assert.equal(r.verdict, 'fits');
+  assert.ok(r.diskMiB!.after - r.diskMiB!.before < 8, `disk delta ${r.diskMiB!.after - r.diskMiB!.before} MiB counts output written during the settle`);
+  assert.equal(Buffer.byteLength(r.outputTail!), OUTPUT_TAIL_BYTES);
+  assert.ok(r.outputTail!.endsWith('LATE-END\n'), `tail ends ${JSON.stringify(r.outputTail!.slice(-32))}, late output missing`);
+});
+
 test('the harness is valid sh', () => {
   const dir = mkdtempSync(join(tmpdir(), 'fit-harness-'));
   const file = join(dir, 'h.sh');
