@@ -114,6 +114,9 @@ for (const [name, bad] of [
   ['a different network', { network: 'eip155:1' }],
   ['a different payTo', { payTo: '0x' + '3'.repeat(40) }],
   ['a different scheme', { scheme: 'upto' }],
+  ['a payTo that is not a string', { payTo: null }],
+  ['an asset that is not a string', { asset: null }],
+  ['an amount that is not a string', { amount: 5000 }],
 ] as const) {
   test(`the page signs nothing for a payment request with ${name}`, async () => {
     await with402([{ ...ACCEPT, ...bad }], async (url, paid) => {
