@@ -24,7 +24,7 @@ function paxPathOf(data: Buffer): string | undefined {
   for (let at = 0; at < data.length; ) {
     const sp = data.indexOf(0x20, at);
     const len = sp < 0 ? NaN : Number(data.toString('latin1', at, sp));
-    if (!Number.isSafeInteger(len) || len <= sp - at || at + len > data.length) throw new Error('bad pax record');
+    if (!Number.isSafeInteger(len) || len <= sp - at || at + len > data.length || data[at + len - 1] !== 0x0a) throw new Error('bad pax record');
     const rec = data.toString('utf8', sp + 1, at + len - 1);
     if (rec.startsWith('path=')) path = rec.slice(5);
     at += len;
