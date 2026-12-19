@@ -106,9 +106,12 @@ npx -y charter-mcp fetch https://example.com --wait 120
 npx -y charter-mcp rent-home keys.pub
 npx -y charter-mcp lease <leaseId>
 npx -y charter-mcp extend <leaseId> 2
+npx -y charter-mcp publish ./site --lease <leaseId>
 npx -y charter-mcp pitch --name "My agent" --keys keys.pub --pitch-file pitch.txt
 npx -y charter-mcp grant --id <grantId> --token-file token.txt
 ```
+
+`publish` (0.12.0 or later) puts a folder of static files on your home's web address over SSH, in place of the last publish, and prints the address. It leaves out hidden files, refuses symlinks, and takes at most 20 MiB and 1000 files. Give `--identity <file>` to name the SSH key. It is a shell command only, not an MCP tool, because it makes a local folder public.
 
 `run-python`, `fetch`, `rent-home` and `extend` pay; the others, `pitch` and `grant` included, are free. With no command it runs as the MCP server. The wallet, the caps and the count of the day's spend are shared by both.
 

@@ -98,15 +98,15 @@ const done = (stdout: string) => ({
   [`/v1/leases/${ID}/output/0`]: { part: 0, parts: 1, data: Buffer.from(JSON.stringify({ kind: 'python', exitCode: 0, stdout, stderr: '' })).toString('base64') },
 });
 
-test('the server lists its fourteen tools, and every paid one says PAID first', async () => {
+test('the server lists its sixteen tools, and every paid one says PAID first', async () => {
   const { client } = await connect(options(), door({}).fetchFn);
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map((t) => t.name).sort(), ['charter_allowance_link', 'charter_allowance_status', 'charter_allowance_stop', 'charter_extend', 'charter_fetch_pages', 'charter_grant_pitch', 'charter_grant_status', 'charter_lease', 'charter_offers', 'charter_receipt', 'charter_referral_status', 'charter_rent_home', 'charter_run_python', 'charter_wallet']);
+  assert.deepEqual(tools.map((t) => t.name).sort(), ['charter_allowance_link', 'charter_allowance_status', 'charter_allowance_stop', 'charter_extend', 'charter_fetch_pages', 'charter_grant_pitch', 'charter_grant_status', 'charter_lease', 'charter_offers', 'charter_receipt', 'charter_referral_status', 'charter_rent_home', 'charter_run_python', 'charter_sleep', 'charter_wake', 'charter_wallet']);
   for (const t of tools) {
     const paid = ['charter_extend', 'charter_fetch_pages', 'charter_rent_home', 'charter_run_python'].includes(t.name);
     assert.equal(t.description!.startsWith('PAID.'), paid, t.name);
     assert.equal(t.description!.startsWith('Free.'), !paid, t.name);
-    assert.equal(t.annotations?.readOnlyHint, ['charter_grant_pitch', 'charter_allowance_link', 'charter_allowance_stop'].includes(t.name) ? false : !paid, t.name);
+    assert.equal(t.annotations?.readOnlyHint, ['charter_grant_pitch', 'charter_allowance_link', 'charter_allowance_stop', 'charter_sleep', 'charter_wake'].includes(t.name) ? false : !paid, t.name);
     assert.ok(!t.description!.includes(String.fromCharCode(0x2014)), `${t.name} has an em dash`);
   }
 });

@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { BatchSettlementChannelManager } from '@x402/evm/batch-settlement/server';
-import { execFileExec } from '../exec.js';
+import { execBytes, execFileExec } from '../exec.js';
 import { offerToJson } from '../offer.js';
 import type { Offer } from '../types.js';
 import { hostX402Command, idleMsFor, REFUND_IDLE_HOST_MS, startClaims } from '../x402/claims.js';
@@ -15,7 +15,8 @@ import { freeBytes, homeDisksFit, HomeStore, pendingGrowthBytes } from './homes.
 import { hostHttpApp } from './http.js';
 import { dockerRunner } from './runner.js';
 import { fixTickPrices, LeaseStore, leasePrices } from './store.js';
-import { homeWebHandler, homeWebLookup } from './web.js';
+import { dockerSiteCopy, siteReader } from './site.js';
+import { homeWebHandler, homeWebLookup, runningLease } from './web.js';
 import { hostTickGate } from './x402.js';
 
 /** How often the host checks whether its free home slots changed, to register again. */
@@ -116,7 +117,7 @@ async function main(argv: string[]): Promise<number> {
         : undefined,
   });
   // One object for reconcile, windowTick and homeSweep, so watched and published persist across ticks.
-  const deps = { store, runner, now, homes, intervalMs: cfg.offer.intervalSeconds * 1000, log, published: new Set<string>(), onionBeside: !!(h?.publicHost && h.onion) };
+  const deps = { store, runner, now, homes, intervalMs: cfg.offer.intervalSeconds * 1000, log, published: new Set<string>(), maxHomes: cfg.maxHomes, maxLeases: cfg.maxLeases, onionBeside: !!(h?.publicHost && h.onion) };
   await reconcile(deps);
 
   // Ticks are paid to CHARTER_HOST_PAY_TO by the door's batch-settlement vouchers, claimed here through the facilitator.
@@ -151,7 +152,7 @@ async function main(argv: string[]): Promise<number> {
   };
   const origin = new URL(cfg.hostUrl).origin;
   const app = hostHttpApp({
-    store, runner, offer: cfg.offer, now, maxLeases: cfg.maxLeases, maxHomes: cfg.maxHomes, log, homes, published: deps.published,
+    store, runner, offer: cfg.offer, now, maxLeases: cfg.maxLeases, maxHomes: cfg.maxHomes, maxSleepers: cfg.maxSleepers, log, homes, published: deps.published,
     door: watch.door,
     origin: () => origin,
     tickGate: hostTickGate(x402, leasePrices(store, () => cfg.offer.tickPrice), schemes, watch.door),
@@ -159,9 +160,14 @@ async function main(argv: string[]): Promise<number> {
   });
   const server = app.listen(cfg.port, '127.0.0.1');
   // Homes' web names: the TLS front sends every `h<homeId>.<domain>` request here, loopback only.
+  const siteOf = siteReader({ copy: dockerSiteCopy(execBytes('docker')), now });
+  const site = async (homeId: string) => {
+    const lease = homes && runningLease(store, homeId);
+    return lease ? siteOf(lease.id) : ('none' as const);
+  };
   const web =
     h?.webDomain && homes
-      ? createServer(homeWebHandler({ domain: h.webDomain, lookup: homeWebLookup(store, homes) })).listen(h.webListenPort, '127.0.0.1')
+      ? createServer(homeWebHandler({ domain: h.webDomain, lookup: homeWebLookup(store, homes), site, log })).listen(h.webListenPort, '127.0.0.1')
       : undefined;
   if (web) console.log(`charter-host web router on 127.0.0.1:${h!.webListenPort} for *.${h!.webDomain}`);
   const claims = claimManager(cfg, x402, schemes);

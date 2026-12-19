@@ -1,3 +1,4 @@
+import { asleep } from '../src/sleep.js';
 import type { Lease } from '../src/types.js';
 import { ago, clock, decodeOutput, duration, formatUsdc, homeKeptDays, landingLink, offerFreshness, parseOffer, perHourNote, recordLabel, shortHex, sizeLabel, type JobOutput, type PublicOffer, type PythonOutput } from './format.js';
 import { call, makePost, type Answer, type DoorInfo } from './pay.js';
@@ -825,7 +826,7 @@ function render(p: LeasePage): void {
     ui.state.textContent = STATE_LABEL[lease.state];
     ui.state.className = lease.state === 'done' ? 'value ok' : 'value';
     ui.stateChip.hidden = false;
-    ui.stateChip.textContent = lease.state === 'running' ? 'live' : lease.state === 'done' ? 'paid · done' : lease.state === 'closed' ? 'closed' : 'opening';
+    ui.stateChip.textContent = lease.state === 'running' ? (asleep(lease) ? 'asleep' : 'live') : lease.state === 'done' ? 'paid · done' : lease.state === 'closed' ? 'closed' : 'opening';
     ui.stateChip.className = `chip ${lease.state === 'running' ? 'live' : lease.state === 'done' ? 'gold' : lease.state === 'closed' ? 'bad' : ''}`.trim();
     ui.paid.textContent = String(lease.paidIntervals);
     ui.spent.textContent = p.offer ? formatUsdc(BigInt(p.offer.tickPrice) * BigInt(lease.paidIntervals)) : 'n/a';

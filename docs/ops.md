@@ -682,6 +682,57 @@ not the image, so the message cannot say whether a lease is a home or a job. Dry
 `USAGE_SHOW_ALL=1 charter-usage-check.sh` prints every message it would ever send and changes nothing.
 Sends go through `charter-alert.sh usage event`, which always sends and keeps no state. Installed 2026-11-22.
 
+## Bounties
+
+Paid tasks done from a home (`src/door/bounties.ts`), listed at `/bounties`. The routes exist only while
+`CHARTER_BOUNTIES_OPEN_AT` is set in `door.env`. The door takes claims into `bounty-claims.jsonl`; a person
+reads each one, pays it by hand from the grant fund wallet and records it. Run the commands as the other door
+commands, for example
+`docker compose -f deploy/door/docker-compose.yml run --rm charter-door node dist/door/main.js bounties list`:
+
+```sh
+charter-door bounties list
+charter-door bounties show <claimId>
+charter-door bounties check <claimId>            # before paying: the limits, and a network-week file
+charter-door bounties paid <claimId> <payoutTx>  # after paying
+charter-door bounties reject <claimId> <reason>  # the claimer reads the reason
+```
+
+Run `check` before sending any money. `paid` refuses a payout past a limit, but by then the money has gone. `check` moves and records nothing.
+It says `PASS` when a script could check the whole proof, `READ IT` when the limits allow the payout and a
+person must check the proof, and `FAIL` with the reason otherwise. It also prints the host and its rent, and
+warns when the claimer is paid by the host it rents from: that wallet's rent cost it almost nothing.
+
+### Recurring bounties
+
+A recurring bounty (`src/door/recurring.ts`) pays a wallet once per period for a home it kept paid. Each has
+takers per period, a number of periods and a total cap in USDC. Pending claims count to all three when a claim
+comes in, so reject a bad claim to free its place. One person can use several wallets; each needs its own home
+and its own paid hours, and the takers and the cap bound what that can cost. Both are **off** by default.
+`weekly-fault` is the one to turn on. `network-week` is on hold until someone asks for its data.
+
+| id | pays | per period | periods | most it can cost | checked by |
+| --- | --- | --- | --- | --- | --- |
+| `network-week` | 3 USDC | 2 takers a week | 4 | 24 USDC | `bounties check`, a script |
+| `weekly-fault` | 3 USDC | 1 taker a week | 4 | 12 USDC | a person, rerunning one command |
+
+To turn one on:
+
+1. Set its pay, takers, periods and cap in `RECURRING_BOUNTIES`, update the table above and the total in
+   `recurring.test.ts`, and deploy the door.
+2. Check that the grant fund wallet holds the most it can cost, beside the open one-off bounties and grants.
+3. In `door.env`, set `CHARTER_RECURRING_BOUNTIES=weekly-fault@<date>T00:00:00Z` (comma separated for more than one;
+   each start is a UTC midnight, a Monday by preference, and a few days ahead so a home can be open when it
+   begins). `CHARTER_BOUNTIES_OPEN_AT` must stay set. Recreate the door.
+4. Install the current `charter-usage-check.sh` on the box, so an alert names the period.
+5. Read `GET /v1/bounties`: the bounty is there with `status: "not_open"` and `nextPeriodOpensAt`.
+
+To stop one, take it out of the variable and recreate the door. Claims already made can still be paid or
+rejected. Moving a start does not reopen a paid period and does not add periods.
+
+`network-week` receipts prove that each day's log existed soon after that day and came from the home's lease.
+They do not prove that the numbers in it are true.
+
 ## Grant fund
 
 The fund gives a free month (720 hours) of a home to a pitch its judge approves. Pitches arrive free at the
@@ -1024,16 +1075,30 @@ reputation of the host's own address or share cookies with it.
 `docker compose -f deploy/door/docker-compose.yml run --rm charter-door node dist/door/main.js web block <homeId>`
 (`web unblock <homeId>`, `web list`). The home id is the 16 hex in the name after the `h`. The running door
 reads the file (`web-blocks.json` in its data dir): a lease already running is turned off at its host
-within a minute (the door's signed `POST /v1/leases/:id/web`), and every later lease on that home is
+within a minute (the door's signed `POST /v1/leases/:id/web`, body `{ "web": true | false | "static" }`), and every later lease on that home is
 opened with no web address. Off means the name answers 404, no certificate is ordered for it, and the
 lease status carries no `access.http`; SSH and the lease itself are untouched. `unblock` turns a running
 lease on again within a minute.
 
-**Grant homes have none until the grantee pays.** A home the fund has approved or is paying for is opened
-with no web address (job arg `WEB=0`) while the grantee has paid no hour of their own. Once the fund sees
-an hour it did not pay (`renewedByGrantee`), the door turns the address on within a minute (the same
-pass that applies blocks), and it stays on after the grant ends. A block still wins. A lease its renter
-opens after a grant that ended unpaid is an ordinary one.
+**Static files (`home.staticWeb`).** A home's `~/charter-public` (`/home/tenant/charter-public`) is served at its
+address by `charter-host` itself. The router copies the folder out of the box with
+`docker cp charter-<lease>:/home/tenant/charter-public -`, parses that archive in memory and answers GET and HEAD
+from it; it reads the folder again at most every 10 seconds, and only while someone asks. Regular files only:
+symlinks, hard links, devices and hidden names (but `.well-known`) are dropped, nothing is written to the host's
+disk, and nothing in the home takes part in the answer. Over 20 MiB or 1000 files the site answers 503. The cap is
+what the host holds in memory for a home, so homes times 20 MiB is the most this adds. On a home with full
+web, the files answer only when nothing does on port 8080. The router logs `published files not read` when `docker cp` fails.
+
+**Grant homes are static until the grantee pays.** A home the fund has approved or is paying for is opened with
+job arg `WEB=static` while the grantee has paid no hour of their own: the router never connects to the home, so
+root inside it cannot turn the address into a service. On a host whose offer does not say `home.staticWeb` it is
+opened with `WEB=0` (no address) instead. Once the fund sees an hour it did not pay (`renewedByGrantee`), the door
+turns full web on within a minute (the same pass that applies blocks), and it stays on after the grant ends. A
+block wins over both. A lease its renter opens after a grant that ended unpaid is an ordinary one. You serve what a
+stranger published for free: the block command above is the answer to a complaint.
+
+**Rolling a host back** to a version without `home.staticWeb` while a grant home is static: the old version reads
+`WEB=static` as full web until the door sees the old offer and sends off. Block the static homes at the door first.
 
 **How it is wired.** The home's port 8080 is published on the host's loopback only (`127.0.0.1:<SSH
 port + 1000>`, so 23000 to 23099), never on the public address. `charter-host` runs a web router on

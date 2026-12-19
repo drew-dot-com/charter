@@ -1,5 +1,6 @@
-import { due, isHome, isLive, onBootFailed, onHomeRestarted, onJobExit, webOff } from '../lease.js';
-import type { Lease } from '../types.js';
+import { due, isHome, isLive, onBootFailed, onHomeRestarted, onJobExit, webOff, webStatic } from '../lease.js';
+import { asleep, awakeMsLeft, boxLeft, fallAsleep, holdsBox, wakeDue, wokeUp } from '../sleep.js';
+import type { Lease, SleepState } from '../types.js';
 import { isSweepDue, sweepDue, type HomeStore } from './homes.js';
 import { RunnerError, type Runner } from './runner.js';
 import type { LeaseStore } from './store.js';
@@ -24,6 +25,11 @@ export const HOME_SWEEP_MS = 3_600_000;
 export const DOCKER_WAIT_MS = 120_000;
 export const DOCKER_POLL_MS = 2_000;
 
+/** After docker would not say that a sleeping home's box is gone, it is asked again this much later. */
+export const SLEEP_STOP_RETRY_MS = 5_000;
+/** A failed wake is tried again after this long, times the failures in a row, up to ten times it. */
+export const WAKE_RETRY_MS = 60_000;
+
 export interface LoopDeps {
   store: LeaseStore;
   runner: Runner;
@@ -43,14 +49,22 @@ export interface LoopDeps {
    * The public address is known at once, before anon writes the hostname, so a stored access without `onion` is read again.
    */
   onionBeside?: boolean;
+  /** The host's slots, as the open handler counts them: a sleeping home wakes only into a free one. Default: no limit. */
+  maxHomes?: number;
+  maxLeases?: number;
+  /** Wakes under way in this process, by lease id. Created on first use. */
+  waking?: Map<string, Promise<void>>;
   log?: (msg: string) => void;
   /** Injectable for tests. Default: a real timer. */
   sleep?: (ms: number) => Promise<void>;
 }
 
-/** Home slots not held by a live home lease, and no more than the new disks that fit (`disksFit`); never below 0. */
-export function homesFree(store: LeaseStore, maxHomes: number, disksFit = Infinity): number {
-  return Math.max(0, Math.min(disksFit, maxHomes - store.all().filter((l) => isLive(l) && isHome(l)).length));
+/**
+ * Home slots a new renter can have, and no more than the new disks that fit (`disksFit`); never below 0. A
+ * sleeping home holds none, until it is due to wake.
+ */
+export function homesFree(store: LeaseStore, maxHomes: number, disksFit = Infinity, now = Date.now()): number {
+  return Math.max(0, Math.min(disksFit, maxHomes - store.all().filter((l) => isLive(l) && isHome(l) && (holdsBox(l) || wakeDue(l, now))).length));
 }
 
 function liveHomeIds(deps: LoopDeps): Set<string> {
@@ -167,9 +181,106 @@ async function tendHome(deps: LoopDeps, l: Lease): Promise<void> {
     if (access && cur?.state === 'running' && (cur.access == null || (access.onion && !cur.access.onion))) {
       // A lease with its web address off (webOff) is told of no https address.
       if (webOff(cur)) delete access.http;
+      else if (webStatic(cur) && access.http) access.http = { ...access.http, static: true };
       deps.store.put({ ...cur, access });
     }
   }
+}
+
+/** Changes the sleep record of a live lease still in `phase`; a lease that moved on meanwhile is left alone. */
+function patchSleep(deps: LoopDeps, id: string, phase: SleepState['phase'], patch: Partial<SleepState>): boolean {
+  const cur = deps.store.get(id);
+  if (!cur || !isLive(cur) || cur.sleep?.phase !== phase) return false;
+  deps.store.put({ ...cur, sleep: { ...cur.sleep, ...patch } });
+  return true;
+}
+
+/**
+ * One step of a home's sleep. True when its box is not up, so there is nothing else to tend. The lease runs at the
+ * sleep rate from the moment it is told to sleep, and holds its slot until docker says the box is gone.
+ */
+async function tendSleep(deps: LoopDeps, l: Lease): Promise<boolean> {
+  const s = l.sleep;
+  if (!s) return false;
+  const now = deps.now();
+  if (s.phase === 'awake') {
+    if (s.sleepAt === undefined || now < s.sleepAt) return false;
+    deps.store.put(fallAsleep(l, now));
+    return true;
+  }
+  // No wake of this process: the host stopped in the middle of one. Its box may be up, and was never billed.
+  if (s.phase === 'waking' && !deps.waking?.has(l.id)) patchSleep(deps, l.id, 'waking', { phase: 'stopping' });
+  if (s.phase !== 'stopping' || (s.retryAt !== undefined && now < s.retryAt)) return true;
+  await stop(deps, l.id);
+  let gone = false;
+  try {
+    gone = !(await deps.runner.alive(l.id));
+  } catch (e) {
+    deps.log?.(`home lease ${l.id}: not known to be stopped for sleep: ${String(e)}`);
+  }
+  const t = deps.now();
+  if (!gone) patchSleep(deps, l.id, 'stopping', { retryAt: t + SLEEP_STOP_RETRY_MS });
+  else patchSleep(deps, l.id, 'stopping', { phase: 'asleep', retryAt: s.failures ? t + WAKE_RETRY_MS * Math.min(s.failures, 10) : undefined });
+  return true;
+}
+
+/** Removes the box of a lease that closed while it was waking, once this process is not starting it, and only then frees the home. */
+async function clearLeftBox(deps: LoopDeps, l: Lease): Promise<void> {
+  if (deps.waking?.has(l.id) || (l.sleep!.retryAt !== undefined && deps.now() < l.sleep!.retryAt)) return;
+  await stop(deps, l.id);
+  let gone = false;
+  try {
+    gone = !(await deps.runner.alive(l.id));
+  } catch (e) {
+    deps.log?.(`home lease ${l.id}: closed, its box not known to be gone: ${String(e)}`);
+  }
+  const { sleep, ...rest } = deps.store.get(l.id)!;
+  deps.store.put(gone ? rest : { ...rest, sleep: { ...sleep!, retryAt: deps.now() + SLEEP_STOP_RETRY_MS } });
+}
+
+/** Starts every due wake a free slot allows, earliest wake time first. The wakes run on: the loop does not wait for them. */
+function startWakes(deps: LoopDeps): void {
+  const waking = (deps.waking ??= new Map());
+  const due = deps.store.all().filter((l) => isLive(l) && wakeDue(l, deps.now())).sort((a, b) => a.sleep!.wakeAt! - b.sleep!.wakeAt!);
+  for (const { id } of due) {
+    const boxes = deps.store.all().filter((l) => isLive(l) && holdsBox(l));
+    if (boxes.length >= (deps.maxLeases ?? Infinity) || boxes.filter(isHome).length >= (deps.maxHomes ?? Infinity)) return;
+    // Counted and claimed with no await in between, so a slot is never given twice.
+    if (!patchSleep(deps, id, 'asleep', { phase: 'waking', retryAt: undefined })) continue;
+    waking.set(id, wake(deps, id).finally(() => waking.delete(id)));
+  }
+}
+
+/** Makes and starts a `waking` home's box. Only once it has started does the lease go back to the full rate. */
+async function wake(deps: LoopDeps, id: string): Promise<void> {
+  const l = deps.store.get(id)!;
+  const homeId = l.homeId!;
+  // Its paid time can run out at any await below. The closed lease keeps `waking`, and the window tick removes the box.
+  const over = () => {
+    const cur = deps.store.get(id);
+    return !cur || !isLive(cur) || cur.sleep?.phase !== 'waking';
+  };
+  const tellBox = (through: number) => deps.runner.writePaidThrough(homeId, through).catch((e) => deps.log?.(`home ${homeId}: paid time not written: ${String(e)}`));
+  try {
+    await deps.runner.stop(id);
+    await deps.runner.ensureHome(homeId);
+    if (over()) return;
+    await deps.runner.create(id, l.job);
+    // The box reads this as it starts: the awake time, not the stretched one.
+    await tellBox(deps.now() + awakeMsLeft(deps.store.get(id)!, deps.now()));
+    if (over()) return;
+    await deps.runner.start(id);
+  } catch (e) {
+    deps.log?.(`home lease ${id}: wake failed, not billed: ${String(e)}`);
+    const failures = (deps.store.get(id)?.sleep?.failures ?? 0) + 1;
+    // `stopping` again: whatever was made is removed before the next try.
+    patchSleep(deps, id, 'waking', { phase: 'stopping', failures, wakeError: e instanceof RunnerError ? e.code : 'boot_failed' });
+    return;
+  }
+  if (over()) return;
+  const up = wokeUp(deps.store.get(id)!, deps.now());
+  deps.store.put(up);
+  await tellBox(up.paidThrough!);
 }
 
 function close(deps: LoopDeps, l: Lease, reason: NonNullable<Lease['closedReason']>): Lease {
@@ -234,6 +345,10 @@ export async function windowTick(deps: LoopDeps): Promise<void> {
     const l = deps.store.get(id);
     if (!l) continue;
     const now = deps.now();
+    if (boxLeft(l)) {
+      await clearLeftBox(deps, l);
+      continue;
+    }
     if (l.state === 'booting') {
       if (now > l.createdAt + BOOT_TIMEOUT_MS) {
         const failed = onBootFailed(l);
@@ -251,7 +366,7 @@ export async function windowTick(deps: LoopDeps): Promise<void> {
     }
     if (isHome(l)) {
       // A home's exit is not the end of its lease: no exit watch, only its onion and address.
-      if (l.state === 'running' && l.startedAt !== undefined) await tendHome(deps, l);
+      if (l.state === 'running' && l.startedAt !== undefined && !(await tendSleep(deps, l))) await tendHome(deps, l);
       continue;
     }
     // Only a started container is watched: `docker wait` on one that is only created returns at once.
@@ -260,6 +375,7 @@ export async function windowTick(deps: LoopDeps): Promise<void> {
       watchExit(deps, id);
     }
   }
+  startWakes(deps);
 }
 
 /**
@@ -273,7 +389,8 @@ export async function reconcile(deps: LoopDeps): Promise<void> {
     return;
   }
   for (const l of deps.store.all()) {
-    if (!isLive(l)) continue;
+    // A home at the sleep rate has no box to bring back: the window tick sees to whatever is left of one.
+    if (!isLive(l) || asleep(l)) continue;
     let alive: boolean;
     try {
       alive = await deps.runner.alive(l.id);

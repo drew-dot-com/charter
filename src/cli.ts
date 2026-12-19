@@ -9,6 +9,8 @@ import { doorClient, type DoorClient } from './fund/door-client.js';
 import { MAX_SCRIPT_BYTES, fetchJob, homeJob, HOME_IMAGES, isHomeImage, isScript, normalizeSshKeys, pythonJob } from './jobs.js';
 import type { HomeAccess, JobSpec, Lease, Micro } from './types.js';
 import { tickLeadMs } from './lease.js';
+import { asleep, parseSleep, type SleepRequest } from './sleep.js';
+import { publishIo, publishSite, SITE_DIR, type Published, type PublishTarget } from './publish.js';
 import { DoorOfferMovedError, doorHostApi, leaseOfferOf, type DoorOffer } from './tenant/door-host-api.js';
 import { FromMismatchError, continueLease, runLease, type LeaseEvent, type RunLeaseOpts, type RunLeaseResult } from './tenant/run-lease.js';
 
@@ -22,6 +24,9 @@ const USAGE = `usage:
   charter rent [--offer <hostId>:<id>] (--urls <a,b> | --python <file.py> | --home <keys file> [--image <home image>]) --max-intervals <n> [--referral <address>] [--door <url>] [--json]
   charter renew --lease <id> [--from <index>] --max-intervals <n> [--door <url>] [--json]
   charter status <leaseId> [--door <url>] [--json]
+  charter sleep [<leaseId>] [--wake-in <time> | --wake-at <ISO time>] [--every <time> --awake <time>] [--door <url>] [--json]
+  charter wake [<leaseId>] [--door <url>] [--json]
+  charter publish <folder> --lease <id> [--identity <ssh private key file>] [--door <url>] [--json]
   charter referral <address> [--door <url>] [--json]
   charter grant pitch --name <n> --keys <keys.pub> --pitch-file <file> [--image <home image>] [--link <https url>] [--door <url>] [--json]
   charter grant status <grantId> --token <grantToken> [--door <url>] [--json]
@@ -33,6 +38,12 @@ rent without --offer takes the first offer in the door's ranking that runs the j
 --home takes one SSH public key per line, --image picks the home image (charter-home by default, or charter-hermes)
 renew pays an open lease from the host's paid count on (--from, when given, must equal that count, or nothing is paid);
   while the door says an allowance or a grant pays the lease, renew pays nothing and waits, and pays once it no longer does
+sleep stops a home, keeps its disk and port, and makes one paid hour last 12; a time is 30m, 8h or 7d. It wakes once at the
+  time given, again every --every for --awake at a time, or with no time only when wake is run. Both are free and need no
+  key file. Inside a home the lease is CHARTER_LEASE_ID, so plain \`charter sleep --wake-in 8h\` works there
+publish puts a folder of static files on a home's web address over ssh and prints the address; it replaces what was
+  published before (~/charter-public in the home), leaves out hidden files, and refuses symlinks; 20 MiB and 1000 files
+  at most. It is free and needs no key file, only an ssh key the home was opened with
 grant pitch pitches the grant fund for a home (30 days, paid by the fund) and grant status reads your own grant back;
   both are free and need no key file. pitch prints a grant token: keep it, it is the only way to read your lease id later`;
 
@@ -46,6 +57,8 @@ export interface CliDeps {
   sleep: (ms: number) => Promise<void>;
   /** Builds the door client (no key: it only reads). A seam for tests. */
   client: (o: { doorUrl: string; key?: `0x${string}`; maxTickMicro: Micro }) => Promise<DoorClient>;
+  /** Sends a folder to a home (publish.ts). A seam for tests. */
+  publish: (dir: string, to: PublishTarget, identity?: string) => Promise<Published>;
 }
 
 const defaultDeps: CliDeps = {
@@ -54,6 +67,7 @@ const defaultDeps: CliDeps = {
   now: () => Date.now(),
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   client: (o) => doorClient(o),
+  publish: (dir, to, identity) => publishSite(publishIo, dir, to, identity),
 };
 
 class UsageError extends Error {}
@@ -249,6 +263,9 @@ function printResult(d: CliDeps, r: RunLeaseResult, json: boolean | undefined): 
 function leaseLines(l: Lease): string[] {
   const lines = [`lease ${l.id}`, `state ${l.state}${l.closedReason ? ` (${l.closedReason})` : ''}`, `paid intervals ${l.paidIntervals}`];
   if (l.paidThrough !== undefined) lines.push(`paid through ${new Date(l.paidThrough).toISOString()}`);
+  if (l.state !== 'running') return lines;
+  if (asleep(l)) lines.push(l.sleep!.wakeAt === undefined ? 'asleep until charter wake' : `asleep until ${new Date(l.sleep!.wakeAt).toISOString()}`);
+  else if (l.sleep?.sleepAt !== undefined) lines.push(`sleeps again ${new Date(l.sleep.sleepAt).toISOString()}`);
   return lines;
 }
 
@@ -477,7 +494,7 @@ function extraAccess(a: HomeAccess): Pick<HomeAccess, 'onion' | 'http'> {
     const name = url.slice('https://'.length);
     if (HOSTNAME.test(name) && name.includes('.') && !name.toLowerCase().endsWith('.anyone')) {
       const port = a.http?.port;
-      out.http = { url, port: typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 8080 };
+      out.http = { url, port: typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 8080, ...(a.http?.static === true ? { static: true as const } : {}) };
     }
   }
   return out;
@@ -488,7 +505,7 @@ function moreAccessLines(a: HomeAccess): string[] {
   const { onion, http } = extraAccess(a);
   const lines: string[] = [];
   if (onion) lines.push(sshLine({ ssh: onion })!);
-  if (http) lines.push(`${http.url} (port ${http.port} in the home)`);
+  if (http) lines.push(http.static ? `${http.url} (serves the files in ~/${SITE_DIR})` : `${http.url} (port ${http.port} in the home)`);
   return lines;
 }
 
@@ -512,6 +529,7 @@ async function statusCommand(rest: string[], env: Env, d: CliDeps): Promise<numb
         paidIntervals: lease.paidIntervals,
         ...(lease.paidThrough !== undefined ? { paidThrough: lease.paidThrough } : {}),
         ...(lease.closedReason ? { closedReason: lease.closedReason } : {}),
+        ...(lease.sleep ? { sleep: lease.sleep } : {}),
         ...(offer ? { offerId: offer.offerId } : {}),
         ...(access ? { access } : {}),
       }),
@@ -527,6 +545,116 @@ async function statusCommand(rest: string[], env: Env, d: CliDeps): Promise<numb
     if (line) d.out(line);
     for (const extra of moreAccessLines(lease.access)) d.out(extra);
   }
+  return 0;
+}
+
+/** A length of time as 30m, 8h or 7d, in minutes. */
+function minutes(v: string | undefined, flag: string): number | undefined {
+  if (v === undefined) return undefined;
+  const m = /^([1-9]\d{0,5})([mhd])$/.exec(v);
+  if (!m) throw new UsageError(`${flag} takes a time such as 30m, 8h or 7d`);
+  return Number(m[1]) * { m: 1, h: 60, d: 1440 }[m[2] as 'm' | 'h' | 'd'];
+}
+
+/** The door's own words for what a sleep or a wake can be refused with (the same table as charter-mcp). */
+const SLEEP_ERRORS: Record<string, string> = {
+  sleep_not_supported: "this home's host does not offer sleep (its offer has no home.sleep)",
+  sleep_full: 'every sleep place on this host is taken; try again later',
+  grant_home: 'a home paid by a grant cannot sleep',
+  not_a_home: 'only a home can sleep',
+  not_running: 'the lease is not a running, paid home',
+  waking: 'the home is waking right now; ask again in a minute',
+  rate_limited: 'a lease takes at most 12 sleep and wake calls an hour',
+  not_found: 'the door does not know this lease, or does not offer sleep',
+};
+
+/**
+ * `charter sleep` and `charter wake`: free, no key file. The schedule is checked here by the door's own rules
+ * (parseSleep), so a bad one sends nothing.
+ */
+async function sleepCommand(what: 'sleep' | 'wake', rest: string[], env: Env, d: CliDeps): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args: rest,
+    options: {
+      ...(what === 'sleep' ? { 'wake-in': { type: 'string' as const }, 'wake-at': { type: 'string' as const }, every: { type: 'string' as const }, awake: { type: 'string' as const } } : {}),
+      door: { type: 'string' as const },
+      json: { type: 'boolean' as const },
+    },
+    allowPositionals: true,
+    strict: true,
+  }) as { values: Record<string, string | undefined> & { json?: boolean }; positionals: string[] };
+  const leaseId = positionals[0] ?? env.CHARTER_LEASE_ID?.trim();
+  if (positionals.length > 1 || !leaseId) throw new UsageError(`${what} takes one <leaseId> (inside a home, none: it is CHARTER_LEASE_ID)`);
+  const ask: SleepRequest = {};
+  if (what === 'sleep') {
+    const inMinutes = minutes(values['wake-in'], '--wake-in');
+    const at = values['wake-at'];
+    // One minute from now is under a minute ahead by the time the door reads it.
+    if (inMinutes === 1) throw new UsageError('--wake-in is at least 2m');
+    if (inMinutes !== undefined && at !== undefined) throw new UsageError('give --wake-in or --wake-at, not both');
+    if (at !== undefined) {
+      // A time with no zone would be read in this machine's own.
+      const t = /T.*(Z|[+-]\d\d:\d\d)$/.test(at) ? Date.parse(at) : NaN;
+      if (!Number.isFinite(t)) throw new UsageError('--wake-at takes an ISO time with its zone, such as 2027-01-31T08:00:00Z');
+      ask.wakeAt = t;
+    } else if (inMinutes !== undefined) ask.wakeAt = d.now() + inMinutes * 60_000;
+    const every = minutes(values.every, '--every');
+    const awake = minutes(values.awake, '--awake');
+    if (every !== undefined) ask.everyMinutes = every;
+    if (awake !== undefined) ask.awakeMinutes = awake;
+    if (!parseSleep(ask, d.now())) {
+      throw new UsageError('the first wake is over a minute and at most a year ahead; --every (1h to 31d) and --awake (5m or more, under --every) go together and with a first wake');
+    }
+  }
+  const c = await d.client({ doorUrl: doorUrl(values.door, env), maxTickMicro: maxTick(env) });
+  const a = await c.post(`${leasePath(leaseId)}/${what}`, ask);
+  const lease = a.body?.lease as Lease | undefined;
+  if (a.status !== 200 || !lease) {
+    const code = doorCode(a.status, a.body);
+    if (code === 'not_enough_paid') throw new Error(`the hours paid so far do not reach that wake time: pay ${a.body?.ticksNeeded ?? 'more'} more first (${code}). The home was not put to sleep`);
+    if (a.status === 502) throw new Error(`the host gave no usable answer (${code}), so the home may or may not have changed: check it with charter status ${leaseId}`);
+    throw new Error(`${SLEEP_ERRORS[code] ?? `the door refused the ${what}`} (${code}). Nothing was changed`);
+  }
+  if (values.json) {
+    d.out(JSON.stringify({ leaseId, state: lease.state, ...(lease.paidThrough !== undefined ? { paidThrough: lease.paidThrough } : {}), ...(lease.sleep ? { sleep: lease.sleep } : {}) }));
+    return 0;
+  }
+  for (const line of leaseLines(lease)) d.out(line);
+  return 0;
+}
+
+/**
+ * `charter publish <folder> --lease <id>`: puts a folder of static files on the home's web address (publish.ts).
+ * Needs no key file: it pays nothing. Where to send them is what the door says of the lease, by the same rules the
+ * status command prints it, so a host-sent shape those refuse is never handed to ssh. stdout is the address alone.
+ */
+async function publishCommand(rest: string[], env: Env, d: CliDeps): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args: rest,
+    options: { lease: { type: 'string' }, identity: { type: 'string' }, door: { type: 'string' }, json: { type: 'boolean' } },
+    allowPositionals: true,
+    strict: true,
+  });
+  if (positionals.length !== 1) throw new UsageError('publish takes one <folder>');
+  const leaseId = required(values.lease, '--lease');
+  const c = await d.client({ doorUrl: doorUrl(values.door, env), maxTickMicro: maxTick(env) });
+  const { lease } = (await read(c, leasePath(leaseId))) as { lease: Lease };
+  if (lease.state !== 'running') throw new Error(`lease ${leaseId} is ${lease.state}, not running; nothing was sent`);
+  if (asleep(lease)) throw new Error(`the home of lease ${leaseId} is asleep; wake it with charter wake first. Nothing was sent`);
+  const access = validAccess(lease.access);
+  if (!access || ONION.test(access.ssh.host)) throw new Error(`lease ${leaseId} shows no ssh address to publish through; nothing was sent`);
+  if (!access.http) throw new Error(`lease ${leaseId} has no web address; nothing was sent`);
+  const r = await d.publish(positionals[0]!, { ssh: { host: access.ssh.host, port: access.ssh.port }, url: access.http.url }, values.identity);
+  if (r.skipped.length > 0) d.err(`left out hidden files: ${r.skipped.join(', ')}`);
+  if (!r.index) d.err('there is no index.html at the top of the folder, so the address itself answers 404');
+  if (!r.live) {
+    d.err(
+      access.http.static
+        ? 'the files are in the home, but the address was not seen serving them yet; try it again in a minute'
+        : `the files are in the home, but the address does not serve them: a server on port ${access.http.port} in the home answers before they do. Stop it to show them`,
+    );
+  }
+  d.out(values.json ? JSON.stringify(r) : r.url);
   return 0;
 }
 
@@ -769,6 +897,8 @@ export async function runCli(argv: string[], env: Env, deps: Partial<CliDeps> = 
     if (cmd === 'rent') return await rentCommand(rest, env, d);
     if (cmd === 'renew') return await renewCommand(rest, env, d);
     if (cmd === 'status') return await statusCommand(rest, env, d);
+    if (cmd === 'sleep' || cmd === 'wake') return await sleepCommand(cmd, rest, env, d);
+    if (cmd === 'publish') return await publishCommand(rest, env, d);
     if (cmd === 'referral') return await referralCommand(rest, env, d);
     if (cmd === 'grant') return await grantCommand(rest, env, d);
     if (cmd === 'address') return addressCommand(rest, env, d);

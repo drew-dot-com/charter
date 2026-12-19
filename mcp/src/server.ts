@@ -40,11 +40,14 @@ import {
   referralStatus,
   rent,
   runJob,
+  sleepHome,
   usdcToMicro,
+  wakeHome,
   type Answer,
   type Deps,
   type AllowanceRequest,
   type Pitch,
+  type SleepAsk,
   type SpendBook,
 } from './core.js';
 
@@ -232,6 +235,8 @@ export interface Actions {
   lease(leaseId: string): Promise<unknown>;
   receipt(leaseId: string): Promise<unknown>;
   extend(leaseId: string, hours: number): Promise<unknown>;
+  sleep(leaseId: string, ask?: SleepAsk): Promise<unknown>;
+  wake(leaseId: string): Promise<unknown>;
   pitch(p: Pitch): Promise<unknown>;
   grantStatus(grantId: string, grantToken: string): Promise<unknown>;
   allowanceLink(p: AllowanceRequest): Promise<unknown>;
@@ -485,6 +490,14 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
       if (!Number.isInteger(hours) || hours < 1 || hours > 24) throw new Error('pay 1 to 24 intervals at a time; nothing was paid');
       return extend(deps, leaseId, hours);
     },
+    sleep: async (leaseId, ask) => ({
+      lease: await sleepHome(deps, leaseId, ask),
+      next: 'The home is going to sleep: SSH stops within seconds. It wakes at the time shown, or when charter_wake is called; a web request never wakes it.',
+    }),
+    wake: async (leaseId) => ({
+      lease: await wakeHome(deps, leaseId),
+      next: 'The home is on its way up, and waits for a free slot when the host is full. Call charter_lease until it no longer says asleep, then use SSH as before.',
+    }),
     pitch: (p) => pitch(deps, p),
     grantStatus: (grantId, grantToken) => grantStatus(deps, grantId, grantToken),
     allowanceLink: (p) => allowanceLink(deps, p),
@@ -613,6 +626,37 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
     ({ leaseId, hours }) => answer(() => actions.extend(leaseId, hours)),
+  );
+
+  server.registerTool(
+    'charter_sleep',
+    {
+      title: 'Put a home to sleep',
+      description:
+        'Free. No payment is made. Puts a running home to sleep on a host whose offer has home.sleep: its programs and memory stop within seconds, its disk, port and SSH keys stay, and one paid hour lasts home.sleep.hoursPerPaidHour hours instead of one. Use it for a home that works a few times a day. Pay the hours it needs first with charter_extend: too few is refused with how many are missing. With no wake time it sleeps until charter_wake; with one it wakes once and stays up; with everyMinutes and awakeMinutes it wakes on a repeat. Programs start again from ~/.charter/boot.sh. A web request never wakes it, a wake can be late when the host is full, and a home on a grant cannot sleep. Called on a sleeping home with a wake time, it changes the schedule.',
+      inputSchema: {
+        leaseId: z.string().regex(/^[0-9a-f]{32}$/).describe('the leaseId of the home'),
+        wakeInMinutes: z.number().int().min(2).max(527_040).optional().describe('wake this many minutes from now'),
+        wakeAt: z.string().max(40).optional().describe('or wake at this ISO time with its zone, such as 2027-01-31T08:00:00Z'),
+        everyMinutes: z.number().int().min(60).max(44_640).optional().describe('then wake again this often (1440 is daily). Needs a first wake time and awakeMinutes'),
+        awakeMinutes: z.number().int().min(5).optional().describe('how long each wake lasts before the home sleeps again, whatever is running'),
+      },
+      // Whatever runs in the home is stopped.
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    },
+    ({ leaseId, ...ask }) => answer(() => actions.sleep(leaseId, ask)),
+  );
+
+  server.registerTool(
+    'charter_wake',
+    {
+      title: 'Wake a sleeping home',
+      description:
+        'Free. No payment is made. Wakes a sleeping home now and ends its wake schedule; from then on its paid time runs at the normal rate. The answer comes before the home is up: call charter_lease until it no longer says asleep. On a full host the home waits for a free slot.',
+      inputSchema: { leaseId: z.string().regex(/^[0-9a-f]{32}$/).describe('the leaseId of the home') },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    },
+    ({ leaseId }) => answer(() => actions.wake(leaseId)),
   );
 
   server.registerTool(

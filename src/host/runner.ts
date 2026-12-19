@@ -186,7 +186,8 @@ function profileFor(image: string, allowArgs?: string[]): JobProfile {
   return allowArgs ? { ...p, args: allowArgs } : p;
 }
 
-function name(leaseId: string): string {
+/** The docker name of a lease's container. */
+export function containerName(leaseId: string): string {
   if (!ID.test(leaseId)) throw new RunnerError('bad_input', 'lease id');
   return `charter-${leaseId}`;
 }
@@ -358,14 +359,14 @@ export function dockerRunner(opts: {
   return {
     async create(leaseId, job) {
       if (!allow.includes(job.image)) throw new RunnerError('image_not_allowed', job.image);
-      const cname = name(leaseId);
+      const cname = containerName(leaseId);
       const profile = profileFor(job.image, opts.allowArgs);
       const h = profile.network === 'home' ? needHome() : undefined;
       const env: string[] = [];
       for (const [k, v] of Object.entries(job.args)) {
-        // WEB=0 is the door's word to this host (webOff: no web address), not the tenant's: the host reads it from
-        // the lease and the box is never handed it.
-        if (h && k === 'WEB' && v === '0') continue;
+        // WEB=0 (webOff: no web address) and WEB=static (webStatic: files only) are the door's word to this host, not
+        // the tenant's: the host reads it from the lease and the box is never handed it.
+        if (h && k === 'WEB' && (v === '0' || v === 'static')) continue;
         if (!profile.args.includes(k)) throw new RunnerError('arg_not_allowed', k);
         if (!ENV_NAME.test(k)) throw new RunnerError('bad_input', 'arg name');
         if (v.includes('\0')) throw new RunnerError('bad_input', `${k} has a NUL`);
@@ -439,12 +440,12 @@ export function dockerRunner(opts: {
     },
 
     async start(leaseId) {
-      const r = await docker(['start', name(leaseId)]);
+      const r = await docker(['start', containerName(leaseId)]);
       if (r.code !== 0) throw new RunnerError('boot_failed', `start: ${r.stderr.trim()}`);
     },
 
     async exited(leaseId) {
-      const r = await docker(['wait', name(leaseId)]);
+      const r = await docker(['wait', containerName(leaseId)]);
       const code = Number.parseInt(r.stdout.trim(), 10);
       if (r.code !== 0 || Number.isNaN(code)) {
         throw new RunnerError('boot_failed', `wait: ${r.stderr.trim()}`);
@@ -453,11 +454,11 @@ export function dockerRunner(opts: {
     },
 
     async stop(leaseId) {
-      await docker(['rm', '-f', name(leaseId)]);
+      await docker(['rm', '-f', containerName(leaseId)]);
     },
 
     async output(leaseId) {
-      name(leaseId);
+      containerName(leaseId);
       const file = join(outRoot, leaseId, 'result.json');
       // The container controls this directory: refuse symlinks and anything oversize.
       let handle;
@@ -479,7 +480,7 @@ export function dockerRunner(opts: {
     },
 
     async alive(leaseId) {
-      const r = await docker(['inspect', '-f', '{{.State.Running}}', name(leaseId)]);
+      const r = await docker(['inspect', '-f', '{{.State.Running}}', containerName(leaseId)]);
       const out = r.stdout.trim();
       if (r.code === 0 && (out === 'true' || out === 'false')) return out === 'true';
       // Docker 29 prints `error: no such object: <name>`; older ones capitalise it.

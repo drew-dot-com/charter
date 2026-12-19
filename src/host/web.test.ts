@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer, request, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Lease } from '../types.js';
+import type { Site } from './site.js';
 import { HomeStore } from './homes.js';
 import { LeaseStore } from './store.js';
 import { homeWebHandler, homeWebLookup, webAsk, type HomeWebDeps } from './web.js';
@@ -94,6 +95,29 @@ test('a home that is not running answers 503 with a plain note', async () => {
     const res = await call(r.port, NAME);
     assert.equal(res.status, 503);
     assert.match(res.body, /not running/);
+  } finally {
+    await r.close();
+  }
+});
+
+test('a sleeping home answers 503 with when it wakes, whatever the request, and is never asked to wake', async () => {
+  const wakeAt = Date.now() + 3_600_000;
+  let looks = 0;
+  let home: { asleep: true; wakeAt?: number } = { asleep: true, wakeAt };
+  const r = await router(() => (looks++, home));
+  try {
+    const res = await call(r.port, NAME, { method: 'POST', path: '/wake?wake=1', body: 'wake up' });
+    assert.equal(res.status, 503);
+    assert.equal(res.body, `This home is asleep until ${new Date(wakeAt).toISOString()}.\n`);
+    const after = Number(res.headers['retry-after']);
+    assert.ok(after > 3_590 && after <= 3_600, String(after));
+    home = { asleep: true, wakeAt: 1 };
+    assert.equal((await call(r.port, NAME)).headers['retry-after'], '1', 'due but still waiting for a slot');
+    home = { asleep: true };
+    const bare = await call(r.port, NAME);
+    assert.equal(bare.body, 'This home is asleep.\n');
+    assert.equal(bare.headers['retry-after'], undefined);
+    assert.equal(looks, 3, 'one lookup each: the router has no other way to the host');
   } finally {
     await r.close();
   }
@@ -305,4 +329,185 @@ test('headers named in Connection are stripped as hop-by-hop in both directions'
     await r.close();
     await new Promise<void>((resolve) => up.close(() => resolve()));
   }
+});
+
+/** A home's own web server that counts what reaches it: in static mode nothing may. */
+async function tenantServer() {
+  const seen: string[] = [];
+  const server = createServer((req, res) => {
+    seen.push(`${req.method} ${req.url}`);
+    res.end('dynamic');
+  });
+  const port = await listen(server);
+  return { port, seen, close: () => new Promise((r) => server.close(r)) };
+}
+
+const SITE: Site = new Map([
+  ['index.html', Buffer.from('<h1>home</h1>')],
+  ['docs/index.html', Buffer.from('docs')],
+  ['app.js', Buffer.from('1')],
+  ['a b.txt', Buffer.from('space')],
+  ['.well-known/card.json', Buffer.from('{}')],
+]);
+
+test('static: the router answers from the published files and the home\'s own server is never asked', async () => {
+  const home = await tenantServer();
+  const r = await router(() => 'static', { site: async () => SITE });
+  try {
+    const index = await call(r.port, NAME);
+    assert.equal(index.status, 200);
+    assert.equal(index.body, '<h1>home</h1>');
+    assert.equal(index.headers['content-type'], 'text/html; charset=utf-8');
+    assert.equal(index.headers['x-content-type-options'], 'nosniff');
+    assert.equal((await call(r.port, NAME, { path: '/app.js?v=1' })).headers['content-type'], 'text/javascript; charset=utf-8');
+    assert.equal((await call(r.port, NAME, { path: '/a%20b.txt' })).body, 'space');
+    assert.equal((await call(r.port, NAME, { path: '/.well-known/card.json' })).body, '{}');
+    assert.equal((await call(r.port, NAME, { path: '/docs/' })).body, 'docs');
+    const dir = await call(r.port, NAME, { path: '/docs?x=1' });
+    assert.deepEqual([dir.status, dir.headers.location], [308, '/docs/?x=1']);
+    const head = await call(r.port, NAME, { method: 'HEAD' });
+    assert.deepEqual([head.status, head.headers['content-length'], head.body], [200, '13', '']);
+    for (const method of ['POST', 'PUT', 'DELETE', 'OPTIONS']) {
+      const res = await call(r.port, NAME, { method, path: '/' });
+      assert.deepEqual([res.status, res.headers.allow], [405, 'GET, HEAD'], method);
+    }
+    assert.equal(webAsk({ domain: DOMAIN, lookup: () => 'static' }, NAME), true, 'it has a certificate');
+    assert.deepEqual(home.seen, []);
+  } finally {
+    await r.close();
+    await home.close();
+  }
+});
+
+test('static: a path that climbs, is hidden, is malformed or is not published answers 404', async () => {
+  const r = await router(() => 'static', { site: async () => SITE });
+  try {
+    for (const path of ['/../secret', '/%2e%2e/secret', '/docs/..%2f..%2fetc/passwd', '/.env', '/nope', '/%zz', '/a%00b', '//evil.example/..', '/docs//']) {
+      assert.equal((await call(r.port, NAME, { path })).status, 404, path);
+    }
+  } finally {
+    await r.close();
+  }
+});
+
+test('static: nothing published is 404 and says where files go; a site over the cap is refused whole; an unreadable one is 503', async () => {
+  let site: () => Promise<Site | 'none' | 'too_big'> = async () => 'none';
+  const r = await router(() => 'static', { site: () => site() });
+  try {
+    const none = await call(r.port, NAME);
+    assert.equal(none.status, 404);
+    assert.match(none.body, /\/home\/tenant\/charter-public/);
+    site = async () => 'too_big';
+    const big = await call(r.port, NAME, { path: '/index.html' });
+    assert.equal(big.status, 503);
+    assert.match(big.body, /20 MiB/);
+    site = async () => { throw new Error('docker'); };
+    assert.equal((await call(r.port, NAME)).status, 503);
+  } finally {
+    await r.close();
+  }
+});
+
+test('static: an address taken down while the files are read is not answered', async () => {
+  let mode: 'static' | 'off' = 'static';
+  const r = await router(() => mode, { site: async () => { mode = 'off'; return SITE; } });
+  try {
+    const res = await call(r.port, NAME);
+    assert.equal(res.status, 404);
+    assert.match(res.body, /no web address/);
+  } finally {
+    await r.close();
+  }
+});
+
+test('full web: the home\'s own server answers first; with nothing on its port the published files do, for GET and HEAD', async () => {
+  const home = await tenantServer();
+  let port = home.port;
+  const r = await router(() => ({ port }), { site: async () => SITE });
+  try {
+    assert.equal((await call(r.port, NAME)).body, 'dynamic');
+    port = await deadPort();
+    assert.equal((await call(r.port, NAME)).body, '<h1>home</h1>');
+    assert.equal((await call(r.port, NAME, { method: 'POST', body: 'x' })).status, 502);
+  } finally {
+    await r.close();
+    await home.close();
+  }
+  const bare = await router(() => ({ port }), { site: async () => 'none' });
+  try {
+    assert.equal((await call(bare.port, NAME)).status, 502, 'nothing published either');
+  } finally {
+    await bare.close();
+  }
+});
+
+test('homeWebLookup: a lease with WEB=static is static', () => {
+  const store = new LeaseStore();
+  const homes = new HomeStore();
+  homes.put({ homeId: ID, port: 22003, createdAt: 1, paidOnce: true });
+  store.put({ id: 'l1', offerId: 'o', job: { image: 'charter-home', args: { WEB: 'static' } }, state: 'running', createdAt: 1, paidIntervals: 1, homeId: ID });
+  assert.equal(homeWebLookup(store, homes)(ID), 'static');
+});
+
+test('a static home asleep answers 503 and its files are never read: there is no box to read them from', async () => {
+  let reads = 0;
+  const r = await router(() => ({ asleep: true }), { site: async () => (reads++, SITE) });
+  try {
+    const res = await call(r.port, NAME);
+    assert.equal(res.status, 503);
+    assert.equal(res.body, 'This home is asleep.\n');
+    assert.equal(reads, 0);
+  } finally {
+    await r.close();
+  }
+});
+
+test('static: a home that falls asleep while its files are read says so, with when it wakes', async () => {
+  const wakeAt = Date.now() + 600_000;
+  let mode: 'static' | { asleep: true; wakeAt: number } = 'static';
+  const r = await router(() => mode, { site: async () => { mode = { asleep: true, wakeAt }; return SITE; } });
+  try {
+    const res = await call(r.port, NAME);
+    assert.equal(res.status, 503);
+    assert.match(res.body, /asleep until/);
+    assert.ok(Number(res.headers['retry-after']) > 590);
+  } finally {
+    await r.close();
+  }
+});
+
+test('full web: a home that falls asleep before its port refuses is not read for files', async () => {
+  const port = await deadPort();
+  let looks = 0;
+  let reads = 0;
+  const r = await router(() => (looks++ === 0 ? { port } : { asleep: true }), { site: async () => (reads++, SITE) });
+  try {
+    const res = await call(r.port, NAME);
+    assert.equal(res.status, 503);
+    assert.equal(res.body, 'This home is asleep.\n');
+    assert.equal(reads, 0);
+  } finally {
+    await r.close();
+  }
+});
+
+test('homeWebLookup: asleep wins over static and full web, an operator block wins over both, and static is back once awake', () => {
+  const store = new LeaseStore();
+  const homes = new HomeStore();
+  homes.put({ homeId: ID, port: 22003, createdAt: 1, paidOnce: true });
+  const look = homeWebLookup(store, homes);
+  const put = (WEB: string | undefined, phase?: 'stopping' | 'asleep' | 'waking' | 'awake') =>
+    store.put({ id: 'l1', offerId: 'o', job: { image: 'charter-home', args: WEB === undefined ? {} : { WEB } }, state: 'running', createdAt: 1, paidIntervals: 1, homeId: ID, ...(phase ? { sleep: { phase, hoursPerPaidHour: 12, wakeAt: 99 } } : {}) });
+  for (const phase of ['stopping', 'asleep', 'waking'] as const) {
+    for (const web of ['static', undefined]) {
+      put(web, phase);
+      assert.deepEqual(look(ID), { asleep: true, wakeAt: 99 }, `${web} ${phase}`);
+    }
+    put('0', phase);
+    assert.equal(look(ID), 'off', phase);
+  }
+  put('static', 'awake');
+  assert.equal(look(ID), 'static');
+  put(undefined, 'awake');
+  assert.deepEqual(look(ID), { port: 23003 });
 });

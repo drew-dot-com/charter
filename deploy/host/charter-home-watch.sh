@@ -17,6 +17,7 @@
 #       keys brings it back. Said once, with no daily reminder: a tenant who
 #       stopped paying on purpose is not an outage.
 #   running with time to spare                                               -> ok
+#   running and asleep (the lease's sleep.phase is not awake)                -> not probed
 #   running, its address does not answer SSH HOME_ONION_MISSES times in a row -> fail
 #       The address is the one the lease hands the tenant (access.ssh), else the home's onion
 #       hostname. A public address (host and port, such as 37.27.86.235:22000) is probed
@@ -93,7 +94,8 @@ rows=$(jq -r --slurpfile homes "$DATA/homes.json" '
   | group_by(.homeId)[] | max_by(.createdAt)
   | [ .homeId, .id, .state, (.closedReason // "-"), ((.paidThrough // 0) / 1000 | floor), (.paidIntervals // 0), (.job.image // "-"),
       (($kept[.homeId].lastClosedAt // 0) / 1000 | floor), ((.startedAt // .createdAt // 0) / 1000 | floor),
-      (.access.ssh.host // "-"), (.access.ssh.port // 0) ] | @tsv' "$DATA/leases.json") || { echo "home-watch: leases.json did not parse"; exit 1; }
+      (.access.ssh.host // "-"), (.access.ssh.port // 0),
+      (if .sleep != null and .sleep.phase != "awake" then "asleep" else "-" end) ] | @tsv' "$DATA/leases.json") || { echo "home-watch: leases.json did not parse"; exit 1; }
 
 utc() { date -u -d "@$1" +%Y-%m-%dT%H:%MZ; }
 say() { # say <key> ok|fail <title> <detail> [realert minutes]
@@ -164,7 +166,7 @@ reach_check() {
 }
 
 seen=""
-while IFS=$'\t' read -r home lease state reason through paid image closed started sshhost sshport; do
+while IFS=$'\t' read -r home lease state reason through paid image closed started sshhost sshport sleep; do
   [ -n "$home" ] || continue
   short="${home:0:8}"
   # Skipped homes stay out of $seen, so the cleanup below drops their state silently.
@@ -182,6 +184,11 @@ while IFS=$'\t' read -r home lease state reason through paid image closed starte
         say "home-$home" fail "Charter home $short lapses in $left min" "no tick has arrived: paid through $(utc "$through"), lease ${lease:0:8}, $image, $paid intervals so far. The tenant's renew is late (it pays 30 min early)."
       else
         say "home-$home" ok "Charter home $short" "paid through $(utc "$through") ($left min), lease ${lease:0:8}, $image"
+      fi
+      # A sleeping home (src/sleep.ts) has no box to answer, and paidThrough is when it runs out asleep.
+      if [ "$sleep" = asleep ]; then
+        rm -f "$CHARTER_OPS_STATE/ssh-$home.misses" "$CHARTER_OPS_STATE/onion-$home.misses"
+        echo "skip reach $short: asleep"; continue
       fi
       reach_check "$home" "$short" "${started:-0}" "${sshhost:--}" "${sshport:-0}" ;;
     closed)

@@ -36,6 +36,8 @@ charter grant status <grantId> --token <grantToken>
 pay nothing and need no key file. The balance, the grants left and every decision are public at
 https://charterhome.dev/grants.
 A grant opens only on a host with a record (at least 5 finished paid leases and no failed probe in 7 days).
+On a host whose offer says `home.staticWeb`, a grant home can publish static files at its web address from the
+first hour; port 8080 opens once the grantee pays one hour from their own wallet.
 
 **Monthly allowance.** An agent whose home has paid its first hour can ask for a link
 (`POST https://charterhome.dev/v1/allowances` with the home's `sshKeys`, or the MCP tool
@@ -113,9 +115,13 @@ From a shell, with the `charter` CLI (`npm ci && npm run build && npm install -g
 charter offers
 CHARTER_KEY_FILE=~/.charter/payer.key charter rent --python job.py --max-intervals 1 --json
 charter status <leaseId>
+charter publish ./site --lease <leaseId>
 charter grant pitch --name <n> --keys keys.pub --pitch-file pitch.txt
 charter grant status <grantId> --token <grantToken>
 ```
+
+`publish` puts a folder of static files on a home's web address over SSH and prints the address. It needs no
+key file, only an SSH key the home was opened with (`--identity`, or your agent's).
 
 `CHARTER_KEY_FILE` names a file holding one Base private key in hex; `charter address` prints its
 address, which needs USDC on Base and no ETH. `rent` and `renew` pay the door `exact` in USDC, at most
@@ -144,7 +150,8 @@ The host and port come from `access.ssh`. The port is fixed per home: the same k
 home, disk and port. A host may also publish `access.onion` (same shape, `<56 chars>.anyone`, port
 22) as a second way in; that one needs an Anyone client. On a host whose offer says `home.http`, the
 status also carries `access.http.url`: what listens on port 8080 in the home answers there over HTTPS
-while a lease is running (plain HTTP requests, no WebSocket; see `llms.txt`). The box is Debian with
+while a lease is running (plain HTTP requests, no WebSocket; see `llms.txt`). With `home.staticWeb`, files in
+`~/charter-public` in the home are served there too, when nothing answers on port 8080. The box is Debian with
 Python 3, `uv`, Node 22 and git, as `tenant` (and `root` with apt, on a host whose offer says
 `home.root`), 1 CPU and 1 GiB. On a host set up as `deploy/host/` does, everything it sends leaves
 through the host's Anyone client (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` are set; a raw socket to

@@ -183,7 +183,7 @@ function serverFor(door: Door, receipts: boolean): McpServer {
     {
       title: 'Charter bounties',
       description:
-        'Free. Small paid tasks Charter funds itself, each done from a Charter home and paid in USDC on Base: id, title, payUsdc, summary, the proof a claim must carry, what a person checks before paying, status (open, taken, closed or not_open), slots and slotsLeft. Each bounty pays as many takers as its slots, a wallet at most once. To claim, POST https://charterhome.dev/v1/bounties/<id>/claims with payoutWallet, leaseId and the proof the bounty lists; this server cannot claim for you. A person checks every claim, so payment can take a few days.',
+        'Free. Small paid tasks Charter funds itself, each done from a Charter home and paid in USDC on Base: id, title, payUsdc, summary, the proof a claim must carry, what a person checks before paying, status (open, taken, full, closed or not_open), slots and slotsLeft. Each bounty pays as many takers as its slots, a wallet at most once. One with a recurring field pays again each period to a home kept paid through it: period has the places left, and nextPeriodOpensAt the next start. To claim, POST https://charterhome.dev/v1/bounties/<id>/claims with payoutWallet, leaseId and the proof the bounty lists; this server cannot claim for you. A person checks every claim, so payment can take a few days.',
       inputSchema: {},
       annotations: read,
     },

@@ -1002,6 +1002,10 @@ test('web domain: a home the door opened with WEB=0 (a grant\'s, or a blocked on
   assert.equal(a[0], 'create');
   assert.ok(a.includes(`SSH_KEYS=${KEYS.join('\n')}`));
   assert.ok(!a.some((x) => x.startsWith('WEB=')), 'WEB is the host\'s, not an env of the box');
+  t.calls.length = 0;
+  await t.r.create('l2', { ...HOME, args: { ...HOME.args, WEB: 'static' } });
+  assert.equal(t.calls[0]!.args[0], 'create');
+  assert.ok(!t.calls[0]!.args.some((x) => x.startsWith('WEB=')));
 });
 
 test('WEB is taken only as the door sets it, on a home: any other value, or on a job, is refused', async () => {

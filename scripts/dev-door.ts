@@ -128,6 +128,8 @@ const apiFor = (o: Offer): HostApi => ({
 });
 
 const dir = mkdtempSync(join(tmpdir(), 'charter-dev-door-'));
+// The two recurring bounties are on here only, in their first period.
+const devPeriodStart = Math.floor(Date.now() / 86_400_000) * 86_400_000;
 const app = doorApp({
   offers: async () => OFFERS,
   api: apiFor,
@@ -137,6 +139,6 @@ const app = doorApp({
   dataDir: dir,
   x402: 'free-for-tests',
   // Bounties open from the dev door's start, so /bounties has something to show.
-  bounties: { store: new BountyStore(join(dir, 'bounty-claims.jsonl'), Date.now), opensAt: Date.now(), firstParty: new Set() },
+  bounties: { store: new BountyStore(join(dir, 'bounty-claims.jsonl'), Date.now), opensAt: Date.now(), firstParty: new Set(), recurring: new Map([['network-week', devPeriodStart], ['weekly-fault', devPeriodStart]]) },
 });
 app.listen(port, '127.0.0.1', () => console.log(`dev door on http://127.0.0.1:${port} (no payments, fake host, interval ${intervalSeconds} s)`));

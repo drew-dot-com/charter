@@ -3232,6 +3232,24 @@ test('a home is opened with WEB=0 when the door says it gets no web address, on 
   assert.deepEqual(await run(terms, true), { SSH_KEYS: key }, 'a host with no web names is sent nothing new');
 });
 
+test('a grant home is opened with WEB=static on a host that can serve it, WEB=0 on one that cannot, and WEB=0 when blocked', async () => {
+  const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl';
+  const terms = { diskGiB: 10, retentionDays: 7, slots: 6, http: true as const };
+  const run = async (home: Offer['home'], webStatic: boolean) => {
+    const host = fakeHost();
+    const d = await start(host, { offers: async () => [{ ...OFFER, images: ['charter-home'], home }], webOff: () => true, webStatic: () => webStatic });
+    try {
+      assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: [key] } })).status, 200);
+      return host.opened[0]!.args.WEB;
+    } finally {
+      await d.close();
+    }
+  };
+  assert.equal(await run({ ...terms, staticWeb: true }, true), 'static');
+  assert.equal(await run(terms, true), '0', 'an older host would refuse WEB=static');
+  assert.equal(await run({ ...terms, staticWeb: true }, false), '0', 'blocked');
+});
+
 test('output and receipt: a malformed host 200 part answers 502 bad_host_answer without poisoning disk or signing wrong bytes', async () => {
   const badAnswers: unknown[] = [
     '<html>maintenance</html>',

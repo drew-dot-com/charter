@@ -779,12 +779,14 @@ test('windowTick stores no https address for a home lease opened with WEB=0', as
   const base = homeLease({ id: 'h' });
   store.put({ ...base, job: { ...base.job, args: { ...base.job.args, WEB: '0' } } });
   store.put(homeLease({ id: 'g', homeId: 'b'.repeat(16) }));
+  store.put({ ...base, id: 's', homeId: 'c'.repeat(16), job: { ...base.job, args: { ...base.job.args, WEB: 'static' } } });
   const homes = homeStore({ homeId: HOME_ID });
   const SSH = { host: '37.27.86.235', port: 22000, user: 'tenant' };
   const { r } = fakeRunner({ homeAccess: async () => ({ ssh: SSH, http: { url: 'https://h.example', port: 8080 } }) });
   await windowTick({ store, runner: r, homes, now: () => T0 + 1000 });
   assert.deepEqual(store.get('h')!.access, { ssh: SSH }, 'WEB=0: SSH only');
   assert.deepEqual(store.get('g')!.access, { ssh: SSH, http: { url: 'https://h.example', port: 8080 } }, 'any other home keeps its https address');
+  assert.deepEqual(store.get('s')!.access, { ssh: SSH, http: { url: 'https://h.example', port: 8080, static: true } }, 'WEB=static: the address, marked static');
 });
 
 test('homeSweep running during stop or retireHome cannot delete a newly paid home\'s disk', async () => {
