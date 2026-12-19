@@ -114,6 +114,13 @@ test('bounties check: an unreachable log and a claim past a limit both fail befo
   assert.match(s.out.join('\n'), /FAIL: period_full/);
 });
 
+test('bounties check: a network-week claim with no log url fails, instead of passing to a person unchecked', async () => {
+  const s = setup();
+  const c = s.store.add('network-week', { payoutWallet: ME, leaseId: LEASE }, 't', s.period);
+  assert.equal(await s.run(c.claimId, async () => assert.fail('nothing to fetch')), 1);
+  assert.match(s.out.join('\n'), /FAIL: the claim names no log url to check/);
+});
+
 test('bounties check: a weekly-fault claim passes the limits and is left to a person', async () => {
   const s = setup();
   const c = s.store.add('weekly-fault', { payoutWallet: ME, leaseId: LEASE, report: 'r' }, 't', s.period);
