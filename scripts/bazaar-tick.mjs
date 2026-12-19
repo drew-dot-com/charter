@@ -17,9 +17,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import { privateKeyToAccount } from 'viem/accounts';
 import { ExactEvmScheme } from '@x402/evm/exact/client';
 import { decodePaymentResponseHeader, wrapFetchWithPaymentFromConfig } from '@x402/fetch';
+import { listed } from './bazaar-catalog.mjs';
 
 const DOOR = (process.env.CHARTER_DOOR_URL ?? 'https://charterhome.dev').replace(/\/$/, '');
-const CATALOG = 'https://facilitator.payai.network/discovery/resources';
 const dryRun = process.argv.includes('--dry-run');
 const viaRent = process.argv.includes('--rent');
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
@@ -46,30 +46,6 @@ async function pickOffer() {
   const offer = offers.find((o) => o.images.includes('charter-job-python')) ?? offers[0];
   log(`offer ${offer.offerId.slice(0, 12)}… tick ${offer.tickPrice} micro-USDC per ${offer.intervalSeconds} s, ${offer.leases} paid leases so far`);
   return offer;
-}
-
-/** Whether the catalog lists a route of this door. A page is not the whole catalog: page until the door
- * is found or every entry was seen, so a listing past page one is not reported as not listed (the advice
- * that follows a false "not listed" is a rerun, and a rerun pays another tick). */
-async function listed(payTo) {
-  const mine = [];
-  let seen = 0;
-  let total;
-  for (let page = 0; page < 20; page++) {
-    const q = `?${payTo ? `payTo=${encodeURIComponent(payTo)}&` : ''}limit=100&offset=${seen}`;
-    const res = await fetch(`${CATALOG}${q}`);
-    if (!res.ok) return `catalog answered ${res.status}`;
-    const { items = [], pagination } = await json(res);
-    if (typeof pagination?.total === 'number') total = pagination.total;
-    mine.push(...items.filter((i) => typeof i.resource === 'string' && i.resource.startsWith(DOOR)));
-    seen += items.length;
-    if (mine.length) return `LISTED: ${mine.map((i) => i.resource).join(', ')}`;
-    if (items.length === 0 || items.length < 100 || (total !== undefined && seen >= total)) break;
-    if (page === 19) {
-      return `not found in the first ${seen} of ${total ?? 'unknown'} catalog entries for payee ${payTo}; the rest were not read, so this does not say the door is unlisted`;
-    }
-  }
-  return `not listed: the catalog has ${total ?? seen} entries for payee ${payTo}, none from this door`;
 }
 
 const door = await json(await fetch(`${DOOR}/v1/door`));
