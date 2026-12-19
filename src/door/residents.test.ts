@@ -64,6 +64,27 @@ test('homeFacts adds paid hours over every lease of the home and takes the earli
   assert.deepEqual(homeFacts(ls, 'C'), { residentSince: 0, paidHours: 0 });
 });
 
+test('homeFacts counts a tick at its lease interval, not as an hour', () => {
+  const at = (ticksPaidByRenter: number, intervalSeconds: number, p: Partial<DoorLease> = {}) =>
+    lease({ homeId: 'A', createdAt: 50, ticksPaidByRenter, offer: { intervalSeconds } as DoorLease['offer'], ...p });
+  // Sub-hourly: 24 half-hour ticks are 12 paid hours, so the 24 hour listing gate stays shut; 24 ticks of
+  // 30 seconds are 12 minutes, not a day. Hourly is unchanged, and a daily tick is a full day at once.
+  assert.equal(homeFacts([at(24, 1800)], 'A').paidHours, 12);
+  assert.equal(homeFacts([at(48, 1800)], 'A').paidHours, 24);
+  assert.equal(homeFacts([at(24, 30)], 'A').paidHours, 0);
+  assert.equal(homeFacts([at(24, 3600)], 'A').paidHours, 24);
+  assert.equal(homeFacts([at(1, 86_400)], 'A').paidHours, 24);
+  // Partial hours from different leases of the home add up before the floor.
+  assert.equal(homeFacts([at(1, 1800), at(1, 1800, { leaseId: '2' })], 'A').paidHours, 1);
+  assert.equal(homeFacts([at(1, 1800), at(1, 3600, { leaseId: '2' })], 'A').paidHours, 1);
+  // A poisoned stored snapshot counts nothing for that lease, never NaN or negative hours, and does not
+  // poison the leases beside it.
+  for (const bad of [at(24, 0), at(24, -3600), at(24, Number.NaN), at(24, Number.POSITIVE_INFINITY), at(Number.NaN, 3600), at(-24, 3600), at(Number.POSITIVE_INFINITY, 3600)]) {
+    assert.equal(homeFacts([bad], 'A').paidHours, 0);
+    assert.equal(homeFacts([bad, at(2, 3600, { leaseId: '2' })], 'A').paidHours, 2);
+  }
+});
+
 test('leaseLive keeps a lease that paid ahead until its paid time runs out, plus one interval and ten minutes', () => {
   const H = 3_600_000;
   const M = 60_000;
@@ -157,6 +178,42 @@ test('countTick adds an hour only when the payer is the listed wallet, in any ca
   s.countTick('lease-1', PAY);
   s.countTick('lease-1', PAY.toUpperCase().replace('0X', '0x'));
   assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 2);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidSeconds, 7200);
+});
+
+test('countTick counts a tick at its interval, accumulating sub-hour seconds', () => {
+  const s = new ResidentStore();
+  s.put(listing());
+  // 24 half-hour ticks since listing are 12 hours, not 24; the first half hour alone floors to 0 and is
+  // not lost, because the seconds are what accumulate.
+  s.countTick('lease-1', PAY, 1800);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 0);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidSeconds, 1800);
+  for (let i = 0; i < 23; i++) s.countTick('lease-1', PAY, 1800);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 12);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidSeconds, 43_200);
+  // A daily tick is 24 hours at once; another wallet's tick still counts nothing at any interval.
+  const daily = new ResidentStore();
+  daily.put(listing());
+  daily.countTick('lease-1', '0xother', 86_400);
+  daily.countTick('lease-1', PAY, 86_400);
+  assert.equal(daily.get('a'.repeat(16))?.selfPaidHours, 24);
+  // An interval that is not a positive finite number counts nothing.
+  for (const bad of [0, -1800, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const t = new ResidentStore();
+    t.put(listing());
+    t.countTick('lease-1', PAY, bad);
+    assert.equal(t.get('a'.repeat(16))?.selfPaidHours, 0);
+    assert.equal(t.get('a'.repeat(16))?.selfPaidSeconds, undefined);
+  }
+  // A listing written before selfPaidSeconds keeps its stored hours as the base.
+  const legacy = new ResidentStore();
+  legacy.put(listing({ selfPaidHours: 5 }));
+  legacy.countTick('lease-1', PAY, 1800);
+  assert.equal(legacy.get('a'.repeat(16))?.selfPaidHours, 5);
+  assert.equal(legacy.get('a'.repeat(16))?.selfPaidSeconds, 19_800);
+  legacy.countTick('lease-1', PAY, 1800);
+  assert.equal(legacy.get('a'.repeat(16))?.selfPaidHours, 6);
 });
 
 test('cardFailed keeps the first failure time, and cardOk clears it', () => {

@@ -121,8 +121,10 @@ test('a tick paid from the listed wallet after listing raises selfPaidHours by o
     assert.equal((await d.list(id)).status, 201);
     assert.equal((await d.tick(id, 24, WALLET)).status, 200);
     assert.equal(d.store.get(HOME)!.selfPaidHours, 1);
+    assert.equal(d.store.get(HOME)!.selfPaidSeconds, 3600);
     assert.equal((await d.tick(id, 25, OTHER)).status, 200);
     assert.equal(d.store.get(HOME)!.selfPaidHours, 1);
+    assert.equal(d.store.get(HOME)!.selfPaidSeconds, 3600);
   });
 });
 
@@ -334,6 +336,7 @@ test('listing again from the same wallet keeps selfPaidHours and listedAt; a new
     d.clock.t += 6_000;
     assert.equal((await d.list(id, { category: 'search', wallet: WALLET })).status, 201);
     assert.equal(d.store.get(HOME)!.selfPaidHours, 1);
+    assert.equal(d.store.get(HOME)!.selfPaidSeconds, 3600);
     assert.equal(d.store.get(HOME)!.listedAt, listedAt);
     assert.equal(d.store.get(HOME)!.category, 'search');
     assert.equal((await d.tick(id, 25, OTHER)).status, 200);
@@ -341,6 +344,7 @@ test('listing again from the same wallet keeps selfPaidHours and listedAt; a new
     d.clock.t += 6_000;
     assert.equal((await d.list(id, { category: 'search', wallet: OTHER })).status, 201);
     assert.equal(d.store.get(HOME)!.selfPaidHours, 0);
+    assert.equal(d.store.get(HOME)!.selfPaidSeconds, undefined);
     assert.equal(d.store.get(HOME)!.listedAt, d.clock.t);
     assert.equal(d.store.get(HOME)!.wallet, OTHER);
   });
