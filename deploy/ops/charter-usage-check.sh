@@ -38,14 +38,16 @@ mkdir -p "$STATE"
 alert=0; [ "${1:-}" = --alert ] && alert=1
 
 # Python prints one message per event, separated by a NUL. With --alert it writes the candidate
-# seen set to usage-seen.json.tmp only; the shell commits it (mv over usage-seen.json) once every
-# alert has been delivered, so a failed send leaves the events unseen and the next run retries.
-out="$(mktemp)"; trap 'rm -f "$out"' EXIT
-seen_tmp="$STATE/usage-seen.json.tmp"
-[ "$alert" = 1 ] && rm -f "$seen_tmp" # never commit a stale candidate from an earlier failed run
+# seen set to this run's own usage-seen.json.tmp.$$ only; the shell commits it (mv over
+# usage-seen.json) once every alert has been delivered, so a failed send leaves the events
+# unseen and the next run retries. The per-run name means an overlapping run can neither
+# commit nor delete this run's candidate while delivery is still in flight.
+out="$(mktemp)"
+seen_tmp="$STATE/usage-seen.json.tmp.$$"
+trap 'rm -f "$out" "$seen_tmp"' EXIT
 if ! USAGE_ALERT=$alert USAGE_STATE="$STATE/usage-seen.json" USAGE_DATA="$DATA" USAGE_OUT="$out" \
   USAGE_SHOW_ALL="${USAGE_SHOW_ALL:-0}" FIRST_PARTY_PAYERS="${FIRST_PARTY_PAYERS:-}" PROBE_PAYERS="${PROBE_PAYERS:-}" \
-  USAGE_BILLER="${CHARTER_ALLOW_ADDRESS:-}" python3 -I - <<'EOF'
+  USAGE_BILLER="${CHARTER_ALLOW_ADDRESS:-}" USAGE_SEEN_TMP="$seen_tmp" python3 -I - <<'EOF'
 import json, os, sys
 alert = os.environ["USAGE_ALERT"] == "1"
 state_file = os.environ["USAGE_STATE"]
@@ -186,7 +188,7 @@ if first and not (os.environ["USAGE_SHOW_ALL"] == "1" and not alert):
     out = []  # the first run only records what is already there
 if alert:
     # Candidate only: the shell replaces the state file after every alert is delivered.
-    json.dump({k: sorted(v) for k, v in S.items()}, open(state_file + ".tmp", "w"))
+    json.dump({k: sorted(v) for k, v in S.items()}, open(os.environ["USAGE_SEEN_TMP"], "w"))
 open(os.environ["USAGE_OUT"], "w").write("\0".join(out))
 EOF
 then
