@@ -22,7 +22,7 @@ import { HostError } from '../tenant/host-api.js';
 import type { JobSpec, Offer } from '../types.js';
 import { BASE_USDC, type Gate } from '../x402/seller.js';
 import { stubGate } from './x402.js';
-import { CapitalCapError, channelSalt, DepositPendingError, DepositTimeoutError, doorPayer, httpHostApi, DOOR_MAX_TIMEOUT_SECONDS, MAX_OUTPUT_PARTS, PENDING_CHECK_MS, paysOnly, UnexpectedPaymentError, type DepositFor, type DoorPayer, type ReadContract } from './host-http.js';
+import { CapitalCapError, channelSalt, DepositPendingError, DepositTimeoutError, doorPayer, httpHostApi, DOOR_MAX_TIMEOUT_SECONDS, MAX_HOST_ANSWER_BYTES, MAX_OUTPUT_PARTS, PENDING_CHECK_MS, paysOnly, UnexpectedPaymentError, type DepositFor, type DoorPayer, type ReadContract } from './host-http.js';
 import { CapitalBook } from './capital.js';
 import { HostQueue } from './host-queue.js';
 import { reapChannels } from './hosts.js';
@@ -946,4 +946,31 @@ test('a paid tick whose answer is lost is booked at once, and the honest host th
   } finally {
     t.done();
   }
+});
+
+test('a host answer past MAX_HOST_ANSWER_BYTES is refused as it streams, not read whole', async () => {
+  let pulled = 0;
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(c) {
+      pulled++;
+      c.enqueue(new Uint8Array(64 * 1024).fill(97));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const fetchStub = (async () => new Response(body, { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  const payer = { address: DOOR.address, account: DOOR, paidFetch: () => fetchStub, charged: async () => 0n } as unknown as DoorPayer;
+  const api = httpHostApi(offerAt('https://host.example'), { payer, queue: new HostQueue(), now: () => T0, fetch: fetchStub });
+  await assert.rejects(
+    api.status('a'.repeat(32)),
+    (e: unknown) => e instanceof HostError && e.status === 502 && e.error === 'bad_host_answer',
+  );
+  assert.equal(cancelled, true, 'the stream is cancelled at the cap');
+  assert.ok(pulled <= MAX_HOST_ANSWER_BYTES / (64 * 1024) + 2, `only ${pulled} chunks were pulled`);
+  // Control: an ordinary small answer still reads.
+  const okFetch = (async () => Response.json({ lease: { id: 'a'.repeat(32), state: 'running' } })) as typeof fetch;
+  const okApi = httpHostApi(offerAt('https://host.example'), { payer, queue: new HostQueue(), now: () => T0, fetch: okFetch });
+  assert.equal((await okApi.status('a'.repeat(32))).state, 'running');
 });
