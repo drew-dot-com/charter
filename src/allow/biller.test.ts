@@ -172,6 +172,8 @@ class FakeChain implements Chain {
   spent = 0n;
   periodEndsAt = T0 + 20 * DAY;
   canPullAnswer?: Awaited<ReturnType<Chain['canPull']>>;
+  /** Optional simulated account USDC balance for balance-aware canPull + usdc() tests. */
+  balance?: bigint;
   /** The pull lands on chain but its answer is lost. */
   pullLostAnswer = false;
   /** The pull is broadcast but still pending: nothing on chain yet, and its answer is lost. */
@@ -199,7 +201,11 @@ class FakeChain implements Chain {
   async canPull(_p: SignedPermission, micro: bigint) {
     this.calls.push(`canPull:${micro}`);
     this.onCanPull?.();
-    return this.canPullAnswer ?? { ok: true as const };
+    if (this.canPullAnswer !== undefined) return this.canPullAnswer;
+    if (this.balance !== undefined && this.balance < micro) {
+      return { ok: false as const, why: 'short' as const, detail: `the account holds ${this.balance} micro-USDC, short of ${micro}` };
+    }
+    return { ok: true as const };
   }
 
   async pull(_p: SignedPermission, micro: bigint) {
@@ -225,7 +231,7 @@ class FakeChain implements Chain {
   }
 
   async usdc() {
-    return 10_000_000n;
+    return this.balance ?? 10_000_000n;
   }
 
   async eth() {
@@ -1389,4 +1395,39 @@ test('settling an unanswered tick restores a short allowance to active, unless a
   await r2.run();
   assert.equal(r2.door.stateOf(two.id), 'ended');
   assert.ok(!r2.door.posts.some((p) => p.json.state === 'active'));
+});
+
+test('haveCredit pulls whole affordable ticks when wallet holds >= 1 tick but less than PULL_TICKS', async () => {
+  const r = rig();
+  // Wallet holds 150_000n (21 ticks of 7_000n + 3_000n dust), less than 24 ticks (168_000n).
+  r.chain.balance = 150_000n;
+  const { id } = r.door.home({ state: 'active' });
+  await r.run();
+  assert.equal(r.door.stateOf(id), 'active', 'must not flip to short when wallet covers 21 ticks');
+  assert.deepEqual(r.chain.sends(), ['pull:147000'], 'must pull 21 whole ticks (leaving 3_000n dust untouched)');
+  assert.equal(r.door.tickPays().length, 1);
+  assert.equal(r.credit(id), '140000');
+});
+
+test('haveCredit combines existing partial credit with remaining wallet balance to cover affordable ticks', async () => {
+  const r = rig();
+  // Existing credit 3_000n + wallet 5_000n = 8_000n (covers 1 tick of 7_000n by pulling 4_000n).
+  r.chain.balance = 5_000n;
+  const { id } = r.door.home({ state: 'active' });
+  r.state.entries[id] = { allowanceId: id, creditMicro: '3000' };
+  await r.run();
+  assert.equal(r.door.stateOf(id), 'active');
+  assert.deepEqual(r.chain.sends(), ['pull:4000']);
+  assert.equal(r.door.tickPays().length, 1);
+  assert.equal(r.credit(id), '0');
+
+  // When existing credit + wallet balance is still under 1 tick, goes short without pulling.
+  const r2 = rig();
+  r2.chain.balance = 3_999n;
+  const two = r2.door.home({ state: 'active' });
+  r2.state.entries[two.id] = { allowanceId: two.id, creditMicro: '3000' };
+  await r2.run();
+  assert.equal(r2.door.stateOf(two.id), 'short');
+  assert.deepEqual(r2.chain.sends(), []);
+  assert.equal(r2.door.tickPays().length, 0);
 });

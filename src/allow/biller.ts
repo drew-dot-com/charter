@@ -609,12 +609,25 @@ class One {
     if (credit >= tick) return true;
     if (this.e.nextTryAt !== undefined && this.e.nextTryAt > this.t) return false;
     if (this.t >= st.periodEndsAt - PERIOD_EDGE_MS) return false; // wait for the next period to pull
-    const need = pullNeed(credit, tick, st.remainingMicro);
+    let need = pullNeed(credit, tick, st.remainingMicro);
     if (need === 0n) {
       await this.post({ state: 'spent_for_period', remainingMicro: st.remainingMicro.toString(), periodEndsAt: st.periodEndsAt });
       return false;
     }
-    const c = await this.d.chain.canPull(this.p, need);
+    let c = await this.d.chain.canPull(this.p, need);
+    // If the account cannot cover a full PULL_TICKS batch, pull as many whole ticks as its current USDC balance
+    // (combined with existing credit) can cover so a home never lapses with affordable hours left in the wallet.
+    const minNeed = tick - credit;
+    if (!c.ok && c.why === 'short' && need > minNeed) {
+      const held = await this.d.chain.usdc(this.p.permission.account);
+      if (held >= minNeed && held < need) {
+        const partial = ((credit + held) / tick) * tick - credit;
+        if (partial >= minNeed && partial < need) {
+          need = partial;
+          c = await this.d.chain.canPull(this.p, need);
+        }
+      }
+    }
     if (!c.ok) {
       if (c.why === 'short') {
         this.e.nextTryAt = this.t + SHORT_RETRY_MS;
