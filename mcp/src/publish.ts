@@ -183,6 +183,13 @@ export async function publishSite(io: PublishIo, dir: string, to: PublishTarget,
       // No prompts: the caller may be an agent with no terminal.
       '-o', 'BatchMode=yes',
       '-o', 'StrictHostKeyChecking=accept-new',
+      // A home that stopped answering must not hold the publish for the TCP
+      // timeout: bound the connect, and a peer that goes silent mid-upload.
+      // Server-alive probes are answered during a slow upload, so a slow
+      // link is not cut, only a dead one.
+      '-o', 'ConnectTimeout=15',
+      '-o', 'ServerAliveInterval=15',
+      '-o', 'ServerAliveCountMax=4',
       ...(identity ? ['-i', identity, '-o', 'IdentitiesOnly=yes'] : []),
       '--', `tenant@${to.ssh.host}`, REMOTE_SCRIPT,
     ],
