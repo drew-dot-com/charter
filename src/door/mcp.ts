@@ -12,6 +12,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import { slidingLimit } from './limit.js';
+import { cleanAccess } from '../access.js';
 
 /** JSON-RPC posts one caller may make in a minute. A client spends three on connecting and listing tools. */
 export const MCP_POSTS_PER_MINUTE = 60;
@@ -215,7 +216,9 @@ function serverFor(door: Door, receipts: boolean): McpServer {
         if (r.status !== 200 || !l) throw new Error(`the lease read answered ${errorOf(r)}`);
         const parts = Number.isSafeInteger(l.outputParts) && l.outputParts > 0 ? (l.outputParts as number) : 0;
         const finished = l.state === 'done' || l.state === 'closed';
-        return { ...r.body, ...(finished && parts > 0 ? { output: await outputOf(door, leaseId, parts) } : {}) };
+        const access = cleanAccess(l.access);
+        const lease = { ...l, ...(access === undefined ? {} : { access }) };
+        return { ...r.body, lease, ...(finished && parts > 0 ? { output: await outputOf(door, leaseId, parts) } : {}) };
       }),
   );
 
