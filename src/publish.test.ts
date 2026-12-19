@@ -118,6 +118,14 @@ test('publishSite: an address that keeps answering something else is said, not h
   assert.equal(r.index, false);
 });
 
+test('publishSite: the live check probes the smallest non-empty file, not a large index.html', async () => {
+  const asked: Array<[string, number]> = [];
+  const f = fakeIo({ get: async (url, maxBytes) => (asked.push([url, maxBytes]), url.endsWith('/tiny.txt') ? Buffer.from('hi') : undefined) });
+  const r = await publishSite(f.io, site({ 'index.html': 'x'.repeat(10_000), 'tiny.txt': 'hi', 'empty.txt': '' }), TO);
+  assert.equal(r.live, true);
+  assert.deepEqual(asked, [[`${TO.url}/tiny.txt`, 3]]);
+});
+
 test('publishSite: a failed ssh is an error with ssh\'s own words, and a bad folder never reaches ssh', async () => {
   const f = fakeIo({ ssh: async () => ({ code: 255, stderr: 'tenant@37.27.86.235: Permission denied (publickey).\n' }) });
   await assert.rejects(publishSite(f.io, site({ a: 'x' }), TO), /Permission denied/);
