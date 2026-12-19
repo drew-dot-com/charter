@@ -118,6 +118,12 @@ export function loadKey(file: string, make: boolean): `0x${string}` | undefined 
     throw new Error(`${file} holds no key: an interrupted first run left it empty. Delete the file and start again to make a new key.`);
   }
   if (!KEY.test(key)) throw new Error(`${file} must hold one private key: 0x and 64 hex digits`);
+  // A key-shaped string can still be no key at all: zero, or at or past the secp256k1 curve order.
+  // Left to privateKeyToAccount, that stops the server with an error naming neither the file nor the fix.
+  const scalar = BigInt(key);
+  if (scalar === 0n || scalar >= 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n) {
+    throw new Error(`${file} holds 64 hex digits that are not a private key (zero, or past the curve order): put a real key there, or delete the file to make a new one.`);
+  }
   return key as `0x${string}`;
 }
 
