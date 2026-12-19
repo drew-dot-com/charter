@@ -297,8 +297,11 @@ export function wakeHandler(deps: HostDeps): express.RequestHandler {
     if (!lease) return void res.status(404).json({ error: 'not_found' });
     if (lease.state !== 'running') return void res.status(409).json({ error: 'not_running' });
     let next = lease;
-    if (asleep(lease)) next = reschedule(lease, { wakeAt: deps.now() });
-    else if (lease.sleep) {
+    if (asleep(lease)) {
+      // Due now: the failed-wake wait must not be put back when a stopping box finishes stopping.
+      const { failures: _failures, ...sleep } = reschedule(lease, { wakeAt: deps.now() }).sleep!;
+      next = { ...lease, sleep };
+    } else if (lease.sleep) {
       const { sleep: _ended, ...rest } = lease;
       next = rest;
     }
