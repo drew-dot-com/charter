@@ -163,6 +163,11 @@ function isPublicHostname(host: string): boolean {
   return true;
 }
 
+/** Whether `host` is a public address a host-sent login or web address may name: a public IPv4, or a public DNS name. */
+function isPublicHost(host: string): boolean {
+  return IPV4.test(host) ? isPublicIPv4(host) : HOSTNAME.test(host) && !host.startsWith('-') && isPublicHostname(host);
+}
+
 /**
  * How a tenant reaches its home: plain ssh to a public host, or through Anyone for an onion host (the port is
  * the tenant's own SOCKS port). The line is meant to be pasted into a shell and is built from what the host
@@ -176,9 +181,7 @@ export function sshLine(a: HomeAccess): string | undefined {
     return `ssh -o ProxyCommand="nc -x 127.0.0.1:<your Anyone SOCKS port> %h %p" tenant@${host}`;
   }
   if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) return undefined;
-  const plain = IPV4.test(host)
-    ? isPublicIPv4(host)
-    : HOSTNAME.test(host) && !host.startsWith('-') && isPublicHostname(host);
+  const plain = isPublicHost(host);
   if (host.toLowerCase().endsWith('.anyone') || host.startsWith('-') || !plain) return undefined;
   return `ssh -p ${port} tenant@${host}`;
 }
@@ -478,7 +481,10 @@ function extraAccess(a: HomeAccess): Pick<HomeAccess, 'onion' | 'http'> {
   const url = a.http?.url;
   if (typeof url === 'string' && url.startsWith('https://')) {
     const name = url.slice('https://'.length);
-    if (HOSTNAME.test(name) && name.includes('.') && !name.toLowerCase().endsWith('.anyone')) {
+    // The same public-host rule as the ssh login: a name that is really this machine or the local
+    // network (127.0.0.1, 0x7f.0.0.1, a .localhost or .local name) is not the home's web address,
+    // and publish would otherwise probe it from the tenant's own machine.
+    if (HOSTNAME.test(name) && name.includes('.') && !name.toLowerCase().endsWith('.anyone') && isPublicHost(name)) {
       const port = a.http?.port;
       out.http = { url, port: typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 8080, ...(a.http?.static === true ? { static: true as const } : {}) };
     }

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { DEFAULT_DOOR, formatUsdc, idleWaitMs, runCli, sshLine, type CliDeps } from './cli.js';
+import { DEFAULT_DOOR, formatUsdc, idleWaitMs, runCli, sshLine, validAccess, type CliDeps } from './cli.js';
 import type { Answer, DoorClient } from './fund/door-client.js';
 
 const KEY_HEX = '59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d';
@@ -871,4 +871,14 @@ test('status says a static address serves files, not port 8080', async () => {
   assert.ok(r.out.includes(`${HOME_ACCESS.http.url} (serves the files in ~/charter-public)`), r.out.join('\n'));
   const json = JSON.parse((await publishCli(['status', LEASE, '--json'], door)).out[0]!);
   assert.equal(json.access.http.static, true);
+});
+
+test('a home web address on a non-public host is dropped, as a non-public ssh login is', () => {
+  const ssh = { host: 'host.example.com', port: 22003, user: 'tenant' as const };
+  for (const url of ['https://127.0.0.1', 'https://10.0.0.5', 'https://192.168.1.1', 'https://169.254.169.254', 'https://0x7f.0.0.1', 'https://127.1', 'https://foo.localhost', 'https://router.local']) {
+    assert.equal(validAccess({ ssh, http: { url, port: 8080 } })?.http, undefined, url);
+  }
+  for (const url of ['https://habc123.homes.example.com', 'https://37.27.86.235']) {
+    assert.equal(validAccess({ ssh, http: { url, port: 8080 } })?.http?.url, url, url);
+  }
 });
