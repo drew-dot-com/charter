@@ -26,12 +26,10 @@ export interface GrantsData {
 
 /** Micro-USDC (6 decimals) as a decimal string, by integer math: no float error. */
 export function formatBalance(micro: string | number): string {
-  let n: bigint;
-  try {
-    n = BigInt(micro);
-  } catch {
-    return 'unknown';
-  }
+  // Decimal micro-USDC only: BigInt alone reads '' as 0 and '0x10' as 16, so a malformed
+  // balance would show as a real one instead of unknown, as 'junk' already does.
+  if (typeof micro === 'string' ? !/^\d+$/.test(micro) : !Number.isSafeInteger(micro)) return 'unknown';
+  const n = BigInt(micro);
   if (n < 0n) return 'unknown';
   const whole = n / 1_000_000n;
   const frac = (n % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '');
