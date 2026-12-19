@@ -39,7 +39,8 @@ export interface LocalSite {
 
 /**
  * The folder's files, checked before anything is sent. A symlink is refused rather than followed or dropped: it
- * could name a file outside the folder. So is anything else that is not a regular file or a folder.
+ * could name a file outside the folder. So is a hard link (more than one name for the file, so another name may
+ * be outside the folder), and anything else that is not a regular file or a folder.
  */
 export function collectSite(dir: string): LocalSite {
   if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`${dir} is not a folder`);
@@ -59,6 +60,7 @@ export function collectSite(dir: string): LocalSite {
       if (s.isSymbolicLink()) throw new Error(`${path} is a symlink: put the file itself in the folder; nothing was sent`);
       if (s.isDirectory()) walk(path);
       else if (!s.isFile()) throw new Error(`${path} is not a regular file; nothing was sent`);
+      else if (s.nlink > 1) throw new Error(`${path} is a hard link: put a copy of the file itself in the folder; nothing was sent`);
       else {
         found.push(path);
         size += s.size;
@@ -74,7 +76,7 @@ export function collectSite(dir: string): LocalSite {
     const fd = openSync(join(dir, path), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     try {
       const s = fstatSync(fd);
-      if (!s.isFile() || bytes + s.size > SITE_MAX_BYTES) throw new Error(`${path} changed while it was read; nothing was sent`);
+      if (!s.isFile() || s.nlink > 1 || bytes + s.size > SITE_MAX_BYTES) throw new Error(`${path} changed while it was read; nothing was sent`);
       const data = readFileSync(fd);
       bytes += data.length;
       return { path, data };
