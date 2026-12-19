@@ -82,7 +82,11 @@ export function homeIdOf(normalized: string[]): string {
 }
 
 function isUrl(v: unknown): v is string {
-  if (typeof v !== 'string' || v.length > 2000 || v.includes(',')) return false;
+  // No space or control character: the URL parser strips tabs and newlines and encodes the
+  // rest, so such a string fetches a different address than the one stored in the job and
+  // printed in logs, and a newline or escape in it forges log lines and terminal output.
+  // The percent-encoded form of the same address is taken.
+  if (typeof v !== 'string' || v.length > 2000 || v.includes(',') || /[\u0000-\u0020\u007f]/.test(v)) return false;
   try {
     const u = new URL(v);
     return u.protocol === 'http:' || u.protocol === 'https:';

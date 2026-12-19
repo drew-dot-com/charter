@@ -164,3 +164,10 @@ test('jobFromBody: home.image picks the hermes image, defaults to the home, and 
   }
   assert.deepEqual(HOME_IMAGES, ['charter-home', 'charter-hermes']);
 });
+
+test('jobFromBody: a fetch URL with a space or control character is refused, its encoded form taken', () => {
+  for (const url of ['https://a.com/x y', 'https://a.com/\nhttps://evil.com', 'https://a.com/\t', ' https://a.com/', 'https://a.com/\u001b[31mred', 'https://a.com/\u007f']) {
+    assert.equal(jobFromBody({ urls: [url] }), null, JSON.stringify(url));
+  }
+  assert.deepEqual(jobFromBody({ urls: ['https://a.com/x%20y'] }), fetchJob(['https://a.com/x%20y']));
+});
