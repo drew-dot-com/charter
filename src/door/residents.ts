@@ -29,8 +29,13 @@ export interface ResidentListing {
   wallet: string;
   /** Epoch ms. */
   listedAt: number;
-  /** Hours the door has seen paid from `wallet` since listing. */
+  /** Whole hours the door has seen paid from `wallet` since listing: `selfPaidSeconds` floored to hours. */
   selfPaidHours: number;
+  /**
+   * Seconds paid from `wallet` since listing, one lease interval per settled tick. Absent on a listing
+   * written before this field: its stored `selfPaidHours` are taken as-is and counting resumes from them.
+   */
+  selfPaidSeconds?: number;
   /** Epoch ms of the last time the card answered. */
   cardSeenAt?: number;
   /** Epoch ms of the first failed check in the current run of failures. */
@@ -91,13 +96,20 @@ export class ResidentStore {
     return true;
   }
 
-  /** One paid hour on a lease counts toward the listing only when the payer is the listed wallet. */
-  countTick(leaseId: string, payer: string | undefined): void {
+  /**
+   * One settled tick counts toward the listing only when the payer is the listed wallet, and it counts
+   * for the lease's interval, not an hour: a tick is an hour only at a 3600 s interval. An interval that
+   * is not a positive finite number (a stored snapshot no writer produces) counts for nothing rather
+   * than inventing an hour.
+   */
+  countTick(leaseId: string, payer: string | undefined, intervalSeconds: number): void {
     if (payer === undefined) return;
+    if (!Number.isFinite(intervalSeconds) || intervalSeconds <= 0) return;
     const map = this.load();
     const l = [...map.values()].find((x) => x.leaseId === leaseId);
     if (!l || l.wallet !== payer.toLowerCase()) return;
-    l.selfPaidHours += 1;
+    l.selfPaidSeconds = (l.selfPaidSeconds ?? l.selfPaidHours * 3600) + intervalSeconds;
+    l.selfPaidHours = Math.floor(l.selfPaidSeconds / 3600);
     this.save(map);
   }
 
@@ -154,16 +166,24 @@ export function parseCard(raw: string): { payTo: string } | undefined {
   return { payTo: card.payTo.toLowerCase() };
 }
 
-/** Earliest start and paid hours over every lease of one home. */
+/**
+ * Earliest start and paid hours over every lease of one home. A tick buys one interval, which is an
+ * hour only at a 3600 s interval, so paid seconds are summed per lease and floored to whole hours once
+ * at the end: partial hours from different leases still add up. A lease whose stored tick count or
+ * interval is not a positive finite number contributes no paid time.
+ */
 export function homeFacts(leases: DoorLease[], homeId: string): { residentSince: number; paidHours: number } {
   let residentSince = 0;
-  let paidHours = 0;
+  let paidSeconds = 0;
   for (const l of leases) {
     if (l.homeId !== homeId) continue;
     if (residentSince === 0 || l.createdAt < residentSince) residentSince = l.createdAt;
-    paidHours += l.ticksPaidByRenter;
+    const { ticksPaidByRenter: ticks, offer } = l;
+    if (Number.isFinite(ticks) && ticks > 0 && Number.isFinite(offer.intervalSeconds) && offer.intervalSeconds > 0) {
+      paidSeconds += ticks * offer.intervalSeconds;
+    }
   }
-  return { residentSince, paidHours };
+  return { residentSince, paidHours: Math.floor(paidSeconds / 3600) };
 }
 
 /**

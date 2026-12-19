@@ -150,13 +150,59 @@ test('put lower-cases the wallet and a second put of the same home replaces it',
 test('countTick adds an hour only when the payer is the listed wallet, in any case', () => {
   const s = new ResidentStore();
   s.put(listing());
-  s.countTick('lease-1', '0xother');
-  s.countTick('lease-1', undefined);
-  s.countTick('nope', PAY);
+  s.countTick('lease-1', '0xother', 3600);
+  s.countTick('lease-1', undefined, 3600);
+  s.countTick('nope', PAY, 3600);
   assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 0);
-  s.countTick('lease-1', PAY);
-  s.countTick('lease-1', PAY.toUpperCase().replace('0X', '0x'));
+  s.countTick('lease-1', PAY, 3600);
+  s.countTick('lease-1', PAY.toUpperCase().replace('0X', '0x'), 3600);
   assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 2);
+});
+
+test('homeFacts counts a tick as its interval, not an hour, in both directions', () => {
+  const at = (ticksPaidByRenter: number, intervalSeconds: number) =>
+    lease({ homeId: 'A', createdAt: 7, ticksPaidByRenter, offer: { intervalSeconds } as DoorLease['offer'] });
+  // Hourly control: unchanged.
+  assert.equal(homeFacts([at(24, 3600)], 'A').paidHours, 24);
+  // Sub-hourly: 24 half-hour ticks are 12 paid hours, so the 24-hour listing gate stays shut;
+  // 24 one-minute ticks are 24 paid minutes, no whole hour at all.
+  assert.equal(homeFacts([at(24, 1800)], 'A').paidHours, 12);
+  assert.equal(homeFacts([at(24, 60)], 'A').paidHours, 0);
+  assert.equal(homeFacts([at(48, 1800)], 'A').paidHours, 24);
+  // Super-hourly: one daily tick is a full day paid.
+  assert.equal(homeFacts([at(1, 86_400)], 'A').paidHours, 24);
+  // Partial hours from different leases add up before the floor.
+  assert.equal(homeFacts([at(1, 1800), at(1, 1800)], 'A').paidHours, 1);
+  assert.equal(homeFacts([at(1, 1800)], 'A').paidHours, 0);
+  // A stored snapshot with no usable interval or tick count contributes no paid time, and never NaN.
+  for (const bad of [at(24, 0), at(24, -3600), at(24, Number.NaN), at(24, Number.POSITIVE_INFINITY), at(-3, 3600), at(Number.NaN, 3600)]) {
+    assert.equal(homeFacts([bad], 'A').paidHours, 0);
+  }
+  assert.equal(homeFacts([at(24, 0), at(2, 3600)], 'A').paidHours, 2);
+});
+
+test('countTick counts a tick as its interval, so sub-hourly ticks add up to whole hours only when paid', () => {
+  const s = new ResidentStore();
+  s.put(listing());
+  for (let i = 0; i < 23; i++) s.countTick('lease-1', PAY, 1800);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 11);
+  s.countTick('lease-1', PAY, 1800);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 12);
+  // One daily tick is 24 more paid hours.
+  s.countTick('lease-1', PAY, 86_400);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 36);
+  // An interval no writer produces counts for nothing instead of inventing an hour.
+  for (const bad of [0, -3600, Number.NaN, Number.POSITIVE_INFINITY]) s.countTick('lease-1', PAY, bad);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 36);
+});
+
+test('countTick resumes from a listing written before selfPaidSeconds, keeping its stored hours', () => {
+  const s = new ResidentStore();
+  s.put(listing({ selfPaidHours: 5 }));
+  s.countTick('lease-1', PAY, 1800);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 5);
+  s.countTick('lease-1', PAY, 1800);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 6);
 });
 
 test('cardFailed keeps the first failure time, and cardOk clears it', () => {
@@ -178,7 +224,7 @@ test('a store with a file gives back its listings and counters to a second insta
   const file = join(mkdtempSync(join(tmpdir(), 'residents-')), 'sub', 'residents.json');
   const a = new ResidentStore(file);
   a.put(listing());
-  a.countTick('lease-1', PAY);
+  a.countTick('lease-1', PAY, 3600);
   a.cardFailed('a'.repeat(16), 9);
   const b = new ResidentStore(file);
   assert.equal(b.get('a'.repeat(16))?.selfPaidHours, 1);
