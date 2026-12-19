@@ -43,11 +43,11 @@ export function geminiModel(apiKey: string, allowCall: () => boolean, client?: G
         candidates?: Array<{ finishReason?: string; content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
       };
       if (res?.promptFeedback?.blockReason) throw new Error(`gemini blocked the prompt: ${res.promptFeedback.blockReason}`);
-      const cand = res?.candidates?.[0];
-      if (!cand) throw new Error('gemini returned no candidate');
+      const cand = Array.isArray(res?.candidates) ? res.candidates[0] : undefined;
+      if (!cand || typeof cand !== 'object') throw new Error('gemini returned no candidate');
       if (cand.finishReason !== 'STOP') throw new Error(`gemini did not finish: ${cand.finishReason ?? 'no finish reason'}`);
-      const text = (cand.content?.parts ?? [])
-        .filter((p) => !p.thought && typeof p.text === 'string')
+      const text = (Array.isArray(cand.content?.parts) ? cand.content.parts : [])
+        .filter((p) => p !== null && typeof p === 'object' && !p.thought && typeof p.text === 'string')
         .map((p) => p.text)
         .join('');
       if (!text) throw new Error('gemini returned no text');
