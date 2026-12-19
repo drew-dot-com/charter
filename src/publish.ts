@@ -17,6 +17,13 @@ export const SITE_DIR = 'charter-public';
  */
 export const SITE_MAX_BYTES = 20 * 1024 * 1024;
 export const SITE_MAX_FILES = 1000;
+/**
+ * The most entries (files, folders and hidden names together) the walk looks at. The file and byte
+ * caps bound what is sent, but empty folders and hidden names counted toward neither, so a folder
+ * of a million empty directories was walked whole (and every hidden name kept for the skipped list)
+ * before any refusal. Ten entries a file is far past an ordinary site's folders.
+ */
+export const SITE_MAX_ENTRIES = 10 * SITE_MAX_FILES;
 export const SITE_MAX_TEXT = '20 MiB or 1000 files';
 
 /** Whether one name in a path is served: a hidden one (.env, .git) never is, but for .well-known. */
@@ -46,9 +53,11 @@ export function collectSite(dir: string): LocalSite {
   const found: string[] = [];
   const skipped: string[] = [];
   let size = 0;
+  let entries = 0;
   const tooBig = () => new Error(`${dir} is over what a home's site may hold (${SITE_MAX_TEXT}); nothing was sent`);
   const walk = (rel: string): void => {
     for (const name of readdirSync(join(dir, rel)).sort()) {
+      if (++entries > SITE_MAX_ENTRIES) throw new Error(`${dir} holds over ${SITE_MAX_ENTRIES} entries (files, folders and hidden names); nothing was sent`);
       const path = rel ? `${rel}/${name}` : name;
       if (!servedName(name)) {
         skipped.push(path);
