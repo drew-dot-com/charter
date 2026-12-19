@@ -125,3 +125,12 @@ test('an offer carries home.staticWeb, only as true', () => {
   assert.equal('staticWeb' in offerFromJson(offerToJson(offer({ home })))!.home!, false);
   assert.equal(offerFromJson(json({ home: { ...home, staticWeb: 'yes' } })), null);
 });
+
+test('an offer lists at most sixteen distinct images, and repeats are kept once', () => {
+  const names = Array.from({ length: 16 }, (_, i) => `image-${i}`);
+  assert.deepEqual(offerFromJson(json({ images: names }))!.images, names);
+  assert.equal(offerFromJson(json({ images: [...names, 'image-16'] })), null);
+  assert.deepEqual(offerFromJson(json({ images: ['alpine:3.20', 'alpine:3.20', 'charter-home', 'alpine:3.20'] }))!.images, ['alpine:3.20', 'charter-home']);
+  assert.deepEqual(offerFromJson(json({ images: Array.from({ length: 1_000 }, () => 'alpine:3.20') }))!.images, ['alpine:3.20']);
+  assert.deepEqual(offerFromJson(json({ images: [] }))!.images, [], 'no images is still a v1 offer');
+});

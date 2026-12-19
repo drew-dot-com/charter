@@ -9,6 +9,13 @@ export function offerToJson(o: Offer): string {
 const MAX_URL_CHARS = 2048;
 
 /**
+ * The most images an offer may list. There are four job images (JOB_IMAGES in src/images.ts), so
+ * sixteen leaves a host room for variants; more is a host filling every copy of the offer the door
+ * stores and re-serves, the CLI joins into one line and the web page turns into chips.
+ */
+const MAX_IMAGES = 16;
+
+/**
  * The longest paid interval an offer may carry: one day. The door derives its batch-claim idle window
  * from the longest lease interval it has opened (twice the interval), so an unbounded interval would
  * let one host freeze every claim and refund door-wide. A day is far above every interval in use
@@ -75,6 +82,10 @@ export function offerFromJson(text: string): Offer | null {
     return null;
   }
   if (!isStringArray(c.images)) return null;
+  // One entry per image: a repeat names nothing new, and keeping it only repeats the chip and the
+  // CLI line. The count is of distinct images, so a list of repeats is the short list it names.
+  const images = [...new Set(c.images)];
+  if (images.length > MAX_IMAGES) return null;
   if (typeof c.hiddenHost !== 'boolean' || typeof c.hiddenEgress !== 'boolean') return null;
 
   let home: Offer['home'];
@@ -124,7 +135,7 @@ export function offerFromJson(text: string): Offer | null {
     tickPrice,
     openPrice,
     statusPrice,
-    images: c.images,
+    images,
     hiddenHost: c.hiddenHost,
     hiddenEgress: c.hiddenEgress,
     expiresAt: c.expiresAt,
