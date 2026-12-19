@@ -324,6 +324,30 @@ test('offers lists what the door lists, with no key', async () => {
   assert.equal(door.built[0]!.key, undefined);
 });
 
+test("offers prints the hidden egress, the home's extras, the host's record and a wait for funding", async () => {
+  const door = fakeDoor({
+    clock: { t: 0 },
+    offers: [
+      offer(`${HOST}:o1`, {
+        hiddenEgress: true,
+        home: { diskGiB: 10, retentionDays: 7, slots: 6, free: 5, tested: true, root: true, http: true },
+        record: { probesPassed: 18, leasesFinished: 19, successRate: 0.9047619047619048, new: false },
+      }),
+      offer(`${OTHER}:o2`, {
+        home: { diskGiB: 2, retentionDays: 7, slots: 1, free: 1, tested: false },
+        record: { probesPassed: 1, leasesFinished: 0, successRate: 1, new: true, funding: 'waiting' },
+      }),
+    ],
+  });
+  const r = await cli(['offers'], {}, door);
+  assert.equal(r.code, 0, r.err);
+  const [first, second] = r.out.split('\n');
+  assert.match(first!, /home 10 GiB, 5 of 6 free, root, https address {2}host not hidden {2}hidden egress {2}19 leases finished, 90% success, 18 probes passed {2}expires /);
+  assert.doesNotMatch(first!, /untested|waiting/);
+  assert.match(second!, /home 2 GiB, 1 of 1 free, untested {2}host not hidden {2}new host: passed 1 probe, no finished leases yet {2}waiting for funding, not picked {2}expires /);
+  assert.doesNotMatch(second!, /hidden egress|root|https/);
+});
+
 test('status reads the lease from the door, with no key', async () => {
   const clock = { t: 1_000_000 };
   const door = fakeDoor({ paidIntervals: 2, clock });
