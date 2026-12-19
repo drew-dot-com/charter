@@ -124,6 +124,42 @@ test('totals count running leases, outside hours, listed hosts and approved gran
   assert.match(byId['totals:grants'], /\b1\b/);
 });
 
+test('leases running counts a lease that paid several ticks ahead until its paid time ends', () => {
+  const DAY = 86_400_000;
+  const s = src({
+    leases: [
+      // 192 hourly ticks paid in the first minutes, 7.5 days ago: still running on paid time,
+      // though its last tick is far outside two intervals.
+      lease({ leaseId: 'A', createdAt: NOW - 7.5 * DAY, lastTickAt: NOW - 7.5 * DAY + 60_000, ticksPaidByRenter: 192, ticksPaidToHost: 192 }),
+      // The same lease a day later: its 8 days of paid time have run out.
+      lease({ leaseId: 'B', createdAt: NOW - 9 * DAY, lastTickAt: NOW - 9 * DAY + 60_000, ticksPaidByRenter: 192, ticksPaidToHost: 192 }),
+    ],
+  });
+  const byId = Object.fromEntries(build(undefined, s).facts.map((f) => [f.id, f.text]));
+  assert.match(byId['totals:running'], /\b1\b/);
+});
+
+test('leases running crosses the public floor exactly at the paid-time boundary', () => {
+  const HOUR = 3600_000;
+  const createdAt = NOW - 193 * HOUR - 600_000;
+  const sheetAt = (now: number, ticksPaidToHost: number) => buildFactSheet({
+    event: undefined, offers, factsMd: '', optins: none, siteUrl: 'u', now, excludePayers: new Set(), floors: PUBLIC_FLOORS,
+    src: src({
+      leases: [
+        // Four freshly ticked leases: running at any of these instants.
+        ...[1, 2, 3, 4].map((i) => lease({ leaseId: `F${i}`, createdAt: now - 10_000, lastTickAt: now - 1000 })),
+        // A fifth that paid 192 hourly ticks to the host in its first minute: its paid time
+        // (192 ticks + one interval + the 10-minute slack) ends exactly at NOW.
+        lease({ leaseId: 'A', createdAt, lastTickAt: createdAt + 60_000, ticksPaidByRenter: 192, ticksPaidToHost }),
+      ],
+    }),
+  });
+  const running = (now: number, ticksPaidToHost: number) => sheetAt(now, ticksPaidToHost).facts.find((f) => f.id === 'totals:running')?.text;
+  assert.equal(running(NOW, 192), 'Leases running now: 5.', 'at createdAt + 193h + 10min the paid-ahead lease still counts, reaching the floor of five');
+  assert.equal(running(NOW + 1, 192), undefined, 'one millisecond later its paid time has run out and the fact drops below the floor');
+  assert.equal(running(NOW, 191), undefined, 'host ticks, not renter ticks, set the boundary: 191 paid to the host ends an hour earlier');
+});
+
 test('leases running leaves out first-party and probe payers but counts grant leases', () => {
   const s = src({
     leases: [

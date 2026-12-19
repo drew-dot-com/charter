@@ -454,6 +454,41 @@ test('keeps credit on out_of_order', async () => {
   assert.equal(r.state.entries[id]?.tickInFlight, undefined);
 });
 
+test('a busy tick is tried again next cycle, with no problem', async () => {
+  // 12-17: the home's own renew loop held the door's lock on the lease for half a second as the tick came
+  // due; the biller's tick answered 409 busy, backed off 5 minutes and kept an hour-long problem.
+  const r = rig();
+  const { id } = r.door.home();
+  r.state.entries[id] = { allowanceId: id, creditMicro: '14000' };
+  r.door.onPay = (path) => (path.endsWith('/ticks') ? { status: 409, body: { error: 'busy' } } : undefined);
+  await r.run();
+  assert.equal(r.door.tickPays().length, 1);
+  assert.equal(r.credit(id), '14000');
+  assert.deepEqual(r.problems, []);
+  r.door.onPay = () => undefined;
+  r.clock.t += 60_000;
+  await r.run();
+  assert.equal(r.door.tickPays().length, 2);
+  assert.equal(r.door.a(id).hoursPaid, 1);
+  assert.equal(r.state.entries[id]?.busySince, undefined);
+  assert.deepEqual(r.problems, []);
+});
+
+test('a tick busy for 10 minutes is a problem', async () => {
+  const r = rig();
+  const { id } = r.door.home();
+  r.state.entries[id] = { allowanceId: id, creditMicro: '14000' };
+  r.door.onPay = (path) => (path.endsWith('/ticks') ? { status: 409, body: { error: 'busy' } } : undefined);
+  for (let i = 0; i < 10; i++) {
+    await r.run();
+    r.clock.t += 60_000;
+  }
+  assert.deepEqual(r.problems, []);
+  await r.run();
+  assert.ok(r.problems.some((p) => p.key === 'tick' && /busy/.test(p.msg)));
+  assert.equal(r.credit(id), '14000');
+});
+
 test('keeps credit on duplicate and on a refused tick', async () => {
   const r = rig();
   const { id } = r.door.home();
@@ -1299,4 +1334,59 @@ test('a closed home with a higher historical lease price still tracks lapsedSinc
   await r.run();
   assert.equal(r.door.stateOf(id), 'ended');
   assert.equal(r.door.a(id).endReason, 'home_gone');
+});
+
+test('a short or spent_for_period allowance returns to active when paying a tick from credit without pulling', async () => {
+  for (const state of ['short', 'spent_for_period'] as const) {
+    const r = rig();
+    const { id } = r.door.home({ state });
+    // A late-landing pull credited the entry (or the tick price dropped to <= credit), so haveCredit does not pull.
+    r.chain.spent = 5_208_000n;
+    r.state.entries[id] = { allowanceId: id, creditMicro: '14000' };
+    await r.run();
+    assert.equal(r.door.tickPays().length, 1);
+    assert.deepEqual(r.chain.sends(), []);
+    assert.equal(r.door.stateOf(id), 'active');
+    assert.equal(r.credit(id), '7000');
+  }
+});
+
+test('a short or spent_for_period allowance returns to active when re-opening a closed home from credit', async () => {
+  for (const state of ['short', 'spent_for_period'] as const) {
+    const r = rig();
+    const { id, homeId } = r.door.home({ state }, { state: 'closed' });
+    r.chain.spent = 5_208_000n;
+    r.state.entries[id] = { allowanceId: id, creditMicro: '14000' };
+    r.door.onPay = (path) => {
+      if (path !== '/v1/rent') return undefined;
+      const leaseId = '77'.repeat(16);
+      const paidThrough = r.clock.t + HOUR;
+      r.door.leases.set(leaseId, { state: 'running', paidIntervals: 1, paidThrough });
+      r.door.homes.get(homeId)!.leaseId = leaseId;
+      return { status: 200, body: { leaseId, state: 'running', paidIntervals: 1, paidThrough }, paid: 7000n };
+    };
+    await r.run();
+    assert.equal(r.door.pays.filter((p) => p.path === '/v1/rent').length, 1);
+    assert.deepEqual(r.chain.sends(), []);
+    assert.equal(r.door.stateOf(id), 'active');
+    assert.equal(r.credit(id), '7000');
+  }
+});
+
+test('settling an unanswered tick restores a short allowance to active, unless an end is pending', async () => {
+  const r = rig();
+  const { id, leaseId } = r.door.home({ state: 'short' }, { paidIntervals: 2, paidThrough: T0 + 50 * 60_000 });
+  r.state.entries[id] = { allowanceId: id, creditMicro: '14000', tickInFlight: { leaseId, index: 1, micro: '7000', at: T0 - 60_000 } };
+  await r.run();
+  assert.equal(r.door.stateOf(id), 'active');
+  assert.equal(r.credit(id), '7000');
+
+  // When an end is pending (revoked on chain), settling the tick must not flip the allowance back to active.
+  const r2 = rig();
+  const two = r2.door.home({ state: 'short' }, { paidIntervals: 2, paidThrough: T0 + 50 * 60_000 });
+  r2.chain.revoked = true;
+  r2.state.entries[two.id] = { allowanceId: two.id, creditMicro: '14000', tickInFlight: { leaseId: two.leaseId, index: 1, micro: '7000', at: T0 - 60_000 } };
+  await r2.run();
+  assert.equal(r2.door.stateOf(two.id), 'ended');
+  assert.ok(!r2.door.posts.some((p) => p.json.state === 'active'));
 });

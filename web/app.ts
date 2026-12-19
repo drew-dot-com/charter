@@ -1,9 +1,10 @@
+import { asleep } from '../src/sleep.js';
 import type { Lease } from '../src/types.js';
-import { ago, clock, decodeOutput, duration, formatUsdc, landingLink, offerFreshness, parseOffer, perHourNote, recordLabel, shortHex, sizeLabel, type JobOutput, type PublicOffer, type PythonOutput } from './format.js';
+import { ago, clock, decodeOutput, duration, formatUsdc, homeKeptDays, landingLink, offerFreshness, parseOffer, perHourNote, recordLabel, shortHex, sizeLabel, type JobOutput, type PublicOffer, type PythonOutput } from './format.js';
 import { call, makePost, type Answer, type DoorInfo } from './pay.js';
 import { leaseSettled, nextTickAt, pollMs } from './schedule.js';
 import { applyStatus, clearHalt, newTickState, runTick, shouldTick, type TickState } from './ticker.js';
-import { CHOOSE_WALLET, NO_WALLET, chooseWallet, discoverWallets, onWalletChange, requestAccounts } from './providers.js';
+import { CHOOSE_WALLET, NO_WALLET, announcedWalletsKey, chooseWallet, discoverWallets, onWalletChange, requestAccounts } from './providers.js';
 import { BASE_CHAIN_ID_HEX, type Eip1193 } from './wallet.js';
 import { channelSummary, readChannels, type ChannelSummary } from './channel.js';
 import { newTimeline, noteOutput, observe, type Timeline } from './timeline.js';
@@ -825,7 +826,7 @@ function render(p: LeasePage): void {
     ui.state.textContent = STATE_LABEL[lease.state];
     ui.state.className = lease.state === 'done' ? 'value ok' : 'value';
     ui.stateChip.hidden = false;
-    ui.stateChip.textContent = lease.state === 'running' ? 'live' : lease.state === 'done' ? 'paid · done' : lease.state === 'closed' ? 'closed' : 'opening';
+    ui.stateChip.textContent = lease.state === 'running' ? (asleep(lease) ? 'asleep' : 'live') : lease.state === 'done' ? 'paid · done' : lease.state === 'closed' ? 'closed' : 'opening';
     ui.stateChip.className = `chip ${lease.state === 'running' ? 'live' : lease.state === 'done' ? 'gold' : lease.state === 'closed' ? 'bad' : ''}`.trim();
     ui.paid.textContent = String(lease.paidIntervals);
     ui.spent.textContent = p.offer ? formatUsdc(BigInt(p.offer.tickPrice) * BigInt(lease.paidIntervals)) : 'n/a';
@@ -867,7 +868,9 @@ function render(p: LeasePage): void {
 
   const closed = lease?.state === 'closed' ? (lease.closedReason ? CLOSE_REASON[lease.closedReason] : undefined) ?? 'The lease closed.' : '';
   const needsWallet = !dev && !wallet && !!lease && !isFinal(lease);
-  setRegion(ui.msg, `${p.t.halt?.message}|${p.t.halt?.retry}|${p.notice}|${closed}|${needsWallet}|${lease?.state}`, () => {
+  // The announced wallets are in the key: a second wallet announcing late must rebuild the connect box
+  // with its picker, or Connect throws CHOOSE_WALLET with no picker ever appearing to choose from.
+  setRegion(ui.msg, `${p.t.halt?.message}|${p.t.halt?.retry}|${p.notice}|${closed}|${needsWallet}|${lease?.state}|${announcedWalletsKey(wallets)}`, () => {
     const out: Child[] = [];
     if (lease?.state === 'booting') out.push(el('p', 'muted', 'Starting the machine. The host is a hidden service, so the first answer can take 15 to 30 seconds.'));
     if (closed) out.push(el('div', 'msg warn', closed));
@@ -903,7 +906,7 @@ function render(p: LeasePage): void {
   const home = isHomeImage(lease?.job.image);
   const ssh = home && lease?.state === 'running' ? sshLine(lease.access) : undefined;
   const restarts = home ? lease?.restarts ?? 0 : 0;
-  const keptDays = p.offer?.home?.retentionDays ?? 7;
+  const keptDays = homeKeptDays(p.offer, lease?.paidIntervals ?? 0);
   setRegion(ui.access, `${home}|${lease?.state}|${ssh}|${restarts}|${lease?.paidIntervals}|${keptDays}`, () => {
     if (!home || !lease) return [];
     const out: Child[] = [];
@@ -921,7 +924,7 @@ function render(p: LeasePage): void {
     } else if (lease.state === 'done' || (lease.state === 'closed' && lease.paidIntervals > 0)) {
       // A home that paid keeps its disk for the host's retention time (the host never marks a home done;
       // if one arrives, say what is true rather than wait for output). One that never paid keeps nothing.
-      out.push(el('p', 'muted', `This home is closed. Its disk is kept for ${keptDays} ${keptDays === 1 ? 'day' : 'days'}; open again with the same keys to get it back.`));
+      out.push(el('p', 'muted', `This home is closed. Its disk is kept for at least ${keptDays} ${keptDays === 1 ? 'day' : 'days'}; open again with the same keys to get it back.`));
     }
     if (restarts > 0) out.push(el('p', 'muted', `The host restarted this home ${restarts} ${restarts === 1 ? 'time' : 'times'}.`));
     return out;
@@ -997,7 +1000,7 @@ function pythonResult(r: PythonOutput): HTMLElement {
   return box;
 }
 
-function outputPage(pg: { url: string; text: string; jpegBase64: string | undefined }): HTMLElement {
+function outputPage(pg: { url: string; text: string; jpegBase64: string | undefined; error?: string }): HTMLElement {
   const box = el('div', 'panel', el('div', 'page-url', pg.url));
   if (pg.jpegBase64) {
     const img = el('img');
@@ -1005,7 +1008,8 @@ function outputPage(pg: { url: string; text: string; jpegBase64: string | undefi
     img.src = `data:image/jpeg;base64,${pg.jpegBase64}`;
     box.append(img);
   }
-  box.append(el('div', 'stream', 'text'), el('pre', undefined, pg.text));
+  if (pg.error) box.append(el('div', 'stream', 'error'), el('pre', undefined, pg.error));
+  else box.append(el('div', 'stream', 'text'), el('pre', undefined, pg.text));
   return box;
 }
 

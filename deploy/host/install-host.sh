@@ -42,13 +42,13 @@ set -euo pipefail
 # fingerprint is the release-signing ID published in the README of
 # github.com/anyone-protocol/ator-protocol ("Keys that can sign a release").
 # The sha256 values are the ones the repository's signed index gives for that
-# version's .deb (amd64 on 2026-11-21, arm64 on 2026-12-06). anon is one .deb per
+# version's .deb (both architectures on 2026-12-14, index signed by the key below). anon is one .deb per
 # architecture, so the pin is chosen below for the machine's; anon-geoipdb is one
 # .deb for all of them (Architecture: all).
-ANON_VERSION=0.4.10.2-live-1~noble+1
-ANON_DEB_SHA256_amd64=0031cac5a51e394408af28433234be70ce37ffeaee5db7c3b82b6a4ef9991eb0
-ANON_DEB_SHA256_arm64=bf0a7df492b998f093a019e90540037659dea1c2488389a60c71fa10ed8c9d12
-ANON_GEOIPDB_SHA256=0e9197056e468d3ad5db56fa5340ce9445a1dd5f2cf85e0ded46c151df98aa1d
+ANON_VERSION=0.4.11.1-live-1~noble+1
+ANON_DEB_SHA256_amd64=67d68c053d1f9eb4faa57e7f0275bc845b64a3db917b37ef18becfc98be37e1b
+ANON_DEB_SHA256_arm64=711d31f8701966a7b810bdb437601a821b038ef0d72059e37b148c2a50df324e
+ANON_GEOIPDB_SHA256=74d3bf029e7190dbb74d630a7810fe6baf2ed1ee50cc1ba1f638a11118f77e4e
 ANON_KEY_FPR=DC73B31AA1F797B180A87CBC7571AA42A0CBEFE9
 # Docker Release (CE deb), gVisor Authors, NodeSource (NSolid): primary key fingerprints.
 DOCKER_KEY_FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88

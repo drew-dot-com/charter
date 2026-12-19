@@ -248,6 +248,18 @@ test('tickDue half an interval early', () => {
   assert.equal(tickDue(lease, 0, T0 + HOUR), false, 'no interval, no tick');
 });
 
+test('tickDue on a sleeping lease: while under 90 minutes of awake time are left, so a wake between two hourly reads is paid for', () => {
+  const left = (awakeMinutes: number) => T0 + awakeMinutes * 12 * 60_000;
+  for (const phase of ['stopping', 'asleep', 'waking']) {
+    assert.equal(tickDue({ state: 'running', paidThrough: left(90), sleep: { phase } }, 3600, T0), true, phase);
+    assert.equal(tickDue({ state: 'running', paidThrough: left(91), sleep: { phase } }, 3600, T0), false, phase);
+  }
+  assert.equal(tickDue({ state: 'running', paidThrough: T0 + HOUR, sleep: { phase: 'awake' } }, 3600, T0), false, 'awake on a schedule is the usual rule');
+  assert.equal(tickDue({ state: 'running', paidThrough: left(91), sleep: { phase: 'asleep', hoursPerPaidHour: 1e9 } }, 3600, T0), false, 'the host does not set how far ahead is paid');
+  assert.equal(tickDue({ state: 'running', paidThrough: T0 + HOUR, sleep: 'x' }, 3600, T0), false);
+  assert.equal(tickDue({ state: 'running', paidThrough: T0 + HOUR, sleep: null }, 3600, T0), false);
+});
+
 // ---- opening ----
 
 test('fund accounts for the amount signed when the offer changes price before the open or re-open', async () => {

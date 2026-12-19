@@ -108,6 +108,18 @@ test('renew retries a refused or failed tick with a growing wait, says how much 
   assert.match(text, /retry_later/);
 });
 
+test('renew stops after a paid tick whose answer names no paid time, instead of crashing or paying again', async () => {
+  for (const paidThrough of [undefined, null, 'x', 0, -1, Number.NaN, 1e20]) {
+    const w = world({ minutesLeft: 5, payAnswers: [{ status: 200, body: { paidIntervals: 2, paidThrough } }] });
+    let pays = 0;
+    const pay = w.deps.pay;
+    w.deps.pay = async (...args) => (pays++, pay(...args));
+    assert.equal(await renewLoop({ leaseId: LEASE }, w.deps), 'no_paid_through', String(paidThrough));
+    assert.equal(pays, 1, String(paidThrough));
+    assert.match(w.logs.join('\n'), /named no paid time/);
+  }
+});
+
 test('the payment policy signs only exact USDC on Base to the door payee, at or under the cap', () => {
   const ok = { scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAYEE, amount: '7000' };
   const policy = onlyDoorExact(PAYEE.toLowerCase(), 10000n);

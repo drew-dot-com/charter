@@ -178,6 +178,33 @@ test('runBot advances the offset, replies, and survives a bad update', async () 
   assert.ok(sent.includes('ok'));
 });
 
+test('runBot persists the offset, so a restarted bot does not replay handled commands', async () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'social-tg-')), 'state.json');
+  const state = new StateStore(file, () => NOW);
+  const ac = new AbortController();
+  const { tg } = fakeTg(
+    [
+      async () => [
+        { updateId: 10, chatId: '42', text: '/pause', date: secs(3_600_000) },
+        { updateId: 11, chatId: '42', text: '/resume', date: secs(0) },
+      ],
+    ],
+    ac,
+  );
+  await runBot({ tg, state, x: { delete: async () => {} }, chatId: '42', now: () => NOW, status: () => 's', signal: ac.signal, retryMs: 0 });
+  assert.equal(state.get().paused, false);
+  assert.equal(state.get().telegramOffset, 12);
+  // A restart before any poll confirmed the batch to Telegram: the new run asks from the
+  // persisted offset, so the old /pause is not redelivered over the /resume.
+  const restarted = new StateStore(file, () => NOW);
+  const ac2 = new AbortController();
+  const again = fakeTg([async () => []], ac2);
+  await runBot({ tg: again.tg, state: restarted, x: { delete: async () => {} }, chatId: '42', now: () => NOW, status: () => 's', signal: ac2.signal, retryMs: 0 });
+  assert.equal(again.offsets[0], 12);
+  assert.deepEqual(again.sent, []);
+  assert.equal(restarted.get().paused, false);
+});
+
 test('runBot stops promptly when aborted mid-poll', async () => {
   const state = store();
   const ac = new AbortController();

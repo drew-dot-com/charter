@@ -84,3 +84,9 @@ test('a row with cardSeenAt says when the card last answered, and a row without 
   assert.ok(html.includes('<li>card last answered 2026-12-10 07:05 UTC</li>'));
   assert.equal(renderResident(ROW, undefined).includes('card last answered'), false);
 });
+
+test('a row with paidThrough says when the rent is paid through; one without says nothing of it', () => {
+  const html = renderResident({ ...ROW, paidThrough: Date.UTC(2026, 11, 14, 9, 55) }, undefined);
+  assert.ok(html.includes('rent paid through 2026-12-14 09:55 UTC'));
+  assert.equal(renderResident(ROW, undefined).includes('rent paid through'), false);
+});

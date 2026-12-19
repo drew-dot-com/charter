@@ -3,8 +3,9 @@ import { FIRST_TICK_GRACE_MS } from '../lease.js';
 import { HOME_IMAGES } from '../jobs.js';
 import { hostIdOf, normalizeHostUrl } from '../door/hosts.js';
 import { parseXHandle } from '../door/optin-codes.js';
+import { SLEEP_HOURS_PER_PAID_HOUR } from '../sleep.js';
 import type { Micro, Offer } from '../types.js';
-import { HOME_DISK_GIB, HOME_DISK_GIB_MAX, HOME_RETENTION_MS } from './homes.js';
+import { HOME_DISK_GIB, HOME_DISK_GIB_MAX, HOME_RETENTION_MS, HOME_SHORT_RETENTION_MS } from './homes.js';
 
 export interface HostConfig {
   /** CHARTER_HOST_URL, normalized: the public HTTPS address the door reaches this host at, and its identity. */
@@ -30,6 +31,8 @@ export interface HostConfig {
   maxLeases: number;
   /** Home leases this host runs at once, inside maxLeases. 0: no homes. */
   maxHomes: number;
+  /** Homes that may use sleep at once (CHARTER_HOME_SLEEP_MAX). 0: sleep is off. */
+  maxSleepers: number;
   /** Set when maxHomes > 0. */
   home?: {
     dir: string;
@@ -147,6 +150,7 @@ export function loadConfig(env: Record<string, string | undefined>): HostConfig 
   if (allowImages.some((i) => HOME_IMAGES.includes(i)) && maxHomes === 0) {
     throw new Error('a home image (charter-home or charter-hermes) is allowed but CHARTER_MAX_HOMES is 0: set it to at least 1');
   }
+  const maxSleepers = maxHomes > 0 ? count(env, 'CHARTER_HOME_SLEEP_MAX', 0) : 0;
   if (maxHomes > maxLeases) throw new Error('CHARTER_MAX_HOMES cannot exceed CHARTER_MAX_LEASES');
   const dataDir = need(env, 'CHARTER_DATA_DIR');
   let home: HostConfig['home'];
@@ -216,6 +220,7 @@ export function loadConfig(env: Record<string, string | undefined>): HostConfig 
     runtime,
     maxLeases,
     maxHomes,
+    maxSleepers,
     home,
     offer: {
       id: need(env, 'CHARTER_OFFER_ID'),
@@ -236,7 +241,7 @@ export function loadConfig(env: Record<string, string | undefined>): HostConfig 
       hiddenEgress: proxy !== undefined,
       expiresAt: 0,
       ...(maxHomes > 0
-        ? { home: { diskGiB: home?.diskGib ?? HOME_DISK_GIB, retentionDays: HOME_RETENTION_MS / 86_400_000, slots: maxHomes, ...(home?.root ? { root: true as const } : {}), ...(home?.webDomain ? { http: true as const } : {}) } }
+        ? { home: { diskGiB: home?.diskGib ?? HOME_DISK_GIB, retentionDays: HOME_RETENTION_MS / 86_400_000, shortRetentionDays: HOME_SHORT_RETENTION_MS / 86_400_000, slots: maxHomes, ...(home?.root ? { root: true as const } : {}), ...(home?.webDomain ? { http: true as const, staticWeb: true as const } : {}), ...(maxSleepers > 0 ? { sleep: { hoursPerPaidHour: SLEEP_HOURS_PER_PAID_HOUR, places: maxSleepers } } : {}) } }
         : {}),
       ...(xHandle !== undefined ? { xHandle } : {}),
     },

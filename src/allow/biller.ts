@@ -21,6 +21,11 @@ export const LAPSE_END_MS = 7 * 86_400_000;
 export const SHORT_RETRY_MS = 3_600_000;
 /** After a refused tick or re-open, the lease is left alone this long. */
 export const BACKOFF_MS = 5 * 60_000;
+/**
+ * A tick the door answers 409 busy (another payer's tick on the lease is in flight, such as the home's own
+ * renew loop) is tried again next cycle; it is a problem only once the lease has stayed busy this long.
+ */
+export const BUSY_PROBLEM_MS = 10 * 60_000;
 /** A pull with no answer whose spend the chain does not show yet is waited for this long, then dropped. */
 export const PULL_SETTLE_MS = 10 * 60_000;
 /**
@@ -381,7 +386,11 @@ class One {
         this.hours += 1;
         delete this.e.tickInFlight;
         this.save();
-        await this.post({ hoursPaid: this.hours, creditMicro: this.e.creditMicro });
+        await this.post({
+          ...(!endPending && (this.a.state === 'short' || this.a.state === 'spent_for_period') ? { state: 'active' } : {}),
+          hoursPaid: this.hours,
+          creditMicro: this.e.creditMicro,
+        });
         return;
       }
     }
@@ -408,7 +417,12 @@ class One {
       delete this.e.lapsedSince;
       delete this.e.openInFlight;
       this.save();
-      await this.post({ leaseId: h.leaseId, hoursPaid: this.hours, creditMicro: this.e.creditMicro });
+      await this.post({
+        ...(!endPending && (this.a.state === 'short' || this.a.state === 'spent_for_period') ? { state: 'active' } : {}),
+        leaseId: h.leaseId,
+        hoursPaid: this.hours,
+        creditMicro: this.e.creditMicro,
+      });
       return;
     }
     delete this.e.openInFlight;
@@ -561,6 +575,8 @@ class One {
     if (body.stopped === true) return this.backOff('tick', `the door stopped lease ${short(leaseId)}; no tick until it closes`);
     if (tick === undefined) return this.backOff('price', `lease ${short(leaseId)} has no usable tick price; nothing paid`);
     if (!tickDue(lease as { state: string; paidThrough?: number }, interval, this.t)) {
+      // Someone else paid the tick that answered busy: a later busy run starts its own clock.
+      delete this.e.busySince;
       this.readAgainAt(lease.paidThrough, interval);
       this.save();
       return;
@@ -660,12 +676,25 @@ class One {
       throw new Error(`tick ${index} on lease ${short(leaseId)} got no answer (${errText(e)}); the host's count settles it next cycle`);
     }
     delete this.e.tickInFlight;
+    if (a.status === 409 && errOf(a) === 'busy') {
+      // Nothing was paid: the door refused before taking the payment. No backoff, so the next cycle reads again.
+      this.e.busySince ??= this.t;
+      this.save();
+      if (this.t - this.e.busySince < BUSY_PROBLEM_MS) return;
+      return this.problem('tick', `allowance ${short(this.id)}: tick ${index} on lease ${short(leaseId)} has answered 409 busy for ${Math.round((this.t - this.e.busySince) / 60_000)} minutes; credit unchanged, trying again next cycle`);
+    }
+    delete this.e.busySince;
     if (a.status === 200) {
       this.spend(a.paid ?? tick);
       this.hours += 1;
       this.readAgainAt(isObj(a.body) ? a.body.paidThrough : undefined, interval);
       this.save();
-      await this.post({ hoursPaid: this.hours, creditMicro: this.e.creditMicro, ...(this.a.reason === PRICE_ROSE ? { reason: '' } : {}) });
+      await this.post({
+        state: 'active',
+        hoursPaid: this.hours,
+        creditMicro: this.e.creditMicro,
+        ...(this.a.reason === PRICE_ROSE ? { reason: '' } : {}),
+      });
       return;
     }
     // duplicate: the host already counted this index. out_of_order: someone else paid it between the read
@@ -723,7 +752,13 @@ class One {
       this.save();
       const leaseId = isObj(a.body) && typeof a.body.leaseId === 'string' && ID.test(a.body.leaseId) ? a.body.leaseId : undefined;
       if (!leaseId) this.problem('open', `allowance ${short(this.id)}: the re-open was paid but answered no usable lease id`);
-      await this.post({ leaseId, hoursPaid: this.hours, creditMicro: this.e.creditMicro, ...(this.a.reason === PRICE_ROSE ? { reason: '' } : {}) });
+      await this.post({
+        state: 'active',
+        leaseId,
+        hoursPaid: this.hours,
+        creditMicro: this.e.creditMicro,
+        ...(this.a.reason === PRICE_ROSE ? { reason: '' } : {}),
+      });
       return;
     }
     if (a.status === 409 && errOf(a) === 'home_host_gone') {

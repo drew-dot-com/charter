@@ -16,6 +16,10 @@ import { readSources } from './sources.js';
 import { StateStore, type SocialState } from './state.js';
 import { runBot, telegramClient } from './telegram.js';
 import { XClient } from './x.js';
+import { geminiAllowance, schedule, timedFetch } from './runtime.js';
+
+// The shared pieces live in runtime.ts, so another service can bundle them without this entry point.
+export { geminiAllowance, schedule, timedFetch };
 
 /** X, the door's offers. */
 export const FETCH_TIMEOUT_MS = 30_000;
@@ -26,27 +30,6 @@ export const FIRST_TICK_DELAY_MS = 60_000;
 
 const HOUR_MS = 3_600_000;
 const errText = (e: unknown): string => String((e as Error)?.message ?? e).slice(0, 300);
-
-/** `base` with a time limit on every call, keeping any signal the caller passed. */
-export function timedFetch(ms: number, base: typeof fetch = fetch): typeof fetch {
-  return (input, init) => {
-    const limit = AbortSignal.timeout(ms);
-    return base(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, limit]) : limit });
-  };
-}
-
-/** The Gemini call budget: one state update per call, refused once today's count reaches the cap. */
-export function geminiAllowance(state: StateStore, cap: number): () => boolean {
-  return () => {
-    let ok = false;
-    state.update((s) => {
-      if (s.geminiCallsToday >= cap) return;
-      s.geminiCallsToday += 1;
-      ok = true;
-    });
-    return ok;
-  };
-}
 
 function lastRow(s: SocialState, kind: 'post' | 'reply'): string {
   const r = [...s.log].reverse().find((row) => row.kind === kind);
@@ -71,29 +54,6 @@ export function statusText(
     `heartbeat: ${beat}`,
     `missing settings: ${o.missing.length ? o.missing.join(', ') : 'none'}`,
   ].join('\n');
-}
-
-/** Runs `tick` every `everyMs` after each run ends, so a slow tick never overlaps itself. Stops on abort. */
-export function schedule(
-  name: string,
-  everyMs: number,
-  firstDelayMs: number,
-  tick: () => Promise<void>,
-  onError: (name: string, e: unknown) => Promise<void>,
-  signal: AbortSignal,
-): void {
-  let timer: NodeJS.Timeout | undefined;
-  const run = async (): Promise<void> => {
-    if (signal.aborted) return;
-    try {
-      await tick();
-    } catch (e) {
-      await onError(name, e).catch(() => {});
-    }
-    if (!signal.aborted) timer = setTimeout(run, everyMs);
-  };
-  timer = setTimeout(run, firstDelayMs);
-  signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
 }
 
 async function main(): Promise<number> {

@@ -25,8 +25,11 @@ export const LEASE_ID = /^[0-9a-f]{32}$/;
 
 /** Longest text handed back for one page or one stream, so a tool answer stays readable. */
 export const MAX_TEXT = 20_000;
-/** The most output parts and bytes read for one lease, whatever the door says there are. */
-export const MAX_PARTS = 64;
+/**
+ * The most output parts and bytes read for one lease, whatever the door says there are: the host's own output
+ * bound, 8 MiB in parts of 48 KiB, so 171 parts (the door's MAX_OUTPUT_PARTS in src/door/host-http.ts).
+ */
+export const MAX_PARTS = 171;
 export const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 /** Between two looks at a lease: the door caches a status for 5 s and each fresh look costs it a paid read. */
 export const POLL_MS = 5_000;
@@ -305,12 +308,14 @@ export interface LeaseView {
   paidIntervals: number;
   paidThrough: string;
   minutesLeft: number | null;
+  /** The home sleeps: no way in until it wakes, and `paidThrough` is when the lease ends if it stays asleep. */
+  asleep?: { wakeAt: string | null };
   /** A home's way in, once the host has published it. */
   ssh?: { host: string; port: number; user: string; how: string };
   /** A second way in over the Anyone network, when the host publishes one beside a public `ssh`. */
   onion?: { host: string; port: number; user: string; how: string };
-  /** A home's public https address, on a host whose offer says home.http: what listens on `port` in the home answers at `url`. */
-  http?: { url: string; port: number };
+  /** A home's public https address, on a host whose offer says home.http: what listens on `port` in the home answers at `url`; with `static`, the files in ~/charter-public do instead. */
+  http?: { url: string; port: number; static?: true };
   outputParts: number;
   note?: string;
 }
@@ -386,11 +391,11 @@ const way = (a: { host?: unknown; port?: unknown; user?: unknown }) => ({ host: 
  * A home's https address as a host publishes it (https://<name>, no userinfo, port or path), or undefined: a URL of
  * any other shape is not repeated.
  */
-function httpAccess(h: { url?: unknown; port?: unknown } | null | undefined): { url: string; port: number } | undefined {
+function httpAccess(h: { url?: unknown; port?: unknown; static?: unknown } | null | undefined): LeaseView['http'] {
   if (typeof h?.url !== 'string' || !h.url.startsWith('https://')) return undefined;
   const name = h.url.slice('https://'.length);
   if (!HOSTNAME.test(name) || !name.includes('.') || name.toLowerCase().endsWith('.anyone')) return undefined;
-  return { url: h.url, port: typeof h.port === 'number' && Number.isInteger(h.port) && h.port >= 1 && h.port <= 65535 ? h.port : 8080 };
+  return { url: h.url, port: typeof h.port === 'number' && Number.isInteger(h.port) && h.port >= 1 && h.port <= 65535 ? h.port : 8080, ...(h.static === true ? { static: true as const } : {}) };
 }
 
 /** A free read of a lease. */
@@ -401,23 +406,85 @@ export async function lease(d: Pick<Deps, 'get' | 'now'>, leaseId: string): Prom
   if (r.status === 429) throw new Error('the door is rate limiting reads of this lease. Wait a minute and ask again.');
   const l = r.body?.lease;
   if (r.status !== 200 || !l) throw new Error(`the status read answered ${r.status}`);
+  return { view: viewOf(leaseId, l, d.now(), r.body.stopped), raw: r.body };
+}
+
+/** What a lease the door answered with shows of itself here. */
+function viewOf(leaseId: string, l: any, now: number, stopped?: unknown): LeaseView {
   const through = typeof l.paidThrough === 'number' ? l.paidThrough : undefined;
   const ssh = l.access?.ssh;
   const http = httpAccess(l.access?.http);
-  const view: LeaseView = {
+  return {
     leaseId,
     state: String(l.state),
     ...(l.closedReason ? { closedReason: String(l.closedReason) } : {}),
     paidIntervals: Number(l.paidIntervals ?? 0),
     paidThrough: iso(through),
-    minutesLeft: through === undefined ? null : Math.round((through - d.now()) / 60_000),
+    minutesLeft: through === undefined ? null : Math.round((through - now) / 60_000),
+    ...(l.state === 'running' && l.sleep && l.sleep.phase !== 'awake' ? { asleep: { wakeAt: Number.isSafeInteger(l.sleep.wakeAt) ? iso(l.sleep.wakeAt) : null } } : {}),
     ...(ssh?.host ? { ssh: way(ssh) } : {}),
     ...(l.access?.onion?.host ? { onion: way(l.access.onion) } : {}),
     ...(http ? { http } : {}),
     outputParts: Number.isSafeInteger(l.outputParts) && l.outputParts > 0 ? l.outputParts : 0,
-    ...(r.body.stopped ? { note: 'stopped by the door' } : {}),
+    ...(stopped ? { note: 'stopped by the door' } : {}),
   };
-  return { view, raw: r.body };
+}
+
+/** When a home wakes: `wakeInMinutes` from now or at `wakeAt` (an ISO time), or neither: only charter_wake wakes it. */
+export interface SleepAsk {
+  wakeInMinutes?: number;
+  wakeAt?: string;
+  everyMinutes?: number;
+  awakeMinutes?: number;
+}
+
+const SLEEP_REFUSALS: Record<string, string> = {
+  sleep_not_supported: 'this home\'s host does not offer sleep (its offer has no home.sleep)',
+  sleep_full: 'every sleep place on this host is taken; try again later, or keep paying the home as usual',
+  grant_home: 'a home paid by a grant cannot sleep',
+  not_a_home: 'only a home can sleep',
+  not_running: 'the lease is not a running, paid home',
+  waking: 'the home is waking right now; ask again in a minute',
+  rate_limited: 'a lease takes at most 12 sleep and wake calls an hour',
+  bad_request: 'the door refused the schedule: the first wake is at least a minute and at most a year ahead, everyMinutes is 60 to 44640, awakeMinutes is at least 5 and less than everyMinutes',
+  not_found: 'the door does not know this lease, or does not offer sleep',
+};
+
+async function sleepCall(d: Pick<Deps, 'post' | 'now'>, leaseId: string, what: 'sleep' | 'wake', json: object): Promise<LeaseView> {
+  if (!LEASE_ID.test(leaseId)) throw new Error('a leaseId is 32 lowercase hex characters');
+  const r = await d.post(`/v1/leases/${leaseId}/${what}`, json);
+  if (r.status === 200 && r.body?.lease) return viewOf(leaseId, r.body.lease, d.now());
+  const code = typeof r.body?.error === 'string' ? r.body.error : `status ${r.status}`;
+  if (code === 'not_enough_paid') {
+    const n = Number.isSafeInteger(r.body.ticksNeeded) ? r.body.ticksNeeded : undefined;
+    throw new Error(`the hours paid so far do not reach that wake time (not_enough_paid). Pay ${n === undefined ? 'more' : n} more hour${n === 1 ? '' : 's'} first with extend, then ask again. The home was not put to sleep.`);
+  }
+  // An answer that never came from the host may still have been acted on, so it is not called a refusal.
+  if (r.status === 502) throw new Error(`the host gave no usable answer (${code}), so the home may or may not have changed. Read the lease before asking again.`);
+  throw new Error(`${SLEEP_REFUSALS[code] ?? `the door refused the ${what} call`} (${code}). Nothing was changed.`);
+}
+
+/** Puts a home to sleep, or changes a sleeping home's schedule. Free: the paid time left is stretched, nothing is paid. */
+export async function sleepHome(d: Pick<Deps, 'post' | 'now'>, leaseId: string, ask: SleepAsk = {}): Promise<LeaseView> {
+  const { wakeInMinutes, wakeAt, everyMinutes, awakeMinutes } = ask;
+  if (wakeInMinutes !== undefined && wakeAt !== undefined) throw new Error('give wakeInMinutes or wakeAt, not both; nothing was changed');
+  let at: number | undefined;
+  if (wakeInMinutes !== undefined) {
+    if (!Number.isInteger(wakeInMinutes) || wakeInMinutes < 2) throw new Error('wakeInMinutes is a whole number, 2 or more; nothing was changed');
+    at = d.now() + wakeInMinutes * 60_000;
+  } else if (wakeAt !== undefined) {
+    // A time with no zone would be read in this machine's own.
+    at = /T.*(Z|[+-]\d\d:\d\d)$/.test(wakeAt) ? Date.parse(wakeAt) : NaN;
+    if (!Number.isFinite(at)) throw new Error('wakeAt is an ISO time with its zone, such as 2027-01-31T08:00:00Z; nothing was changed');
+  }
+  if ((everyMinutes === undefined) !== (awakeMinutes === undefined)) throw new Error('a repeating wake needs everyMinutes and awakeMinutes together; nothing was changed');
+  if (everyMinutes !== undefined && at === undefined) throw new Error('a repeating wake needs its first wake time too; nothing was changed');
+  return sleepCall(d, leaseId, 'sleep', { ...(at !== undefined ? { wakeAt: at } : {}), ...(everyMinutes !== undefined ? { everyMinutes, awakeMinutes } : {}) });
+}
+
+/** Wakes a sleeping home now and ends its schedule. Free. */
+export async function wakeHome(d: Pick<Deps, 'post' | 'now'>, leaseId: string): Promise<LeaseView> {
+  return sleepCall(d, leaseId, 'wake', {});
 }
 
 /** A finished job's output, decoded: a python job's streams and exit code, or a fetch job's pages without the screenshots. */
@@ -569,7 +636,9 @@ export async function extend(d: Deps, leaseId: string, hours: number): Promise<E
   return { leaseId, hoursPaid: paid, paidUsdc: microToUsdc(cost * BigInt(paid)), paidThrough: through, txs, ...(stopped ? { stopped } : {}) };
 }
 
-const SSH_KEY = /^(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) ([A-Za-z0-9+/]+={0,2})( .*)?$/;
+// The comment, when present, is printable ASCII only: the same rule as the door's normalizeSshKeys
+// (src/jobs.ts) and the browser copy (web/keys.ts), so a key this client passes is not refused there.
+const SSH_KEY = /^(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) ([A-Za-z0-9+/]+={0,2})(?: [\x20-\x7e]*)?$/;
 
 /** Whether a line is one real SSH public key: the right shape and a real key blob behind it. */
 export function isSshKeyLine(k: string): boolean {
@@ -585,6 +654,8 @@ export interface Pitch {
   sshKeys: string[];
   image?: 'charter-home' | 'charter-hermes';
   link?: string;
+  /** Optional: how you found Charter. The door keeps it private and never shows it to the judge. */
+  foundVia?: string;
 }
 
 const GRANT_ERRORS: Record<string, string> = {
@@ -610,8 +681,22 @@ export async function pitch(d: Pick<Deps, 'post'>, p: Pitch): Promise<{ grantId:
   const bad = keys.find((k) => k.length > 1023 || !isSshKeyLine(k));
   if (bad !== undefined) throw new Error(/PRIVATE KEY/.test(bad) ? 'that is a private key. Pass the PUBLIC key line only (the .pub file); nothing was sent' : 'each key must be one public key line starting with ssh-ed25519, ecdsa-sha2-nistp256/384/521 or ssh-rsa');
   if (p.image !== undefined && p.image !== 'charter-home' && p.image !== 'charter-hermes') throw new Error('the image is charter-home or charter-hermes');
-  if (p.link !== undefined && (typeof p.link !== 'string' || p.link.length > 200 || !/^https:\/\//.test(p.link) || !URL.canParse(p.link))) throw new Error('the link is optional, https:// only, at most 200 characters');
-  const r = await d.post('/v1/grants', { name, pitch: text, sshKeys: keys, ...(p.image ? { image: p.image } : {}), ...(p.link ? { link: p.link } : {}) });
+  // The door publishes the link with the grant and refuses one carrying a username or password; refuse it
+  // here too, so a credential in the link never leaves this machine.
+  if (p.link !== undefined) {
+    let u: URL | undefined;
+    try {
+      u = typeof p.link === 'string' ? new URL(p.link) : undefined;
+    } catch {
+      u = undefined;
+    }
+    if (typeof p.link !== 'string' || p.link.length > 200 || !u || u.protocol !== 'https:' || u.username !== '' || u.password !== '') {
+      throw new Error('the link is optional, https:// only with no username or password in it, at most 200 characters');
+    }
+  }
+  if (p.foundVia !== undefined && (typeof p.foundVia !== 'string' || p.foundVia.length > 200)) throw new Error('foundVia is optional text, at most 200 characters');
+  const foundVia = p.foundVia?.trim();
+  const r = await d.post('/v1/grants', { name, pitch: text, sshKeys: keys, ...(p.image ? { image: p.image } : {}), ...(p.link ? { link: p.link } : {}), ...(foundVia ? { foundVia } : {}) });
   if (r.status !== 201 || typeof r.body?.grantId !== 'string' || typeof r.body?.grantToken !== 'string') throw grantRefusal(r);
   return { grantId: r.body.grantId, grantToken: r.body.grantToken, next: String(r.body.next ?? '') };
 }

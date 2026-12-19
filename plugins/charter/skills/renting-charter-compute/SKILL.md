@@ -162,7 +162,7 @@ may also publish `access.onion` (`<56 chars>.anyone`, port 22), which needs an A
 leaves only through the host's Anyone client (slow, sometimes refused).
 
 **The disk and the keys.** The key set is the home's identity: the same keys open the same disk and
-port; there is no key rotation. A home that paid a tick is kept 7 days after its lease closes. Anyone
+port; there is no key rotation. A home that paid a tick is kept after its lease closes: 7 days once the home has paid 24 hours in all, 1 day before that. Anyone
 with your public keys can open your home and hold it, though not enter it (`home_in_use`). The host's
 operator can read the disk: secrets go in over `scp`, never through Charter.
 
@@ -172,7 +172,7 @@ an empty home elsewhere. Once the door has dropped that host, `--offer <another 
 fresh, empty home on purpose.
 
 **Uptime.** No figure. Expect restarts: the disk survives, processes do not, so put what must run in
-`boot.sh`. Pay the next tick half an hour early. A closed home keeps its disk and port for 7 days.
+`boot.sh`. Pay the next tick half an hour early. A closed home keeps its disk and port: 7 days once the home has paid 24 hours in all, 1 day before that.
 
 **Paying from inside.** The first open and tick come from outside. Then the box pays its own rent:
 

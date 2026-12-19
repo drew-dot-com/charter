@@ -15,6 +15,8 @@ export interface Grant {
   homeId: string;
   /** The raw pitch text. Dropped 30 days after createdAt. */
   pitch?: string;
+  /** Optional: how the pitcher found Charter. Never public, never shown to the judge. */
+  foundVia?: string;
   /** sha256 hex of the owner's token. */
   tokenHash: string;
   createdAt: number;
@@ -49,9 +51,10 @@ export class BadMove extends Error {
 export const MAX_PITCH = 2000;
 export const MAX_NAME = 80;
 export const MAX_LINK = 200;
+export const MAX_FOUND_VIA = 200;
 export const PITCH_KEEP_MS = 30 * 86_400_000;
 
-type NewPitch = { name: string; pitch: string; sshKeys: string[]; image: Grant['image']; link?: string };
+type NewPitch = { name: string; pitch: string; sshKeys: string[]; image: Grant['image']; link?: string; foundVia?: string };
 
 /** False for a string holding a lone UTF-16 surrogate, which no JSON encoder downstream (the judge's API) accepts. */
 export function wellFormed(s: string): boolean {
@@ -61,7 +64,7 @@ export function wellFormed(s: string): boolean {
 export function validatePitch(body: unknown): { ok: true; pitch: NewPitch } | { ok: false; error: string } {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return { ok: false, error: 'body must be a JSON object' };
   const b = body as Record<string, unknown>;
-  for (const k of ['name', 'pitch', 'link'] as const) {
+  for (const k of ['name', 'pitch', 'link', 'foundVia'] as const) {
     if (typeof b[k] === 'string' && !wellFormed(b[k] as string)) return { ok: false, error: `${k} is not well-formed text (a lone UTF-16 surrogate)` };
   }
   if (typeof b.name !== 'string' || b.name.trim().length < 1 || b.name.length > MAX_NAME) return { ok: false, error: `name must be 1 to ${MAX_NAME} characters` };
@@ -84,9 +87,20 @@ export function validatePitch(body: unknown): { ok: true; pitch: NewPitch } | { 
     // The link is published with the grant: no username or password in it, which would be published too
     // (and `https://charterhome.dev@evil.example/` reads as this door while going elsewhere).
     if (u.username !== '' || u.password !== '') return { ok: false, error: 'link must be an https URL with no username or password in it' };
-    link = b.link;
+    // Store the URL that was checked, not the raw string: the parser rewrites spellings such
+    // as an uppercase scheme or host, padding spaces and backslashes, and the /grants page
+    // only links a string starting with exactly 'https://', so a raw 'HTTPS://…' link was
+    // accepted and then silently shown unlinked. The cap is on the published href, which
+    // percent-encoding can grow past the raw string's length.
+    if (u.href.length > MAX_LINK) return { ok: false, error: `link must be an https URL of at most ${MAX_LINK} characters` };
+    link = u.href;
   }
-  return { ok: true, pitch: { name: b.name.trim(), pitch: b.pitch, sshKeys: keys, image, ...(link !== undefined ? { link } : {}) } };
+  let foundVia: string | undefined;
+  if (b.foundVia !== undefined) {
+    if (typeof b.foundVia !== 'string' || b.foundVia.length > MAX_FOUND_VIA) return { ok: false, error: `foundVia must be text of at most ${MAX_FOUND_VIA} characters` };
+    if (b.foundVia.trim().length > 0) foundVia = b.foundVia.trim();
+  }
+  return { ok: true, pitch: { name: b.name.trim(), pitch: b.pitch, sshKeys: keys, image, ...(link !== undefined ? { link } : {}), ...(foundVia !== undefined ? { foundVia } : {}) } };
 }
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -128,6 +142,7 @@ export class GrantStore {
       sshKeys: [...p.sshKeys],
       homeId: homeIdOf(p.sshKeys),
       pitch: p.pitch,
+      ...(p.foundVia !== undefined ? { foundVia: p.foundVia } : {}),
       tokenHash: sha256(token),
       createdAt: t,
       paidHours: 0,
@@ -169,9 +184,22 @@ export class GrantStore {
     return this.all().some((g) => g.homeId === homeId && g.state !== 'queued' && g.state !== 'declined');
   }
 
-  /** True while a grant on this home is approved or being paid by the fund: such a home gets no web address. */
+  /** True while a grant on this home is approved or being paid by the fund. */
   homeIdOnGrant(homeId: string): boolean {
     return this.all().some((g) => g.homeId === homeId && (g.state === 'approved_waiting' || g.state === 'active'));
+  }
+
+  /**
+   * The web address of a home on a grant: 'static' while the fund has approved or is paying a grant on it and the
+   * grantee has paid no hour of their own, 'on' once they have (renewedByGrantee), also after the grant ends, so
+   * a lease opened without full web gets it; undefined for a home no grant has a say over.
+   * A free home serves files and runs no public service; one hour paid from the grantee's own wallet is the bar.
+   */
+  grantWeb(homeId: string): 'on' | 'static' | undefined {
+    const mine = this.all().filter((g) => g.homeId === homeId);
+    const live = mine.filter((g) => g.state === 'approved_waiting' || g.state === 'active');
+    if (live.length > 0) return live.every((g) => g.renewedByGrantee) ? 'on' : 'static';
+    return mine.some((g) => g.renewedByGrantee) ? 'on' : undefined;
   }
 
   tokenOk(id: string, token: string): boolean {
@@ -202,7 +230,7 @@ export class GrantStore {
 
 /** What anyone may see: no pitch, no keys, no homeId (it links a grant to a key set), no token hash, the lease id cut to 8. */
 export function publicView(g: Grant): Record<string, unknown> {
-  const { pitch: _p, sshKeys: _k, homeId: _h, tokenHash: _t, leaseId, ...rest } = g;
+  const { pitch: _p, foundVia: _f, sshKeys: _k, homeId: _h, tokenHash: _t, leaseId, ...rest } = g;
   return { ...rest, ...(leaseId !== undefined ? { leaseId: leaseId.slice(0, 8) } : {}) };
 }
 

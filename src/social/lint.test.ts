@@ -24,6 +24,16 @@ test('passes a clean post', () => {
   assert.deepEqual(run('line one\nline two'), []);
 });
 
+test('rejects exponent notation split into separately-known numbers', () => {
+  const expFacts: FactSheet = { facts: [{ id: 'f1', text: '1 home has 3 slots.' }], txLinks: [], mentionable: [] };
+  rej('1e3 homes', 'number not in the facts', { facts: expFacts });
+  rej('1E3 homes', 'number not in the facts', { facts: expFacts });
+  assert.deepEqual(run('1 example', { facts: expFacts }), []);
+  const decFacts: FactSheet = { facts: [{ id: 'f1', text: 'price 1.5, 3 slots.' }], txLinks: [], mentionable: [] };
+  rej('1.5e3 homes', 'number not in the facts', { facts: decFacts });
+  assert.deepEqual(run('1.5 per hour, 3 slots', { facts: decFacts }), []);
+});
+
 test('rejects every dash code point and --', () => {
   for (const d of ['\u2012', '\u2013', '\u2014', '\u2015', '--']) rej(`a ${d} b`, 'contains a dash');
 });
@@ -223,4 +233,10 @@ test('fails closed on empty output', () => {
 test('digits inside a handle are not numbers', () => {
   assert.deepEqual(run('@tester2 Morning.', { replyToHandle: 'tester2' }), []);
   assert.ok(run('@tester2 Morning, 99 times.', { replyToHandle: 'tester2' }).some((p) => p.includes('number not in the facts: 99')));
+});
+
+test('maxChars raises the length limit', () => {
+  const text = 'A home keeps its disk. '.repeat(20).trim();
+  assert.ok(lint(text, ctx).some((p) => p.startsWith('over 280 characters')));
+  assert.deepEqual(lint(text, { ...ctx, maxChars: 600 }), []);
 });

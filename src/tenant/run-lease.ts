@@ -1,5 +1,6 @@
 import type { HomeAccess, JobSpec, Lease, Micro, Offer } from '../types.js';
 import { GRACE_MS, tickLeadMs } from '../lease.js';
+import { asleep, awakeMsLeft, SLEEP_HOURS_PER_PAID_HOUR } from '../sleep.js';
 import { HostError, type HostApi } from './host-api.js';
 
 /** What the loop needs of an offer: its id for the record, and its interval for the timing. */
@@ -20,6 +21,9 @@ export interface RunLeaseOpts {
   sleep?: (ms: number) => Promise<void>;
   onEvent?: (e: LeaseEvent) => void;
 }
+
+/** A sleeping lease is read at least this often: it can wake, and its paid time then runs twelve times faster. */
+const ASLEEP_READ_MS = 10 * 60_000;
 
 export interface RunLeaseResult {
   lease: Lease;
@@ -97,9 +101,27 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
     ...extra,
   });
 
+  /**
+   * What the host last said of a lease that has slept. Its paid time then runs longer than the ticks say, by as much
+   * as only the host knows. Undefined until a sleep is seen.
+   */
+  let slept: { through: number; resting: boolean } | undefined;
+  /** When the host's paid time would end with no (more) sleep: what the local estimate starts from. */
+  const awakeUntil = (l: Lease): number | undefined => (asleep(l) && l.paidThrough !== undefined ? now() + awakeMsLeft(l, now()) : l.paidThrough);
+  /**
+   * When the next tick is due. Sleep only ever lengthens the paid time, so the local estimate stays the earliest a
+   * tick can be due: a host that claims a sleeping lease is out of time draws no extra tick. A sleeping home is
+   * kept an hour of awake time ahead, as it can wake between two reads.
+   */
+  const dueAt = (): number => {
+    const own = paidUntil! - leadMs;
+    return slept ? Math.max(own, slept.through - (slept.resting ? intervalMs * SLEEP_HOURS_PER_PAID_HOUR : leadMs)) : own;
+  };
+
   /** The lease as the host reports it, with the output fetched when it is done. */
   const settle = async (): Promise<{ lease: Lease; output?: Buffer; finished: boolean }> => {
     const lease = await api.status(leaseId);
+    if ((asleep(lease) || slept) && lease.paidThrough !== undefined) slept = { through: lease.paidThrough, resting: asleep(lease) };
     emit({ kind: 'status', state: lease.state, paidIntervals: lease.paidIntervals, ...(lease.access !== undefined ? { access: lease.access } : {}) });
     if (lease.state === 'done') {
       const output = lease.outputParts ? await api.output(leaseId) : Buffer.alloc(0);
@@ -130,7 +152,7 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
     if (s.finished) return result(s.lease, s.output ? { output: s.output } : {});
     if (opts.from !== undefined && opts.from !== s.lease.paidIntervals) throw new FromMismatchError(opts.from, s.lease.paidIntervals);
     ticksSent = s.lease.paidIntervals;
-    paidUntil = s.lease.paidThrough;
+    paidUntil = awakeUntil(s.lease);
   }
 
   /** Pay the next tick. A 409 means the lease ended or another payer just paid this index: read it, never retry blindly. */
@@ -146,7 +168,7 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
       emit({ kind: 'ticked', index, paidIntervals: t.paidIntervals });
       if (t.duplicate) {
         if (t.paidIntervals > ticksSent) ticksSent = t.paidIntervals;
-        if (t.paidThrough !== undefined && (paidUntil === undefined || t.paidThrough > paidUntil)) paidUntil = t.paidThrough;
+        if (!slept && t.paidThrough !== undefined && (paidUntil === undefined || t.paidThrough > paidUntil)) paidUntil = t.paidThrough;
         else if (paidUntil === undefined) paidUntil = sentAt + intervalMs;
       } else {
         // The host extends the paid time by one interval from its current end, so the local estimate
@@ -165,7 +187,7 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
         if (s.finished) return { ended: result(s.lease, s.output ? { output: s.output } : {}) };
         if (s.lease.paidIntervals > index) {
           ticksSent = s.lease.paidIntervals;
-          paidUntil = s.lease.paidThrough;
+          paidUntil = awakeUntil(s.lease);
           return { advanced: s.lease };
         }
       }
@@ -176,16 +198,17 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
   /**
    * Read the lease until `until` (tenant clock): first GRACE_MS after the tick, then at doubling
    * gaps, then once at `until`. A job that exits in seconds is seen in seconds whatever the
-   * interval, and an hour of waiting costs at most nine status reads. Returns the last read.
+   * interval, and an hour of waiting costs at most nine status reads. Returns the last read. `until` is asked again
+   * after each read: a home that fell asleep or woke has moved it.
    */
-  const watchUntil = async (until: number) => {
+  const watchUntil = async (until: () => number) => {
     let gap = GRACE_MS;
     for (;;) {
-      const at = Math.min(now() + gap, until);
+      const at = Math.min(now() + gap, until());
       await sleep(Math.max(0, at - now()));
       const s = await settle();
-      if (s.finished || now() >= until) return s;
-      gap *= 2;
+      if (s.finished || now() >= until()) return s;
+      gap = slept?.resting ? Math.min(gap * 2, ASLEEP_READ_MS) : gap * 2;
     }
   };
 
@@ -195,8 +218,8 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
    */
   const waitDue = async (initial?: { lease: Lease; output?: Buffer; finished: boolean }) => {
     let next = initial;
-    while (next || (paidUntil !== undefined && paidUntil - leadMs > now())) {
-      const cur = next ?? (await watchUntil(paidUntil! - leadMs));
+    while (next || (paidUntil !== undefined && dueAt() > now())) {
+      const cur = next ?? (await watchUntil(dueAt));
       next = undefined;
       if (cur.finished) return { ended: result(cur.lease, cur.output ? { output: cur.output } : {}) };
       if (cur.lease.paidIntervals < ticksSent) {
@@ -206,7 +229,7 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
       }
       if (cur.lease.paidIntervals === ticksSent) break;
       ticksSent = cur.lease.paidIntervals;
-      paidUntil = cur.lease.paidThrough;
+      paidUntil = awakeUntil(cur.lease);
       if (paidUntil === undefined) {
         emit({ kind: 'stopped', reason: 'no_paid_through' });
         return { ended: result(cur.lease) };
@@ -215,7 +238,7 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
     return undefined;
   };
 
-  if (attach && paidUntil !== undefined && paidUntil - leadMs > now()) {
+  if (attach && paidUntil !== undefined && dueAt() > now()) {
     // Paid ahead (a restarted boot.sh, say): pay only when the tick is due, so a re-run costs no extra
     // tick. The wait reads the lease, so a close meanwhile ends it with nothing paid.
     const w = await waitDue();
@@ -241,11 +264,11 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
       if (!s.finished) emit({ kind: 'stopped', reason: 'no_paid_through' });
       return result(s.lease, s.output ? { output: s.output } : {});
     }
-    const s = await watchUntil(paidUntil! - leadMs);
+    const s = await watchUntil(dueAt);
     if (s.finished) return result(s.lease, s.output ? { output: s.output } : {});
     if (ticksPaid >= opts.maxIntervals) {
       // No more ticks, but the last interval is paid for: watch it out, to its end.
-      const last = await watchUntil(paidUntil!);
+      const last = await watchUntil(() => Math.max(paidUntil!, slept?.through ?? 0));
       if (!last.finished) emit({ kind: 'stopped', reason: 'max_intervals' });
       return result(last.lease, last.output ? { output: last.output } : {});
     }

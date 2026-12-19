@@ -7,6 +7,8 @@ import { BEFORE_YOU_START, clampAllowance, errorWords, formatUsdc, hoursFor, sta
 
 /** The cancel button: the revoke call was proven on mainnet 2026-11-25 (plan Task 9 step 2, docs/demo.md). */
 const CANCEL_TESTED = true;
+/** States where a signed permission is still in force and can be revoked. */
+const CANCELLABLE_STATES = ['approved', 'active', 'short', 'spent_for_period'];
 const USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 const BASE = 8453;
 const REFRESH_MS = 30_000;
@@ -57,6 +59,13 @@ function doneHtml(v: View): string {
   if (v.periodEndsAt !== undefined) bits.push(`<p>This period ends on ${esc(day(v.periodEndsAt))}.</p>`);
   if (v.account) bits.push(`<p>Your account: <code>${esc(v.account)}</code></p>`);
   bits.push(`<p class="note">${esc(STOP_WORDS)} This page checks again every 30 seconds.</p>`);
+  // Only these states still have a signed permission in force to revoke: approved
+  // (signed, being checked on chain), active, short (paused for funds) and
+  // spent_for_period (this period's allowance used up). The terminal states —
+  // expired, refused, ended — have no permission, and stopping already has a
+  // cancel in flight, so no cancel button is offered there. The listener is
+  // (re-)attached in showDone: the 30-second refresh replaces this HTML.
+  if (CANCEL_TESTED && CANCELLABLE_STATES.includes(v.state)) bits.push('<div class="actions"><button id="cancel" class="alt" type="button">Cancel this permission</button></div><p id="cancel-status" class="status" role="status"></p>');
   return bits.join('');
 }
 
@@ -80,7 +89,7 @@ function waitingHtml(v: View): string {
       <button id="approve" type="button" disabled>2. Approve the allowance</button>
     </div>
     <p id="status" class="status" role="status"></p>
-    ${CANCEL_TESTED ? '<div class="actions"><button id="cancel" class="alt" type="button" hidden>Cancel this permission</button></div>' : ''}`;
+    ${CANCEL_TESTED ? '<div class="actions"><button id="cancel" class="alt" type="button">Cancel this permission</button></div>' : ''}`;
 }
 
 async function main(root: HTMLElement): Promise<void> {
@@ -97,12 +106,36 @@ async function main(root: HTMLElement): Promise<void> {
     return;
   }
 
+  // The SDK is created on first click so the page loads fast and nothing contacts Coinbase until asked.
+  // Declared before showDone: the done view can be the first render (a reload after approval), and its
+  // cancel button needs these in scope.
+  let provider: ReturnType<ReturnType<typeof createBaseAccountSDK>['getProvider']> | undefined;
+  let account: string | undefined;
+  let permission: unknown;
+
   let timer: ReturnType<typeof setInterval> | undefined;
   const showDone = (v: View) => {
     root.innerHTML = doneHtml(v);
+    if (CANCEL_TESTED) {
+      // Re-attached on every render: the 30-second refresh replaces this HTML.
+      const cancel = root.querySelector('#cancel') as HTMLButtonElement | null;
+      cancel?.addEventListener('click', async () => {
+        const cancelStatus = root.querySelector('#cancel-status');
+        if (!provider || !permission) {
+          if (cancelStatus) cancelStatus.textContent = 'Nothing to cancel from this page. The permission was signed in another visit. Use your Base Account to cancel it.';
+          return;
+        }
+        try {
+          await requestRevoke({ provider, permission: permission as Parameters<typeof requestRevoke>[0]['permission'] });
+          if (cancelStatus) cancelStatus.textContent = 'Cancel sent. Charter will see it within a few minutes.';
+        } catch (e) {
+          if (cancelStatus) cancelStatus.textContent = `Cancel failed: ${e instanceof Error ? e.message : 'unknown'}`;
+        }
+      });
+    }
     if (!timer) {
       timer = setInterval(() => {
-        getView(id).then((n) => { root.innerHTML = doneHtml(n); }).catch(() => {});
+        getView(id).then((n) => { showDone(n); }).catch(() => {});
       }, REFRESH_MS);
     }
   };
@@ -128,11 +161,6 @@ async function main(root: HTMLElement): Promise<void> {
   };
   amount.addEventListener('input', refreshHours);
   refreshHours();
-
-  // The SDK is created on first click so the page loads fast and nothing contacts Coinbase until asked.
-  let provider: ReturnType<ReturnType<typeof createBaseAccountSDK>['getProvider']> | undefined;
-  let account: string | undefined;
-  let permission: unknown;
 
   connect.addEventListener('click', async () => {
     status.textContent = 'Opening the Coinbase window. If nothing opens, allow pop-ups for this page and press 1 again.';
@@ -180,7 +208,7 @@ async function main(root: HTMLElement): Promise<void> {
   if (CANCEL_TESTED) {
     const cancel = root.querySelector('#cancel') as HTMLButtonElement | null;
     cancel?.addEventListener('click', async () => {
-      if (!provider || !permission) return;
+      if (!provider || !permission) { status.textContent = 'Nothing to cancel yet. Approve the allowance first.'; return; }
       try {
         await requestRevoke({ provider, permission: permission as Parameters<typeof requestRevoke>[0]['permission'] });
         status.textContent = 'Cancel sent. Charter will see it within a few minutes.';

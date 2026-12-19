@@ -23,6 +23,8 @@ export interface SocialState {
   capAlerted: boolean;
   paused: boolean;
   heartbeatAt?: number;
+  /** The next Telegram update id to ask for: one past the last update the bot handled, so a restart does not replay it. */
+  telegramOffset?: number;
   /** Alert key to epoch ms, for "at most once an hour" alerts. Time based: it survives the day rollover. */
   alertedAt: Record<string, number>;
   week: { key: string; hoursPaidAtStart: number; summaryPosted: boolean; reportSent: boolean };
@@ -107,7 +109,7 @@ export class StateStore {
       else s = checked(raw, day);
     }
     if (s.day !== day) {
-      // New UTC day: the counters restart. paused, seen, replies, mention cursor, heartbeat, alerts, week and log carry over.
+      // New UTC day: the counters restart. paused, seen, replies, mention cursor, heartbeat, telegram offset, alerts, week and log carry over.
       s.day = day;
       s.postsToday = 0;
       s.repliesToday = 0;
@@ -193,5 +195,6 @@ function checked(raw: Record<string, unknown>, day: string): SocialState {
   };
   if (typeof raw.mentionSinceId === 'string') s.mentionSinceId = raw.mentionSinceId;
   if (isNum(raw.heartbeatAt)) s.heartbeatAt = raw.heartbeatAt;
+  if (isNum(raw.telegramOffset) && Number.isInteger(raw.telegramOffset) && raw.telegramOffset >= 0) s.telegramOffset = raw.telegramOffset;
   return s;
 }

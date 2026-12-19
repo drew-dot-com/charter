@@ -8,7 +8,7 @@ What it rents:
 
 - **A Python sandbox.** Your script (up to 8 KiB, NumPy installed, no network) runs once; stdout, stderr and the exit code come back.
 - **A page fetcher.** Up to five pages loaded in a headless browser (through a hidden exit on the Anyone network on an offer with `hiddenEgress`); the text of each comes back.
-- **A Linux home.** A Debian box of your own with 1 CPU, 1 GiB of memory, a disk (`home.diskGiB` in the offer) kept 7 days after the lease ends, and SSH in.
+- **A Linux home.** A Debian box of your own with 1 CPU, 1 GiB of memory, a disk (`home.diskGiB` in the offer) kept after the lease ends (7 days once the home has paid 24 hours in all, 1 day before that), and SSH in.
 
 ## Install
 
@@ -106,9 +106,12 @@ npx -y charter-mcp fetch https://example.com --wait 120
 npx -y charter-mcp rent-home keys.pub
 npx -y charter-mcp lease <leaseId>
 npx -y charter-mcp extend <leaseId> 2
+npx -y charter-mcp publish ./site --lease <leaseId>
 npx -y charter-mcp pitch --name "My agent" --keys keys.pub --pitch-file pitch.txt
 npx -y charter-mcp grant --id <grantId> --token-file token.txt
 ```
+
+`publish` (0.12.0 or later) puts a folder of static files on your home's web address over SSH, in place of the last publish, and prints the address. It leaves out hidden files, refuses symlinks, and takes at most 20 MiB and 1000 files. Give `--identity <file>` to name the SSH key. It is a shell command only, not an MCP tool, because it makes a local folder public.
 
 `run-python`, `fetch`, `rent-home` and `extend` pay; the others, `pitch` and `grant` included, are free. With no command it runs as the MCP server. The wallet, the caps and the count of the day's spend are shared by both.
 
@@ -132,7 +135,7 @@ Other settings: `CHARTER_MCP_KEY_FILE`, `CHARTER_MCP_SPEND_FILE`, `CHARTER_MCP_N
 - Log in as `tenant`, and as `root` with apt on a host whose offer says `home.root`. 1 GiB of memory. Homes are limited (`home.slots` in the offer); an open answers `busy` when they are full.
 - The host's operator, an independent party, can read the disk. Secrets go in over `scp`, never through Charter.
 - A home lives on the host that holds its disk. If that host is gone the door answers `home_host_gone`; once the door has dropped the host, naming another offer opens a fresh, empty home.
-- A home that is not paid closes; its disk and port are kept 7 days and the same keys open it again.
+- A home that is not paid closes; its disk and port are kept (7 days once the home has paid 24 hours in all, 1 day before that) and the same keys open it again.
 
 The full procedure is at [charterhome.dev/agents](https://charterhome.dev/agents).
 

@@ -83,16 +83,20 @@ test('x402Command claim claims every channel now, prints each claim, then settle
   assert.deepEqual(out3, ['nothing to claim']);
 });
 
-test('x402Command refund refunds only the refundable channels and prints each', async () => {
+test('x402Command refund refunds only the refundable channels, prints each, then settles what the refund claimed; a settle that fails still leaves the refund printed and exits 1', async () => {
   const storage = new InMemoryChannelStorage();
   await storage.updateChannel(channel().channelId, () => channel());
   await storage.updateChannel('0x' + 'c2'.repeat(32), () => channel({ channelId: '0x' + 'c2'.repeat(32), balance: '15000' }));
   const ids: string[][] = [];
-  const m: ClaimManager = { claimAndSettle: silent.claimAndSettle, refund: async (x) => { ids.push(x); return x.map((channel) => ({ channel, transaction: '0xrefund' })); } };
+  const m: ClaimManager = { ...silent, refund: async (x) => { ids.push(x); return x.map((channel) => ({ channel, transaction: '0xrefund' })); }, settle: async () => ({ transaction: '0xsettle' }) };
   const out: string[] = [];
   assert.equal(await x402Command(['refund'], m, storage, () => NOW, (msg) => out.push(msg)), 0);
   assert.deepEqual(ids, [[channel().channelId]]);
-  assert.deepEqual(out, [`refunded ${channel().channelId} tx 0xrefund`]);
+  assert.deepEqual(out, [`refunded ${channel().channelId} tx 0xrefund`, 'settled tx 0xsettle']);
+  const late: ClaimManager = { ...m, settle: async () => { throw new Error('Settle failed: invalid_batch_settlement_evm_nothing_to_settle'); } };
+  const out2: string[] = [];
+  assert.equal(await x402Command(['refund'], late, storage, () => NOW, (msg) => out2.push(msg)), 1);
+  assert.deepEqual(out2, [`refunded ${channel().channelId} tx 0xrefund`, 'settle: Settle failed: invalid_batch_settlement_evm_nothing_to_settle (the refund may not be mined yet: run x402 settle in a minute)']);
 });
 
 test('x402Command: anything else prints the usage and returns 2', async () => {
@@ -183,7 +187,7 @@ test('x402Command refund uses the idle window it is given', async () => {
   const quiet = channel({ lastRequestTimestamp: NOW - 11 * 60_000 });
   await storage.updateChannel(quiet.channelId, () => quiet);
   const refunded: string[][] = [];
-  const m: ClaimManager = { ...silent, refund: async (x) => { refunded.push(x); return x.map((channel) => ({ channel, transaction: '0xr' })); } };
+  const m: ClaimManager = { ...silent, refund: async (x) => { refunded.push(x); return x.map((channel) => ({ channel, transaction: '0xr' })); }, settle: async () => ({ transaction: '0xs' }) };
   const out: string[] = [];
   assert.equal(await x402Command(['refund'], m, storage, () => NOW, (msg) => out.push(msg), () => idleMsFor([3600])), 0);
   assert.deepEqual(refunded, []);

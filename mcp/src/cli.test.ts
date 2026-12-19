@@ -24,6 +24,8 @@ function io(files: Record<string, string> = {}, stdin = '') {
     lease: rec('lease'),
     receipt: rec('receipt'),
     extend: rec('extend'),
+    sleep: rec('sleep'),
+    wake: rec('wake'),
     pitch: rec('pitch'),
     grantStatus: rec('grantStatus'),
   } as unknown as Actions;
@@ -37,6 +39,7 @@ function io(files: Record<string, string> = {}, stdin = '') {
       return files[p]!;
     },
     readStdin: async () => stdin,
+    publish: async () => assert.fail('not asked to publish'),
   };
   return { i, calls, made: () => made };
 }
@@ -57,6 +60,10 @@ test('each command calls its action with what was typed and prints one JSON docu
   await run('rent-home', 'keys.pub', '--image', 'charter-hermes');
   await run('lease', ID);
   await run('extend', ID, '3');
+  await run('sleep', ID);
+  await run('sleep', ID, '--wake-in', '8h', '--every', '1d', '--awake', '30m');
+  await run('sleep', ID, '--wake-at', '2027-01-31T08:00:00Z');
+  await run('wake', ID);
   assert.deepEqual(t.calls, [
     ['offers'],
     ['wallet'],
@@ -67,6 +74,10 @@ test('each command calls its action with what was typed and prints one JSON docu
     ['rentHome', ['ssh-ed25519 AAAA one', 'ssh-ed25519 BBBB two'], 'charter-hermes', undefined],
     ['lease', ID],
     ['extend', ID, 3],
+    ['sleep', ID, {}],
+    ['sleep', ID, { wakeInMinutes: 480, everyMinutes: 1440, awakeMinutes: 30 }],
+    ['sleep', ID, { wakeAt: '2027-01-31T08:00:00Z' }],
+    ['wake', ID],
   ]);
 });
 
@@ -108,6 +119,47 @@ test('a bad or misplaced --referral exits 2 before reading files or making actio
   assert.deepEqual(t.calls, []);
 });
 
+test('--wait only accepts 10 to 240 seconds, and 010 counts as 10', async () => {
+  const t = io({}, 'print(2)');
+  for (const wait of ['0', '9', '241', '999']) {
+    const r = await cli(['run-python', '-', '--wait', wait], t.i);
+    assert.equal(r.code, 2, `--wait ${wait}`);
+    assert.match(JSON.parse(r.out).error, /charter-mcp --help/);
+  }
+  assert.deepEqual(t.calls, []);
+  assert.equal(t.made(), 0);
+  for (const [wait, want] of [['010', 10], ['10', 10], ['240', 240]] as const) {
+    const r = await cli(['run-python', '-', '--wait', wait], t.i);
+    assert.equal(r.code, 0, `--wait ${wait}: ${r.out}`);
+  }
+  assert.deepEqual(t.calls, [
+    ['runPython', 'print(2)', 10, undefined],
+    ['runPython', 'print(2)', 10, undefined],
+    ['runPython', 'print(2)', 240, undefined],
+  ]);
+});
+
+test('extend only accepts 1 to 24 intervals', async () => {
+  const t = io();
+  for (const hours of ['0', '00', '25', '99', '100']) {
+    const r = await cli(['extend', ID, hours], t.i);
+    assert.equal(r.code, 2, `extend ${hours}`);
+    assert.match(JSON.parse(r.out).error, /charter-mcp --help/);
+  }
+  assert.deepEqual(t.calls, []);
+  assert.equal(t.made(), 0);
+  for (const hours of ['1', '01', '09', '24']) {
+    const r = await cli(['extend', ID, hours], t.i);
+    assert.equal(r.code, 0, `extend ${hours}: ${r.out}`);
+  }
+  assert.deepEqual(t.calls, [
+    ['extend', ID, 1],
+    ['extend', ID, 1],
+    ['extend', ID, 9],
+    ['extend', ID, 24],
+  ]);
+});
+
 test('a command typed wrong is refused with exit 2 before any action runs', async () => {
   const t = io({ 'job.py': 'x' });
   for (const argv of [
@@ -125,6 +177,12 @@ test('a command typed wrong is refused with exit 2 before any action runs', asyn
     ['extend', ID],
     ['extend', ID, 'many'],
     ['extend', ID, '1.5'],
+    ['sleep'],
+    ['sleep', ID, '--wake-in', '8'],
+    ['sleep', ID, '--wake-in', '0h'],
+    ['sleep', ID, '--wakeat', '1'],
+    ['wake'],
+    ['wake', ID, '--wake-in', '1h'],
   ]) {
     const r = await cli(argv, t.i);
     assert.equal(r.code, 2, argv.join(' '));
@@ -185,4 +243,45 @@ test('receipt takes one leaseId and asks for that lease\'s receipt', async () =>
   assert.equal((await cli(['receipt'], io().i)).code, 2);
   assert.equal((await cli(['receipt', ID, 'extra'], io().i)).code, 2);
   assert.match(USAGE, /charter-mcp receipt <leaseId>/);
+});
+
+const HOME = { leaseId: ID, state: 'running', ssh: { host: '37.27.86.235', port: 22003, user: 'tenant', how: 'Plain SSH: ssh -p 22003 tenant@37.27.86.235' }, http: { url: 'https://h0123456789abcdef.homes.example.net', port: 8080 } };
+
+test('publish: reads the lease, sends the folder to its home and prints the address', async () => {
+  const asked: unknown[][] = [];
+  const run = (argv: string[], lease: unknown) =>
+    cli(argv, {
+      ...io().i,
+      actions: () => ({ lease: async () => ({ lease }) }) as unknown as Actions,
+      publish: async (...a) => (asked.push(a), { url: HOME.http.url, files: 1, bytes: 2, skipped: [], index: true, live: true }),
+    });
+  const r = await run(['publish', './site', '--lease', ID, '--identity', 'id'], HOME);
+  assert.equal(r.code, 0, r.out);
+  assert.equal(JSON.parse(r.out).url, HOME.http.url);
+  assert.deepEqual(asked, [['./site', { ssh: { host: '37.27.86.235', port: 22003 }, url: HOME.http.url }, 'id']]);
+  for (const [lease, why] of [
+    [{ ...HOME, http: undefined }, /no web address/],
+    [{ ...HOME, ssh: { ...HOME.ssh, host: '-oProxyCommand=x', how: 'The host sent an address that is not a valid ssh login' } }, /no ssh address/],
+    [{ ...HOME, state: 'closed' }, /closed/],
+  ] as const) {
+    const bad = await run(['publish', './site', '--lease', ID], lease);
+    assert.equal(bad.code, 1);
+    assert.match(JSON.parse(bad.out).error, why);
+  }
+  assert.equal(asked.length, 1, 'nothing was sent');
+  assert.equal((await run(['publish', './site'], HOME)).code, 2);
+  assert.equal((await run(['publish', '--lease', ID], HOME)).code, 2);
+});
+
+test('publish says why when the address was not seen serving the files', async () => {
+  const run = async (http: object) =>
+    JSON.parse(
+      (await cli(['publish', 'd', '--lease', ID], {
+        ...io().i,
+        actions: () => ({ lease: async () => ({ lease: { ...HOME, http } }) }) as unknown as Actions,
+        publish: async () => ({ url: HOME.http.url, files: 1, bytes: 2, skipped: [], index: true, live: false }),
+      })).out,
+    ).note as string;
+  assert.match(await run(HOME.http), /port 8080/);
+  assert.match(await run({ ...HOME.http, static: true }), /in a minute/);
 });

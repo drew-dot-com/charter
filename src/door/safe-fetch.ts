@@ -211,7 +211,9 @@ export async function safeFetch(input: string | URL | Request, init: SafeFetchIn
           for (let i = 0; i + 1 < m.rawHeaders.length; i += 2) h.append(m.rawHeaders[i]!, m.rawHeaders[i + 1]!);
           if (NULL_BODY.has(status)) {
             m.resume();
-            m.on('end', done);
+            m.once('end', done);
+            m.once('close', done);
+            m.once('error', done);
             return resolve(new Response(null, { status, statusText: m.statusMessage, headers: h }));
           }
           resolve(new Response(capped(m, maxBytes, done, () => (signal.aborted ? why() : undefined)), { status, statusText: m.statusMessage, headers: h }));

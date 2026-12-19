@@ -48,6 +48,19 @@ test('validatePitch refuses a link that is not https', () => {
   assert.equal(validatePitch({ ...good(), link: 'https://:secret@example.com/a' }).ok, false);
 });
 
+test('validatePitch stores the link as the URL it checked, so the grants page can link it', () => {
+  for (const [raw, stored] of [
+    ['HTTPS://EXAMPLE.com/Work', 'https://example.com/Work'],
+    [' https://example.com/a ', 'https://example.com/a'],
+    ['https://example.com:443/a/../b', 'https://example.com/b'],
+    ['https:\\\\example.com\\a', 'https://example.com/a'],
+    ['https://example.com/a b', 'https://example.com/a%20b'],
+  ] as const) {
+    assert.equal(pitch({ ...good(), link: raw }).link, stored, raw);
+  }
+  assert.equal(validatePitch({ ...good(), link: 'https://example.com/' + 'é'.repeat(60) }).ok, false);
+});
+
 test('validatePitch refuses nine keys', () => {
   // Nine real keys: the refusal is the count, not the key bytes.
   const keyN = (i: number) => {
@@ -235,4 +248,36 @@ test('homeIdOnGrant: true only while the fund has approved or is paying a grant 
   assert.equal(s.homeIdOnGrant(g.homeId), true);
   s.update(g.grantId, { state: 'completed' });
   assert.equal(s.homeIdOnGrant(g.homeId), false, 'over: a later lease on this home is its renter\'s own');
+});
+
+test('foundVia is optional, trimmed, capped, stored, and never public', () => {
+  assert.equal(validatePitch({ ...good(), foundVia: 'x'.repeat(201) }).ok, false);
+  assert.equal(validatePitch({ ...good(), foundVia: 42 }).ok, false);
+  assert.equal(pitch({ ...good(), foundVia: '   ' }).foundVia, undefined);
+  assert.equal(pitch(good()).foundVia, undefined);
+  const { s } = store();
+  const g = s.add(pitch({ ...good(), foundVia: '  an Exa search for agent compute ' }), 'tok');
+  assert.equal(g.foundVia, 'an Exa search for agent compute');
+  assert.equal(s.get(g.grantId)!.foundVia, 'an Exa search for agent compute');
+  assert.equal((publicView(g) as Record<string, unknown>).foundVia, undefined);
+  assert.equal((ownerView(g) as Record<string, unknown>).foundVia, undefined);
+});
+
+test('grantWeb: static while a grant is live and unpaid by the grantee, on once they paid an hour, none after', () => {
+  const { s } = store();
+  const g = s.add(pitch(good()), 'tok');
+  assert.equal(s.grantWeb(g.homeId), undefined, 'queued');
+  s.update(g.grantId, { state: 'approved_waiting' });
+  assert.equal(s.grantWeb(g.homeId), 'static');
+  s.update(g.grantId, { state: 'active' });
+  assert.equal(s.grantWeb(g.homeId), 'static');
+  s.update(g.grantId, { renewedByGrantee: true });
+  assert.equal(s.grantWeb(g.homeId), 'on');
+  s.update(g.grantId, { state: 'completed' });
+  assert.equal(s.grantWeb(g.homeId), 'on', 'the grantee paid: their lease keeps its address after the grant');
+  const h = s.add(pitch({ ...good(), sshKeys: [KEY2] }), 'tok2');
+  s.update(h.grantId, { state: 'approved_waiting' });
+  s.update(h.grantId, { state: 'active' });
+  s.update(h.grantId, { state: 'completed' });
+  assert.equal(s.grantWeb(h.homeId), undefined, 'ended unpaid: no say over a later renter');
 });

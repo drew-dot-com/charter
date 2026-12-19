@@ -272,14 +272,36 @@ export function buildSchemes(cfg: X402Config): Schemes {
   return { server, batch, facilitator };
 }
 
+/** How long a boot probe waits for a facilitator to list what it supports before counting it unreachable. */
+export const FACILITATOR_PROBE_TIMEOUT_MS = 10_000;
+
+/**
+ * The kinds a facilitator lists, bounded by `timeoutMs`. A facilitator (or a middlebox in front of it) that
+ * accepts the connection and then never answers would otherwise hang the boot probe that awaits it forever:
+ * unreachable counts as no only if the await can settle. Rejects on timeout, like an unreachable facilitator.
+ */
+export async function facilitatorSupportedKinds(config: FacilitatorConfig, timeoutMs = FACILITATOR_PROBE_TIMEOUT_MS) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      new HTTPFacilitatorClient(config).getSupported().then((s) => s.kinds),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`facilitator did not answer within ${timeoutMs} ms`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Whether the facilitator lists `batch-settlement` on the network. A door that offers batch against a
  * facilitator that does not would fail every tick, exact included (the route cannot be built), so the
  * door asks at boot and offers batch only on a yes. Unreachable counts as no.
  */
-export async function facilitatorOffersBatch(facilitatorUrl: string, network: string): Promise<boolean> {
+export async function facilitatorOffersBatch(facilitatorUrl: string, network: string, timeoutMs = FACILITATOR_PROBE_TIMEOUT_MS): Promise<boolean> {
   try {
-    const kinds = (await new HTTPFacilitatorClient({ url: facilitatorUrl }).getSupported()).kinds;
+    const kinds = await facilitatorSupportedKinds({ url: facilitatorUrl }, timeoutMs);
     return kinds.some((k) => k.scheme === 'batch-settlement' && k.network === network);
   } catch {
     return false;

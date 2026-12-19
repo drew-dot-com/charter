@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Response } from 'express';
-import { settleTxOf } from './seller.js';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { facilitatorOffersBatch, settleTxOf } from './seller.js';
 
 const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64');
 const res = (h: unknown) => ({ getHeader: () => h }) as unknown as Response;
@@ -19,4 +21,17 @@ test('settleTxOf ignores a failed or malformed response', () => {
   assert.equal(settleTxOf(res('not base64!')), undefined);
   assert.equal(settleTxOf(res(['a'])), undefined);
   assert.equal(settleTxOf(res(undefined)), undefined);
+});
+
+test('facilitatorOffersBatch counts a facilitator that accepts then stalls as no, instead of hanging boot', async () => {
+  // Accepts the connection and never answers: the unbounded await this replaces never settled.
+  const server = createServer(() => {});
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const { port } = server.address() as AddressInfo;
+    assert.equal(await facilitatorOffersBatch(`http://127.0.0.1:${port}`, 'eip155:8453', 50), false);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

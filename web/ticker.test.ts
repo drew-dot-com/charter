@@ -154,6 +154,18 @@ for (const [status, code, retry] of HALTS) {
   });
 }
 
+test('a 200 with a non-finite paidThrough halts as a bad answer and a poll does not clear it', async () => {
+  const s = started();
+  const t = rig([{ status: 200, body: JSON.parse('{"paidIntervals":1,"paidThrough":1e999}') }, ok(1, 130_000)]);
+  await runTick(s, t.deps);
+  assert.deepEqual(t.posts, [0], 'sent once');
+  assert.match(s.halt?.message ?? '', /something unexpected/, 'the bad_answer halt message');
+  assert.equal(s.halt?.retry, false);
+  assert.equal(s.nextIndex, 0, 'the bad answer does not advance the tick');
+  applyStatus(s, lease({ state: 'running', paidIntervals: 1, paidThrough: 64_000 }));
+  assert.equal(shouldTick(s, 54_000), false, 'a normal poll preserves the halt');
+});
+
 test('a send that throws (a refused wallet signature) halts with a retry', async () => {
   const s = started();
   const t = rig([new Error('User rejected the request.')]);

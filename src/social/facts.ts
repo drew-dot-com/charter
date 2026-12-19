@@ -2,6 +2,7 @@ import type { Sources } from './sources.js';
 import { totalHoursPaid, type SocialEvent } from './events.js';
 import type { Optins } from './files.js';
 import { JOB_IMAGES } from '../images.js';
+import { leaseLive } from '../door/residents.js';
 
 export interface Fact { id: string; text: string }
 export interface OfferLite { offerId: string; tickPrice: string; intervalSeconds: number; images: string[]; home?: { diskGiB: number; slots: number; free: number; root: boolean } }
@@ -118,7 +119,9 @@ export function buildFactSheet(input: { event?: SocialEvent; src: Sources; offer
 
   const excluded = input.excludePayers;
   const grantLeases = new Set(src.grants.map((g) => g.leaseId).filter((x): x is string => !!x));
-  const running = src.leases.filter((l) => (grantLeases.has(l.leaseId) || !l.payer || !excluded.has(l.payer.toLowerCase())) && !l.stopped && l.lastTickAt !== undefined && now - l.lastTickAt <= 2 * l.offer.intervalSeconds * 1000).length;
+  // leaseLive, as the resident directory counts it: a lease that paid several ticks ahead is
+  // running until its paid time ends, long after its last tick.
+  const running = src.leases.filter((l) => (grantLeases.has(l.leaseId) || !l.payer || !excluded.has(l.payer.toLowerCase())) && leaseLive(l, now)).length;
   const outsideHours = outsideHoursPaid(src, excluded);
   const hostsListed = src.hosts.filter((h) => h.state === 'listed').length;
   const grantsApproved = src.grants.filter((g) => g.state !== 'queued' && g.state !== 'declined').length;

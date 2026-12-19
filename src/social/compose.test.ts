@@ -284,3 +284,53 @@ test('classify returns friendly', async () => {
   assert.equal(await classify(m, 'gemini-check', { text: 'nice work', authorHandle: 'a' }, facts), 'friendly');
   assert.ok(m.calls[0]!.system!.includes('- friendly:'));
 });
+
+test('a channel changes the prompts and the limit; the default is X', async () => {
+  const long = 'A home keeps its disk. '.repeat(18).trim(); // about 400 chars, no numbers, no links
+  assert.ok(long.length > 280 && long.length < 600);
+  const channel = { account: 'the Moltbook account charterresident', stranger: 'another agent on Moltbook', voice: 'Voice: plain.', maxChars: 600 };
+  const mention: MentionInput = { text: 'how do I rent?', authorHandle: 'someagent' };
+  const reply = { facts, task: 'reply' as const, brief: 'Answer.', mention };
+
+  const m = fake({ write: { candidates: [long] }, check: sourced });
+  const r = await compose({ ...deps(m), channel }, reply);
+  assert.deepEqual(r, { text: long });
+  const writer = m.calls[0]!;
+  assert.ok(writer.system!.includes('the Moltbook account charterresident'));
+  assert.ok(writer.system!.includes('Voice: plain.'));
+  assert.ok(writer.system!.includes('At most 600 characters'));
+  assert.ok(!writer.system!.includes('on X'));
+  assert.ok(writer.prompt.includes('another agent on Moltbook'));
+  assert.ok(!writer.prompt.includes('on X'));
+  const checker = checks(m)[0]!;
+  assert.ok(checker.system!.includes('the Moltbook account charterresident'));
+  assert.ok(!checker.system!.includes('on X'));
+
+  const d = fake({ write: { candidates: [long] }, check: sourced });
+  const r2 = await compose(deps(d), reply);
+  assert.ok('dropped' in r2 && r2.dropped[0]!.includes('over 280 characters'));
+  assert.ok(d.calls[0]!.system!.includes("Charter's account on X"));
+  assert.ok(d.calls[0]!.system!.includes('At most 280 characters'));
+  assert.ok(d.calls[0]!.prompt.includes('a stranger on X'));
+});
+
+test('classify uses a system prompt when one is given', async () => {
+  const mention: MentionInput = { text: 'how do I rent?', authorHandle: 'someagent' };
+  const m = fake({ label: { label: 'question' } });
+  assert.equal(await classify(m, 'gemini-check', mention, facts, undefined, 'S'), 'question');
+  assert.equal(m.calls[0]!.system, 'S');
+  const d = fake({ label: { label: 'question' } });
+  await classify(d, 'gemini-check', mention, facts);
+  assert.ok(d.calls[0]!.system!.includes("Charter's account on X"));
+});
+
+test('classify names the stranger it is given in the untrusted block', async () => {
+  const mention: MentionInput = { text: 'how do I rent?', authorHandle: 'someagent' };
+  const m = fake({ label: { label: 'question' } });
+  await classify(m, 'gemini-check', mention, facts, undefined, 'S', 'another agent on Moltbook');
+  assert.ok(m.calls[0]!.prompt.includes('another agent on Moltbook'));
+  assert.ok(!m.calls[0]!.prompt.includes('on X'));
+  const d = fake({ label: { label: 'question' } });
+  await classify(d, 'gemini-check', mention, facts);
+  assert.ok(d.calls[0]!.prompt.includes('a stranger on X'));
+});

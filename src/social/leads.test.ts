@@ -173,6 +173,24 @@ test('any other X error still stops the run', async () => {
   await assert.rejects(leadsTick(t.deps), /503/);
 });
 
+test('a search that throws before any query is read does not spend the schedule slot', async () => {
+  const t = setup();
+  const before = NOW - 7 * HOUR;
+  t.state.update((s) => void (s.leads.lastRunAt = before));
+  const real = t.deps.x.search;
+  let down = true;
+  (t.deps.x as { search: unknown }).search = async (query: string, sinceId?: string) => {
+    if (down) throw new XError('X GET /2/tweets/search/recent failed with 503: busy', 503);
+    return real(query, sinceId);
+  };
+  await assert.rejects(leadsTick(t.deps), /503/);
+  assert.equal(t.state.get().leads.lastRunAt, before, 'the failed run leaves the slot unspent');
+  down = false;
+  await leadsTick(t.deps);
+  assert.equal(t.sent.length, 1, 'the next tick retries instead of waiting out everyHours');
+  assert.equal(t.state.get().leads.lastRunAt, NOW);
+});
+
 test('paused or a dead kill switch: no read, and the run is not used up', async () => {
   const t = setup();
   t.state.update((s) => void (s.paused = true));
@@ -277,6 +295,104 @@ test('the day rollover resets the lead counters and keeps authors and cursors', 
   assert.equal(s.leads.readsToday, 0);
   assert.deepEqual(s.leads.authors, ['a1']);
   assert.equal(s.leads.cursors['host my agent'], '100');
+});
+
+test('a transient judge failure leaves the cursor before the post, and the next run judges it and the rest', async () => {
+  const page = [
+    post({ id: '10', authorId: 'a10', authorHandle: 'u10', text: 'where do I host my agent? first' }),
+    post({ id: '11', authorId: 'a11', authorHandle: 'u11', text: 'where do I host my agent? middle' }),
+    post({ id: '12', authorId: 'a12', authorHandle: 'u12', text: 'where do I host my agent? last' }),
+  ];
+  let judgeFails = true;
+  const t = setup({
+    model: fakeModel({
+      lead: (prompt) => {
+        if (judgeFails && prompt.includes('middle')) throw new Error('gemini 503');
+        return { lead: true };
+      },
+    }),
+  });
+  (t.deps.x as { search: unknown }).search = async (_query: string, sinceId?: string) => {
+    const posts = page.filter((p) => sinceId === undefined || BigInt(p.id) > BigInt(sinceId));
+    return { posts, newestId: posts.at(-1)?.id };
+  };
+  await leadsTick(t.deps);
+  assert.equal(t.sent.length, 1);
+  assert.equal(t.state.get().leads.cursors['host my agent'], '10');
+  assert.equal(t.state.get().attempts['lead:11'], 1);
+  assert.ok(t.state.get().log.some((r) => r.kind === 'error' && r.text.startsWith('lead 11: try 1 of 3:')));
+  judgeFails = false;
+  t.clock.now += 7 * HOUR;
+  t.beat();
+  await leadsTick(t.deps);
+  assert.equal(t.sent.length, 3);
+  assert.equal(t.state.get().leads.cursors['host my agent'], '12');
+});
+
+test('a transient writer failure leaves the cursor unset, and the next run sends the lead', async () => {
+  const base = fakeModel();
+  let writeFails = true;
+  const model: Model & { prompts: string[] } = {
+    prompts: base.prompts,
+    async json<T>(m: string, prompt: string, system?: string): Promise<T> {
+      if (writeFails && prompt.startsWith('Draft three')) throw new Error('gemini 503');
+      return base.json<T>(m, prompt, system);
+    },
+  };
+  const t = setup({ model });
+  await leadsTick(t.deps);
+  assert.equal(t.sent.length, 0);
+  assert.equal(t.state.get().leads.cursors['host my agent'], undefined);
+  assert.equal(t.state.get().attempts['lead:100'], 1);
+  writeFails = false;
+  t.clock.now += 7 * HOUR;
+  t.beat();
+  await leadsTick(t.deps);
+  assert.equal(t.sent.length, 1);
+  assert.equal(t.state.get().leads.cursors['host my agent'], '100');
+});
+
+test('a post whose judge keeps failing transiently is given up after 3 attempts, with the cursor advanced past it', async () => {
+  const t = setup({ model: fakeModel({ lead: () => { throw new Error('gemini 503'); } }) });
+  await leadsTick(t.deps);
+  assert.equal(t.state.get().leads.cursors['host my agent'], undefined);
+  t.clock.now += 7 * HOUR;
+  t.beat();
+  await leadsTick(t.deps);
+  assert.equal(t.state.get().leads.cursors['host my agent'], undefined);
+  t.clock.now += 7 * HOUR;
+  t.beat();
+  await leadsTick(t.deps);
+  assert.equal(t.sent.length, 0);
+  assert.equal(t.state.get().attempts['lead:100'], 3);
+  assert.equal(t.state.get().leads.cursors['host my agent'], '100');
+  assert.ok(t.state.get().log.some((r) => r.text.startsWith('lead 100: gave up after 3 attempts:')));
+});
+
+test('two queries matching the same post do not give it a fourth attempt after the give-up', async () => {
+  const exhausted = post({ id: '100', text: 'where do I host my agent? exhausted' });
+  const later = post({ id: '101', authorId: 'a101', authorHandle: 'u101', text: 'where do I host my agent? later' });
+  const t = setup({
+    files: filesWith({ ...LEADS, queries: ['q1', 'q2'] }),
+    results: { q1: { posts: [exhausted], newestId: '100' }, q2: { posts: [exhausted, later], newestId: '101' } },
+    model: fakeModel({
+      lead: (prompt) => {
+        if (prompt.includes('exhausted')) throw new Error('gemini 503');
+        return { lead: true };
+      },
+    }),
+  });
+  for (let run = 0; run < 3; run += 1) {
+    await leadsTick(t.deps);
+    t.clock.now += 7 * HOUR;
+    t.beat();
+  }
+  assert.equal(t.model.prompts.filter((p) => p.startsWith('Judge the post') && p.includes('exhausted')).length, 3);
+  assert.equal(t.state.get().attempts['lead:100'], 3);
+  assert.equal(t.state.get().log.filter((r) => r.text.startsWith('lead 100: gave up after 3 attempts:')).length, 1);
+  assert.equal(t.sent.length, 1);
+  assert.equal(t.state.get().leads.cursors['q1'], '100');
+  assert.equal(t.state.get().leads.cursors['q2'], '101');
 });
 
 test('leads.json: defaults, bounds, and a bad file throws', () => {

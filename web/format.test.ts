@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ago, clock, decodeOutput, duration, formatUsdc, landingLink, offerFreshness, parseOffer, perHourNote, pricePerHour, recordLabel, shortHex, sizeLabel, tickOutcome } from './format.js';
+import { ago, clock, decodeOutput, duration, formatUsdc, homeKeptDays, landingLink, offerFreshness, parseOffer, perHourNote, pricePerHour, recordLabel, shortHex, sizeLabel, tickOutcome } from './format.js';
 
 const b64 = (s: string | Uint8Array) => Buffer.from(s).toString('base64');
 
@@ -43,6 +43,23 @@ test('landingLink never builds a link from an odd chain or a malformed transacti
 test('tickOutcome: 200 is paid and carries the host numbers', () => {
   assert.deepEqual(tickOutcome(200, { paidIntervals: 2, paidThrough: 99, duplicate: false }), { kind: 'paid', paidIntervals: 2, paidThrough: 99 });
   assert.equal(tickOutcome(200, {}).kind, 'halt', 'a 200 without the host numbers is not trusted');
+});
+
+test('tickOutcome: a 200 whose paid numbers are not whole counts halts as a bad answer', () => {
+  for (const paidIntervals of [1.5, -1, Number.POSITIVE_INFINITY, Number.NaN, 2 ** 53]) {
+    const o = tickOutcome(200, { paidIntervals, paidThrough: 99 });
+    assert.equal(o.kind, 'halt', `paidIntervals ${paidIntervals} is not a count the page can hold`);
+    assert.equal(o.kind === 'halt' ? o.code : '', 'bad_answer');
+  }
+  assert.deepEqual(tickOutcome(200, { paidIntervals: 0, paidThrough: 99 }), { kind: 'paid', paidIntervals: 0, paidThrough: 99 });
+  assert.deepEqual(tickOutcome(200, { paidIntervals: 2 }), { kind: 'paid', paidIntervals: 2, paidThrough: undefined }, 'an omitted paidThrough is paid; a poll supplies the time');
+  for (const paidThrough of [1.5, -1, Number.POSITIVE_INFINITY, Number.NaN, '99', null]) {
+    const o = tickOutcome(200, { paidIntervals: 2, paidThrough });
+    assert.equal(o.kind, 'halt', `a supplied paidThrough ${paidThrough} is not a whole timestamp`);
+    assert.equal(o.kind === 'halt' ? o.code : '', 'bad_answer');
+  }
+  const overflow = tickOutcome(200, JSON.parse('{"paidIntervals":1,"paidThrough":1e999}'));
+  assert.equal(overflow.kind === 'halt' ? overflow.code : '', 'bad_answer', '1e999 parses to Infinity and halts');
 });
 
 test('tickOutcome: 503 retry_later retries, out_of_order resyncs', () => {
@@ -99,6 +116,12 @@ test('decodeOutput tolerates a page without a screenshot, and drops a malformed 
   assert.ok(out.kind === 'fetch');
   assert.deepEqual(out.pages[0], { url: 'u', text: 't', jpegBase64: undefined });
   assert.equal(out.pages[1]!.jpegBase64, undefined);
+});
+
+test('decodeOutput keeps a failed page\'s error beside the pages that loaded', () => {
+  const out = decodeOutput([b64(JSON.stringify({ pages: [{ url: 'u', text: 't' }, { url: 'v', error: 'blocked host: v', text: '' }] }))]);
+  assert.ok(out.kind === 'fetch');
+  assert.deepEqual(out.pages[1], { url: 'v', text: '', jpegBase64: undefined, error: 'blocked host: v' });
 });
 
 test('decodeOutput reads a python run: exit code, signal, time, stdout and stderr', () => {
@@ -179,6 +202,19 @@ test('parseOffer drops a fractional interval, a negative cpu and a fractional me
   assert.equal(parseOffer({ ...base, intervalSeconds: 30.5 }), undefined);
   assert.equal(parseOffer({ ...base, cpu: -1 }), undefined);
   assert.equal(parseOffer({ ...base, memoryMiB: 0.5 }), undefined);
+});
+
+test('homeKeptDays: the short hold under 24 paid hours on a host that has one, the long hold otherwise', () => {
+  const at = (home: object | undefined, paid: number, intervalSeconds = 3600) =>
+    homeKeptDays(parseOffer({ offerId: 'a:b', cpu: 1, memoryMiB: 1024, intervalSeconds, tickPrice: '7000', hiddenHost: true, images: ['charter-home'], home }), paid);
+  const short = { diskGiB: 2, retentionDays: 7, shortRetentionDays: 1, slots: 1 };
+  assert.equal(at(short, 1), 1);
+  assert.equal(at(short, 23), 1);
+  assert.equal(at(short, 24), 7);
+  assert.equal(at(short, 24, 1800), 1);
+  assert.equal(at({ diskGiB: 2, retentionDays: 7, slots: 1 }, 1), 7, 'an older host keeps every paid home the long time');
+  assert.equal(at(undefined, 1), 7);
+  assert.equal(homeKeptDays(undefined, 1), 7);
 });
 
 test('parseOffer keeps a well-formed home and drops a malformed one', () => {

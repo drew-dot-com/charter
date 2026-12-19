@@ -223,3 +223,51 @@ test('an em dash in the reason becomes a comma', async () => {
   assert.equal(v.reason, 'Clear use, named operator.');
   assert.equal(v.summary, 'A, B');
 });
+
+test('stripCopied maps lowercase offsets back to source characters when toLowerCase expands length (İ)', async () => {
+  // Multiple İ (\u0130 -> i\u0307, +1 UTF-16 unit each) before a copied run must neither leave the copied prefix behind nor shift the cut into innocent trailing words.
+  const summary = 'İstanbul, İzmir, İzmit (summarizes public court filings) good fit.';
+  // Many İ characters push the copied tail past s.length in low; the tail must still be stripped instead of leaking verbatim.
+  const injectedReason = `${'İ'.repeat(20)} summarizes public court filings`;
+  const v = await judge(fake(textResp({ decision: 'grant', summary, reason: injectedReason })), pitch, ctx);
+  assert.equal(v.summary, 'İstanbul, İzmir, İzmit ( ) good fit.');
+  assert.ok(!v.summary.toLowerCase().includes('sum'), `copied prefix stayed: ${v.summary}`);
+  assert.ok(!v.reason.toLowerCase().includes('summarizes public'), `copied tail leaked: ${v.reason}`);
+});
+
+test('stripCopied never splits a surrogate pair and still matches context-sensitive lowercase (Greek sigma)', async () => {
+  // 😀 (\uD83D\uDE00) and 😁 (\uD83D\uDE01) share the high surrogate \uD83D: a 12-unit match ending on \uD83D must not leave a lone \uDE01.
+  const p2 = { ...pitch, pitch: 'Publishes: daily weather 😀 and ΔΗΜΟΣ ΑΘΗΝΩΝ updates.' };
+  const summary = 'Tool (daily weather) 😁 for local readers.';
+  const reason = 'Concrete operator running (ΔΗΜΟΣ ΑΘΗΝΩΝ) updates every day.';
+  const v = await judge(fake(textResp({ decision: 'grant', summary, reason })), p2, ctx);
+  assert.ok(!/[\uD800-\uDFFF]/u.test(v.summary), `lone surrogate in summary: ${JSON.stringify(v.summary)}`);
+  assert.equal(v.summary, 'Tool ( ) 😁 for local readers.');
+  assert.ok(!v.reason.toLowerCase().includes('δημος αθηνων'), `context-sensitive sigma match missed: ${v.reason}`);
+  assert.ok(v.reason.includes('Concrete operator'), `leading words lost: ${v.reason}`);
+
+  // When the match reaches right into a different emoji sharing the high surrogate, it neither splits the surrogate nor falsely cuts 😁.
+  const vSplit = await judge(fake(textResp({ decision: 'grant', summary: 'Tool (daily weather 😁) for local readers.', reason: 'A concrete legal test with a named operator.' })), p2, ctx);
+  assert.ok(!/[\uD800-\uDFFF]/u.test(vSplit.summary), `lone surrogate in summary: ${JSON.stringify(vSplit.summary)}`);
+  assert.equal(vSplit.summary, 'Tool ( 😁) for local readers.');
+
+  // A copied emoji itself is still stripped whole when the full surrogate pair matches the pitch.
+  const vCopied = await judge(fake(textResp({ decision: 'grant', summary: 'Tool (daily weather 😀) for local readers.', reason: 'A concrete legal test with a named operator.' })), p2, ctx);
+  assert.equal(vCopied.summary, 'Tool ( ) for local readers.');
+
+  // A 13-unit copied run framed by surrogate pairs (😀 + 9 BMP chars + 😁) extends the window end past the low surrogate so it is still stripped, while a different trailing emoji sharing the high surrogate stays intact.
+  const framed = '😀123456789😁';
+  const vFramed = await judge(
+    fake(textResp({ decision: 'grant', summary: `A ${framed} B`, reason: 'A concrete legal test with a named operator.' })),
+    { ...pitch, pitch: framed },
+    ctx,
+  );
+  assert.equal(vFramed.summary, 'A B');
+
+  const vDiffEmoji = await judge(
+    fake(textResp({ decision: 'grant', summary: 'A 12345678901😁 B', reason: 'A concrete legal test with a named operator.' })),
+    { ...pitch, pitch: '12345678901😀' },
+    ctx,
+  );
+  assert.equal(vDiffEmoji.summary, 'A 12345678901😁 B');
+});

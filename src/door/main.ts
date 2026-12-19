@@ -6,7 +6,6 @@ import { createPublicClient, http, isAddress } from 'viem';
 import { base } from 'viem/chains';
 import { idleMsFor, startClaims, x402Command } from '../x402/claims.js';
 import { createFacilitatorConfig } from '@coinbase/x402';
-import { HTTPFacilitatorClient } from '@x402/core/server';
 import type { ReceiptSigner } from './receipts.js';
 import { privateKeyToAccount } from 'viem/accounts';
 import type { HostApi } from '../tenant/host-api.js';
@@ -20,17 +19,22 @@ import { DEPOSIT_TICK_TIMEOUT_MS, doorPayer, httpHostApi, type DoorPayer, type R
 import { HostQueue } from './host-queue.js';
 import { capitalAllocator, hostFundingWaiting, HOSTS_FILE, HostRegistry, leasesTicking, startChannelReaper } from './hosts.js';
 import { DoorLedger, LEDGER_FILE, offerOfSnapshot } from './ledger.js';
+import { guardedPass } from './pass-guard.js';
 import { startProbes } from './probe.js';
+import { campaignFile, campaignSink } from './campaign.js';
 import { fileRequestSink } from './reqlog.js';
 import { blockAddresses, safeFetch } from './safe-fetch.js';
 import { errorReason } from './redact.js';
 import { doorApp } from './server.js';
 import { AllowanceStore } from './allowances.js';
+import { bountyCheckCommand, liveCheckDeps } from './bounty-check.js';
+import { parseRecurringStarts } from './recurring.js';
+import { BOUNTY_CLAIMS_FILE, BountyStore, bountiesCommand } from './bounties.js';
 import { GrantStore, readFundPublic } from './grants.js';
-import { BASE_USDC, buildSchemes, facilitatorOffersBatch, parseClaimKey, type Schemes, type X402Config } from '../x402/seller.js';
+import { BASE_USDC, buildSchemes, facilitatorOffersBatch, facilitatorSupportedKinds, parseClaimKey, type Schemes, type X402Config } from '../x402/seller.js';
 import { baseUsdcWallet, startSweep } from './sweep.js';
 import { unblockCommand } from './unblock.js';
-import { enforceWeb, WEB_BLOCKS_FILE, WebBlocks, webCommand } from './web-blocks.js';
+import { enforceWeb, WEB_BLOCKS_FILE, WebBlocks, webCommand, type WebState } from './web-blocks.js';
 import { hostsCommand } from './hosts-command.js';
 import { REFERRALS_FILE, ReferralStore } from './referrals.js';
 import { applyReferralOps, baseReferralSend, guardedPayouts, holdOpenIntents, PAYOUTS_FILE, PayoutLog, payoutOnce, REFERRAL_OPS_FILE, waitWhile } from './referral-payouts.js';
@@ -38,6 +42,8 @@ import { referralsCommand } from './referrals-command.js';
 import { checkResidents, doorFetchCard, residentsCommand, RESIDENTS_FILE, ResidentStore } from './residents.js';
 
 const REQUEST_LOG_FILE = 'requests.jsonl';
+/** Visits to the link in Moltbook text, and what those visitors did the same day (campaign.ts). */
+const CAMPAIGN_FILE = 'moltbook.jsonl';
 /** The body a host may answer the door with: an output part (48 KiB as base64) and its JSON wrapper fit. */
 const HOST_MAX_BYTES = 128 * 1024;
 
@@ -132,7 +138,16 @@ async function main(): Promise<void> {
   blockAddresses(funding.selfAddrs);
 
   const grants = new GrantStore(join(dataDir, 'grants.jsonl'), Date.now);
+  // Bounties are off until CHARTER_BOUNTIES_OPEN_AT names when they open (an ISO time): no routes, no page data.
+  const bountiesRaw = env.CHARTER_BOUNTIES_OPEN_AT?.trim();
+  const bountiesOpenAt = bountiesRaw ? Date.parse(bountiesRaw) : undefined;
+  if (bountiesOpenAt !== undefined && !Number.isFinite(bountiesOpenAt)) throw new Error(`CHARTER_BOUNTIES_OPEN_AT must be an ISO time: ${JSON.stringify(bountiesRaw)}`);
+  // Recurring bounties are each off until CHARTER_RECURRING_BOUNTIES names them with a start: <id>@<ISO time>, comma separated.
+  const recurringStarts = parseRecurringStarts(env.CHARTER_RECURRING_BOUNTIES);
+  if (recurringStarts.size > 0 && bountiesOpenAt === undefined) throw new Error('CHARTER_RECURRING_BOUNTIES needs CHARTER_BOUNTIES_OPEN_AT: the bounty routes are off without it');
   const webBlocks = new WebBlocks(join(dataDir, WEB_BLOCKS_FILE));
+  // No full web address: blocked, or on a grant whose grantee has paid no hour. Such a home runs no public service, so it is not listed.
+  const webOff = (homeId: string): boolean => webBlocks.blocked(homeId) || grants.grantWeb(homeId) === 'static';
   const residentStore = new ResidentStore(join(dataDir, RESIDENTS_FILE));
   const firstParty = new Set(
     (env.CHARTER_FIRST_PARTY_PAYERS ?? '').split(',').map((a) => a.trim().toLowerCase()).filter((a) => a !== ''),
@@ -229,7 +244,7 @@ async function main(): Promise<void> {
   if (x402.exactFacilitator) {
     // Said at boot because the resource server falls back to the main facilitator without a word.
     try {
-      const kinds = (await new HTTPFacilitatorClient(x402.exactFacilitator).getSupported()).kinds;
+      const kinds = await facilitatorSupportedKinds(x402.exactFacilitator);
       const ok = kinds.some((k) => k.scheme === 'exact' && k.network === x402.network);
       if (ok) console.log(`charter-door: exact settles through ${x402.exactFacilitator.url}`);
       else console.error(`charter-door: ${x402.exactFacilitator.url} does not list exact on ${x402.network}; exact settles through ${x402.facilitatorUrl}`);
@@ -252,8 +267,10 @@ async function main(): Promise<void> {
     ledger,
     dataDir,
     grants,
-    webOff: (homeId) => webBlocks.blocked(homeId) || grants.homeIdOnGrant(homeId),
+    webOff,
+    webStatic: (homeId) => !webBlocks.blocked(homeId) && grants.grantWeb(homeId) === 'static',
     residents: { store: residentStore, fetchCard, firstParty, alert: (m) => console.error(`charter-door ${m}`) },
+    ...(bountiesOpenAt !== undefined ? { bounties: { store: new BountyStore(join(dataDir, BOUNTY_CLAIMS_FILE), Date.now), opensAt: bountiesOpenAt, firstParty, recurring: recurringStarts } } : {}),
     fundOpen,
     ...(fundToken ? { fundToken } : {}),
     ...(fundAddressRaw ? { fundAddress: fundAddressRaw.toLowerCase() } : {}),
@@ -263,12 +280,13 @@ async function main(): Promise<void> {
     ...(allowAddressRaw ? { allowAddress: allowAddressRaw.toLowerCase() } : {}),
     ...(env.CHARTER_ALLOW_PAGE_URL?.trim() ? { allowPageUrl: env.CHARTER_ALLOW_PAGE_URL.trim() } : {}),
     ...(socialHandle ? { social: { handle: socialHandle, codes: new OptinCodes(join(dataDir, OPTIN_CODES_FILE), optinKey(key)) } } : {}),
+    ...(env.CHARTER_DOOR_SLEEP?.trim() === '1' ? { sleep: true } : {}),
     x402,
     schemes,
     offerBatch,
     ...(trustProxy === undefined ? {} : { trustProxy }),
     ...(env.CHARTER_CONTACT_EMAIL?.trim() ? { contactEmail: env.CHARTER_CONTACT_EMAIL.trim() } : {}),
-    ...(env.CHARTER_REQUEST_LOG?.trim() === 'off' ? {} : { requestSink: fileRequestSink(join(dataDir, REQUEST_LOG_FILE)) }),
+    ...(env.CHARTER_REQUEST_LOG?.trim() === 'off' ? {} : { requestSink: campaignSink(fileRequestSink(join(dataDir, REQUEST_LOG_FILE)), campaignFile(join(dataDir, CAMPAIGN_FILE))) }),
   });
   const host = env.CHARTER_DOOR_HOST?.trim() || '127.0.0.1';
   const server = app.listen(port, host);
@@ -332,40 +350,43 @@ async function main(): Promise<void> {
   // while a payout run is in flight (the run applies them itself at its start; the first tick after it, the rest).
   const opsTimer = setInterval(() => void payouts.tick(), 60_000);
   opsTimer.unref();
-  // A web block or its lifting (`charter-door web block <homeId>`) reaches a running lease's host within a minute.
-  const webApplied = new Map<string, boolean>();
-  const webTimer = setInterval(
-    () =>
-      void enforceWeb({
-        blocks: webBlocks,
-        leases: () => ledger.all().map((l) => ({ leaseId: l.leaseId, stopped: l.stopped, http: l.offer.home?.http === true, ...(l.homeId ? { homeId: l.homeId } : {}) })),
-        web: async (leaseId, on) => {
-          const api = apiOf(offerOfSnapshot(ledger.get(leaseId)!.offer));
-          if (!api.web) throw new Error('this host client cannot turn a web address off');
-          await api.web(leaseId, on);
-        },
-        applied: webApplied,
-        onGrant: (homeId) => grants.homeIdOnGrant(homeId),
-        log: (m) => console.log(`charter-door: ${m}`),
-      }).catch((e: unknown) => console.error(`charter-door web blocks: ${e instanceof Error ? e.message : String(e)}`)),
-    60_000,
+  // A web block or its lifting (`charter-door web block <homeId>`), and what a grant allows, reaches a running lease's host within a minute.
+  // Leases are told one after another and a host call can hang to its timeout, so a pass can outlast the minute:
+  // guardedPass keeps the next tick from doubling it and repeating the same host calls alongside the first pass.
+  const webApplied = new Map<string, WebState>();
+  const webPass = guardedPass(() =>
+    enforceWeb({
+      blocks: webBlocks,
+      leases: () => ledger.all().map((l) => ({ leaseId: l.leaseId, stopped: l.stopped, http: l.offer.home?.http === true, staticWeb: registry.get(l.offer.hostId ?? '')?.offer?.home?.staticWeb === true, ...(l.homeId ? { homeId: l.homeId } : {}) })),
+      web: async (leaseId, on) => {
+        const api = apiOf(offerOfSnapshot(ledger.get(leaseId)!.offer));
+        if (!api.web) throw new Error('this host client cannot change a web address');
+        await api.web(leaseId, on);
+      },
+      applied: webApplied,
+      grantWeb: (homeId) => grants.grantWeb(homeId),
+      log: (m) => console.log(`charter-door: ${m}`),
+    }).catch((e: unknown) => console.error(`charter-door web blocks: ${e instanceof Error ? e.message : String(e)}`)),
   );
+  const webTimer = setInterval(() => void webPass(), 60_000);
   webTimer.unref();
   // Hourly, and once a minute after start so a restarted door does not wait: each listing's card is read, and a
   // listing whose lease ended or whose card failed for 24 hours comes down. The pass after start skips liveness:
-  // a door that was down saw no ticks.
-  const residentsPass = (skipLiveness = false): void =>
-    void checkResidents({
+  // a door that was down saw no ticks. Cards are read one after another, so a pass over many listings can outlast
+  // the hour; guardedPass keeps the next tick from doubling it.
+  const residentsPass = guardedPass((skipLiveness: boolean = false) =>
+    checkResidents({
       skipLiveness,
       store: residentStore,
       lease: (id) => ledger.get(id),
-      webOff: (homeId) => webBlocks.blocked(homeId) || grants.homeIdOnGrant(homeId),
+      webOff,
       fetchCard,
       now: Date.now,
       log: (m) => console.log(`charter-door: ${m}`),
-    }).catch((e: unknown) => console.error(`charter-door residents check: ${e instanceof Error ? e.message : String(e)}`));
-  setInterval(() => residentsPass(), 3_600_000).unref();
-  setTimeout(() => residentsPass(true), 60_000).unref();
+    }).catch((e: unknown) => console.error(`charter-door residents check: ${e instanceof Error ? e.message : String(e)}`)),
+  );
+  setInterval(() => void residentsPass(), 3_600_000).unref();
+  setTimeout(() => void residentsPass(true), 60_000).unref();
   await new Promise<void>((resolve) => {
     const stop = async () => {
       stopSweep();
@@ -397,6 +418,14 @@ if (process.argv[2] === 'web') {
 
 if (process.argv[2] === 'residents') {
   process.exit(residentsCommand(process.argv.slice(3), process.env, (m) => console.log(m)));
+}
+
+if (process.argv[2] === 'bounties' && process.argv[3] === 'check') {
+  process.exit(await bountyCheckCommand(process.argv.slice(4), process.env, liveCheckDeps, (m) => console.log(m)));
+}
+
+if (process.argv[2] === 'bounties') {
+  process.exit(bountiesCommand(process.argv.slice(3), process.env, Date.now, (m) => console.log(m)));
 }
 
 if (process.argv[2] === 'hosts') {

@@ -16,7 +16,8 @@ const FREE_MS = 20_000;
 /** `paid`: micro-USDC this call signed, on a 2xx answer (what an `exact` payment settles). */
 export interface Answer { status: number; body: any; tx?: string; paid?: bigint }
 export interface DoorClient {
-  get(path: string): Promise<Answer>;
+  /** A free read. `headers` is for the one read that carries a token (a grant's owner view). */
+  get(path: string, headers?: Record<string, string>): Promise<Answer>;
   /** A free POST: nothing is signed, whatever the door answers. */
   post(path: string, json: unknown): Promise<Answer>;
   pay(path: string, json: unknown): Promise<Answer>;
@@ -101,8 +102,8 @@ export async function doorClient(o: {
 
   return {
     payTo,
-    async get(path) {
-      return answer(await send(base_, 'GET', path, undefined, {}, FREE_MS));
+    async get(path, headers = {}) {
+      return answer(await send(base_, 'GET', path, undefined, headers, FREE_MS));
     },
     async post(path, json) {
       return answer(await send(base_, 'POST', path, json, {}, PAID_MS));

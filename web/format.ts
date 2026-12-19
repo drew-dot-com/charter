@@ -84,8 +84,13 @@ const HALTS: Record<string, { message: string; retry: boolean; final?: boolean }
 export function tickOutcome(status: number, body: unknown): TickOutcome {
   const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
   if (status === 200) {
-    if (typeof b.paidIntervals === 'number') {
-      return { kind: 'paid', paidIntervals: b.paidIntervals, paidThrough: typeof b.paidThrough === 'number' ? b.paidThrough : undefined };
+    if (typeof b.paidIntervals === 'number' && Number.isSafeInteger(b.paidIntervals) && b.paidIntervals >= 0) {
+      // An omitted paidThrough is fine (a poll supplies it); a supplied one that is not a whole
+      // timestamp (1e999 parses to Infinity) is a bad answer, not a paid tick with no time.
+      if (b.paidThrough === undefined) return { kind: 'paid', paidIntervals: b.paidIntervals, paidThrough: undefined };
+      if (typeof b.paidThrough === 'number' && Number.isSafeInteger(b.paidThrough) && b.paidThrough >= 0) {
+        return { kind: 'paid', paidIntervals: b.paidIntervals, paidThrough: b.paidThrough };
+      }
     }
     return { kind: 'halt', code: 'bad_answer', message: 'The door answered a payment with something unexpected.', retry: false, final: false };
   }
@@ -105,6 +110,8 @@ export interface OutputPage {
   url: string;
   text: string;
   jpegBase64: string | undefined;
+  /** Why this page did not load, when it did not: the fetch job's per-page error. */
+  error?: string;
 }
 
 export interface FetchOutput {
@@ -171,10 +178,10 @@ export function decodeOutput(parts: string[]): JobOutput {
   return {
     kind: 'fetch',
     pages: pages.map((p): OutputPage => {
-      const o = p as { url?: unknown; text?: unknown; jpegBase64?: unknown } | null;
+      const o = p as { url?: unknown; text?: unknown; jpegBase64?: unknown; error?: unknown } | null;
       if (!o || typeof o.url !== 'string' || typeof o.text !== 'string') throw new Error('the output has a malformed page');
       const jpeg = typeof o.jpegBase64 === 'string' && BASE64.test(o.jpegBase64) ? o.jpegBase64 : undefined;
-      return { url: o.url, text: o.text, jpegBase64: jpeg };
+      return { url: o.url, text: o.text, jpegBase64: jpeg, ...(typeof o.error === 'string' && o.error ? { error: o.error.slice(0, 500) } : {}) };
     }),
   };
 }
@@ -207,7 +214,7 @@ export interface PublicOffer {
   /** Epoch ms the newest of those opened. */
   lastLeaseAt?: number;
   /** Set when the host runs homes. `tested`: a paid home on this host has reached running. */
-  home?: { diskGiB: number; retentionDays: number; slots: number; tested?: boolean };
+  home?: { diskGiB: number; retentionDays: number; shortRetentionDays?: number; slots: number; tested?: boolean };
   /** Who runs the host: always an independent operator, when the door said. */
   operator?: 'independent';
   /** The host's track record at this door, when the door said. */
@@ -271,7 +278,7 @@ export function parseOffer(o: unknown): PublicOffer | undefined {
     const lastLeaseAt = num(x.lastLeaseAt);
     const h = x.home as Partial<NonNullable<PublicOffer['home']>> | undefined;
     const home = h && pos(h.diskGiB) && pos(h.retentionDays) && pos(h.slots)
-      ? { diskGiB: h.diskGiB, retentionDays: h.retentionDays, slots: h.slots, ...(typeof h.tested === 'boolean' ? { tested: h.tested } : {}) }
+      ? { diskGiB: h.diskGiB, retentionDays: h.retentionDays, ...(pos(h.shortRetentionDays) ? { shortRetentionDays: h.shortRetentionDays } : {}), slots: h.slots, ...(typeof h.tested === 'boolean' ? { tested: h.tested } : {}) }
       : undefined;
     const record = parseRecord((x as { record?: unknown }).record);
     return {
@@ -285,6 +292,17 @@ export function parseOffer(o: unknown): PublicOffer | undefined {
     };
   }
   return undefined;
+}
+
+/**
+ * How many days this closed home's disk is kept, from what the page knows: this lease's own paid time. A home that
+ * also paid on earlier leases may be kept longer, never shorter.
+ */
+export function homeKeptDays(offer: Pick<PublicOffer, 'home' | 'intervalSeconds'> | undefined, paidIntervals: number): number {
+  const home = offer?.home;
+  if (!offer || !home) return 7;
+  const short = home.shortRetentionDays !== undefined && paidIntervals * offer.intervalSeconds < 86_400;
+  return short ? home.shortRetentionDays! : home.retentionDays;
 }
 
 /** The price could not be checked (a failed lookup), as opposed to a payment request that does not match it. */

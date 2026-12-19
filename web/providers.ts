@@ -49,6 +49,11 @@ export function discoverWallets(target: EventTarget): AnnouncedWallet[] {
   return found;
 }
 
+/** A key for the announced-wallet set: it changes when a wallet announces late, so a region that shows the picker rebuilds. */
+export function announcedWalletsKey(found: readonly AnnouncedWallet[]): string {
+  return found.map((w) => w.info.rdns).join(',');
+}
+
 export type WalletChoice =
   | { kind: 'provider'; provider: Eip1193; rdns?: string }
   | { kind: 'pick'; wallets: AnnouncedWallet[] }

@@ -153,8 +153,19 @@ export async function x402Command(
     out('nothing to refund');
     return 0;
   }
-  for (const r of await m.refund(targets.map((c) => c.channelId))) out(`refunded ${r.channel} tx ${r.transaction}`);
-  return 0;
+  // Refunds are printed before the settle is tried, as claims are: a settle that fails must not hide a
+  // refund that went out. A refund claims the vouchers but settles nothing (see startClaims), so the
+  // settle follows here too, or the claimed funds wait for a later settle the operator was not told to run.
+  const refunds = await m.refund(targets.map((c) => c.channelId));
+  for (const r of refunds) out(`refunded ${r.channel} tx ${r.transaction}`);
+  if (refunds.length === 0) return 0;
+  try {
+    out(`settled tx ${(await m.settle()).transaction}`);
+    return 0;
+  } catch (e) {
+    out(`settle: ${String(e instanceof Error ? e.message : e).slice(0, 200)} (the refund may not be mined yet: run x402 settle in a minute)`);
+    return 1;
+  }
 }
 
 export const HOST_X402_USAGE = 'usage: charter-host x402 status | claim';

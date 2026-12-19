@@ -71,6 +71,16 @@ test('get() reads without a bearer, never follows redirects, parses JSON or null
   assert.equal((await c.get('/v1/moved')).status, 302);
 });
 
+test('get() forwards caller headers (a grant token) and still sends no bearer', async () => {
+  const { f, calls } = fake({}, (u) => (u.endsWith('/v1/grants/g1') ? json(200, { grantId: 'g1' }) : undefined));
+  const c = await mk(f);
+  assert.deepEqual(await c.get('/v1/grants/g1', { 'x-grant-token': 'tok1' }), { status: 200, body: { grantId: 'g1' } });
+  const last = calls.at(-1)!;
+  assert.equal(new Headers(last.init?.headers).get('x-grant-token'), 'tok1');
+  assert.equal(new Headers(last.init?.headers).get('authorization'), null);
+  assert.equal(last.init?.body, undefined);
+});
+
 test('fund() sends the bearer header and a JSON body', async () => {
   const { f, calls } = fake({}, (u) => (u.includes('/v1/fund/') ? json(200, { ok: true }) : undefined));
   const c = await mk(f);

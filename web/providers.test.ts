@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ANNOUNCE_EVENT, REQUEST_EVENT, WALLET_REFUSED, chooseWallet, discoverWallets, onWalletChange, requestAccounts, type AnnouncedWallet } from './providers.js';
+import { ANNOUNCE_EVENT, REQUEST_EVENT, WALLET_REFUSED, announcedWalletsKey, chooseWallet, discoverWallets, onWalletChange, requestAccounts, type AnnouncedWallet } from './providers.js';
 import type { Eip1193 } from './wallet.js';
 
 const fake = (name: string): Eip1193 & { name: string } => ({ name, request: async () => [] });
@@ -126,4 +126,14 @@ test('onWalletChange: an account or chain change away from the connected wallet 
   // A provider with no event surface is left alone rather than breaking the connect.
   onWalletChange({ request: async () => [] }, me, '0x2105', () => stale++);
   assert.equal(stale, 3);
+});
+
+test('announcedWalletsKey changes when a second wallet announces late, so the lease page rebuilds its connect box with a picker', () => {
+  const target = windowWith(announced('io.metamask'));
+  const found = discoverWallets(target);
+  const one = announcedWalletsKey(found);
+  assert.equal(announcedWalletsKey(found), one, 'the same set keeps the same key');
+  target.dispatchEvent(new CustomEvent(ANNOUNCE_EVENT, { detail: announced('app.phantom') }));
+  assert.notEqual(announcedWalletsKey(found), one, 'a late second wallet changes the key');
+  assert.equal(chooseWallet(found, undefined, undefined).kind, 'pick', 'and Connect now needs the picker the rebuilt box shows');
 });

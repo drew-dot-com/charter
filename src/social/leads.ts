@@ -1,7 +1,7 @@
 import { classifyLead, compose } from './compose.js';
 import { buildFactSheet, type FactSheet } from './facts.js';
 import { alertHourly, blocked, loadFiles } from './loops.js';
-import { tell } from './publish.js';
+import { countAttempt, MAX_ATTEMPTS, tell } from './publish.js';
 import { preFilter, type LoopDeps } from './replies.js';
 import type { SocialState } from './state.js';
 import { costOf, XError, type Mention, type XClient } from './x.js';
@@ -110,22 +110,58 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
     deps.state.update((s) => void s.log.push({ at: now, kind: 'skip', text: `lead ${p.id}: ${reason}`, id: p.id }));
   };
 
+  let searched = false;
   for (const query of cfg.queries) {
     const st = deps.state.get();
     if (st.leads.sentToday >= cfg.maxPerDay || st.leads.readsToday + PAGE > cfg.maxReadsPerDay) return;
     if (await blocked(deps, deps.now())) return;
 
-    const r = await searchFrom(deps.x, query, st.leads.cursors[query]);
+    let r: Awaited<ReturnType<typeof searchFrom>>;
+    try {
+      r = await searchFrom(deps.x, query, st.leads.cursors[query]);
+    } catch (e) {
+      // No query read yet: the run never happened, so its slot is not spent either (as with a facts
+      // failure above) and the next tick retries. Once a search has answered, the run stands.
+      if (!searched) {
+        deps.state.update((s) => {
+          if (last === undefined) delete s.leads.lastRunAt;
+          else s.leads.lastRunAt = last;
+        });
+      }
+      throw e;
+    }
+    searched = true;
     const posts = [...r.posts].sort((a, b) => (idNum(a.id) < idNum(b.id) ? -1 : 1));
     const newest = r.newestId ?? posts[posts.length - 1]?.id;
     deps.state.update((s) => {
       s.spendUsdToday += costOf('read', { count: r.posts.length });
       s.leads.readsToday += r.posts.length;
-      if (newest) s.leads.cursors[query] = newest;
-      else if (r.cursorRefused) delete s.leads.cursors[query];
+      // The cursor is not moved to the page's newest id here: it advances below, one post at a time, only past a
+      // post with a terminal outcome, so a post a transient model failure left undecided is read again next run.
+      // A refused (too-old) cursor is still forgotten up front; handled posts set it again.
+      if (r.cursorRefused) delete s.leads.cursors[query];
       // A query taken out of leads.json loses its cursor.
       for (const q of Object.keys(s.leads.cursors)) if (!cfg.queries.includes(q)) delete s.leads.cursors[q];
     });
+    /** This post is settled: the next search starts after it. */
+    const advance = (p: Mention): void => {
+      if (/^\d+$/.test(p.id)) deps.state.update((s) => void (s.leads.cursors[query] = p.id));
+    };
+    /**
+     * A model call threw, so nothing was decided about this post. Below MAX_ATTEMPTS the run stops with the cursor
+     * before it and the next run tries again; at MAX_ATTEMPTS the post is given up and the cursor moves past it.
+     * Returns true when the run must stop.
+     */
+    const transient = (p: Mention, reason: string): boolean => {
+      const tries = countAttempt(deps.state, `lead:${p.id}`);
+      if (tries < MAX_ATTEMPTS) {
+        deps.state.update((s) => void s.log.push({ at: now, kind: 'error', text: `lead ${p.id}: try ${tries} of ${MAX_ATTEMPTS}: ${reason}`, id: p.id }));
+        return true;
+      }
+      skip(p, `gave up after ${MAX_ATTEMPTS} attempts: ${reason}`);
+      advance(p);
+      return false;
+    };
 
     for (const p of posts) {
       const s = deps.state.get();
@@ -133,22 +169,40 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
       const refused = leadGate(p, s, { selfId: deps.cfg.x.userId, blocklist: files.blocklist, banned: files.rules.banned, now }) ?? preFilter(p.text, files.rules);
       if (refused) {
         skip(p, refused);
+        advance(p);
         continue;
       }
       if (await blocked(deps, deps.now())) return;
+      // The attempt count belongs to the post, but advance() only moves this query's cursor: a second query
+      // matching a post already given up under another query must not judge it a fourth time.
+      if ((s.attempts[`lead:${p.id}`] ?? 0) >= MAX_ATTEMPTS) {
+        advance(p);
+        continue;
+      }
 
       const input = { text: p.text, authorHandle: p.authorHandle };
       let failed: string | undefined;
-      const isLead = await classifyLead(deps.model, deps.cfg.gemini.modelCheck, input, (reason) => void (failed = reason));
+      let failedTransient = false;
+      const isLead = await classifyLead(deps.model, deps.cfg.gemini.modelCheck, input, (reason, isTransient) => {
+        failed = reason;
+        failedTransient = isTransient === true;
+      });
       if (failed) {
+        // A judge call that threw is not a verdict: retry the post on a later run, up to MAX_ATTEMPTS.
+        if (failedTransient) {
+          if (transient(p, failed)) return;
+          continue;
+        }
         skip(p, failed);
-        // The day's Gemini budget is gone: nothing more can be judged today.
+        // The day's Gemini budget is gone: nothing more can be judged today, and the cursor stays before this post.
         if (failed.endsWith('gemini cap')) return;
+        advance(p);
         continue;
       }
       if (!isLead) {
         // The text is kept so Drew can see what the judge turns down and tune leads.json.
         skip(p, `not a lead: @${bare(p.authorHandle)}: ${p.text.replace(/\s+/g, ' ').slice(0, 160)}`);
+        advance(p);
         continue;
       }
 
@@ -158,8 +212,14 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
       );
       if ('dropped' in composed) {
         const reasons = composed.dropped.join('; ');
+        // A writer or checker call that threw is not a verdict on the draft: retry later, up to MAX_ATTEMPTS.
+        if (composed.transient) {
+          if (transient(p, `draft dropped: ${reasons}`)) return;
+          continue;
+        }
         skip(p, `draft dropped: ${reasons}`);
         if (composed.dropped.some((d) => d.endsWith('gemini cap'))) return;
+        advance(p);
         continue;
       }
 
@@ -170,7 +230,10 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
         x.log.push({ at: now, kind: 'lead', text: `@${bare(p.authorHandle)}: ${composed.text}`, id: p.id });
       });
       await tell(deps.tg, leadMessage(query, p, composed.text));
+      advance(p);
     }
+    // The whole page was handled: the cursor ends at the page's newest id, past any post the gate never saw.
+    if (newest) deps.state.update((s) => void (s.leads.cursors[query] = newest));
   }
 }
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
 import { cli, USAGE } from './cli.js';
+import { publishIo, publishSite } from './publish.js';
 import { build, optionsFromEnv, run, VERSION, type Actions } from './server.js';
 
 const argv = process.argv.slice(2);
@@ -22,6 +23,7 @@ if (arg === '--version' || arg === '-v') {
   cli(argv, {
     actions: () => (actions ??= build(optionsFromEnv(process.env), (line) => void process.stderr.write(`charter-mcp: ${line}\n`)).actions),
     readFile: (path) => readFileSync(path, 'utf8'),
+    publish: (dir, to, identity) => publishSite(publishIo, dir, to, identity),
     readStdin: async () => {
       const chunks: Buffer[] = [];
       for await (const c of process.stdin) chunks.push(c as Buffer);

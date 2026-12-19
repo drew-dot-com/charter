@@ -59,6 +59,9 @@ Protocol. GitHub is still the main home: the copy follows GitHub's branches ever
 issues live only on GitHub. Pull requests on GitHub work exactly as before. A pull request on Tangled
 is a second way in, and it is new, so expect rough edges and say so in an issue when you hit one.
 
+A pull request on Tangled is reviewed first. When Drew sits down to review, the Tangled ones are read
+before the GitHub queue, and each gets a first answer within two days.
+
 1. Pick an open GitHub issue labelled `slop-wanted`, as above. Send a change through GitHub or through
    Tangled, not both: if you already have a GitHub pull request for it, close that one first.
 2. To have the merge credited on Slop Cash, link your Tangled account first: sign in at

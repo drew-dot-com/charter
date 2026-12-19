@@ -32,6 +32,16 @@ def fail(message):
     sys.exit(2)
 
 
+def signal_name(code):
+    """The signal a negative returncode names, or None for a normal exit. Signals Python's enum does not know (realtime 32, 33, 35-63) report as SIG<n> instead of raising ValueError out of the wrapper."""
+    if code >= 0:
+        return None
+    try:
+        return signal.Signals(-code).name
+    except ValueError:
+        return f'SIG{-code}'
+
+
 def drain(stream, cap, sink):
     """Keep the first `cap` bytes, read and drop the rest so the script never blocks on a full pipe.
 
@@ -153,7 +163,7 @@ def main():
     result = {
         'kind': 'python',
         'exitCode': code if code >= 0 else None,
-        'signal': signal.Signals(-code).name if code < 0 else None,
+        'signal': signal_name(code),
         'timedOut': timed_out,
         'seconds': round(seconds, 3),
         'stdout': out.get('bytes', b'').decode('utf-8', errors='replace'),

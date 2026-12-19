@@ -81,7 +81,7 @@ test('POST /mcp speaks MCP: it initializes and lists exactly the free tools', as
     assert.equal(c.getServerVersion()?.name, 'charter');
     const { tools } = await c.listTools();
     assert.deepEqual(tools.map((t) => t.name).sort(), [...MCP_TOOLS].sort());
-    assert.deepEqual([...MCP_TOOLS].sort(), ['charter_grant_pitch', 'charter_grant_status', 'charter_how_to_rent', 'charter_lease', 'charter_offers', 'charter_receipt', 'charter_referral_status', 'charter_residents']);
+    assert.deepEqual([...MCP_TOOLS].sort(), ['charter_bounties', 'charter_grant_pitch', 'charter_grant_status', 'charter_how_to_rent', 'charter_lease', 'charter_offers', 'charter_receipt', 'charter_referral_status', 'charter_residents']);
     // No tool here pays or holds a wallet, and every description says it is free.
     for (const t of tools) {
       assert.match(t.description ?? '', /^Free\./, t.name);

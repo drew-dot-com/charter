@@ -89,6 +89,8 @@ function userMessage(p: PitchIn, ctx: { live: number; slots: number }): string {
 }
 
 const WORD = /[\p{L}\p{N}'_-]/u;
+const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
+const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
 
 /**
  * Remove every run of 12+ characters that also appears in the pitch text. A cut is widened to whole words
@@ -98,18 +100,34 @@ const WORD = /[\p{L}\p{N}'_-]/u;
 function stripCopied(s: string, pitch: string): string {
   const hay = pitch.toLowerCase();
   const low = s.toLowerCase();
-  const n = 12;
-  const cut = new Array<boolean>(s.length).fill(false);
-  for (let i = 0; i + n <= s.length; i++) {
-    if (hay.includes(low.slice(i, i + n))) for (let j = i; j < i + n; j++) cut[j] = true;
+  const chars = Array.from(s);
+  // Map every UTF-16 code unit in `low` back to its source code point in `chars`, since characters like
+  // `İ` (\u0130 -> i\u0307) expand when lowercased and surrogate pairs span two UTF-16 units.
+  const owner: number[] = [];
+  for (let idx = 0; idx < chars.length; idx++) {
+    const len = chars[idx]!.toLowerCase().length;
+    for (let k = 0; k < len; k++) owner.push(idx);
   }
-  for (let i = 0; i < s.length; i++) {
+  const n = 12;
+  const cut = new Array<boolean>(chars.length).fill(false);
+  for (let i = 0; i + n <= low.length; i++) {
+    if (isLowSurrogate(low.charCodeAt(i))) continue;
+    let end = i + n;
+    if (isHighSurrogate(low.charCodeAt(end - 1))) {
+      if (end < low.length && isLowSurrogate(low.charCodeAt(end))) end++;
+      else continue;
+    }
+    if (hay.includes(low.slice(i, end))) {
+      for (let j = i; j < end; j++) cut[owner[j]!] = true;
+    }
+  }
+  for (let i = 0; i < chars.length; i++) {
     if (!cut[i]) continue;
-    if (i > 0 && !cut[i - 1]) for (let j = i - 1; j >= 0 && WORD.test(s[j]); j--) cut[j] = true;
-    if (i + 1 < s.length && !cut[i + 1]) for (let j = i + 1; j < s.length && WORD.test(s[j]); j++) cut[j] = true;
+    if (i > 0 && !cut[i - 1]) for (let j = i - 1; j >= 0 && WORD.test(chars[j]!); j--) cut[j] = true;
+    if (i + 1 < chars.length && !cut[i + 1]) for (let j = i + 1; j < chars.length && WORD.test(chars[j]!); j++) cut[j] = true;
   }
   let out = '';
-  for (let i = 0; i < s.length; i++) out += cut[i] ? (i > 0 && cut[i - 1] ? '' : ' ') : s[i];
+  for (let i = 0; i < chars.length; i++) out += cut[i] ? (i > 0 && cut[i - 1] ? '' : ' ') : chars[i]!;
   return out.replace(/\s+/g, ' ').replace(/\s+([,.;:!?])/g, '$1').trim();
 }
 

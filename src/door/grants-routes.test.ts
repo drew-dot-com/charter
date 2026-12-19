@@ -243,13 +243,15 @@ test('queue returns the oldest queued grant with its pitch', async () => {
   }
 });
 
-test('fund grants list filters by state, omits tokenHash, keeps sshKeys and pitch, rejects unknown state', async () => {
+test('fund grants list filters by state, omits tokenHash and foundVia, keeps sshKeys and pitch, rejects unknown state', async () => {
   const s = await start({ fundToken: TOKEN });
   try {
-    s.grants.add({ name: 'Ada', pitch: 'p', sshKeys: [KEY], image: 'charter-home' }, 't1');
+    s.grants.add({ name: 'Ada', pitch: 'p', sshKeys: [KEY], image: 'charter-home', foundVia: 'an Exa search' }, 't1');
     const j = (await (await s.get('/v1/fund/grants?state=queued', auth)).json()) as { grants: Array<Record<string, unknown>> };
     assert.equal(j.grants.length, 1);
     assert.equal(j.grants[0]!.tokenHash, undefined);
+    // foundVia is kept by the door only: the fund (which runs the judge) never receives it.
+    assert.equal(j.grants[0]!.foundVia, undefined);
     assert.deepEqual(j.grants[0]!.sshKeys, [KEY]);
     assert.equal(j.grants[0]!.pitch, 'p');
     assert.equal(((await (await s.get('/v1/fund/grants?state=active', auth)).json()) as { grants: unknown[] }).grants.length, 0);
@@ -263,7 +265,7 @@ test('fund grants list filters by state, omits tokenHash, keeps sshKeys and pitc
 test('a verdict moves queued to declined with summary and reason', async () => {
   const s = await start({ fundToken: TOKEN });
   try {
-    const g = s.grants.add({ name: 'Ada', pitch: 'p', sshKeys: [KEY], image: 'charter-home' }, 't1');
+    const g = s.grants.add({ name: 'Ada', pitch: 'p', sshKeys: [KEY], image: 'charter-home', foundVia: 'an Exa search' }, 't1');
     const r = await jpost(s, `/v1/fund/grants/${g.grantId}`, { state: 'declined', summary: 'thin', reason: 'no plan' });
     assert.equal(r.status, 200);
     const j = (await r.json()) as Record<string, unknown>;
@@ -271,6 +273,7 @@ test('a verdict moves queued to declined with summary and reason', async () => {
     assert.equal(j.summary, 'thin');
     assert.equal(j.reason, 'no plan');
     assert.equal(j.tokenHash, undefined);
+    assert.equal(j.foundVia, undefined);
     assert.equal(s.grants.get(g.grantId)!.state, 'declined');
   } finally {
     s.close();
