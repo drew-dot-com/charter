@@ -23,6 +23,12 @@ export interface Card {
 
 const MAX_CARD_CHARS = 16_384;
 
+/** Cut to at most `n` UTF-16 units without splitting a surrogate pair: an emoji at the cap is dropped whole, not left as a lone surrogate. */
+function cut(s: string, n: number): string {
+  const c = s.slice(0, n);
+  return /[\uD800-\uDBFF]$/.test(c) ? c.slice(0, -1) : c;
+}
+
 export function cutCard(raw: unknown): Card | undefined {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
   const r = raw as Record<string, unknown>;
@@ -33,9 +39,9 @@ export function cutCard(raw: unknown): Card | undefined {
     if (typeof s !== 'object' || s === null) continue;
     const { name, priceMicro } = s as Record<string, unknown>;
     if (typeof name !== 'string' || typeof priceMicro !== 'number' || !Number.isInteger(priceMicro) || priceMicro < 0) continue;
-    services.push({ name: name.slice(0, 60), priceMicro });
+    services.push({ name: cut(name, 60), priceMicro });
   }
-  return { name: r.name.slice(0, 40), about: typeof r.about === 'string' ? r.about.slice(0, 280) : '', services };
+  return { name: cut(r.name, 40), about: typeof r.about === 'string' ? cut(r.about, 280) : '', services };
 }
 
 /** Micro-USDC as a plain decimal, by integer math. */
