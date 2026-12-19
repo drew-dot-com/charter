@@ -1,4 +1,5 @@
 import { HOME_IMAGES } from './images.js';
+import { boundedIntervalSeconds } from './offer.js';
 import { hoursPerPaidHour } from './sleep.js';
 import type { CloseReason, JobSpec, Lease, Micro, Offer } from './types.js';
 
@@ -51,9 +52,9 @@ export function newLease(id: string, offer: Offer, job: JobSpec, now: number, ho
  * already bought nor gives free time. A lease with no usable fixed interval follows `current`.
  */
 export function leaseIntervalSeconds(l: Pick<Lease, 'intervalSeconds'>, current: number): number {
-  return typeof l.intervalSeconds === 'number' && Number.isSafeInteger(l.intervalSeconds) && l.intervalSeconds > 0
-    ? l.intervalSeconds
-    : current;
+  // The pinned interval goes through the same one-day bound as every other stored-interval
+  // reader, so a pre-cap or poisoned record cannot stretch one paid tick past a day.
+  return boundedIntervalSeconds(l.intervalSeconds) ?? current;
 }
 
 export function leaseTickPrice(l: Pick<Lease, 'tickPrice'>, current: Micro): Micro {
