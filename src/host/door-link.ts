@@ -9,6 +9,35 @@ export const DOOR_LINK_TIMEOUT_MS = 20_000;
 
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 
+/** The most of a door answer read: /v1/door is a small object naming the payer. */
+const MAX_ANSWER_BYTES = 64 * 1024;
+
+/** `res`'s text, read a chunk at a time and refused past MAX_ANSWER_BYTES instead of buffered whole; null past the cap. */
+async function answerText(res: Response): Promise<string | null> {
+  const declared = Number(res.headers.get('content-length'));
+  const encoding = res.headers.get('content-encoding');
+  if ((!encoding || encoding === 'identity') && Number.isFinite(declared) && declared > MAX_ANSWER_BYTES) {
+    await res.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > MAX_ANSWER_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  // TextDecoder strips a leading BOM, as res.json() did; Buffer.toString keeps it.
+  return new TextDecoder().decode(Buffer.concat(chunks));
+}
+
 /**
  * The door's payer address, from `GET {doorUrl}/v1/door` field `payer`: the only caller the host answers.
  * Read by `refresh` and every DOOR_READ_EVERY_MS once started; a failed or malformed read keeps the last one.
@@ -27,10 +56,16 @@ export function doorWatch(o: { doorUrl: string; fetch?: typeof fetch; timeoutMs?
     const signal = AbortSignal.timeout(timeoutMs);
     try {
       const res = await f(`${o.doorUrl}/v1/door`, { headers: { accept: 'application/json' }, signal });
-      const body = (await res.json().catch((e) => {
-        if (signal.aborted) throw signal.reason ?? e;
-        return null;
-      })) as { payer?: unknown } | null;
+      const text = res.ok ? await answerText(res) : (await res.body?.cancel().catch(() => undefined), null);
+      let body: { payer?: unknown } | null = null;
+      if (text !== null) {
+        try {
+          body = JSON.parse(text) as { payer?: unknown };
+        } catch (e) {
+          if (signal.aborted) throw signal.reason ?? e;
+          body = null;
+        }
+      }
       if (!res.ok || typeof body?.payer !== 'string' || !ADDRESS.test(body.payer)) {
         o.log(`door ${o.doorUrl} gave no payer address (status ${res.status}); keeping ${door ?? 'none'}`);
         return;

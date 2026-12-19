@@ -168,3 +168,29 @@ test('doorWatch and hostRegistrar time out a door that accepts but never finishe
   assert.ok(regLogs.some((m) => m.includes(`register with ${doorUrl} failed:`)));
   r.stop();
 });
+
+test('doorWatch stops a door answer past 64 KiB instead of buffering it whole', async () => {
+  let cancelled = false;
+  const chunk = new TextEncoder().encode(' '.repeat(16 * 1024));
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      controller.enqueue(chunk);
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const logs: string[] = [];
+  const w = doorWatch({ doorUrl: DOOR_URL, log: (m) => logs.push(m), fetch: (async () => new Response(body)) as unknown as typeof fetch });
+  await w.refresh();
+  assert.equal(w.door(), undefined, 'an over-cap answer names no payer');
+  assert.equal(cancelled, true, 'the reader is cancelled once the cap is crossed');
+  assert.ok(logs.some((l) => l.includes('gave no payer address')));
+  const declared = doorWatch({
+    doorUrl: DOOR_URL,
+    log: () => undefined,
+    fetch: (async () => new Response(JSON.stringify({ payer: PAYER }), { headers: { 'content-length': String(1024 * 1024) } })) as unknown as typeof fetch,
+  });
+  await declared.refresh();
+  assert.equal(declared.door(), undefined, 'a declared length over the cap is refused before reading');
+});
