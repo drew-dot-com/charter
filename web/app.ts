@@ -428,6 +428,9 @@ function checkScript(text: string): string | undefined {
   return undefined;
 }
 
+/** Rent forms opened on this page, so each one's element ids are its own. */
+let rentForms = 0;
+
 function rentForm(o: PublicOffer, close: () => void): HTMLElement {
   // An offer that does not say which images it runs is a v1 host: fetch only.
   const modes: JobMode[] = [];
@@ -437,7 +440,10 @@ function rentForm(o: PublicOffer, close: () => void): HTMLElement {
   let mode: JobMode = modes[0] ?? 'fetch';
   const drafts: Record<JobMode, string> = { python: EXAMPLE_SCRIPT, fetch: '', home: '' };
 
-  const key = o.offerId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 24);
+  // An offerId is <hostId>:<id> and a hostId is 64 hex, so the stripped prefix alone is the same
+  // for every offer of one host: two open forms would share their textarea, select and radio ids,
+  // and the second form's label would focus the first form's textarea. The count keeps them apart.
+  const key = `${o.offerId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 24)}-${++rentForms}`;
   const area = el('textarea');
   area.id = `job-${key}`;
   area.spellcheck = false;
