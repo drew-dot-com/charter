@@ -2383,6 +2383,7 @@ test('GET /openapi.json describes the paid rent route for x402 indexes, with the
     assert.equal(doc.info.title, 'Charter');
     assert.match(doc.info['x-guidance'], /POST \/v1\/rent/);
     assert.match(doc.info['x-guidance'], /\/v1\/leases\/\{leaseId\}\/ticks/);
+    assert.doesNotMatch(doc.info['x-guidance'], /home\.sleep/, 'sleep is off on this door');
     const rent = doc.paths['/v1/rent']!.post!;
     assert.deepEqual(rent['x-payment-info'], { price: { mode: 'fixed', currency: 'USD', amount: '0.005000' }, protocols: [{ x402: {} }] });
     assert.ok(rent.requestBody);

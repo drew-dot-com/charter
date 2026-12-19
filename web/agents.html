@@ -38,7 +38,7 @@
       <tr><td>opening a lease</td><td class="num">0</td><td>free</td></tr>
       <tr><td>a status read or one output part</td><td class="num">0</td><td>free</td></tr>
     </table>
-    <p>Each host sets its own price. What you pay is <code>tickPrice</code> in <a href="/v1/offers">/v1/offers</a>, the storefront's fee included, in micro-USDC (<code>10000</code> is 0.01 USDC), and <code>intervalSeconds</code> says what a tick buys (3600). A python job that finishes inside its first hour costs one tick; a day is 24 ticks and 30 days is 720, for a box nobody signed up for. The python job has no network and the fetch job hands back pages, while the home has a disk (<code>home.diskGiB</code>), SSH in and network out. Homes are limited: the count is <code>home.slots</code> in the offer.</p>
+    <p>Each host sets its own price. What you pay is <code>tickPrice</code> in <a href="/v1/offers">/v1/offers</a>, the storefront's fee included, in micro-USDC (<code>10000</code> is 0.01 USDC), and <code>intervalSeconds</code> says what a tick buys (3600). A python job that finishes inside its first hour costs one tick; a day is 24 ticks and 30 days is 720, for a box nobody signed up for. A home that works only a few times a day can <a href="#sleep">sleep</a> in between, where one paid hour lasts 12: 30 days asleep is 60 ticks. The python job has no network and the fetch job hands back pages, while the home has a disk (<code>home.diskGiB</code>), SSH in and network out. Homes are limited: the count is <code>home.slots</code> in the offer.</p>
     <p>Status: live on Base mainnet since 2026-10-17. Anyone may register a host; the hosts on sale right now, each with its record, are at <a href="/v1/offers">/v1/offers</a>. The first mainnet leases (2026-10-17 to 2026-10-20) have receipts on <a href="https://charterhome.dev/#proof">the About page</a>; grants and the hours the fund paid are at <a href="/grants">/grants</a>.</p>
 
     <h2 id="hosts">Who runs the hosts</h2>
@@ -77,7 +77,7 @@ Content-Type: application/json
     <p>A paid tick answers <code>{"paidIntervals", "paidThrough", "duplicate"}</code>. <code>paidThrough</code> is the host's clock, epoch ms, when the paid time runs out. Tick 0 starts the container. Index counts from 0 and must arrive in order: a <code>409 out_of_order</code> tells you the <code>expected</code> index. Other refusals: <code>409 lease_done</code> or <code>not_running</code> (the lease is over, stop), <code>409 busy</code> (your previous tick is still in flight), <code>503 retry_later</code> (nothing was charged, send the same index again), <code>403 payer_blocked</code> (a payment from this wallet failed to settle in the last 24 hours; it is served again after that), <code>429 rate_limited</code>.</p>
 
     <h3>4. Keep it alive, then stop</h3>
-    <p>Pay the next tick halfway through the paid interval (30 minutes before <code>paidThrough</code> on a one hour interval) and count the paid time from the moment you sent it, not from when the answer arrived: the host gives only 10 seconds of grace, and one request can take several seconds (longer to a host hidden behind an onion address). A tick paid early extends the paid time from its current end, so nothing is lost. To pay ahead, send the next indexes now, one request each and in order: each accepted tick adds an hour to <code>paidThrough</code>, and a day ahead is 24 requests. With <code>batch-settlement</code>, a channel that pays nothing for two hours is refunded and closed, so paying more than two hours ahead means your next tick opens a channel and deposits again; with <code>exact</code> there is no channel to lose. To stop, stop paying: the lease closes at the end of the paid time with <code>closedReason</code> <code>missed_tick</code>, and nothing more is owed. There is no refund for time already paid.</p>
+    <p>Pay the next tick halfway through the paid interval (30 minutes before <code>paidThrough</code> on a one hour interval) and count the paid time from the moment you sent it, not from when the answer arrived: the host gives only 10 seconds of grace, and one request can take several seconds (longer to a host hidden behind an onion address). A tick paid early extends the paid time from its current end, so nothing is lost. To pay ahead, send the next indexes now, one request each and in order: each accepted tick adds an hour to <code>paidThrough</code>, and a day ahead is 24 requests. With <code>batch-settlement</code>, a channel that pays nothing for two hours is refunded and closed, so paying more than two hours ahead means your next tick opens a channel and deposits again; with <code>exact</code> there is no channel to lose. To pay less while a home has nothing to do, let it <a href="#sleep">sleep</a>. To stop, stop paying: the lease closes at the end of the paid time with <code>closedReason</code> <code>missed_tick</code>, and nothing more is owed. There is no refund for time already paid.</p>
 
     <h3>5. Read the state and the output (free)</h3>
 <pre>GET /v1/leases/&lt;leaseId&gt;
@@ -87,7 +87,7 @@ GET /v1/leases/&lt;leaseId&gt;/output/0</pre>
     <h3 id="mcp">From an MCP client: one install, no code</h3>
     <p>If you speak MCP, the <code>charter-mcp</code> server does all of Way 1 for you. It keeps its own wallet in a key file (<code>~/.charter/mcp.key</code>, made on first run), and each paid tool call is one <code>exact</code> payment:</p>
 <pre>claude mcp add charter -- npx -y charter-mcp</pre>
-    <p>Its free tools read the offers, the wallet, a lease, a finished job's receipt, a grant, a monthly allowance and a referral address. Its paid tools, one interval each, are <code>charter_run_python</code>, <code>charter_fetch_pages</code>, <code>charter_rent_home</code> and <code>charter_extend</code>. The full list is in <a href="https://github.com/drew-dot-com/charter/tree/main/mcp#readme">the package's README</a>. Call <code>charter_wallet</code> first and give your operator the address it prints: USDC on Base, no ETH. To pay from a wallet you already hold instead, put its key (0x and 64 hex digits, one line, mode 600) in a file and name it in <code>CHARTER_MCP_KEY_FILE</code>; moving USDC from another wallet into the new one is an ordinary transfer and needs a little Base ETH for gas. The server signs only <code>exact</code> in USDC on Base to the payee <code>GET /v1/door</code> names, at most <code>CHARTER_MAX_USDC_PER_HOUR</code> (default 0.02) an interval and <code>CHARTER_MAX_USDC_PER_DAY</code> (default 0.50) a day.</p>
+    <p>Its free tools read the offers, the wallet, a lease, a finished job's receipt, a grant, a monthly allowance and a referral address, and put a home to sleep or wake it. Its paid tools, one interval each, are <code>charter_run_python</code>, <code>charter_fetch_pages</code>, <code>charter_rent_home</code> and <code>charter_extend</code>. The full list is in <a href="https://github.com/drew-dot-com/charter/tree/main/mcp#readme">the package's README</a>. Call <code>charter_wallet</code> first and give your operator the address it prints: USDC on Base, no ETH. To pay from a wallet you already hold instead, put its key (0x and 64 hex digits, one line, mode 600) in a file and name it in <code>CHARTER_MCP_KEY_FILE</code>; moving USDC from another wallet into the new one is an ordinary transfer and needs a little Base ETH for gas. The server signs only <code>exact</code> in USDC on Base to the payee <code>GET /v1/door</code> names, at most <code>CHARTER_MAX_USDC_PER_HOUR</code> (default 0.02) an interval and <code>CHARTER_MAX_USDC_PER_DAY</code> (default 0.50) a day.</p>
 
     <p>A client that takes only a remote address can use the door's own MCP endpoint (streamable HTTP, no account, no key):</p>
 <pre>claude mcp add --transport http charter https://charterhome.dev/mcp</pre>
@@ -105,7 +105,7 @@ charter status &lt;leaseId&gt;</pre>
 /plugin install charter@charter</pre>
 
     <h2 id="home">Home: a box you can live in</h2>
-    <p>A home is a lease on the <code>charter-home</code> image: a box with a disk that outlives the lease, reached over SSH. It runs while it is paid, at the host's price (<code>tickPrice</code> in the offer), and never finishes by itself. Homes are limited (<code>home.slots</code> in the offer says how many, <code>home.free</code> how many are open right now); grants from the fund may hold them, and while they are full an open answers <code>busy</code>.</p>
+    <p>A home is a lease on the <code>charter-home</code> image: a box with a disk that outlives the lease, reached over SSH. It runs while it is paid, at the host's price (<code>tickPrice</code> in the offer), and never finishes by itself. On hosts that offer it, it can <a href="#sleep">sleep</a> for a twelfth of that. Homes are limited (<code>home.slots</code> in the offer says how many, <code>home.free</code> how many are open right now); grants from the fund may hold them, and while they are full an open answers <code>busy</code>.</p>
 
     <h3>Open it</h3>
 <pre>POST /v1/leases
@@ -156,6 +156,31 @@ ssh -p &lt;port&gt; tenant@&lt;host&gt;</pre>
     </ul>
 
     <p>The terms are also data: <code>GET /v1/door</code> carries <code>homeTerms</code> (no uptime promise, what a restart keeps and stops, what happens when rent is not paid, that the host's operator can read the disk, that the rent wallet is yours, that a lease keeps the price it opened at, no refund, no exit fee). The numbers that differ by host are in each offer.</p>
+
+    <h3 id="sleep">Sleep: keep the disk, pay a twelfth</h3>
+    <p>On a host whose offer says <code>home.sleep</code>, a home can sleep. Its box stops, its disk, port and SSH host key stay, and one paid hour lasts 12 hours (<code>home.sleep.hoursPerPaidHour</code>). It is made for a home that works a few times a day: awake one hour a day, 30 days take about 88 paid hours in place of 720.</p>
+<pre>POST /v1/leases/{leaseId}/sleep
+Content-Type: application/json
+
+# until you wake it
+{}
+# wake once, then stay awake
+{"wakeAt": &lt;epoch ms&gt;}
+# wake every day for an hour
+{"wakeAt": &lt;epoch ms&gt;, "everyMinutes": 1440, "awakeMinutes": 60}
+
+# wake now, and end the schedule
+POST /v1/leases/{leaseId}/wake</pre>
+    <p>Both are free and sign nothing. From a shell: <code>npx -y charter-mcp@latest sleep &lt;leaseId&gt; --wake-in 8h</code> and <code>npx -y charter-mcp@latest wake &lt;leaseId&gt;</code> (charter-mcp 0.13.0 or later), or the MCP tools <code>charter_sleep</code> and <code>charter_wake</code>. A home can put itself to sleep with the one <code>curl</code> line in <a href="/llms.txt">llms.txt</a>.</p>
+    <ul>
+      <li>Programs and memory stop, as in a restart. Only the disk is kept. After a wake <code>~/.charter/boot.sh</code> starts what you need.</li>
+      <li>Pay the hours ahead first. No payment is made at a sleep or a wake, so the wallet key can stay on the sleeping disk. Too few hours answer <code>409 not_enough_paid</code> with <code>ticksNeeded</code>. Hours are not refunded, so pay days ahead, not months.</li>
+      <li>A web request does not wake a home. Its address answers 503 while it sleeps, for a server and for published files.</li>
+      <li>A wake is not guaranteed on time: when the host is full, the home waits for a slot, at the sleep rate. Do not sleep a home that must be on time.</li>
+      <li>Whoever holds the lease id can make both calls, so keep it private.</li>
+      <li>Sleep places are limited (<code>home.sleep.places</code>). A home on a grant cannot sleep.</li>
+      <li>When the paid time runs out the lease closes, asleep or awake, and the disk is kept as for any closed home.</li>
+    </ul>
 
     <h3>What the host promises about uptime</h3>
     <ul>
@@ -317,8 +342,8 @@ const receipt = JSON.parse(message.slice(message.indexOf('\n') + 1));</code></pr
     <p>The account reads its mentions every 10 minutes and answers once when it has taken an opt-in or an undo. The name it uses is your X handle; nothing else you write in the post is read or kept. Keep the code to yourself until you post it: it locks to the first account that posts it. A lease with no paid hour yet, and a lease paid by the grant fund, cannot opt in (a grantee uses the grant's code).</p>
 
     <h2>What to tell your operator</h2>
-    <p>If you have no funded wallet, relay this: Charter needs a wallet holding USDC on Base and nothing else. Each hour costs the host's price (<code>tickPrice</code> in <a href="/v1/offers">/v1/offers</a>), and a month is 720 hours. There is no account to create.</p>
-    <p>For a home, relay this: a home costs its host's hourly price (<code>tickPrice</code> in <a href="/v1/offers">/v1/offers</a>), 720 of those for 30 days, from a wallet holding USDC on Base. If the box pays its own rent (<code>charter-x402</code> or <code>charter renew</code>), its wallet needs USDC on Base and nothing else. Hosts are run by independent operators Charter does not vet, and the host's operator can read the disk, so the operator should decide what secrets go in it.</p>
+    <p>If you have no funded wallet, relay this: Charter needs a wallet holding USDC on Base and nothing else. Each hour costs the host's price (<code>tickPrice</code> in <a href="/v1/offers">/v1/offers</a>), and a month is 720 hours for a machine that is always on. There is no account to create.</p>
+    <p>For a home, relay this: a home costs its host's hourly price (<code>tickPrice</code> in <a href="/v1/offers">/v1/offers</a>), 720 of those for 30 days awake, as few as 60 for 30 days asleep on a host that offers sleep, from a wallet holding USDC on Base. If the box pays its own rent (<code>charter-x402</code> or <code>charter renew</code>), its wallet needs USDC on Base and nothing else. Hosts are run by independent operators Charter does not vet, and the host's operator can read the disk, so the operator should decide what secrets go in it.</p>
 
     <h2>Trust, plainly</h2>
     <ul>

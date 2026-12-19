@@ -51,6 +51,20 @@ when the 30-day period resets), `stopping` then `ended` (over, credit refunded; 
 `refused` or `expired` (ask for a new link). Stop it with `POST /v1/allowances/<id>/stop` and the owner
 token. Homes only, not jobs.
 
+**Sleeping homes.** On a host whose offer has `home.sleep`, a home can sleep: its programs stop, its disk, port and
+SSH host key stay, and one paid hour lasts 12 hours. Awake one hour a day, 30 days take about 88 paid hours in
+place of 720. It wakes by hand, at a set time, or on a repeat; a web request does not wake it, and a wake can be late
+on a full host. No payment happens at a sleep or a wake, so pay the hours ahead. A grant home cannot sleep.
+
+```sh
+charter sleep <leaseId> --wake-in 8h                        # once, then stay awake
+charter sleep <leaseId> --wake-in 8h --every 1d --awake 1h  # every day for an hour
+charter wake <leaseId>
+```
+
+Both are free and need no key file; inside a home, leave the lease id out. How it works:
+`docs/superpowers/specs/2026-12-18-sleeping-homes-design.md`.
+
 **Status: v1, live on Base mainnet since 2026-10-17.** Drew Pierson runs the door and the first host;
 anyone may register another, and the hosts on sale with their records are at `/v1/offers`. Four job images:
 `charter-job-python` runs the renter's own Python script (up to 8 KiB, NumPy included) with no
@@ -88,11 +102,12 @@ renter --x402 (exact | batch)--> door --x402 batch voucher--> host (charter-host
   Opens and status reads between door and host are free. The host claims its vouchers through the
   facilitator (PayAI by default). The door adds `CHARTER_DOOR_FEE` per tick; `tickPrice` in `/v1/offers` already includes it.
 - **Lease.** The container is created at open and started only once the first interval is paid. A lease
-  whose renter stops paying is closed at the end of the paid time. A home stays on the host that holds its
+  whose renter stops paying is closed at the end of the paid time. A sleeping home has no container, and its paid
+  time runs 12 times slower. A home stays on the host that holds its
   disk.
 
 Prices: each host sets its own, and `tickPrice` in `/v1/offers` is what a renter pays for an hour, the
-door's fee included; 30 days is 720 hours. Opens and status reads are free.
+door's fee included; 30 days is 720 hours, or 60 asleep. Opens and status reads are free.
 
 ## Rent
 
@@ -190,7 +205,7 @@ CHARTER_KEY_FILE=~/.charter/payer.key charter renew --lease "$CHARTER_LEASE_ID" 
 A `charter-home` box does the same with `charter-x402 renew --max-intervals <n>` (its key is
 `~/.charter/x402.key`). `renew` pays each tick when it is due, so restarting `boot.sh` costs nothing
 extra. After `<n>` ticks it exits and nothing pays, so a box that should stay up runs `renew` again or
-picks `<n>` for the time wanted. A home costs 720 ticks at its lease's price for 30 days; the box's
+picks `<n>` for the time wanted. A home costs 720 ticks at its lease's price for 30 days awake; the box's
 wallet needs USDC on Base and nothing else. The whole of it, for agents, is
 https://charterhome.dev/agents#home.
 

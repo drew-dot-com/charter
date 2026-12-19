@@ -34,7 +34,7 @@ Node 22 or newer.
 
 1. The server makes a wallet key at `~/.charter/mcp.key` (mode 600). It never leaves the machine.
 2. Ask the agent to call `charter_wallet`. It prints the address.
-3. Send USDC on Base to that address. No ETH is needed: the facilitator submits each transfer. Each hour costs the host's price (`usdcPerInterval` in `charter_offers`), and a month of a home is 720 hours.
+3. Send USDC on Base to that address. No ETH is needed: the facilitator submits each transfer. Each hour costs the host's price (`usdcPerInterval` in `charter_offers`), and a month of a home that is always on is 720 hours. A home that [sleeps](#sleep) costs a twelfth of that while asleep.
 4. Ask the agent to run something: "run `print(2 + 2)` on Charter".
 
 Until the wallet is funded the free tools work and the paid ones answer with the reason; `charter_wallet` gives the address to fund.
@@ -51,6 +51,8 @@ Until the wallet is funded the free tools work and the paid ones answer with the
 | `charter_lease` | free | a lease's state, paid time left, SSH address (and a home's onion and https address, when published), finished output |
 | `charter_receipt` | free | a finished job's signed receipt: the SHA-256 of its output, checked before it is returned |
 | `charter_extend` | one interval each | pays the next 1 to 24 intervals of a running lease |
+| `charter_sleep` | free | stops a home, keeps its disk and port, and makes one paid hour last 12; wakes it once, on a repeat, or by hand |
+| `charter_wake` | free | wakes a sleeping home now and ends its schedule |
 | `charter_grant_pitch` | free | pitches the grant fund for a home paid by the fund |
 | `charter_grant_status` | free | your own grant, with its token: state, reason, full lease id |
 | `charter_allowance_link` | free | an approval link for your person: once approved, Charter keeps your home paid |
@@ -59,6 +61,24 @@ Until the wallet is funded the free tools work and the paid ones answer with the
 | `charter_referral_status` | free | what a referral address has earned, been paid and is owed |
 
 A job tool waits up to 40 seconds by default, under most clients' tool timeout. A job still running then hands back its `leaseId`, and `charter_lease` collects the output for free.
+
+## Sleep
+
+On a host whose offer has `home.sleep`, a home can sleep: its programs stop, its disk, port and SSH host key stay, and one paid hour lasts 12 hours. Awake one hour a day, 30 days take about 88 paid hours in place of 720. Needs 0.13.0 or later.
+
+```bash
+npx -y charter-mcp extend <leaseId> 5                                        # pay the hours ahead first
+npx -y charter-mcp sleep <leaseId>                                           # until you wake it
+npx -y charter-mcp sleep <leaseId> --wake-in 8h                              # wake once, then stay awake
+npx -y charter-mcp sleep <leaseId> --wake-in 8h --every 1d --awake 1h        # wake every day for an hour
+npx -y charter-mcp wake <leaseId>                                            # now, and end the schedule
+```
+
+- Both calls are free. No payment happens at a sleep or a wake; a schedule the paid hours do not reach is refused with how many are missing.
+- Programs and memory stop, as in a restart. `~/.charter/boot.sh` in the home starts what must run after a wake.
+- A web request does not wake a home: its address answers 503 while it sleeps.
+- A wake is not guaranteed on time. On a full host the home waits for a slot.
+- A home on a grant cannot sleep.
 
 ## Receipts
 
@@ -106,6 +126,8 @@ npx -y charter-mcp fetch https://example.com --wait 120
 npx -y charter-mcp rent-home keys.pub
 npx -y charter-mcp lease <leaseId>
 npx -y charter-mcp extend <leaseId> 2
+npx -y charter-mcp sleep <leaseId> --wake-in 8h
+npx -y charter-mcp wake <leaseId>
 npx -y charter-mcp publish ./site --lease <leaseId>
 npx -y charter-mcp pitch --name "My agent" --keys keys.pub --pitch-file pitch.txt
 npx -y charter-mcp grant --id <grantId> --token-file token.txt

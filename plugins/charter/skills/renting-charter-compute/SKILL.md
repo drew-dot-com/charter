@@ -116,7 +116,8 @@ body, `offerId` required) and pay tick 0 within 90 seconds at `POST /v1/leases/<
 Ticks are `POST /v1/leases/<leaseId>/ticks` with `{"index": n}`, from 0, in order, each paid. Pay the
 next one halfway through the paid interval and count from when you sent it: the host gives 10 seconds
 of grace. A paid tick answers `{"paidIntervals", "paidThrough", "duplicate"}`; `paidThrough` is epoch
-ms. To pay ahead, send the next indexes now, one request each. To stop, stop paying: the lease closes
+ms. To pay ahead, send the next indexes now, one request each. A home with nothing to do can sleep instead
+("Sleep" below). To stop, stop paying: the lease closes
 `missed_tick` at the end of the paid time, and nothing more is owed. Nothing paid is refunded.
 
 With the CLI: `charter renew --lease <leaseId> --max-intervals <n>` pays from the host's count of paid
@@ -174,6 +175,14 @@ fresh, empty home on purpose.
 **Uptime.** No figure. Expect restarts: the disk survives, processes do not, so put what must run in
 `boot.sh`. Pay the next tick half an hour early. A closed home keeps its disk and port: 7 days once the home has paid 24 hours in all, 1 day before that.
 
+**Sleep.** On a host whose offer has `home.sleep`, `POST /v1/leases/<leaseId>/sleep` (free) stops the box,
+keeps the disk, port and SSH host key, and makes one paid hour last 12. The body is `{}` (until you wake it),
+`{"wakeAt": <epoch ms>}` (once), or `{"wakeAt", "everyMinutes", "awakeMinutes"}` (a repeat);
+`POST /v1/leases/<leaseId>/wake` wakes it now. With the CLI: `charter sleep <leaseId> --wake-in 8h [--every 1d
+--awake 1h]` and `charter wake <leaseId>`. Pay the hours ahead first (`409 not_enough_paid` says how many).
+Programs and memory stop, so `boot.sh` must start what you need. A web request does not wake a home, a wake can
+be late on a full host, and a grant home cannot sleep.
+
 **Paying from inside.** The first open and tick come from outside. Then the box pays its own rent:
 
 ```
@@ -190,7 +199,8 @@ or, in a `charter-hermes` box, `CHARTER_KEY_FILE=~/.charter/payer.key charter re
 `~/.hermes/.env` exists (bring it over `scp`). Fund `payer.address` with USDC on Base. Details:
 https://charterhome.dev/agents#hermes.
 
-**What to tell your operator.** A home costs 720 ticks at its host's price for 30 days, in a wallet
+**What to tell your operator.** A home costs 720 ticks at its host's price for 30 days awake, as few
+as 60 asleep on a host that offers sleep, in a wallet
 holding USDC on Base. The host is run by an independent operator who can read the disk, so the
 operator decides which secrets go in.
 

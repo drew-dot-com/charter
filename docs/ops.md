@@ -1123,6 +1123,37 @@ its container is made (a new lease, or a restart of the home by the host).
 home to start answering. One certificate per home name, so a host is bounded by its CA's limits on new
 certificates per registered domain in a week.
 
+## Sleeping homes
+
+A sleeping home has no container. Its disk and port stay, it holds no home slot, and one paid hour lasts 12 hours.
+Design, prices and failure handling: `docs/superpowers/specs/2026-12-18-sleeping-homes-design.md`.
+
+**Two switches, both off by default.** `CHARTER_HOME_SLEEP_MAX=<n>` in the host's env is how many homes may use sleep
+at once (restart `charter-host`). `CHARTER_DOOR_SLEEP=1` in `door.env` adds the `/sleep` and `/wake` routes and shows
+`home.sleep` in offers (recreate `charter-door`). Turn the host on first and off last.
+
+**Before raising the number,** count disks. Free space must hold a full disk for every slot and every sleep place,
+plus the kept disks of closed homes, plus the 3 GiB floor. `home.free` already counts the disks that fit, so a full
+disk refuses new homes and never an existing one.
+
+**Seeing it.** `charter-home-watch.sh` prints a sleeping home as asleep and does not probe its SSH. In `leases.json`
+the lease stays `running` and carries `sleep`: `phase` is `stopping`, `asleep`, `waking` or, between sleeps of a
+repeating schedule, `awake`; `wakeError` and `failures` say why a wake did not work. The host tries a failed wake again
+after 1 minute, then 2, up to 10, and bills the sleep rate meanwhile.
+
+**By hand.** `charter wake <leaseId>` wakes a home. Nobody pays at a sleep or a wake: both only rewrite `paidThrough`,
+`now + 12 x (time left)` asleep and `now + (time left) / 12` awake again. `paidIntervals` never moves.
+
+**Turning it off.** Remove `CHARTER_DOOR_SLEEP` and recreate the door: no new sleeps, and no wake by hand. Set
+`CHARTER_HOME_SLEEP_MAX=0` and restart the host: the same from its side. Homes already asleep still wake on their
+schedule at the price they were promised. One with no wake time would sleep until its paid time ends, so wake those
+first. Do not roll the host back to a build without sleep while a home sleeps: the old build reads it as running and
+starts its box again (the renter gains time, no disk is lost).
+
+**Bounties.** For a home that has slept, the weekly bounty counts the hours whose payment settled in the week, from
+`tick-txs.jsonl`. That file has `exact` payments only, so hours paid from a browser's payment channel are not counted
+for such a home: check a claim like that by hand.
+
 ## Still open for Drew
 
 - The box now holds a copy of the Edison bot token. A dedicated alert bot (BotFather, two minutes) would keep

@@ -237,6 +237,9 @@ test('parseOffer keeps the host record, the operator and whether the home is tes
   assert.deepEqual(o?.record, { probesPassed: 3, leasesFinished: 12, successRate: 0.92, new: false, lastProbeFailedAt: 5, funding: 'waiting' });
   const tested = parseOffer({ ...base, home: { diskGiB: 10, retentionDays: 7, slots: 1, tested: true } });
   assert.equal(tested?.home?.tested, true);
+  const sleep = { hoursPerPaidHour: 12, places: 4 };
+  assert.deepEqual(parseOffer({ ...base, home: { diskGiB: 10, retentionDays: 7, slots: 1, sleep } })?.home?.sleep, sleep);
+  assert.equal(parseOffer({ ...base, home: { diskGiB: 10, retentionDays: 7, slots: 1, sleep: { places: 4 } } })?.home?.sleep, undefined);
   const bad = parseOffer({ ...base, record: { probesPassed: 'x', leasesFinished: 1, successRate: 1, new: true } });
   assert.equal(bad?.record, undefined);
   assert.equal(parseOffer(base)?.record, undefined);

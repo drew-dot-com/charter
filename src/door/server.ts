@@ -217,12 +217,13 @@ export const RENTER_TERMS = {
   uptimePromise: 'none',
   onRestart: { disk: 'kept', processes: 'stopped', runs: '~/.charter/boot.sh' },
   onUnpaid: { lease: 'ends when paidThrough passes', disk: 'kept for the offer\'s home.retentionDays (home.shortRetentionDays, when the offer has it, for a home that has paid under 24 hours in all), then removed', reopen: 'the same SSH keys' },
+  asleep: { offeredWhen: 'the offer has home.sleep', disk: 'kept', processes: 'stopped', paidHourLasts: 'home.sleep.hoursPerPaidHour hours', wakes: 'at the time set or on POST /v1/leases/{leaseId}/wake, never on a web request; not guaranteed on time', grantHomes: 'cannot sleep' },
   hostOperatorCanReadDisk: true,
   rentWallet: 'the renter\'s own key; Charter never holds it or its balance',
   price: 'a lease keeps the tickPrice it opened at',
   refund: 'none',
   exitFee: '0',
-  perHost: 'GET /v1/offers: cpu, memoryMiB, tickPrice, home.diskGiB, home.retentionDays, home.shortRetentionDays, home.slots, home.free, home.root, home.http, home.staticWeb',
+  perHost: 'GET /v1/offers: cpu, memoryMiB, tickPrice, home.diskGiB, home.retentionDays, home.shortRetentionDays, home.slots, home.free, home.root, home.http, home.staticWeb, home.sleep',
 } as const;
 
 /** How `GET /v1/door` tells an agent to name a referral. */

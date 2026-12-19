@@ -328,6 +328,7 @@ function offerRow(o: PublicOffer, now: number): HTMLElement {
   if (o.hiddenEgress) chips.append(chip('hidden egress'));
   for (const i of o.images) if (JOB_NAME[i]) chips.append(chip(JOB_NAME[i]!));
   if (o.home && o.home.tested === false) chips.append(chip('home untested'));
+  if (o.home?.sleep) chips.append(chip('homes can sleep'));
   if (o.record?.new) chips.append(chip('new host'));
   if (o.record?.funding === 'waiting') chips.append(chip('waiting for funding'));
   if (o.images.length === 0) chips.append(chip(JOB_NAME[FETCH_IMAGE]!));
@@ -907,12 +908,17 @@ function render(p: LeasePage): void {
   const ssh = home && lease?.state === 'running' ? sshLine(lease.access) : undefined;
   const restarts = home ? lease?.restarts ?? 0 : 0;
   const keptDays = homeKeptDays(p.offer, lease?.paidIntervals ?? 0);
-  setRegion(ui.access, `${home}|${lease?.state}|${ssh}|${restarts}|${lease?.paidIntervals}|${keptDays}`, () => {
+  const sleeping = lease?.state === 'running' && asleep(lease);
+  setRegion(ui.access, `${home}|${lease?.state}|${sleeping}|${lease?.sleep?.wakeAt}|${ssh}|${restarts}|${lease?.paidIntervals}|${keptDays}`, () => {
     if (!home || !lease) return [];
     const out: Child[] = [];
     // Only while running: the address goes with the container, so a stopped home shows no SSH line.
     if (lease.state === 'running') {
       out.push(el('h2', undefined, 'Your home'));
+      if (sleeping) {
+        const wakeAt = lease.sleep!.wakeAt;
+        out.push(el('p', 'muted', `This home is asleep${wakeAt === undefined ? ' until it is woken' : ` until about ${new Date(wakeAt).toLocaleString()}`}. Its disk is kept, and SSH does not answer until it wakes.`));
+      }
       if (ssh) {
         out.push(el('pre', 'mono', ssh));
         if (ssh.includes('ProxyCommand')) out.push(el('p', 'note', 'needs an Anyone client: replace <your Anyone SOCKS port> with your Anyone client\'s SOCKS port; see the ', link('agents page', '/agents', false)));

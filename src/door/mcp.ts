@@ -39,12 +39,17 @@ const HOW_TO_RENT = `Renting on Charter is one x402 payment in USDC on Base. Thi
    "leaseId". Read the price first with charter_offers ("tickPrice", in micro-USDC per interval).
    Keep a lease running: POST https://charterhome.dev/v1/leases/<leaseId>/ticks with { "index": 1 }, then 2, and so on,
    each one more interval paid the same way.
+   A home that works a few times a day can sleep on a host whose offer has home.sleep: its programs stop, its disk and
+   port stay, and one paid hour lasts 12. Free: POST https://charterhome.dev/v1/leases/<leaseId>/sleep with
+   { "wakeAt": <epoch ms> } (or {} until you wake it) and POST .../wake. Pay the hours ahead first. A web request does
+   not wake it, a wake can be late, and a home on a grant cannot sleep.
    Read it: charter_lease here, or GET https://charterhome.dev/v1/leases/<leaseId> (free). A home shows
    "access.ssh" within about a minute: ssh -p <port> tenant@<host>.
 
 2. The local MCP server, which pays from its own capped wallet:
    npx -y charter-mcp
-   Its tools charter_run_python, charter_fetch_pages, charter_rent_home and charter_extend do the calls above. Its
+   Its tools charter_run_python, charter_fetch_pages, charter_rent_home and charter_extend do the calls above; charter_sleep and
+   charter_wake are free. Its
    operator funds the wallet it prints; it never signs more than its caps (0.02 USDC an hour, 0.50 a day by default).
 
 3. No money at all: charter_grant_pitch here asks the grant fund for 30 days of a home.
@@ -148,7 +153,7 @@ function serverFor(door: Door, receipts: boolean): McpServer {
     {
       title: 'Charter machines on sale',
       description:
-        'Free. The machines for rent on Charter right now: price per interval in micro-USDC (tickPrice; each host sets its own), CPU, memory, the job images each runs, how many home slots it has and whether its home is tested, and the host\'s record (probes passed, leases finished, success rate). Hosts are run by independent operators, not vetted by Charter, and an operator can see what runs on its machine. Charter rents a sandboxed machine by the hour with no account: a Python job, a page-fetch job, or a Linux home with SSH. Call this first to see the price, then charter_how_to_rent.',
+        'Free. The machines for rent on Charter right now: price per interval in micro-USDC (tickPrice; each host sets its own), CPU, memory, the job images each runs, how many home slots it has, whether a home there can sleep for a twelfth of the price (home.sleep) and whether its home is tested, and the host\'s record (probes passed, leases finished, success rate). Hosts are run by independent operators, not vetted by Charter, and an operator can see what runs on its machine. Charter rents a sandboxed machine by the hour with no account: a Python job, a page-fetch job, or a Linux home with SSH. Call this first to see the price, then charter_how_to_rent.',
       inputSchema: {},
       annotations: read,
     },
@@ -202,7 +207,7 @@ function serverFor(door: Door, receipts: boolean): McpServer {
     {
       title: 'Read a Charter lease',
       description:
-        'Free. The state of any lease opened through the door, by its id: running, done or closed, the time paid through, a home\'s SSH address once the host has published it (access.ssh: ssh -p <port> tenant@<host>), and a finished job\'s output (a Python job\'s stdout, stderr and exit code, or a fetch job\'s page text). Whoever holds the leaseId can read it.',
+        'Free. The state of any lease opened through the door, by its id: running, done or closed, the time paid through, a home\'s SSH address once the host has published it (access.ssh: ssh -p <port> tenant@<host>), whether a home is asleep (sleep.phase and sleep.wakeAt; a sleeping home\'s state stays running and SSH does not answer), and a finished job\'s output (a Python job\'s stdout, stderr and exit code, or a fetch job\'s page text). Whoever holds the leaseId can read it.',
       inputSchema: { leaseId: z.string().regex(/^[0-9a-f]{32}$/).describe('the 32 hex character leaseId the rent call returned') },
       annotations: read,
     },

@@ -214,7 +214,7 @@ export interface PublicOffer {
   /** Epoch ms the newest of those opened. */
   lastLeaseAt?: number;
   /** Set when the host runs homes. `tested`: a paid home on this host has reached running. */
-  home?: { diskGiB: number; retentionDays: number; shortRetentionDays?: number; slots: number; tested?: boolean };
+  home?: { diskGiB: number; retentionDays: number; shortRetentionDays?: number; slots: number; tested?: boolean; sleep?: { hoursPerPaidHour: number; places: number } };
   /** Who runs the host: always an independent operator, when the door said. */
   operator?: 'independent';
   /** The host's track record at this door, when the door said. */
@@ -278,7 +278,7 @@ export function parseOffer(o: unknown): PublicOffer | undefined {
     const lastLeaseAt = num(x.lastLeaseAt);
     const h = x.home as Partial<NonNullable<PublicOffer['home']>> | undefined;
     const home = h && pos(h.diskGiB) && pos(h.retentionDays) && pos(h.slots)
-      ? { diskGiB: h.diskGiB, retentionDays: h.retentionDays, ...(pos(h.shortRetentionDays) ? { shortRetentionDays: h.shortRetentionDays } : {}), slots: h.slots, ...(typeof h.tested === 'boolean' ? { tested: h.tested } : {}) }
+      ? { diskGiB: h.diskGiB, retentionDays: h.retentionDays, ...(pos(h.shortRetentionDays) ? { shortRetentionDays: h.shortRetentionDays } : {}), slots: h.slots, ...(typeof h.tested === 'boolean' ? { tested: h.tested } : {}), ...(h.sleep && pos(h.sleep.hoursPerPaidHour) && pos(h.sleep.places) ? { sleep: { hoursPerPaidHour: h.sleep.hoursPerPaidHour, places: h.sleep.places } } : {}) }
       : undefined;
     const record = parseRecord((x as { record?: unknown }).record);
     return {

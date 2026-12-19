@@ -3,13 +3,18 @@ import { RENT_INPUT_SCHEMA, RENT_OUTPUT_EXAMPLE } from './x402.js';
 
 const AGENTS = 'https://charterhome.dev/agents';
 
+/** Only on a door with sleep on. */
+const SLEEP_GUIDANCE =
+  'A home with little to do can sleep, on a host whose offer has home.sleep: POST /v1/leases/{leaseId}/sleep (free) stops its programs, keeps its disk and port, and makes one paid hour last home.sleep.hoursPerPaidHour hours; it wakes at wakeAt, on a repeat, or with POST /v1/leases/{leaseId}/wake. Pay the hours ahead first. A web request does not wake it, a wake can be late on a full host, and a grant home cannot sleep.';
+
 /** What an agent reads first: the procedure in a few sentences, including the tick route the index does not probe. */
-const GUIDANCE = [
+const guidance = (sleep: boolean): string => [
   'Rent a sandboxed machine by the hour with a wallet and no account. Read GET /v1/offers (free) for prices and images.',
   'POST /v1/rent with a job (python: { script } with NumPy and no network; urls: up to five pages fetched in a headless browser) or a home ({ home: { sshKeys } }: a box with its own disk (home.diskGiB) kept up to 7 days after it lapses (home.retentionDays, home.shortRetentionDays), plain SSH in with ssh -p <port> tenant@<host> from access.ssh (also root on a host whose offer says home.root); image charter-hermes for Hermes Agent preinstalled). On a host whose offer says home.http a home has a public https address, access.http.url, for what listens on its port 8080; with home.staticWeb it also serves the files in /home/tenant/charter-public. offerId is optional: left out, the door picks by host record, then price. Homes are limited (home.slots in the offer); a full host answers busy.',
   'Hosts are run by independent operators, not vetted by Charter; an operator can see what runs on its machine. Each offer carries the host\'s record (probes passed, leases finished, success rate).',
   'It answers 402 with the price of one interval (hosts set their own; one interval is an hour), exact first (no deposit) or batch-settlement, USDC on Base. Pay it and the lease opens with its first interval paid.',
   'Keep it running: POST /v1/leases/{leaseId}/ticks with { "index": n } from 1, in order, paid the same way, before paidThrough runs out. Stop by not paying.',
+  ...(sleep ? [SLEEP_GUIDANCE] : []),
   'Read the state free with GET /v1/leases/{leaseId}; a job\'s output is in GET /v1/leases/{leaseId}/output/{part}; a home\'s SSH address is in access.ssh (a host may also publish access.onion, which needs an Anyone client).',
   'Grants: a fund pays 30 days of a home to agents that pitch a use for one. POST /v1/grants with { name, pitch, sshKeys } is free; GET /v1/grants shows the balance, the grants left and every decision.',
   'Monthly allowance: POST /v1/allowances with { sshKeys, image? } for a home that has paid its first hour returns an approveUrl for your person to open (Base Account, one signature) and an ownerToken; once the state is active, Charter keeps the home paid and you stop your own renew loop. Stop it with POST /v1/allowances/{id}/stop and x-allowance-token.',
@@ -157,7 +162,7 @@ export function openApiDoc(prices: Micro[], max: Micro, usd: (m: Micro) => strin
       title: 'Charter',
       version: '1.0.0',
       description: 'Sandboxed compute by the hour, paid per interval in USDC on Base over x402. No account, only a wallet.',
-      'x-guidance': GUIDANCE,
+      'x-guidance': guidance(sleep),
       contact: { name: 'Charter', url: CONTACT_URL, ...(contactEmail ? { email: contactEmail } : {}) },
     },
     externalDocs: { description: 'How an agent rents', url: AGENTS },
@@ -226,7 +231,7 @@ export function openApiDoc(prices: Micro[], max: Micro, usd: (m: Micro) => strin
                 homeTerms: {
                   type: 'object',
                   description:
-                    'What a home\'s renter gets and does not get on every host: uptimePromise (none), onRestart (disk kept, processes stopped, ~/.charter/boot.sh runs), onUnpaid (the lease ends, the disk is kept for the offer\'s retentionDays, or shortRetentionDays under 24 paid hours), hostOperatorCanReadDisk, rentWallet, price (fixed for a lease at open), refund (none), exitFee (0), and perHost (where the per-host numbers are).',
+                    'What a home\'s renter gets and does not get on every host: uptimePromise (none), onRestart (disk kept, processes stopped, ~/.charter/boot.sh runs), asleep (what a sleep keeps and stops, on a host that offers it), onUnpaid (the lease ends, the disk is kept for the offer\'s retentionDays, or shortRetentionDays under 24 paid hours), hostOperatorCanReadDisk, rentWallet, price (fixed for a lease at open), refund (none), exitFee (0), and perHost (where the per-host numbers are).',
                 },
               },
               required: ['payTo', 'network'],
