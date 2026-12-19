@@ -116,6 +116,8 @@ test('onWalletChange: an account or chain change away from the connected wallet 
   onWalletChange(eth, me, '0x2105', () => stale++);
   handlers.get('accountsChanged')!([me.toUpperCase().replace('0X', '0x')]);
   handlers.get('chainChanged')!('0x2105');
+  handlers.get('chainChanged')!('0X2105');
+  handlers.get('chainChanged')!('0x02105');
   assert.equal(stale, 0, 'the connected account on Base is still the connected wallet');
   handlers.get('accountsChanged')!(['0x' + 'b'.repeat(40)]);
   assert.equal(stale, 1, 'another account is not the wallet the page connected');
@@ -136,4 +138,11 @@ test('announcedWalletsKey changes when a second wallet announces late, so the le
   target.dispatchEvent(new CustomEvent(ANNOUNCE_EVENT, { detail: announced('app.phantom') }));
   assert.notEqual(announcedWalletsKey(found), one, 'a late second wallet changes the key');
   assert.equal(chooseWallet(found, undefined, undefined).kind, 'pick', 'and Connect now needs the picker the rebuilt box shows');
+});
+
+test('requestAccounts: an answer that is not a list of accounts is the refused line, not a crash later', async () => {
+  for (const answer of [null, undefined, '0xabc', [], [42]]) {
+    const eth: Eip1193 = { request: async () => answer };
+    await assert.rejects(requestAccounts(eth), { message: WALLET_REFUSED }, JSON.stringify(answer));
+  }
 });
