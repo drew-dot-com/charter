@@ -36,14 +36,17 @@ export function mountSleep(app: express.Express, d: SleepRoutesDeps): void {
   /** The newest sleep call of a lease: an older one's refusal does not take the mark from it. */
   const newest = new Map<string, symbol>();
 
-  const handle = (call: (api: HostApi, id: string, req: express.Request, res: express.Response) => Promise<Lease> | undefined): express.RequestHandler => async (req, res) => {
+  // `call` only prepares: it answers a refusal the door itself makes (a bad body, a grant home, no sleep
+  // on the host) and returns undefined, or returns the host call to make. The hourly allowance is spent
+  // only on a call that reaches the host, since each wake makes a box there; a refused body makes none.
+  const handle = (call: (api: HostApi, id: string, req: express.Request, res: express.Response) => (() => Promise<Lease>) | undefined): express.RequestHandler => async (req, res) => {
     const id = d.known(req, res);
     if (!id) return;
-    if (!allow(id)) return void res.status(429).json({ error: 'rate_limited' });
     try {
       const asked = call(d.api(id), id, req, res);
       if (!asked) return;
-      const lease = await asked;
+      if (!allow(id)) return void res.status(429).json({ error: 'rate_limited' });
+      const lease = await asked();
       if (typeof lease !== 'object' || lease === null || lease.id !== id || typeof lease.state !== 'string') return void res.status(502).json({ error: 'bad_host_answer' });
       d.seen(id, lease);
       res.json({ lease });
@@ -64,23 +67,24 @@ export function mountSleep(app: express.Express, d: SleepRoutesDeps): void {
     // A grant is a number of paid hours: asleep they could last a year and hold a grant place all that time.
     if (by === 'grant') return void res.status(409).json({ error: 'grant_home' });
     if (!api.sleep) return void res.status(409).json({ error: 'sleep_not_supported' });
-    // Marked before the host is asked: an answer that is lost may still have put the home to sleep.
-    const first = d.slept(id);
-    const call = Symbol(id);
-    newest.set(id, call);
-    return api
-      .sleep(id, { ...ask, ...(by === 'allowance' ? { allowShort: true } : {}) })
-      .catch((e: unknown) => {
-        if (first && newest.get(id) === call && e instanceof HostError && (e.status === 404 || (e.status === 409 && (e.error === 'sleep_off' || REFUSALS.has(e.error))))) d.notSlept(id);
-        throw e;
-      })
-      .finally(() => {
-        if (newest.get(id) === call) newest.delete(id);
-      });
+    return () => {
+      // Marked before the host is asked: an answer that is lost may still have put the home to sleep.
+      const first = d.slept(id);
+      const call = Symbol(id);
+      newest.set(id, call);
+      return api.sleep!(id, { ...ask, ...(by === 'allowance' ? { allowShort: true } : {}) })
+        .catch((e: unknown) => {
+          if (first && newest.get(id) === call && e instanceof HostError && (e.status === 404 || (e.status === 409 && (e.error === 'sleep_off' || REFUSALS.has(e.error))))) d.notSlept(id);
+          throw e;
+        })
+        .finally(() => {
+          if (newest.get(id) === call) newest.delete(id);
+        });
+    };
   }));
 
   app.post('/v1/leases/:id/wake', handle((api, id, _req, res) => {
     if (!api.wake) return void res.status(409).json({ error: 'sleep_not_supported' });
-    return api.wake(id);
+    return () => api.wake!(id);
   }));
 }
