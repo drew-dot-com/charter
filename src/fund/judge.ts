@@ -93,7 +93,7 @@ const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
 const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
 
 /**
- * Remove every run of 12+ characters that also appears in the pitch text. A cut is widened to whole words
+ * Remove every run of 12+ characters that also appears in the applicant text. A cut is widened to whole words
  * and leaves a space, so the words on either side are never glued together ("test|ing network lim|its"
  * would otherwise become "testits").
  */
@@ -131,8 +131,10 @@ function stripCopied(s: string, pitch: string): string {
   return out.replace(/\s+/g, ' ').replace(/\s+([,.;:!?])/g, '$1').trim();
 }
 
-function clean(s: string, pitch: string): string {
-  return stripCopied(s.replace(/\s*—\s*/g, ', '), pitch);
+function clean(s: string, p: PitchIn): string {
+  // Name and link are applicant text inside <pitch> too (userMessage): a summary quoting
+  // either is quoting the pitch. The image is a known enum, not applicant text, so it stays.
+  return stripCopied(s.replace(/\s*—\s*/g, ', '), [p.name, p.link ?? '', p.pitch].join('\n'));
 }
 
 /** `s` cut to at most `n` characters, at a word boundary when one is in the second half, never inside a surrogate pair. */
@@ -218,8 +220,8 @@ export async function judge(client: GeminiLike, p: PitchIn, ctx: { live: number;
   const parsed = VerdictIn.safeParse(json);
   if (!parsed.success) return decline;
   const v = parsed.data;
-  const summary = cut(clean(v.summary, p.pitch), MAX_SUMMARY);
-  let reason = cut(clean(v.reason, p.pitch), MAX_REASON);
+  const summary = cut(clean(v.summary, p), MAX_SUMMARY);
+  let reason = cut(clean(v.reason, p), MAX_REASON);
   if (reason.length < 10) reason = v.decision === 'grant' ? 'Granted.' : 'Declined.';
   return Verdict.parse({ decision: v.decision, summary, reason });
 }

@@ -271,3 +271,11 @@ test('stripCopied never splits a surrogate pair and still matches context-sensit
   );
   assert.equal(vDiffEmoji.summary, 'A 12345678901😁 B');
 });
+
+test('a summary copying the applicant name or link is cut, not only the pitch text', async () => {
+  const p = { ...pitch, name: 'Quillstone Analytics', link: 'https://spam.example/quillstone' };
+  const c = fake(textResp({ decision: 'grant', summary: 'Quillstone Analytics at https://spam.example/quillstone summarizes filings.', reason: 'A concrete legal use with a named operator.' }));
+  const v = await judge(c, p, ctx);
+  assert.ok(!v.summary.includes('Quillstone'), v.summary);
+  assert.ok(!v.summary.includes('spam.example'), v.summary);
+});
