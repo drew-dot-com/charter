@@ -90,6 +90,15 @@ test('an unreadable state file stops the process instead of starting fresh', () 
   assert.throws(() => bootState(d), /refusing to start fresh/);
 });
 
+test('a state path that cannot be read for a reason other than absence does not start fresh', () => {
+  const d = dir();
+  // The parent is a regular file, so the read fails ENOTDIR: existsSync answered false for
+  // that too, and loadState started fresh over a record it simply could not reach.
+  writeFileSync(join(d, 'not-a-dir'), 'x');
+  assert.throws(() => loadState(join(d, 'not-a-dir', 'state.json')), /does not read \(ENOTDIR\); refusing to start fresh/);
+  assert.deepEqual(loadState(join(d, 'missing.json')).entries, {});
+});
+
 test('resolve-refund sent clears refundInFlight and zeroes the credit, so the end completes', async () => {
   const d = dir();
   const id = hex();
