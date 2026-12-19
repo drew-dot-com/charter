@@ -918,10 +918,10 @@ export function doorApp(deps: DoorDeps): express.Express {
     } catch {
       return void res.status(502).json({ error: 'offers_unavailable' });
     }
-    const offers = doorOrder(list.filter((o) => trusted(o) && o.images.some((i) => JOB_IMAGES.includes(i)) && o.expiresAt > now() && listed(o.hostId)));
-    const stats = offers.length === 0 ? new Map<string, { leases: number; lastLeaseAt?: number }>() : hostStats();
+    const filtered = doorOrder(list.filter((o) => trusted(o) && o.images.some((i) => JOB_IMAGES.includes(i)) && o.expiresAt > now() && listed(o.hostId)));
+    const stats = filtered.length === 0 ? new Map<string, { leases: number; lastLeaseAt?: number }>() : hostStats();
     res.json(
-      offers
+      filtered
         .map((o) => ({ ...publicOffer(o, registry.get(o.hostId), fee, waiting(o.hostId), shareFor(o, fee), deps.sleep), ...(stats.get(o.hostId) ?? { leases: 0 }) })),
     );
   });
