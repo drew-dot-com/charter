@@ -252,6 +252,23 @@ test('a failed wake keeps the sleep rate, removes its box, waits, and tries agai
   }
 });
 
+test('a wake by hand while a failed wake is stopping is due at once, not after the failed-wake wait', async () => {
+  const h = await rig();
+  try {
+    const id = h.home(1, 3);
+    await h.sleep(id, { wakeAt: T0 + HOUR });
+    // A wake failed three times and its box is still being removed.
+    h.store.put({ ...h.get(id), sleep: { ...h.get(id).sleep!, phase: 'stopping', failures: 3, wakeError: 'boot_failed' } });
+    assert.equal((await h.wake(id)).status, 200);
+    assert.equal(h.get(id).sleep!.failures, undefined);
+    await h.pass(2);
+    assert.equal(h.boxes.get(id), 'up', 'no three-minute wait is put back');
+    assert.equal(h.get(id).sleep, undefined);
+  } finally {
+    h.close();
+  }
+});
+
 test('a wake on a full host waits at the sleep rate, ahead of new renters, and takes the slot that frees', async () => {
   const h = await rig({ maxHomes: 1 });
   try {
