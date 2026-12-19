@@ -153,8 +153,10 @@ export async function halt(deps: ResidentDeps, reason: string): Promise<void> {
       }
       announceReason = s.haltReason ?? reason;
       // Not announced yet: haltAnnounced is set only once the send below lands, so a failed
-      // Telegram send leaves it false and the next halt call retries the announcement.
-      s.haltAnnounced = false;
+      // Telegram send leaves it false and the next halt call retries the announcement. An
+      // already-announced halt returned above, so this never un-announces one; a fresh halt
+      // (haltedAt just set) starts unannounced even if an earlier halt was announced.
+      if (s.haltedAt === now) s.haltAnnounced = false;
     });
   } catch {
     // best effort: the pause below still stops every send
