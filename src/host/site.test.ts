@@ -113,3 +113,15 @@ test('execBytes: hands back raw bytes, and stops a program that writes past the 
   assert.notEqual(slow.code, 0);
   assert.equal(slow.over, false);
 });
+
+test('execBytes: the timeout bounds the call even when a spawned child holds the pipes open', async () => {
+  const node = execBytes(process.execPath);
+  // The program prints and exits at once; its child inherits stdout and sleeps, so the
+  // pipe stays open. 'close' alone would wait the child's whole sleep out.
+  const script = 'const { spawn } = require("node:child_process"); spawn(process.execPath, ["-e", "setTimeout(()=>{},5000)"], { stdio: "inherit" }); console.log("hi")';
+  const started = Date.now();
+  const r = await node(['-e', script], { maxBytes: 1000, timeoutMs: 200 });
+  assert.ok(Date.now() - started < 4000, 'resolved at the timeout, not when the grandchild slept out');
+  assert.notEqual(r.code, 0);
+  assert.equal(r.stdout.toString('utf8'), 'hi\n');
+});
