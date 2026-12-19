@@ -293,29 +293,48 @@ export async function mentionTick(deps: LoopDeps): Promise<void> {
     await alertHourly(deps, 'mentions_read_cap', `mentions not read: a full page of ${X_PAGE.mentions} costs ${pageCost.toFixed(2)} USD and only ${(deps.cfg.spendCapUsdDay - st.spendUsdToday).toFixed(3)} of the ${deps.cfg.spendCapUsdDay} USD daily cap is left. The since id is kept, so the mentions are read when the cap resets or is raised.`, now);
     return;
   }
-  const r = await deps.x.mentions(st.mentionSinceId, maxPages);
+  const backlog = st.mentionBacklog;
+  const r = await deps.x.mentions(st.mentionSinceId, maxPages, backlog?.token);
   deps.state.update((s) => void (s.spendUsdToday += costOf('read', { count: r.mentions.length })));
-  if (r.truncated) {
-    // More mentions wait past the pages the budget covered. The ones returned are the newest slice;
-    // handling them would move the cursor past the older ones X never returned, so nothing is
-    // handled and the cursor stays where it was: the whole backlog is read again when the budget
-    // (tomorrow's cap, or a raised one) covers it, instead of the oldest mentions dropping silently.
-    log(deps, { at: now, kind: 'error', text: `mentions truncated: more than ${maxPages} page(s) since ${st.mentionSinceId ?? 'the start'}, cursor kept` });
-    await alertHourly(deps, 'mentions_truncated', `mentions backlog: more than ${maxPages} page(s) of ${X_PAGE.mentions} since the cursor, past what today's spend cap covers. Nothing was handled and the cursor is kept, so no mention is dropped; the backlog is read when the cap resets or SPEND_CAP_USD_DAY is raised.`, now);
-    return;
-  }
 
   if (!st.mentionsInitialized) {
     // Ruling R16: an empty first read still counts, so the account's first real mentions are answered.
-    const newest = r.newestId ?? [...r.mentions].sort((a, b) => (idNum(b.id) > idNum(a.id) ? 1 : -1))[0]?.id;
+    // A first read truncated by a lifetime backlog initializes at the newest id all the same: the
+    // first run replies to nothing by design, so storing the newest id drops nothing it would have
+    // handled, and the loop is not stuck re-reading the same slice forever.
+    const newest = backlog?.newestId ?? r.newestId ?? [...r.mentions].sort((a, b) => (idNum(b.id) > idNum(a.id) ? 1 : -1))[0]?.id;
     deps.state.update((s) => {
       if (newest) s.mentionSinceId = newest;
       s.mentionsInitialized = true;
+      delete s.mentionBacklog;
     });
+    if (r.truncated) log(deps, { at: now, kind: 'error', text: `mentions first read truncated: initialized at ${newest ?? 'no id'}, older history skipped by design` });
     return;
   }
 
-  const ordered: Mention[] = [...r.mentions].sort((a, b) => {
+  if (r.truncated) {
+    // More mentions wait past the pages this read covered, and the ones returned are a newer slice
+    // than the ones still unread: handling them would move the cursor past the older ones. So the
+    // slice and the next page's token are kept, and the next tick continues paging toward the
+    // cursor instead of re-reading (and re-paying for) the same newest slice. The backlog is
+    // handled whole, oldest first, once a read reaches the cursor. No token (X repeated a page):
+    // the kept slice is dropped and the next tick starts the read again, as before.
+    const kept = new Map([...(backlog?.posts ?? []), ...r.mentions].map((m) => [m.id, m]));
+    deps.state.update((s) => {
+      if (r.nextToken) s.mentionBacklog = { token: r.nextToken, newestId: backlog?.newestId ?? r.newestId, posts: [...kept.values()] };
+      else delete s.mentionBacklog;
+    });
+    log(deps, { at: now, kind: 'error', text: `mentions truncated: more than ${maxPages} page(s) since ${st.mentionSinceId ?? 'the start'}, ${kept.size} kept, cursor kept` });
+    await alertHourly(deps, 'mentions_truncated', `mentions backlog: more than ${maxPages} page(s) of ${X_PAGE.mentions} since the cursor. Nothing was handled yet and the cursor is kept, so no mention is dropped; paging continues toward the cursor on the next ticks and the backlog is handled whole once it is reached.`, now);
+    return;
+  }
+
+  // The read reached the cursor: any kept backlog slice plus this read is the whole backlog.
+  // Clearing it now is safe: the cursor advances per handled mention below, so a mention left
+  // unhandled by a retry or a cap is simply read again since the cursor next tick.
+  const all = [...new Map([...(backlog?.posts ?? []), ...r.mentions].map((m) => [m.id, m])).values()];
+  if (backlog) deps.state.update((s) => void delete s.mentionBacklog);
+  const ordered: Mention[] = all.sort((a, b) => {
     const x = idNum(a.id);
     const y = idNum(b.id);
     return x === y ? a.createdAt - b.createdAt : x < y ? -1 : 1;
