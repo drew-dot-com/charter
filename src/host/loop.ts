@@ -242,6 +242,9 @@ async function clearLeftBox(deps: LoopDeps, l: Lease): Promise<void> {
   }
   const { sleep, ...rest } = deps.store.get(l.id)!;
   deps.store.put(gone ? rest : { ...rest, sleep: { ...sleep!, retryAt: deps.now() + SLEEP_STOP_RETRY_MS } });
+  // The box is known gone and `sleep` is stripped, so this is where a closed home is released:
+  // retryStops skips a lease still boxLeft, and once this clears it nothing else would release it.
+  if (gone && rest.state === 'closed' && isHome(rest)) await releaseHome(deps, rest, deps.now());
 }
 
 /** Starts every due wake a free slot allows, earliest wake time first. The wakes run on: the loop does not wait for them. */
