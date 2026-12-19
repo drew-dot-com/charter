@@ -46,7 +46,7 @@ test('a non-IP string is refused', () => {
 });
 
 test('blocks localhost names', () => {
-  for (const h of ['localhost', 'LOCALHOST', 'localhost.', 'a.localhost', 'host.docker.internal', 'host.docker.internal.']) {
+  for (const h of ['localhost', 'LOCALHOST', 'localhost.', 'a.localhost', 'host.docker.internal', 'host.docker.internal.', 'printer.local', 'metadata.internal', 'router.home.arpa', 'home.arpa']) {
     assert.equal(isBlockedHostname(h), true, h);
   }
   assert.equal(isBlockedHostname('example.com'), false);
@@ -85,6 +85,14 @@ test('checkUrl: lookup failure blocks by default and allows when the proxy resol
   const lookup = resolver({});
   assert.equal((await checkUrl('http://abc.onion/', { lookup })).ok, false);
   assert.equal((await checkUrl('http://abc.onion/', { lookup, lookupFailure: 'allow' })).ok, true);
+});
+
+test('checkUrl blocks local-use names even when the proxy resolves', async () => {
+  const boom = async () => assert.fail('lookup must not run');
+  for (const u of ['http://printer.local/', 'http://metadata.internal/', 'http://router.home.arpa/']) {
+    const r = await checkUrl(u, { lookup: boom, lookupFailure: 'allow' });
+    assert.equal(r.ok, false, u);
+  }
 });
 
 test('checkUrl refuses other schemes but lets data and about through', async () => {
