@@ -67,8 +67,11 @@ export function listedOffers(d: {
   return async () => {
     const offers = await Promise.all(
       d.registry.listed().map(async (r): Promise<Offer | undefined> => {
-        const age = r.offer && r.offerFetchedAt !== undefined ? d.now() - r.offerFetchedAt : Infinity;
-        const kept = age < OFFER_KEEP_MS ? r.offer : undefined;
+        const rawAge = r.offer && r.offerFetchedAt !== undefined ? d.now() - r.offerFetchedAt : Infinity;
+        // A fetch time in the future (the clock moved back after it was stored) is not a fresh offer:
+        // a negative age would serve it, unrefreshed and then unhidden, until real time caught up.
+        const age = rawAge < 0 ? Infinity : rawAge;
+        const kept = rawAge >= 0 && rawAge < OFFER_KEEP_MS ? r.offer : undefined;
         if (age < OFFER_REFRESH_MS) return r.offer;
         const failed = failedAt.get(r.hostId);
         if (failed !== undefined && d.now() - failed < OFFER_REFRESH_MS) return kept;
