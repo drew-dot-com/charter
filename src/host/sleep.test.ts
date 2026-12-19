@@ -277,6 +277,23 @@ test('a wake on a full host waits at the sleep rate, ahead of new renters, and t
   }
 });
 
+test('a lease that closed while waking holds its slot until its box is seen gone', async () => {
+  const h = await rig({ maxHomes: 1 });
+  try {
+    const a = h.home(1, 3);
+    await h.sleep(a, { wakeAt: T0 + HOUR });
+    await h.pass();
+    // It closed as its wake came up: the box may be up, and clearing it waits out a retry.
+    h.store.put({ ...h.get(a), state: 'closed', sleep: { ...h.get(a).sleep!, phase: 'waking', retryAt: T0 + HOUR } });
+    h.boxes.set(a, 'up');
+    assert.equal(homesFree(h.store, 1, Infinity, h.clock.t), 0, 'the box that may be up holds the slot');
+    const open = await h.call('POST', '/v1/leases', { job: homeJob(keysOf(2)) });
+    assert.equal(open.body.closedReason, 'busy', 'no new home takes the slot meanwhile');
+  } finally {
+    h.close();
+  }
+});
+
 test('two homes due for one slot: the earlier wake time goes first, and only one wakes', async () => {
   const h = await rig({ maxHomes: 2 });
   try {
