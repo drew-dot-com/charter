@@ -59,14 +59,14 @@ function fakeModel(o: { lead?: (prompt: string) => unknown; write?: unknown; cap
   };
 }
 
-function setup(o: { model?: Model; files?: () => ConfigFiles; results?: Record<string, { posts: Mention[]; newestId?: string; truncated?: boolean }> } = {}) {
+function setup(o: { model?: Model; files?: () => ConfigFiles; results?: Record<string, { posts: Mention[]; newestId?: string; truncated?: boolean; nextToken?: string }> } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'social-leads-data-'));
   writeFileSync(join(dataDir, 'door-ledger.json'), '[]');
   const clock = { now: NOW };
   const state = new StateStore(join(mkdtempSync(join(tmpdir(), 'social-leads-state-')), 'state.json'), () => clock.now);
   const sent: string[] = [];
   const tg: Telegram = { async send(t) { sent.push(t); }, async updates() { return []; } };
-  const searches: { query: string; sinceId?: string }[] = [];
+  const searches: { query: string; sinceId?: string; startToken?: string }[] = [];
   const searchPages: (number | undefined)[] = [];
   const posts: string[] = [];
   const results = o.results ?? { 'host my agent': { posts: [post()], newestId: '100' } };
@@ -74,7 +74,7 @@ function setup(o: { model?: Model; files?: () => ConfigFiles; results?: Record<s
     async post(text: string) { posts.push(text); return '1'; },
     async delete() {},
     async mentions() { return { mentions: [], truncated: false }; },
-    async search(query: string, sinceId?: string, maxPages?: number) { searches.push({ query, sinceId }); searchPages.push(maxPages); const r = results[query] ?? { posts: [] }; return { ...r, truncated: r.truncated ?? false }; },
+    async search(query: string, sinceId?: string, maxPages?: number, startToken?: string) { searches.push({ query, sinceId, startToken }); searchPages.push(maxPages); const r = results[query] ?? { posts: [] }; return { ...r, truncated: r.truncated ?? false }; },
   };
   const model = (o.model ?? fakeModel()) as Model & { prompts: string[] };
   const deps: LeadsDeps = {
@@ -134,7 +134,7 @@ test('it runs once per everyHours, and the next run reads from the cursor', asyn
   t.clock.now += 2 * HOUR;
   t.beat();
   await leadsTick(t.deps);
-  assert.deepEqual(t.searches[1], { query: 'host my agent', sinceId: '100' });
+  assert.deepEqual(t.searches[1], { query: 'host my agent', sinceId: '100', startToken: undefined });
 });
 
 test('a cursor X calls too old is dropped, and the query is read again without it', async () => {
@@ -149,7 +149,7 @@ test('a cursor X calls too old is dropped, and the query is read again without i
     return real(query, sinceId);
   };
   await leadsTick(t.deps);
-  assert.deepEqual(t.searches, [{ query: 'host my agent', sinceId: '50' }, { query: 'host my agent', sinceId: undefined }]);
+  assert.deepEqual(t.searches, [{ query: 'host my agent', sinceId: '50', startToken: undefined }, { query: 'host my agent', sinceId: undefined, startToken: undefined }]);
   assert.equal(t.sent.length, 1);
   assert.equal(t.state.get().leads.cursors['host my agent'], '100');
 });
@@ -270,6 +270,40 @@ test('at most maxPerDay leads a day', async () => {
   await leadsTick(t.deps);
   assert.equal(t.sent.length, 2);
   assert.equal(t.state.get().leads.sentToday, 2);
+});
+
+test('no search when the remaining spend cannot cover a full page, even with read budget left', async () => {
+  const t = setup({});
+  t.state.update((s) => void (s.spendUsdToday = 1.99));
+  await leadsTick(t.deps);
+  assert.deepEqual(t.searches, [], 'a page costs $0.05 and $0.01 of the $2 cap is left: 0 pages is never passed on');
+  assert.equal(t.state.get().leads.cursors['host my agent'], undefined);
+  assert.ok(t.sent.some((m) => m.startsWith('leads not read')));
+});
+
+test('a leads backlog past the bound drains over runs from the kept token, then judges whole', async () => {
+  const t = setup({
+    results: { 'host my agent': { posts: [post({ id: '200', authorId: 'a2', authorHandle: 'u2' })], newestId: '200', truncated: true, nextToken: 'older' } },
+    model: fakeModel({ lead: () => ({ lead: false }) }),
+  });
+  await leadsTick(t.deps);
+  let s = t.state.get();
+  assert.equal(s.leads.cursors['host my agent'], undefined);
+  assert.equal(s.leads.backlogs['host my agent']?.token, 'older');
+  assert.deepEqual(s.leads.backlogs['host my agent']?.posts.map((m) => m.id), ['200']);
+  assert.equal(t.sent.filter((m) => m.startsWith('lead (')).length, 0, 'nothing judged before the cursor is reached');
+
+  (t.deps.x as { search: unknown }).search = async (query: string, sinceId?: string, _maxPages?: number, startToken?: string) => {
+    t.searches.push({ query, sinceId, startToken });
+    return { posts: [post({ id: '150', authorId: 'a15', authorHandle: 'u15' })], truncated: false };
+  };
+  t.clock.now += 7 * HOUR;
+  t.beat();
+  await leadsTick(t.deps);
+  s = t.state.get();
+  assert.equal(t.searches[1]?.startToken, 'older', 'the second run continues paging, not re-reading the newest slice');
+  assert.equal(s.leads.backlogs['host my agent'], undefined);
+  assert.equal(s.leads.cursors['host my agent'], '200', 'the whole backlog was judged, cursor at its newest');
 });
 
 test('no search once the read budget cannot cover a full page', async () => {
