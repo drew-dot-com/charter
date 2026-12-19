@@ -169,11 +169,46 @@ export function buildFactSheet(input: { event?: SocialEvent; src: Sources; offer
   return { facts, txLinks, mentionable };
 }
 
+
+/** The most of an offers answer read: the listed offers are well under this. */
+const MAX_OFFERS_BYTES = 8 * 1024 * 1024;
+
+/** `res`'s text, read a chunk at a time and refused past MAX_OFFERS_BYTES instead of buffered whole; null past the cap. */
+async function answerText(res: Response): Promise<string | null> {
+  const declared = Number(res.headers.get('content-length'));
+  const encoding = res.headers.get('content-encoding');
+  if ((!encoding || encoding === 'identity') && Number.isFinite(declared) && declared > MAX_OFFERS_BYTES) {
+    await res.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > MAX_OFFERS_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  // TextDecoder strips a leading BOM, as res.json() did; Buffer.toString keeps it.
+  return new TextDecoder().decode(Buffer.concat(chunks));
+}
+
 /** The offers the door lists, from the free GET route only. */
 export async function fetchOffers(doorUrl: string, fetchFn: typeof fetch = fetch): Promise<OfferLite[]> {
-  const res = await fetchFn(`${doorUrl.replace(/\/+$/, '')}/v1/offers`);
-  if (!res.ok) throw new Error(`GET /v1/offers answered ${res.status}`);
-  const body = (await res.json()) as unknown;
+  const res = await fetchFn(`${doorUrl.replace(/\/+$/, '')}/v1/offers`, { signal: AbortSignal.timeout(20_000) });
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new Error(`GET /v1/offers answered ${res.status}`);
+  }
+  const text = await answerText(res);
+  if (text === null) throw new Error('GET /v1/offers answered past 8 MiB');
+  const body = JSON.parse(text) as unknown;
   if (!Array.isArray(body)) throw new Error('/v1/offers is not a list');
   const out: OfferLite[] = [];
   for (const o of body as Record<string, unknown>[]) {

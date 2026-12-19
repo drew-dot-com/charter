@@ -220,6 +220,27 @@ test('fetchOffers throws on a non-ok response', async () => {
   await assert.rejects(fetchOffers('https://door.example', fetchFn));
 });
 
+test('fetchOffers stops an answer past 8 MiB instead of buffering it whole', async () => {
+  let cancelled = false;
+  let signal: AbortSignal | null | undefined;
+  const chunk = new TextEncoder().encode(' '.repeat(64 * 1024));
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      controller.enqueue(chunk);
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const endless = (async (_u: string, init?: RequestInit) => ((signal = init?.signal), new Response(body))) as unknown as typeof fetch;
+  await assert.rejects(fetchOffers('https://door.example', endless), /past 8 MiB/);
+  assert.equal(cancelled, true, 'the reader is cancelled once the cap is crossed');
+  assert.ok(signal instanceof AbortSignal, 'the read carries a timeout signal');
+  const declared = (async () =>
+    new Response('[]', { headers: { 'content-length': String(16 * 1024 * 1024) } })) as unknown as typeof fetch;
+  await assert.rejects(fetchOffers('https://door.example', declared), /past 8 MiB/, 'a declared length over the cap is refused before reading');
+});
+
 test('a 600 s lease: totals and event facts state whole hours paid, not ticks', () => {
   const s = src({
     leases: [
