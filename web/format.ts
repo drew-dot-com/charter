@@ -99,7 +99,7 @@ export function tickOutcome(status: number, body: unknown): TickOutcome {
   if (status === 409 && code === 'out_of_order' && typeof b.expected === 'number' && Number.isSafeInteger(b.expected) && b.expected >= 0) {
     return { kind: 'resync', expected: b.expected };
   }
-  const known = HALTS[code];
+  const known = Object.hasOwn(HALTS, code) ? HALTS[code] : undefined;
   if (known) return { kind: 'halt', code, message: known.message, retry: known.retry, final: known.final ?? false };
   if (status === 429) return { kind: 'halt', code, ...HALTS.rate_limited!, final: false };
   if (status === 402) return { kind: 'halt', code, ...HALTS.settlement_failed!, final: false };

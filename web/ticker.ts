@@ -53,6 +53,9 @@ const isFinal = (l: Lease | undefined): boolean => l?.state === 'done' || l?.sta
 /** How far a lease has come: the state never goes back, and `done` and `closed` are both final. */
 const RANK: Record<Lease['state'], number> = { booting: 0, awaiting_first_tick: 1, running: 2, done: 3, closed: 3 };
 
+/** A host-fed state that is not one of RANK's own keys (e.g. `constructor`) has no rank: it is behind every known state. */
+const rank = (state: Lease['state']): number => (Object.hasOwn(RANK, state) ? RANK[state] : -1);
+
 /**
  * A stale status (the door caches it for a few seconds) never takes back what this page has already seen.
  * A final status is taken whole; otherwise the furthest state and the most paid intervals are kept, whichever
@@ -60,7 +63,7 @@ const RANK: Record<Lease['state'], number> = { booting: 0, awaiting_first_tick: 
  */
 function merge(local: Lease | undefined, polled: Lease): Lease {
   if (!local || isFinal(polled)) return polled;
-  const state = RANK[polled.state] >= RANK[local.state] ? polled : local;
+  const state = rank(polled.state) >= rank(local.state) ? polled : local;
   const paid = polled.paidIntervals >= local.paidIntervals ? polled : local;
   if (state === polled && paid === polled) return polled;
   return { ...state, paidIntervals: paid.paidIntervals, paidThrough: paid.paidThrough };

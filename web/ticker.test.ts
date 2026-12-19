@@ -242,3 +242,15 @@ test('a page that has left sends nothing and changes nothing after a wait', asyn
   assert.deepEqual(t.posts, [0]);
   assert.equal(s.nextIndex, 0);
 });
+
+test('a first state named like an Object.prototype member is overtaken by the first real status (#627)', () => {
+  const s = newTickState();
+  applyStatus(s, lease({ state: 'constructor' as Lease['state'], paidIntervals: 0 }));
+  applyStatus(s, lease({ state: 'running', paidIntervals: 1, paidThrough: 130_000 }));
+  assert.equal(s.lease?.state, 'running');
+  assert.equal(s.lease?.paidIntervals, 1);
+  // And an unknown state never takes back a known one.
+  applyStatus(s, lease({ state: 'toString' as Lease['state'], paidIntervals: 2, paidThrough: 160_000 }));
+  assert.equal(s.lease?.state, 'running');
+  assert.equal(s.lease?.paidIntervals, 2);
+});
