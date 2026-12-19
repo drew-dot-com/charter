@@ -179,6 +179,10 @@ test('charter_lease bounds a finished job\'s decoded output as a whole, whatever
     // Positive control: a genuine python result is untouched, extra host fields are dropped.
     assert.deepEqual(await read({ kind: 'python', exitCode: 0, seconds: 0.1, stdout: 'ok', stderr: '', blob: huge }),
       { kind: 'python', exitCode: 0, seconds: 0.1, stdout: 'ok', stderr: '' });
+    // Shapes the python job cannot write are dropped, not presented as its result.
+    assert.equal((await read({ exitCode: 3.7, stdout: 'ok', stderr: '' })).exitCode, undefined);
+    assert.equal((await read({ exitCode: 1e308, stdout: '', stderr: '' })).exitCode, undefined);
+    assert.equal((await read({ exitCode: 0, seconds: -5, stdout: '', stderr: '' })).seconds, undefined);
     const pages = await read({ pages: [{ url: huge, error: huge, text: 'kept' }] });
     assert.ok(pages.pages[0].url.length < 2_200 && pages.pages[0].error.length < 2_200, 'url and error are cut');
     assert.equal(pages.pages[0].text, 'kept');

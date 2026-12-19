@@ -526,6 +526,11 @@ test('a decoded output is bounded as a whole, whatever shape the host wrote', as
   assert.deepEqual(py, { kind: 'python', exitCode: 0, signal: null, timedOut: false, seconds: 0.1, stdout: 'ok', stderr: '' });
   const badCode = await read({ exitCode: huge, stdout: 'ok', stderr: '' });
   assert.equal(badCode.exitCode, undefined);
+  // Shapes the python job cannot write are dropped, not presented as its result:
+  // a fractional or astronomical exit code, and a negative duration.
+  assert.equal((await read({ exitCode: 3.7, stdout: 'ok', stderr: '' })).exitCode, undefined);
+  assert.equal((await read({ exitCode: 1e308, stdout: '', stderr: '' })).exitCode, undefined);
+  assert.equal((await read({ exitCode: 0, seconds: -5, stdout: '', stderr: '' })).seconds, undefined);
   // An unknown shape comes back as cut raw text, never whole.
   const unknown = await read({ blob: huge });
   assert.ok(unknown.raw.length <= MAX_TEXT + 100 && unknown.blob === undefined);

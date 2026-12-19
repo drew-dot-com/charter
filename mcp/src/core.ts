@@ -315,10 +315,10 @@ const cut = (s: unknown, max = MAX_TEXT): string => {
 function pythonOf(out: any): Record<string, unknown> {
   const kept: Record<string, unknown> = {};
   if (typeof out.kind === 'string') kept.kind = cut(out.kind, 64);
-  if (out.exitCode === null || (typeof out.exitCode === 'number' && Number.isFinite(out.exitCode))) kept.exitCode = out.exitCode;
+  if (out.exitCode === null || Number.isSafeInteger(out.exitCode)) kept.exitCode = out.exitCode;
   if (out.signal === null || typeof out.signal === 'string') kept.signal = out.signal === null ? null : cut(out.signal, 64);
   if (typeof out.timedOut === 'boolean') kept.timedOut = out.timedOut;
-  if (typeof out.seconds === 'number' && Number.isFinite(out.seconds)) kept.seconds = out.seconds;
+  if (typeof out.seconds === 'number' && Number.isFinite(out.seconds) && out.seconds >= 0) kept.seconds = out.seconds;
   kept.stdout = cut(out.stdout);
   kept.stderr = cut(out.stderr);
   if (typeof out.stdoutTruncated === 'boolean') kept.stdoutTruncated = out.stdoutTruncated;
