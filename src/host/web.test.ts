@@ -113,11 +113,16 @@ test('a sleeping home answers 503 with when it wakes, whatever the request, and 
     assert.ok(after > 3_590 && after <= 3_600, String(after));
     home = { asleep: true, wakeAt: 1 };
     assert.equal((await call(r.port, NAME)).headers['retry-after'], '1', 'due but still waiting for a slot');
+    home = { asleep: true, wakeAt: Number.MAX_SAFE_INTEGER };
+    const far = await call(r.port, NAME);
+    assert.equal(far.status, 503, 'a wake time no Date can hold still answers, it does not throw');
+    assert.equal(far.body, 'This home is asleep.\n');
+    assert.equal(far.headers['retry-after'], undefined);
     home = { asleep: true };
     const bare = await call(r.port, NAME);
     assert.equal(bare.body, 'This home is asleep.\n');
     assert.equal(bare.headers['retry-after'], undefined);
-    assert.equal(looks, 3, 'one lookup each: the router has no other way to the host');
+    assert.equal(looks, 4, 'one lookup each: the router has no other way to the host');
   } finally {
     await r.close();
   }
