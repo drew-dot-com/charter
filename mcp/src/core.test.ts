@@ -151,6 +151,20 @@ test('I2: an offer over the hourly cap, funding waiting, or (for a home) with no
   assert.equal((await firstFitOffer(over, { python: { script: 'x' } })).offerId, 'host:dear');
 });
 
+test('the hourly cap prices a sub-hourly tick by the hour, not by the tick alone', async () => {
+  // A 60-second tick at 7000 is 420000 an hour: over a 10000 hourly cap, though the tick alone is under it.
+  const minute = { ...OFFER, offerId: 'host:minute', intervalSeconds: 60 };
+  const d = fake({ '/v1/offers': { status: 200, body: [minute, OFFER] } }, rentOk, { maxHour: 10_000n });
+  assert.equal((await firstFitOffer(d, { python: { script: 'x' } })).offerId, 'host:one', 'the sub-hourly offer over the hourly cap is skipped');
+  const only = fake({ '/v1/offers': { status: 200, body: [minute] } }, rentOk, { maxHour: 10_000n });
+  await assert.rejects(rent(only, { python: { script: 'x' } }), (e) => e instanceof CapError && /every 60 seconds, over this server's cap/.test(e.message));
+  assert.equal(only.paid.length, 0, 'nothing was sent');
+  // The same tick on an hourly interval is within the cap, and a dearer tick on a longer interval can be too.
+  const day = { ...OFFER, offerId: 'host:day', tickPrice: '20000', intervalSeconds: 7200 };
+  const slow = fake({ '/v1/offers': { status: 200, body: [day] } }, rentOk, { maxHour: 10_000n });
+  assert.equal((await firstFitOffer(slow, { python: { script: 'x' } })).offerId, 'host:day');
+});
+
 test('rent pays one interval on the first fitting offer and books it against the day', async () => {
   const d = fake({ '/v1/offers': offers }, rentOk);
   const r = await rent(d, { python: { script: 'print(1)' } });
