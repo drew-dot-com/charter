@@ -3,7 +3,7 @@
 // home one hour at a time for 720 hours, within a day cap. Everything it spends goes through
 // `door.pay`; every id it puts in a path is checked first; one bad grant never stops the others.
 import type { GrantState } from '../door/grants.js';
-import type { Answer, DoorClient } from './door-client.js';
+import { NotSignedError, type Answer, type DoorClient } from './door-client.js';
 import { UNREADABLE, type PitchIn, type Verdict } from './judge.js';
 import type { DoorPatch, FundGrant, FundState } from './state.js';
 
@@ -573,6 +573,9 @@ class Pass {
     try {
       return await this.d.door.pay('/v1/rent', { offerId: offer.offerId, home: { sshKeys: home.sshKeys, image: home.image } });
     } catch (e) {
+      if (e instanceof NotSignedError && e.status === 402) {
+        return { status: 402, body: { error: 'payment_refused' } };
+      }
       return e instanceof Error ? e : new Error(String(e));
     }
   }
@@ -647,6 +650,7 @@ class Pass {
         return this.counted(g, paid, { state: 'active', leaseId });
       }
       case 'lost':
+        if (!pinned && a instanceof NotSignedError) delete g.opening;
         this.backOff(g);
         return this.problem('open', `grant ${short(g.grantId)}: the open on offer ${offer.offerId} got no answer (${errText(a)}); trying that offer again in 5 minutes`);
       case 'held':
@@ -747,6 +751,11 @@ class Pass {
     try {
       a = await this.d.door.pay(`/v1/leases/${leaseId}/ticks`, { index });
     } catch (e) {
+      if (e instanceof NotSignedError) {
+        delete g.inflight;
+        this.backOff(g);
+        return this.problem('tick', `grant ${short(g.grantId)} tick ${index}: payment not signed (${errText(e)}); trying again in 5 minutes`);
+      }
       this.backOff(g);
       return this.problem('tick', `grant ${short(g.grantId)} tick ${index}: no answer (${errText(e)}); the host's count decides at the next read, in 5 minutes`);
     }
@@ -852,6 +861,10 @@ class Pass {
         return this.counted(g, paid, { leaseId });
       }
       case 'lost':
+        if (!pinned && a instanceof NotSignedError) {
+          delete g.opening;
+          g.reopened = wasReopened;
+        }
         this.backOff(g);
         return this.problem('open', `grant ${short(g.grantId)}: the re-open on offer ${offer.offerId} got no answer (${errText(a)}); trying that offer again in 5 minutes`);
       case 'held':

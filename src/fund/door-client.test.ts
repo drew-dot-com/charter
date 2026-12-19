@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { doorClient, onlyDoorExact, usdcBalance, BASE, BASE_USDC } from './door-client.js';
+import { doorClient, NotSignedError, onlyDoorExact, usdcBalance, BASE, BASE_USDC } from './door-client.js';
 
 const PAYTO = '0x1111111111111111111111111111111111111111';
 const KEY = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d' as const;
@@ -182,4 +182,48 @@ test('pay() reports the exact amount it signed on a 2xx answer, and none on a re
   assert.equal(refused.paid, undefined, 'a non-2xx answer settles nothing');
   const { f: free } = fake({}, (u) => (u.endsWith('/v1/free') ? json(200, {}) : undefined));
   assert.equal((await (await mk(free)).pay('/v1/free', {})).paid, undefined, 'nothing asked, nothing paid');
+});
+
+test('pay() throws NotSignedError before signing (with status 402 on policy refusal), and a plain error after signing', async () => {
+  // 1. Policy-refused 402 -> NotSignedError with status 402
+  const overCap = { x402Version: 2, error: 'payment required', resource: { url: 'https://door.test/v1/rent' }, accepts: [req({ amount: '25000' })] };
+  const c1 = await mk(fake({}, (u) =>
+    u.endsWith('/v1/rent') ? json(402, {}, { 'payment-required': Buffer.from(JSON.stringify(overCap)).toString('base64') }) : undefined).f);
+  await assert.rejects(
+    c1.pay('/v1/rent', { a: 1 }),
+    (e: unknown) => e instanceof NotSignedError && e.status === 402,
+  );
+
+  // 2. Network error on initial unsigned probe -> NotSignedError with status undefined
+  let first = true;
+  const c2 = await mk((async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url.endsWith('/v1/door')) return json(200, { payTo: PAYTO, network: BASE });
+    if (first) {
+      first = false;
+      throw new Error('ECONNREFUSED');
+    }
+    return json(200, {});
+  }) as typeof fetch);
+  await assert.rejects(
+    c2.pay('/v1/rent', { a: 1 }),
+    (e: unknown) => e instanceof NotSignedError && e.status === undefined,
+  );
+
+  // 3. Network error AFTER sending a signed retry -> NOT NotSignedError (payment may have landed)
+  const validOffer = {
+    x402Version: 2, error: 'payment required', resource: { url: 'https://door.test/v1/leases/l/ticks' },
+    accepts: [{ ...req(), maxTimeoutSeconds: 300, extra: { name: 'USD Coin', version: '2' } }],
+  };
+  const c3 = await mk((async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url.endsWith('/v1/door')) return json(200, { payTo: PAYTO, network: BASE });
+    const sig = input instanceof Request ? input.headers.get('payment-signature') : init?.headers ? new Headers(init.headers).get('payment-signature') : null;
+    if (sig) throw new Error('ECONNRESET after sign');
+    return json(402, {}, { 'payment-required': Buffer.from(JSON.stringify(validOffer)).toString('base64') });
+  }) as typeof fetch);
+  await assert.rejects(
+    c3.pay('/v1/leases/l/ticks', { index: 0 }),
+    (e: unknown) => e instanceof Error && !(e instanceof NotSignedError) && /ECONNRESET/.test(e.message),
+  );
 });

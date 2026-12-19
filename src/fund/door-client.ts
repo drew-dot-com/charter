@@ -15,6 +15,14 @@ const FREE_MS = 20_000;
 
 /** `paid`: micro-USDC this call signed, on a 2xx answer (what an `exact` payment settles). */
 export interface Answer { status: number; body: any; tx?: string; paid?: bigint }
+
+/** Thrown by `DoorClient.pay()` when the call failed before any signed payment was sent. */
+export class NotSignedError extends Error {
+  constructor(message: string, readonly status?: number, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'NotSignedError';
+  }
+}
 export interface DoorClient {
   /** A free read. `headers` is for the one read that carries a token (a grant's owner view). */
   get(path: string, headers?: Record<string, string>): Promise<Answer>;
@@ -109,20 +117,41 @@ export async function doorClient(o: {
       return answer(await send(base_, 'POST', path, json, {}, PAID_MS));
     },
     async pay(path, json) {
-      if (!scheme) throw new Error('this door client holds no key, so it pays nothing');
+      if (!scheme) throw new NotSignedError('this door client holds no key, so it pays nothing');
       // What this call signed, read off the retried request the payment wrapper sends: one wrapper per call,
       // so calls side by side never see each other's payment.
       let signed: bigint | undefined;
+      let sentSigned = false;
+      let unsignedStatus: number | undefined;
       const watched = (async (input: RequestInfo | URL, init?: RequestInit) => {
-        const header = input instanceof Request ? input.headers.get('payment-signature') : null;
-        if (header) signed = signedAmount(header);
-        return base_(input, init);
+        const header =
+          input instanceof Request
+            ? input.headers.get('payment-signature')
+            : init?.headers !== undefined
+              ? new Headers(init.headers).get('payment-signature')
+              : null;
+        if (header) {
+          sentSigned = true;
+          signed = signedAmount(header);
+        }
+        const r = await base_(input, init);
+        if (!header) unsignedStatus = r.status;
+        return r;
       }) as typeof fetch;
       const paidFetch = wrapFetchWithPaymentFromConfig(watched, {
         schemes: [{ network: BASE, client: scheme }],
         policies: [onlyDoorExact(payTo, o.maxTickMicro) as never],
       });
-      const res = await send(paidFetch, 'POST', path, json, {}, PAID_MS);
+      let res: Response;
+      try {
+        res = await send(paidFetch, 'POST', path, json, {}, PAID_MS);
+      } catch (e) {
+        if (!sentSigned) {
+          const msg = e instanceof Error ? e.message : String(e);
+          throw new NotSignedError(msg, unsignedStatus, { cause: e });
+        }
+        throw e;
+      }
       const out = await answer(res);
       if (signed !== undefined && res.status >= 200 && res.status < 300) out.paid = signed;
       const receipt = res.headers.get('payment-response');

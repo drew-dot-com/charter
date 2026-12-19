@@ -8,7 +8,7 @@
 // and a send whose answer was lost is settled from what the chain or the host shows, never sent again blind.
 // One allowance's error is a problem and the pass goes on with the next.
 import { permissionKey, type AllowanceState, type EndReason, type SignedPermission } from '../door/allowances.js';
-import { BASE_USDC, type Answer, type DoorClient } from '../fund/door-client.js';
+import { BASE_USDC, NotSignedError, type Answer, type DoorClient } from '../fund/door-client.js';
 import { MAX_TICK_MICRO, tickDue } from '../fund/paymaster.js';
 import { NotSent, Unencodable, type Chain } from './chain.js';
 import type { AllowEntry, AllowState, Ending } from './state.js';
@@ -671,9 +671,14 @@ class One {
     try {
       a = await this.d.door.pay(`/v1/leases/${leaseId}/ticks`, { index });
     } catch (e) {
+      if (e instanceof NotSignedError) delete this.e.tickInFlight;
       this.e.nextReadAt = this.t + BACKOFF_MS;
       this.save();
-      throw new Error(`tick ${index} on lease ${short(leaseId)} got no answer (${errText(e)}); the host's count settles it next cycle`);
+      throw new Error(
+        e instanceof NotSignedError
+          ? `tick ${index} on lease ${short(leaseId)} was not signed (${errText(e)}); credit unchanged`
+          : `tick ${index} on lease ${short(leaseId)} got no answer (${errText(e)}); the host's count settles it next cycle`,
+      );
     }
     delete this.e.tickInFlight;
     if (a.status === 409 && errOf(a) === 'busy') {
@@ -739,9 +744,14 @@ class One {
     try {
       a = await this.d.door.pay('/v1/rent', { offerId, home: { sshKeys: this.a.sshKeys, image: this.a.image } });
     } catch (e) {
+      if (e instanceof NotSignedError) delete this.e.openInFlight;
       this.e.nextReadAt = this.t + BACKOFF_MS;
       this.save();
-      throw new Error(`the re-open on offer ${offerId} got no answer (${errText(e)}); the home's newest lease settles it next cycle`);
+      throw new Error(
+        e instanceof NotSignedError
+          ? `the re-open on offer ${offerId} was not signed (${errText(e)}); credit unchanged`
+          : `the re-open on offer ${offerId} got no answer (${errText(e)}); the home's newest lease settles it next cycle`,
+      );
     }
     delete this.e.openInFlight;
     if (a.status === 200) {

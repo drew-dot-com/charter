@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { ALLOWED_MOVES, type GrantState } from '../door/grants.js';
-import type { Answer, DoorClient } from './door-client.js';
+import { BASE, BASE_USDC, doorClient, NotSignedError, type Answer, type DoorClient } from './door-client.js';
 import type { PitchIn, Verdict } from './judge.js';
 import { commitmentOk, cycle, dayCapOk, grantEligible, BACKOFF_MS, HOME_USED_REASON, makeJudgeOne, MAX_JUDGE_TRIES, MAX_TICK_MICRO, tickDue } from './paymaster.js';
 import { writeFileSync } from 'node:fs';
@@ -1593,4 +1593,71 @@ test('an ended grant releases its host', async () => {
 
 test('MAX_TICK_MICRO is 0.02 USDC an hour', () => {
   assert.equal(MAX_TICK_MICRO, 20_000n);
+});
+
+test('a real doorClient policy-refused 402 on re-open waits instead of pinning opening to another host', async () => {
+  const PAYTO = '0x1111111111111111111111111111111111111111';
+  const KEY = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d' as const;
+  const r = rig();
+  const { id, leaseId } = await opened(r);
+  r.door.close(leaseId);
+  r.door.offers = [offer({ tickPrice: '25000' }), offer({ offerId: 'otherhost:offer1' })];
+  r.clock.t += 2 * HOUR;
+
+  const overCapChallenge = {
+    x402Version: 2,
+    error: 'payment required',
+    resource: { url: 'https://door.test/v1/rent' },
+    accepts: [{ scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAYTO, amount: '25000' }],
+  };
+  const realClient = await doorClient({
+    doorUrl: 'https://door.test',
+    key: KEY,
+    maxTickMicro: MAX_TICK_MICRO,
+    fetch: (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/v1/door')) {
+        return new Response(JSON.stringify({ payTo: PAYTO, network: BASE }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/v1/rent')) {
+        return new Response(JSON.stringify({ error: 'payment_required' }), {
+          status: 402,
+          headers: {
+            'content-type': 'application/json',
+            'payment-required': Buffer.from(JSON.stringify(overCapChallenge)).toString('base64'),
+          },
+        });
+      }
+      return new Response(JSON.stringify({ error: 'nope' }), { status: 404 });
+    }) as typeof fetch,
+  });
+
+  const origPay = r.door.pay.bind(r.door);
+  r.door.pay = async (path, body) => (path === '/v1/rent' ? realClient.pay(path, body) : origPay(path, body));
+  await r.run();
+  assert.equal(r.door.g(id).state, 'active');
+  assert.equal(r.state.grants[id]!.reopened, false, 'must restore reopened=false on policy-refused 402');
+  assert.equal(r.state.grants[id]!.opening, undefined, 'must not pin opening to otherhost:offer1');
+  assert.ok(r.problems.some((p) => p.msg.includes('402')), JSON.stringify(r.problems));
+});
+
+test('a NotSignedError during payTick clears inflight so another payer is not misattributed as fundTicks', async () => {
+  const r = rig();
+  const { id, leaseId } = await opened(r);
+  r.clock.t += 40 * 60_000;
+  r.door.onPay = () => {
+    throw new NotSignedError('policy refused 402', 402);
+  };
+  await r.run();
+  assert.equal(r.state.grants[id]!.inflight, undefined, 'must not leave phantom inflight when nothing was signed');
+  // Grantee pays tick 1 externally; next read must NOT count it as a fundTick.
+  r.door.leases.get(leaseId)!.paidIntervals = 2;
+  r.door.leases.get(leaseId)!.paidThrough = r.clock.t + HOUR;
+  r.door.onPay = undefined;
+  r.clock.t += 10 * 60_000;
+  await r.run();
+  assert.equal(r.state.grants[id]!.fundTicks, 1, 'external tick must not be counted as fundTicks');
 });

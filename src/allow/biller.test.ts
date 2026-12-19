@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { ALLOWED_MOVES, LIVE_STATES, type AllowanceState, type SignedPermission } from '../door/allowances.js';
-import type { Answer, DoorClient } from '../fund/door-client.js';
+import { NotSignedError, type Answer, type DoorClient } from '../fund/door-client.js';
 import { billablePrice, cycle, LAPSE_END_MS, pullNeed, SHORT_RETRY_MS, type BillerDeps } from './biller.js';
 import { checkEncodable, inForce, judgeRevert, NotSent, Unencodable, type Chain } from './chain.js';
 import { loadState, saveState, type AllowState } from './state.js';
@@ -1389,4 +1389,32 @@ test('settling an unanswered tick restores a short allowance to active, unless a
   await r2.run();
   assert.equal(r2.door.stateOf(two.id), 'ended');
   assert.ok(!r2.door.posts.some((p) => p.json.state === 'active'));
+});
+
+test('a NotSignedError in biller payTick or reopen clears in-flight state so credit is never stolen', async () => {
+  const r = rig();
+  const { id, leaseId } = r.door.home({ state: 'active' }, { paidIntervals: 1, paidThrough: T0 + 10 * 60_000 });
+  r.state.entries[id] = { allowanceId: id, creditMicro: '14000' };
+  r.door.onPay = () => {
+    throw new NotSignedError('policy refused 402', 402);
+  };
+  await r.run();
+  assert.equal(r.state.entries[id]?.tickInFlight, undefined, 'must clear tickInFlight when nothing was signed');
+  // Another payer pays tick 1; next cycle must not deduct creditMicro.
+  r.door.leases.get(leaseId)!.paidIntervals = 2;
+  r.door.leases.get(leaseId)!.paidThrough = T0 + 2 * HOUR;
+  r.door.onPay = undefined;
+  r.clock.t += 10 * 60_000;
+  await r.run();
+  assert.equal(r.credit(id), '14000', 'credit must remain untouched when tick was not signed by biller');
+
+  // Same for reopen(): NotSignedError clears openInFlight.
+  const r2 = rig();
+  const closed = r2.door.home({ state: 'active' }, { state: 'closed' });
+  r2.state.entries[closed.id] = { allowanceId: closed.id, creditMicro: '14000' };
+  r2.door.onPay = () => {
+    throw new NotSignedError('policy refused 402', 402);
+  };
+  await r2.run();
+  assert.equal(r2.state.entries[closed.id]?.openInFlight, undefined, 'must clear openInFlight when nothing was signed');
 });
