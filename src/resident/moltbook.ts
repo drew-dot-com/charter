@@ -213,7 +213,10 @@ export class MoltbookClient {
       const { body } = await this.call('GET', `/posts/${encodeURIComponent(postId)}/comments?${qs}`);
       flatten(body.comments, postId, out);
       const next = str(body.next_cursor);
-      if (body.has_more !== true || !next) return { all: out, complete: true };
+      if (body.has_more !== true) return { all: out, complete: true };
+      // has_more with no cursor to follow: more comments exist that this read never reached, so
+      // absence here is not evidence of removal.
+      if (!next) return { all: out, complete: false };
       cursor = next;
     }
     return { all: out, complete: false };
