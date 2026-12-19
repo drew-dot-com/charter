@@ -271,6 +271,25 @@ test('at most maxPerDay leads a day', async () => {
   assert.equal(t.state.get().leads.sentToday, 2);
 });
 
+test('a maxPerDay stop leaves the cursor before the first unjudged post, so the next day sends the rest', async () => {
+  const many = Array.from({ length: 4 }, (_, i) => post({ id: String(10 + i), authorId: `a${i}`, authorHandle: `u${i}` }));
+  const t = setup({ results: { 'host my agent': { posts: many } }, files: filesWith({ ...LEADS, maxPerDay: 2 }) });
+  await leadsTick(t.deps);
+  assert.equal(t.sent.length, 2);
+  assert.equal(t.state.get().leads.cursors['host my agent'], '11');
+  // Next day the counters reset; the two posts the cap abandoned are judged and sent.
+  t.clock.now += 25 * HOUR;
+  t.beat();
+  (t.deps.x as { search: unknown }).search = async (query: string, sinceId?: string) => {
+    t.searches.push({ query, sinceId });
+    return { posts: [post({ id: '12', authorId: 'a2', authorHandle: 'u2', createdAt: t.clock.now - HOUR }), post({ id: '13', authorId: 'a3', authorHandle: 'u3', createdAt: t.clock.now - HOUR })], newestId: '13' };
+  };
+  await leadsTick(t.deps);
+  assert.deepEqual(t.searches.at(-1), { query: 'host my agent', sinceId: '11' });
+  assert.equal(t.sent.length, 4);
+  assert.equal(t.state.get().leads.cursors['host my agent'], '13');
+});
+
 test('no search once the read budget cannot cover a full page', async () => {
   const t = setup({ files: filesWith({ ...LEADS, queries: ['q1', 'q2'], maxReadsPerDay: 15 }), results: { q1: { posts: Array.from({ length: 10 }, (_, i) => post({ id: String(i + 1), authorId: `a${i}`, authorHandle: `u${i}` })) }, q2: { posts: [post()] } }, model: fakeModel({ lead: () => ({ lead: false }) }) });
   await leadsTick(t.deps);
@@ -284,6 +303,8 @@ test('a spent Gemini budget stops the run', async () => {
   await leadsTick(t.deps);
   assert.equal(t.model.prompts.length, 1);
   assert.equal(t.sent.length, 0);
+  // The cap hit before any post was judged, so the cursor stays put and the page is read again.
+  assert.equal(t.state.get().leads.cursors['host my agent'], undefined);
 });
 
 test('the day rollover resets the lead counters and keeps authors and cursors', async () => {
