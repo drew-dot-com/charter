@@ -65,6 +65,13 @@ test('renderGrants never shows a homeId', () => {
   assert.ok(!html.includes('deadbeefcafe0123'));
 });
 
+test('renderGrants: a createdAt outside the Date range renders without a date instead of throwing', () => {
+  for (const createdAt of [1e20, -1e20, Number.NaN]) {
+    const html = renderGrants(data([{ ...base, createdAt }]));
+    assert.ok(html.includes('Agent'), String(createdAt));
+  }
+});
+
 test('formatBalance is exact', () => {
   assert.equal(formatBalance('0'), '0.00');
   assert.equal(formatBalance('7000'), '0.007');
