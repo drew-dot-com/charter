@@ -242,6 +242,58 @@ test('renew pauses when a grant takes over mid-lease and stops without paying ag
   assert.deepEqual(door.paid, [{ index: 3 }], 'must pay tick 3 before the grant, and nothing after');
 });
 
+test('renew re-enters the wait if settle() observes paidBy before sending the due tick', async () => {
+  const t0 = 1_000_000;
+  const clock = { t: t0 };
+  let readIdx = 0;
+  let count = 3;
+  let paidThrough = t0;
+  const paid: unknown[] = [];
+  const calls: string[] = [];
+  // Scripted GET /v1/leases/<id> sequence:
+  // 1. cli.ts initial read: no paidBy
+  // 2. continueLease attach settle(): paidBy 'allowance' (entered before pay() calls beforePay())
+  // 3. waitWhileExternallyPaid re-read: no paidBy (exits wait)
+  // 4. pay() settle() fresh read: paidBy 'grant', unchanged paidIntervals=3 and due tick (must re-enter wait, NOT pay tick 3!)
+  // 5. second waitWhileExternallyPaid re-read: grant paid tick 3 (count=4) and ended -> no paidBy
+  // 6. pay() settle() sees paidIntervals > ticksSent -> advances to 4 and pays tick 4 when due
+  const client: DoorClient = {
+    payTo: `0x${'2'.repeat(40)}`,
+    get: async (path) => {
+      calls.push(`GET ${path}`);
+      if (path !== `/v1/leases/${LEASE}`) return { status: 404, body: { error: 'not_found' } };
+      readIdx++;
+      let paidBy: 'allowance' | 'grant' | undefined;
+      if (readIdx === 2) paidBy = 'allowance';
+      else if (readIdx === 4) paidBy = 'grant';
+      else if (readIdx === 5) {
+        count = 4;
+        paidThrough = clock.t + 3_600_000;
+      }
+      const lease = {
+        id: LEASE, offerId: `${HOST}:o1`, job: { image: 'charter-job-fetch', args: {} },
+        state: 'running', createdAt: 0, paidIntervals: count, paidThrough,
+      };
+      return { status: 200, body: { lease, stopped: false, offer: offer(`${HOST}:o1`), ...(paidBy ? { paidBy } : {}) } };
+    },
+    post: async () => assert.fail('unexpected POST'),
+    pay: async (path, json) => {
+      calls.push(`PAY ${path}`);
+      paid.push(json);
+      count++;
+      paidThrough = Math.max(paidThrough, clock.t) + 3_600_000;
+      return { status: 200, body: { paidIntervals: count, paidThrough, duplicate: false }, paid: 7000n };
+    },
+    fund: async () => assert.fail('unexpected fund'),
+  };
+  const door: FakeDoor = { client, built: [], calls, paid };
+  const r = await cli(['renew', '--lease', LEASE, '--max-intervals', '1', '--json'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /paid by an allowance/);
+  assert.match(r.err, /paid by a grant/);
+  assert.deepEqual(paid, [{ index: 4 }], 'must re-enter wait when settle() observes paidBy=grant and never pay tick 3');
+});
+
 test('idleWaitMs reads again when the next tick comes due, at least a minute and at most an interval apart', () => {
   const now = 10_000_000;
   // An hourly lease paid 50 minutes ahead is due (30 minutes before its end) in 20 minutes.

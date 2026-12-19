@@ -140,7 +140,7 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
 
   /** Pay the next tick. A 409 means the lease ended or another payer just paid this index: read it, never retry blindly. */
   const pay = async (): Promise<{ ended: RunLeaseResult } | { advanced: Lease } | { hostPaidThrough: boolean }> => {
-    if (opts.beforePay && (await opts.beforePay())) {
+    while (opts.beforePay && (await opts.beforePay())) {
       const s = await settle();
       if (s.finished) return { ended: result(s.lease, s.output ? { output: s.output } : {}) };
       if (s.lease.paidIntervals > ticksSent) {
