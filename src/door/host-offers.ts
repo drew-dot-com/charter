@@ -9,6 +9,34 @@ export const OFFER_REFRESH_MS = 60_000;
 export const OFFER_KEEP_MS = 10 * 60_000;
 /** A listed host's tick is one hour: the door prices a tick as an hour everywhere (README). */
 export const LISTED_INTERVAL_SECONDS = 3600;
+/** The most of a host's offer answer read: a well-formed offer is a few hundred bytes. */
+const MAX_OFFER_BYTES = 256 * 1024;
+
+/** `res`'s text, read a chunk at a time and refused past MAX_OFFER_BYTES instead of buffered whole; null past the cap. */
+async function offerText(res: Response): Promise<string | null> {
+  const declared = Number(res.headers.get('content-length'));
+  const encoding = res.headers.get('content-encoding');
+  if ((!encoding || encoding === 'identity') && Number.isFinite(declared) && declared > MAX_OFFER_BYTES) {
+    await res.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > MAX_OFFER_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  // TextDecoder strips a leading BOM, as res.text() did; Buffer.toString keeps it.
+  return new TextDecoder().decode(Buffer.concat(chunks));
+}
 
 /** Why the door refuses a host's offer. */
 export type OfferRefusal = `status_${number}` | 'pay_to' | 'unparseable' | 'url_mismatch' | 'open_price' | 'status_price' | 'interval';
@@ -22,8 +50,12 @@ export type OfferRefusal = `status_${number}` | 'pay_to' | 'unparseable' | 'url_
  */
 export async function checkHostOffer(url: string, f: typeof fetch): Promise<Offer | { refused: OfferRefusal }> {
   const res = await f(`${url}/v1/offer`, { headers: { accept: 'application/json' } });
-  const text = await res.text();
-  if (res.status !== 200) return { refused: `status_${res.status}` };
+  if (res.status !== 200) {
+    await res.body?.cancel().catch(() => undefined);
+    return { refused: `status_${res.status}` };
+  }
+  const text = await offerText(res);
+  if (text === null) return { refused: 'unparseable' };
   let raw: unknown;
   try {
     raw = JSON.parse(text);

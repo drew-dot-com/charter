@@ -106,3 +106,23 @@ test('listedOffers: a down host is fetched once per refresh window, not on every
   await offers();
   assert.equal(fetches, 3, 'tried again after the window');
 });
+
+test('an offer answer past 256 KiB is stopped, not buffered whole', async () => {
+  let cancelled = false;
+  const chunk = new TextEncoder().encode(' '.repeat(64 * 1024));
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      controller.enqueue(chunk);
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const endless = (async () => new Response(body)) as unknown as typeof fetch;
+  assert.deepEqual(await checkHostOffer(URL_A, endless), { refused: 'unparseable' });
+  assert.equal(cancelled, true, 'the reader is cancelled once the cap is crossed');
+  const declared = (async () =>
+    new Response('{}', { headers: { 'content-length': String(1024 * 1024) } })) as unknown as typeof fetch;
+  assert.deepEqual(await checkHostOffer(URL_A, declared), { refused: 'unparseable' }, 'a declared length over the cap is refused before reading');
+  assert.deepEqual(await checkHostOffer(URL_A, answer(offerToJson(offerOf(URL_A)), 500)), { refused: 'status_500' });
+});
