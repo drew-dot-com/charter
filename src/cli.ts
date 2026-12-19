@@ -758,8 +758,18 @@ async function grantPitchCommand(rest: string[], env: Env, d: CliDeps): Promise<
   const pitch = readNamedFile('--pitch-file', pitchFile).trim();
   if (pitch.length < 1 || pitch.length > 2000) throw new Error('the pitch is 1 to 2000 characters');
   if (values.image !== undefined && !isHomeImage(values.image)) throw new Error(`--image must be a home image: ${HOME_IMAGES.join(', ')}`);
-  if (values.link !== undefined && (values.link.length > 200 || !/^https:\/\//.test(values.link) || !URL.canParse(values.link))) {
-    throw new Error('the link is optional, https:// only, at most 200 characters');
+  // The door publishes the link with the grant and refuses one carrying a username or password; refuse it
+  // here too, as charter-mcp pitch does, so a credential in the link never leaves this machine.
+  if (values.link !== undefined) {
+    let u: URL | undefined;
+    try {
+      u = new URL(values.link);
+    } catch {
+      u = undefined;
+    }
+    if (values.link.length > 200 || !u || u.protocol !== 'https:' || u.username !== '' || u.password !== '') {
+      throw new Error('the link is optional, https:// only with no username or password in it, at most 200 characters');
+    }
   }
   const c = await d.client({ doorUrl: doorUrl(values.door, env), maxTickMicro: maxTick(env) });
   const a = await c.post('/v1/grants', {

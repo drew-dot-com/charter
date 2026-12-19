@@ -706,6 +706,8 @@ test('grant pitch refuses a malformed key file, an empty pitch and a non-https l
     { argv: ['grant', 'pitch', '--name', 'Ada', '--keys', textFile('keys.pub', `${PUBKEY}\n`), '--pitch-file', textFile('pitch.txt', 'x'.repeat(2001))], says: /the pitch is 1 to 2000/ },
     { argv: pitchArgs(['--link', 'http://example.com/work']), says: /https:\/\/ only/ },
     { argv: pitchArgs(['--link', 'notaurl']), says: /https:\/\/ only/ },
+    { argv: pitchArgs(['--link', 'https://user:secret@example.com/work']), says: /no username or password/ },
+    { argv: pitchArgs(['--link', 'https://charterhome.dev@evil.example/work']), says: /no username or password/ },
     { argv: pitchArgs(['--image', 'charter-job-fetch']), says: /--image must be a home image/ },
     { argv: ['grant', 'pitch', '--name', 'x'.repeat(81), '--keys', textFile('keys.pub', `${PUBKEY}\n`), '--pitch-file', textFile('pitch.txt', 'hi')], says: /the name is 1 to 80/ },
   ];
