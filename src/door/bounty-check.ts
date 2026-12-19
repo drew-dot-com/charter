@@ -124,6 +124,7 @@ export async function bountyCheckCommand(args: string[], env: NodeJS.ProcessEnv,
   if (refusal !== undefined) return fail(refusal);
   const pay = `pay ${(Number(c.payMicro ?? b.payMicro) / 1e6).toFixed(2)} USDC to ${c.payoutWallet}`;
 
+  if (b.id === 'network-week' && (c.url === undefined || c.periodStart === undefined)) return fail('the claim names no log url to check');
   if (b.id === 'network-week' && c.url !== undefined && c.periodStart !== undefined) {
     let r: NetworkCheck;
     try {
