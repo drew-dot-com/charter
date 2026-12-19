@@ -1,3 +1,4 @@
+import type { SleepRequest } from '../sleep.js';
 import type { CloseReason, JobSpec, Lease, LeaseState, Micro } from '../types.js';
 
 /** The host answered with a non-2xx status. */
@@ -5,6 +6,8 @@ export class HostError extends Error {
   constructor(
     readonly status: number,
     readonly error: string,
+    /** The host's whole answer, unvalidated. */
+    readonly body?: unknown,
   ) {
     super(`host answered ${status} ${error}`);
     this.name = 'HostError';
@@ -35,8 +38,12 @@ export interface HostApi {
   output(leaseId: string): Promise<Buffer>;
   /** One part of result.json as the host answers it (base64 `data`). */
   outputPart(leaseId: string, part: number): Promise<OutputPart>;
-  /** The door only: turns a home lease's web address off or on at its host (`POST /v1/leases/:id/web`). */
-  web?(leaseId: string, on: boolean): Promise<void>;
+  /** The door only: turns a home lease's web address off, on, or to static files only at its host (`POST /v1/leases/:id/web`). */
+  web?(leaseId: string, on: boolean | 'static'): Promise<void>;
+  /** The door only: puts a home to sleep (`POST /v1/leases/:id/sleep`). `allowShort`: take a schedule its paid time does not reach yet. */
+  sleep?(leaseId: string, ask: SleepRequest & { allowShort?: boolean }): Promise<Lease>;
+  /** The door only: wakes a sleeping home and ends its schedule (`POST /v1/leases/:id/wake`). */
+  wake?(leaseId: string): Promise<Lease>;
   /** Everything paid so far through this API. */
   spent(): Micro;
 }

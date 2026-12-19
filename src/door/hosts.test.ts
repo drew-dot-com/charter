@@ -773,6 +773,12 @@ test('I4: leasesTicking: an unstopped lease on the host with a host tick within 
   assert.equal(leasesTicking([lease({ lastTickAt: NOW - 1000 })], 'cd'.repeat(32), NOW), false, 'another host');
 });
 
+test('leasesTicking: the paid time of a lease that slept may last twelve times as long', () => {
+  const slept = { leaseId: 'a'.repeat(32), offerId: `${OFFER.hostId}:o1`, ticksPaidByRenter: 20, ticksPaidToHost: 20, losses: 0n, stopped: false, createdAt: T0, nextIndex: 20, hostReads: 0, offer: snapshotOffer(OFFER), lastTickAt: T0, slept: true } satisfies DoorLease;
+  assert.equal(leasesTicking([slept], OFFER.hostId, T0 + 10 * DAY), true, '20 hours paid are 10 days asleep: its next tick goes through this channel');
+  assert.equal(leasesTicking([slept], OFFER.hostId, T0 + 10 * DAY + 10_000), false);
+});
+
 test('leasesTicking: a lease that paid several days ahead still ticks until its paid time runs out', () => {
   const lease = (over: Partial<DoorLease>): DoorLease => ({
     leaseId: 'a'.repeat(32), offerId: `${OFFER.hostId}:o1`, ticksPaidByRenter: 192, ticksPaidToHost: 192, losses: 0n, stopped: false,

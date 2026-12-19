@@ -764,6 +764,8 @@ test('web: the door turns a lease\'s web address off and on at its host, signed 
     assert.equal(t.store.get(leaseId)!.job.args.WEB, '0');
     await api.web!(leaseId, true);
     assert.equal('WEB' in t.store.get(leaseId)!.job.args, false);
+    await api.web!(leaseId, 'static');
+    assert.equal(t.store.get(leaseId)!.job.args.WEB, 'static');
     await assert.rejects(api.web!('f'.repeat(32), false), (e: unknown) => e instanceof HostError && e.status === 404);
   } finally {
     t.done();

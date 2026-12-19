@@ -1,6 +1,9 @@
 import { request, type IncomingMessage, type RequestListener, type ServerResponse } from 'node:http';
-import { isLive, webOff } from '../lease.js';
+import { isLive, webOff, webStatic } from '../lease.js';
+import { asleep } from '../sleep.js';
+import type { Lease } from '../types.js';
 import { HOME_WEB_PORT, homeIdOfWebName, webPortOf, type HomeStore } from './homes.js';
+import { serveSite, type SiteRead } from './site.js';
 import type { LeaseStore } from './store.js';
 
 export interface HomeWebDeps {
@@ -9,9 +12,13 @@ export interface HomeWebDeps {
   /**
    * The loopback port of a home's web server when a lease is running in it, 'stopped' when this host
    * holds the home but nothing runs in it, 'off' when the running lease has no web address (webOff),
+   * `asleep` while the running lease's home sleeps, whatever its address serves when awake,
+   * 'static' when it serves the home's published files and nothing else (webStatic),
    * undefined when it is no home of this host.
    */
-  lookup: (homeId: string) => { port: number } | 'stopped' | 'off' | undefined;
+  lookup: (homeId: string) => { port: number } | { asleep: true; wakeAt?: number } | 'static' | 'stopped' | 'off' | undefined;
+  /** The files published in the home now (site.ts). Left out: there are none. */
+  site?: (homeId: string) => Promise<SiteRead>;
   /** How long a home may take to start answering, in ms. Default 60 s. */
   timeoutMs?: number;
   /**
@@ -20,6 +27,7 @@ export interface HomeWebDeps {
    * cannot keep a taken-down address serving past the takedown.
    */
   recheckMs?: number;
+  log?: (m: string) => void;
 }
 
 /** Headers that belong to one connection, not to the request or the answer. */
@@ -29,6 +37,23 @@ function note(res: ServerResponse, status: number, text: string): void {
   if (res.headersSent) return void res.destroy();
   res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
   res.end(`${text}\n`);
+}
+
+type Looked = ReturnType<HomeWebDeps['lookup']>;
+/** What a home answers while nothing in it may be read or asked. */
+type NotServing = 'off' | 'stopped' | { asleep: true; wakeAt?: number };
+
+function notServing(home: Looked): home is NotServing {
+  return home === 'off' || home === 'stopped' || (typeof home === 'object' && 'asleep' in home);
+}
+
+/** Answers for a home that is not serving. A request never wakes one: anyone can send it, and the renter pays for the time awake. */
+function refuse(res: ServerResponse, home: NotServing): void {
+  if (home === 'off') return note(res, 404, 'This home has no web address.');
+  if (home === 'stopped') return note(res, 503, 'This home is not running.');
+  if (home.wakeAt === undefined) return note(res, 503, 'This home is asleep.');
+  if (!res.headersSent) res.setHeader('retry-after', String(Math.max(1, Math.ceil((home.wakeAt - Date.now()) / 1000))));
+  return note(res, 503, `This home is asleep until ${new Date(home.wakeAt).toISOString()}.`);
 }
 
 function passed(headers: IncomingMessage['headers']): Record<string, string | string[]> {
@@ -52,14 +77,21 @@ export function webAsk(deps: HomeWebDeps, name: string | undefined): boolean {
   return home !== undefined && home !== 'off';
 }
 
+/** The lease running in a home, or undefined. */
+export function runningLease(store: LeaseStore, homeId: string): Lease | undefined {
+  return store.all().find((l) => l.homeId === homeId && isLive(l) && l.state === 'running');
+}
+
 /** `lookup` over the host's own records: a home answers only while a lease is running in it. */
 export function homeWebLookup(store: LeaseStore, homes: HomeStore): HomeWebDeps['lookup'] {
   return (homeId) => {
     const rec = homes.get(homeId);
     if (!rec) return undefined;
-    const running = store.all().find((l) => l.homeId === homeId && isLive(l) && l.state === 'running');
+    const running = runningLease(store, homeId);
     if (!running) return 'stopped';
-    return webOff(running) ? 'off' : { port: webPortOf(rec) };
+    if (webOff(running)) return 'off';
+    if (asleep(running)) return { asleep: true, ...(running.sleep!.wakeAt !== undefined ? { wakeAt: running.sleep!.wakeAt } : {}) };
+    return webStatic(running) ? 'static' : { port: webPortOf(rec) };
   };
 }
 
@@ -67,6 +99,8 @@ export function homeWebLookup(store: LeaseStore, homes: HomeStore): HomeWebDeps[
  * The host's web router: the Host header names a home, and the request goes to that home's web port on
  * the host's loopback. It listens on loopback behind the host's TLS front, which is the only caller.
  * The home sees the public name as Host. Plain HTTP requests only: no WebSocket upgrade.
+ * A home whose address is static is never connected to, whatever it runs: the answer is a file from the host's
+ * copy of its published folder. With full web the same files answer a GET while nothing in the home does.
  * On any name that is no home, `GET /ask?domain=<name>` answers Caddy's on-demand TLS question (webAsk).
  */
 export function homeWebHandler(deps: HomeWebDeps): RequestListener {
@@ -86,8 +120,51 @@ export function homeWebHandler(deps: HomeWebDeps): RequestListener {
       }
     }
     if (id === undefined || home === undefined) return note(res, 404, 'There is no home at this name.');
-    if (home === 'off') return note(res, 404, 'This home has no web address.');
-    if (home === 'stopped') return note(res, 503, 'This home is not running.');
+    if (notServing(home)) return refuse(res, home);
+    // The lookup above is not the last word: it is re-read while the request is in flight, and the answer is cut
+    // once this home no longer answers the same way (taken down, stopped, gone, or static now). Without this, a
+    // slow stream keeps serving a taken-down address for as long as the client holds the connection.
+    const same = (now: Looked): boolean =>
+      typeof home === 'object' ? typeof now === 'object' && 'port' in now && now.port === home.port : now === home;
+    const look = (): Looked => {
+      try {
+        return deps.lookup(id);
+      } catch {
+        return undefined;
+      }
+    };
+    const recheck = setInterval(() => {
+      if (same(look())) return;
+      clearInterval(recheck);
+      // With a home's server behind it, 'close' below releases that too.
+      res.destroy();
+    }, deps.recheckMs ?? 5_000);
+    recheck.unref();
+    res.on('close', () => clearInterval(recheck));
+
+    /** Answers from the published files; with none to serve, `otherwise`. */
+    const serve = async (otherwise?: () => void): Promise<void> => {
+      // Asleep, stopped or taken down since: there is no box to read the files from.
+      const before = look();
+      if (!same(before)) return refuse(res, notServing(before) ? before : 'stopped');
+      let site: SiteRead | undefined;
+      try {
+        site = deps.site ? await deps.site(id) : 'none';
+      } catch (e) {
+        deps.log?.(`home ${id}: published files not read: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      if (res.destroyed) return;
+      // Reading took a while: an address taken down meanwhile is not answered.
+      const now = look();
+      if (!same(now)) return refuse(res, notServing(now) ? now : 'stopped');
+      if (otherwise && (site === undefined || site === 'none')) return otherwise();
+      if (site === undefined) return note(res, 503, 'The files published here cannot be read right now.');
+      serveSite(site, req, res);
+    };
+    if (home === 'static') {
+      req.resume();
+      return void serve();
+    }
     const up = request(
       { host: '127.0.0.1', port: home.port, method: req.method, path: req.url, headers: passed(req.headers), timeout: deps.timeoutMs ?? 60_000 },
       (answer) => {
@@ -99,32 +176,22 @@ export function homeWebHandler(deps: HomeWebDeps): RequestListener {
         answer.on('error', () => res.destroy());
       },
     );
-    up.on('timeout', () => up.destroy(new Error('timeout')));
-    up.on('error', () => note(res, 502, `Nothing in this home is answering on port ${HOME_WEB_PORT}.`));
+    up.on('timeout', () => {
+      timedOut = true;
+      up.destroy(new Error('timeout'));
+    });
+    let timedOut = false;
+    up.on('error', () => {
+      if (res.headersSent || res.destroyed) return void res.destroy();
+      const nothing = () => note(res, 502, `Nothing in this home is answering on port ${HOME_WEB_PORT}.`);
+      if (timedOut || (req.method !== 'GET' && req.method !== 'HEAD')) return nothing();
+      void serve(nothing);
+    });
     req.on('aborted', () => up.destroy());
     // Once answering starts there is no socket timeout left to reap an abandoned stream, and
     // 'aborted' does not fire for a completed GET: if the caller goes away mid-answer, release
     // the home. On a normal finish this fires after the answer has ended, so it is a no-op.
     res.on('close', () => up.destroy());
-    // The lookup above is not the last word: it is re-read while the request is in flight, and
-    // the stream is cut once this home no longer answers at this port (taken down, stopped, or
-    // gone). Without this, a home dripping a byte inside the inactivity timeout keeps serving
-    // a taken-down address for as long as the client holds the connection.
-    const recheck = setInterval(() => {
-      let now: ReturnType<HomeWebDeps['lookup']>;
-      try {
-        now = deps.lookup(id);
-      } catch {
-        now = undefined;
-      }
-      if (!now || typeof now !== 'object' || now.port !== home.port) {
-        clearInterval(recheck);
-        up.destroy();
-        res.destroy();
-      }
-    }, deps.recheckMs ?? 5_000);
-    recheck.unref();
-    res.on('close', () => clearInterval(recheck));
     req.pipe(up);
   };
 }

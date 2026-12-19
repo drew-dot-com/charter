@@ -20,7 +20,7 @@ const HOME = homeIdOf(NKEY);
 const LEASE = 'c'.repeat(32);
 const PAGE = 'https://charterhome.dev/allow';
 
-async function start(over: { noBiller?: boolean; noAllowances?: boolean; paid?: boolean } = {}) {
+async function start(over: { noBiller?: boolean; noAllowances?: boolean; paid?: boolean; host?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'allow-'));
   const clock = { t: 1_000_000 };
   const allowances = new AllowanceStore(join(dir, 'allowances.jsonl'), () => clock.t);
@@ -34,7 +34,9 @@ async function start(over: { noBiller?: boolean; noAllowances?: boolean; paid?: 
   const grants = new GrantStore(join(dir, 'grants.jsonl'), () => clock.t);
   const server = doorApp({
     offers: async () => [OFFER],
-    api: () => { throw new Error('no host'); },
+    api: over.host
+      ? () => ({ spent: () => 0n, status: async (id: string) => ({ id, offerId: OFFER.id, job: { image: 'charter-home', args: {} }, state: 'running', createdAt: 5, paidIntervals: 1, paidThrough: clock.t + 3_600_000 }) }) as never
+      : () => { throw new Error('no host'); },
     registry,
     ledger,
     x402: 'free-for-tests',
@@ -554,4 +556,30 @@ test('GET /v1/allowances/:id expires a stale waiting allowance instead of offeri
   assert.equal(((await own.json()) as { state: string }).state, 'expired');
   assert.equal(s.allowances.get(j.allowanceId)!.state, 'expired');
   s.close();
+});
+
+test('GET /v1/leases/:id names the allowance or grant that pays it, so the home\'s renew stands aside', async () => {
+  const s = await start({ host: true });
+  try {
+    const paidBy = async () => ((await (await s.call('GET', `/v1/leases/${LEASE}`)).json()) as { paidBy?: string }).paidBy;
+    assert.equal(await paidBy(), undefined, 'no allowance, no grant');
+    const a = await made(s);
+    assert.equal(await paidBy(), undefined, 'a waiting allowance pays nothing yet');
+    s.allowances.update(a.allowanceId, { state: 'approved' });
+    assert.equal(await paidBy(), 'allowance');
+    s.allowances.update(a.allowanceId, { state: 'active' });
+    assert.equal(await paidBy(), 'allowance');
+    // Short of money: it may stop paying, so the home may pay itself.
+    s.allowances.update(a.allowanceId, { state: 'short' });
+    assert.equal(await paidBy(), undefined);
+    s.allowances.update(a.allowanceId, { state: 'stopping' });
+    s.allowances.update(a.allowanceId, { state: 'ended', endReason: 'cancelled' });
+    assert.equal(await paidBy(), undefined);
+    const g = await activeGrant(s, 1);
+    assert.equal(await paidBy(), 'grant');
+    s.grants.update(g.grantId, { state: 'completed' });
+    assert.equal(await paidBy(), undefined);
+  } finally {
+    s.close();
+  }
 });

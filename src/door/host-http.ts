@@ -676,7 +676,7 @@ export function settleReasonOfAnswer(header: string | null): string | undefined 
 
 function hostErrorOf(a: Answer): HostError {
   const e = (a.body as { error?: unknown } | null)?.error;
-  return new HostError(a.status, typeof e === 'string' ? e : (a.reason ?? 'unknown'));
+  return new HostError(a.status, typeof e === 'string' ? e : (a.reason ?? 'unknown'), a.body);
 }
 
 const ok = (a: Answer): boolean => a.status >= 200 && a.status < 300;
@@ -805,6 +805,8 @@ export function httpHostApi(
     // Free and unqueued: `priority` has nothing to jump. A deadline still bounds the read.
     status: async (leaseId, opts) => ((await call('GET', `/v1/leases/${leaseId}`, undefined, opts?.deadline)) as { lease: Lease }).lease,
     web: async (leaseId, on) => void (await call('POST', `/v1/leases/${leaseId}/web`, { web: on })),
+    sleep: async (leaseId, ask) => ((await call('POST', `/v1/leases/${leaseId}/sleep`, ask)) as { lease: Lease }).lease,
+    wake: async (leaseId) => ((await call('POST', `/v1/leases/${leaseId}/wake`, {})) as { lease: Lease }).lease,
     outputPart: part,
     output: async (leaseId) => {
       const first = await part(leaseId, 0);

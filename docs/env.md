@@ -33,6 +33,7 @@ steps: README.md, "Run a host".
 | `CHARTER_CPU` | no | `1` | Advertised CPUs. The v1 container limit is fixed at 1 CPU. |
 | `CHARTER_MEMORY_MIB` | no | `1024` | Advertised memory. The v1 container limit is fixed at 1 GiB. |
 | `CHARTER_MAX_HOMES` | no | `0` | Homes live at once, counted inside `CHARTER_MAX_LEASES` (so at most that). `home.free` counts no more homes than lease slots left, so live job leases filling `CHARTER_MAX_LEASES` leave it 0. `0` offers no homes. The rows below are read only when it is above 0. |
+| `CHARTER_HOME_SLEEP_MAX` | no | `0` | Homes that may use sleep at once. A sleeping home has no box and holds no slot, only its disk and port, and one paid hour keeps it 12 hours. `0` turns sleep off: no new sleep, while homes already asleep still wake on time. Count the disks first: free space must hold a full disk for every slot and every one of these, plus the kept disks of closed homes. The offer then says `home.sleep`. The door shows it and takes the calls only with `CHARTER_DOOR_SLEEP=1`. |
 | `CHARTER_HOME_DISK_GIB` | no | `2` | GiB of each new home's disk, 1 to 64; the offer advertises it as `home.diskGiB`. A new home is refused (`busy`, `no_disk`), and `home.free` counts no slot for it, unless the free space, less what every existing disk may still grow by, less this size, leaves 3 GiB. A disk that exists keeps its size. |
 | `CHARTER_HOME_ROOT` | no | off | `1`: every new home is also reached as `root`, apt works, and its system lives on its own disk. Refused unless `CHARTER_RUNTIME=runsc`. The offer says `home.root`. |
 | `CHARTER_HOME_PUBLIC_HOST` | no | | A public dotted IPv4 address (no scheme, no port) homes are reached on. A hostname is refused: docker binds this address, and `docker run -p` takes only an IP. Set, it turns the onion off unless `CHARTER_HOME_ONION` is on. Homes take ports 22000-22099. |
@@ -81,6 +82,7 @@ back); the running door picks it up and withdraws the host's channels once no le
 | `CHARTER_HOST_CAPITAL_CAP` | no | `10000000` | All proven hosts' deposits together. |
 | `CHARTER_SWEEP_TO` | yes | none | Address the door sends its USDC above the keep amount to, once a day and at boot. Gas is paid in ETH from the payer address. |
 | `CHARTER_SWEEP_KEEP` | no | `15000000` | micro-USDC the payer wallet keeps; only the free balance above it is swept. |
+| `CHARTER_DOOR_SLEEP` | no | off | `1`: homes may sleep. Adds `POST /v1/leases/{id}/sleep` and `/wake`, and shows `home.sleep` in offers of hosts that have it (`CHARTER_HOME_SLEEP_MAX`). Off, a home already asleep still wakes on its schedule but cannot be woken by hand. |
 | `CHARTER_DOOR_FEE` | no | `0` | Micro-USDC the door adds to each tick a renter pays, on top of the host's price. A lease keeps the fee of its open. The reference door charges 1000 (0.001 USDC an hour). |
 | `CHARTER_HOST_DAILY_LOSS` | no | `50000` | micro-USDC one host's refused ticks (it took the door's payment and refused or never answered) may cost the door in a UTC day, kept in `door-ledger.json.hostloss`. Past it the host is hidden until its next probe passes; these losses never count toward the door-wide daily cap. |
 | `CHARTER_DEPOSIT_TIMEOUT_DAILY_CAP` | no | `100000` | micro-USDC that hosts' first deposit timeouts of a UTC day (a tick carrying a deposit got no answer in time) may cost the door, all hosts together, kept in `door-ledger.json.deposittimeouts`. Within it such a timeout is door spend, credited back if the deposit lapses unlanded the same UTC day; a host's second deposit timeout that day, or any past this cap, counts against its `CHARTER_HOST_DAILY_LOSS`. |
@@ -91,6 +93,8 @@ back); the running door picks it up and withdraws the host's channels once no le
 | `CHARTER_REFERRAL_DAILY_CAP` | no | `5000000` | micro-USDC all referral payouts together may total in a UTC day (5 USDC). An address that does not fit gets part, if the part is at least the minimum. |
 | `CHARTER_REFERRAL_KEEP` | no | `5000000` | micro-USDC of free USDC a payout must leave in the payer wallet (5 USDC). |
 | `CHARTER_REFERRAL_HOSTS` | no | none | Comma list of host ids (64 hex) on which a referral earns its full share; on any other host the share is capped at the door's fee on that lease. |
+| `CHARTER_BOUNTIES_OPEN_AT` | no | off | When the bounties board opens, an ISO time. Unset: no `/v1/bounties` routes. |
+| `CHARTER_RECURRING_BOUNTIES` | no | off | Recurring bounties that are on: `<id>@<ISO time>`, comma separated, each time a UTC midnight its first period starts. Needs `CHARTER_BOUNTIES_OPEN_AT`. See docs/ops.md, "Recurring bounties". |
 
 Fixed, not configurable: 10 host registrations (`POST /v1/hosts`) an hour per IP and 1 per host URL; 10 opens an hour per IP and 30 across all IPs; 120 GETs a minute per IP on
 `/v1/leases/*`; 30 tick POSTs a minute per IP; at most 500000 micro-USDC a UTC day of door spend no

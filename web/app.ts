@@ -1,5 +1,6 @@
+import { asleep } from '../src/sleep.js';
 import type { Lease } from '../src/types.js';
-import { ago, clock, decodeOutput, duration, formatUsdc, landingLink, offerFreshness, parseOffer, perHourNote, recordLabel, shortHex, sizeLabel, type JobOutput, type PublicOffer, type PythonOutput } from './format.js';
+import { ago, clock, decodeOutput, duration, formatUsdc, homeKeptDays, landingLink, offerFreshness, parseOffer, perHourNote, recordLabel, shortHex, sizeLabel, type JobOutput, type PublicOffer, type PythonOutput } from './format.js';
 import { call, makePost, type Answer, type DoorInfo } from './pay.js';
 import { leaseSettled, nextTickAt, pollMs } from './schedule.js';
 import { applyStatus, clearHalt, newTickState, runTick, shouldTick, type TickState } from './ticker.js';
@@ -327,6 +328,7 @@ function offerRow(o: PublicOffer, now: number): HTMLElement {
   if (o.hiddenEgress) chips.append(chip('hidden egress'));
   for (const i of o.images) if (JOB_NAME[i]) chips.append(chip(JOB_NAME[i]!));
   if (o.home && o.home.tested === false) chips.append(chip('home untested'));
+  if (o.home?.sleep) chips.append(chip('homes can sleep'));
   if (o.record?.new) chips.append(chip('new host'));
   if (o.record?.funding === 'waiting') chips.append(chip('waiting for funding'));
   if (o.images.length === 0) chips.append(chip(JOB_NAME[FETCH_IMAGE]!));
@@ -825,7 +827,7 @@ function render(p: LeasePage): void {
     ui.state.textContent = STATE_LABEL[lease.state];
     ui.state.className = lease.state === 'done' ? 'value ok' : 'value';
     ui.stateChip.hidden = false;
-    ui.stateChip.textContent = lease.state === 'running' ? 'live' : lease.state === 'done' ? 'paid · done' : lease.state === 'closed' ? 'closed' : 'opening';
+    ui.stateChip.textContent = lease.state === 'running' ? (asleep(lease) ? 'asleep' : 'live') : lease.state === 'done' ? 'paid · done' : lease.state === 'closed' ? 'closed' : 'opening';
     ui.stateChip.className = `chip ${lease.state === 'running' ? 'live' : lease.state === 'done' ? 'gold' : lease.state === 'closed' ? 'bad' : ''}`.trim();
     ui.paid.textContent = String(lease.paidIntervals);
     ui.spent.textContent = p.offer ? formatUsdc(BigInt(p.offer.tickPrice) * BigInt(lease.paidIntervals)) : 'n/a';
@@ -905,13 +907,18 @@ function render(p: LeasePage): void {
   const home = isHomeImage(lease?.job.image);
   const ssh = home && lease?.state === 'running' ? sshLine(lease.access) : undefined;
   const restarts = home ? lease?.restarts ?? 0 : 0;
-  const keptDays = p.offer?.home?.retentionDays ?? 7;
-  setRegion(ui.access, `${home}|${lease?.state}|${ssh}|${restarts}|${lease?.paidIntervals}|${keptDays}`, () => {
+  const keptDays = homeKeptDays(p.offer, lease?.paidIntervals ?? 0);
+  const sleeping = lease?.state === 'running' && asleep(lease);
+  setRegion(ui.access, `${home}|${lease?.state}|${sleeping}|${lease?.sleep?.wakeAt}|${ssh}|${restarts}|${lease?.paidIntervals}|${keptDays}`, () => {
     if (!home || !lease) return [];
     const out: Child[] = [];
     // Only while running: the address goes with the container, so a stopped home shows no SSH line.
     if (lease.state === 'running') {
       out.push(el('h2', undefined, 'Your home'));
+      if (sleeping) {
+        const wakeAt = lease.sleep!.wakeAt;
+        out.push(el('p', 'muted', `This home is asleep${wakeAt === undefined ? ' until it is woken' : ` until about ${new Date(wakeAt).toLocaleString()}`}. Its disk is kept, and SSH does not answer until it wakes.`));
+      }
       if (ssh) {
         out.push(el('pre', 'mono', ssh));
         if (ssh.includes('ProxyCommand')) out.push(el('p', 'note', 'needs an Anyone client: replace <your Anyone SOCKS port> with your Anyone client\'s SOCKS port; see the ', link('agents page', '/agents', false)));
@@ -923,7 +930,7 @@ function render(p: LeasePage): void {
     } else if (lease.state === 'done' || (lease.state === 'closed' && lease.paidIntervals > 0)) {
       // A home that paid keeps its disk for the host's retention time (the host never marks a home done;
       // if one arrives, say what is true rather than wait for output). One that never paid keeps nothing.
-      out.push(el('p', 'muted', `This home is closed. Its disk is kept for ${keptDays} ${keptDays === 1 ? 'day' : 'days'}; open again with the same keys to get it back.`));
+      out.push(el('p', 'muted', `This home is closed. Its disk is kept for at least ${keptDays} ${keptDays === 1 ? 'day' : 'days'}; open again with the same keys to get it back.`));
     }
     if (restarts > 0) out.push(el('p', 'muted', `The host restarted this home ${restarts} ${restarts === 1 ? 'time' : 'times'}.`));
     return out;

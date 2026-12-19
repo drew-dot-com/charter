@@ -40,11 +40,14 @@ import {
   referralStatus,
   rent,
   runJob,
+  sleepHome,
   usdcToMicro,
+  wakeHome,
   type Answer,
   type Deps,
   type AllowanceRequest,
   type Pitch,
+  type SleepAsk,
   type SpendBook,
 } from './core.js';
 
@@ -232,6 +235,8 @@ export interface Actions {
   lease(leaseId: string): Promise<unknown>;
   receipt(leaseId: string): Promise<unknown>;
   extend(leaseId: string, hours: number): Promise<unknown>;
+  sleep(leaseId: string, ask?: SleepAsk): Promise<unknown>;
+  wake(leaseId: string): Promise<unknown>;
   pitch(p: Pitch): Promise<unknown>;
   grantStatus(grantId: string, grantToken: string): Promise<unknown>;
   allowanceLink(p: AllowanceRequest): Promise<unknown>;
@@ -422,7 +427,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
         usdcOnBase: usdc,
         ...caps(),
         keyFile: o.keyFile,
-        fund: `Send USDC on Base (chain id 8453, token ${BASE_USDC}) to ${account.address}. No ETH is needed. One hour costs the host's price (usdcPerInterval in charter_offers); a month of a home is 720 hours. Keep only what the rent needs in this wallet: the key is a plain file on this machine.`,
+        fund: `Send USDC on Base (chain id 8453, token ${BASE_USDC}) to ${account.address}. No ETH is needed. One hour costs the host's price (usdcPerInterval in charter_offers); a month of a home awake is 720 hours. Keep only what the rent needs in this wallet: the key is a plain file on this machine.`,
         pays: 'Only Charter: exact USDC on Base, to the payee the door names, within the caps above. The operator changes the caps with CHARTER_MAX_USDC_PER_HOUR and CHARTER_MAX_USDC_PER_DAY.',
       };
     },
@@ -453,7 +458,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
       const rented = await rent(deps, { home: { sshKeys: keys, ...(image ? { image } : {}) } }, referral);
       return {
         ...rented,
-        next: 'Read the lease about once a minute until it shows ssh (access may be filled at once; poll about once a minute while it is null). Pay more time before paidThrough; a home that lapses keeps its disk 7 days and opens again with the same keys.',
+        next: 'Read the lease about once a minute until it shows ssh (access may be filled at once; poll about once a minute while it is null). Pay more time before paidThrough; a home that lapses keeps its disk (7 days once the home has paid 24 hours in all, 1 day before that) and opens again with the same keys.',
       };
     },
     lease: async (leaseId) => {
@@ -485,6 +490,14 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
       if (!Number.isInteger(hours) || hours < 1 || hours > 24) throw new Error('pay 1 to 24 intervals at a time; nothing was paid');
       return extend(deps, leaseId, hours);
     },
+    sleep: async (leaseId, ask) => ({
+      lease: await sleepHome(deps, leaseId, ask),
+      next: 'The home is going to sleep: SSH stops within seconds. It wakes at the time shown, or when charter_wake is called; a web request never wakes it.',
+    }),
+    wake: async (leaseId) => ({
+      lease: await wakeHome(deps, leaseId),
+      next: 'The home is on its way up, and waits for a free slot when the host is full. Call charter_lease until it no longer says asleep, then use SSH as before.',
+    }),
     pitch: (p) => pitch(deps, p),
     grantStatus: (grantId, grantToken) => grantStatus(deps, grantId, grantToken),
     allowanceLink: (p) => allowanceLink(deps, p),
@@ -512,7 +525,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
     {
       title: 'Charter machines on sale',
       description:
-        'Free. The machines for rent on Charter right now: price per interval in USDC (hosts set their own), CPU, memory, the job images each runs, how many home slots it has and whether its home is tested, and the host\'s record (probes passed, leases finished, success rate). Hosts are run by independent operators, not vetted by Charter, and an operator can see what runs on its machine. Charter rents a sandboxed machine by the hour with no account: a Python job, a page-fetch job, or a Linux home with SSH. Call this first to see the price before any paid tool. ' + referralNote,
+        'Free. The machines for rent on Charter right now: price per interval in USDC (hosts set their own), CPU, memory, the job images each runs, how many home slots it has, whether a home there can sleep for a twelfth of the price (home.sleep) and whether its home is tested, and the host\'s record (probes passed, leases finished, success rate). Hosts are run by independent operators, not vetted by Charter, and an operator can see what runs on its machine. Charter rents a sandboxed machine by the hour with no account: a Python job, a page-fetch job, or a Linux home with SSH. Call this first to see the price before any paid tool. ' + referralNote,
       inputSchema: {},
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
@@ -565,7 +578,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
     'charter_rent_home',
     {
       title: 'Rent a Linux home with SSH',
-      description: `PAID. ${cost} Opens a Linux box of your own (Debian, 1 CPU, 1 GiB memory, the offer's home.diskGiB of disk kept 7 days after the lease ends, login "tenant", and "root" with apt on a host whose offer says home.root) and pays its first interval. The host's operator can read its disk. Pass 1 to 8 SSH PUBLIC keys; the key set is the home's identity, so the same keys open the same disk again. Read this before renting: SSH is plain: ssh -p <port> tenant@<host> to the public address the lease shows, no special client needed (some hosts publish an onion address on the Anyone network instead, which needs an Anyone client); outbound traffic may be slow; homes are limited (home.slots in the offer) and an open answers busy when they are full. After renting, call charter_lease about once a minute until it shows the SSH address, and charter_extend before the paid time runs out. ${referralNote}`,
+      description: `PAID. ${cost} Opens a Linux box of your own (Debian, 1 CPU, 1 GiB memory, the offer's home.diskGiB of disk kept after the lease ends: 7 days once the home has paid 24 hours in all, 1 day before that, login "tenant", and "root" with apt on a host whose offer says home.root) and pays its first interval. The host's operator can read its disk. Pass 1 to 8 SSH PUBLIC keys; the key set is the home's identity, so the same keys open the same disk again. Read this before renting: SSH is plain: ssh -p <port> tenant@<host> to the public address the lease shows, no special client needed (some hosts publish an onion address on the Anyone network instead, which needs an Anyone client); outbound traffic may be slow; homes are limited (home.slots in the offer) and an open answers busy when they are full. After renting, call charter_lease about once a minute until it shows the SSH address, and charter_extend before the paid time runs out. ${referralNote}`,
       inputSchema: {
         sshKeys: z.array(z.string().max(1023)).min(1).max(8).describe('SSH public key lines (ssh-ed25519, ecdsa-sha2-nistp256/384/521 or ssh-rsa). Public keys only: never a private key.'),
         image: z.enum(['charter-home', 'charter-hermes']).optional().describe('charter-home (default) is a plain box; charter-hermes has Hermes Agent preinstalled'),
@@ -605,7 +618,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
     {
       title: 'Pay more time on a lease',
       description:
-        'PAID. Pays the next intervals of a running lease, one payment each at the lease\'s open-time price, from this server\'s wallet. Use it to keep a home running: pay before the paid time runs out, ideally half an hour early. Stops at the first refused payment and reports what was paid. A lease that has closed cannot be extended; a home opens again with the same keys.',
+        'PAID. Pays the next intervals of a running lease, one payment each at the lease\'s open-time price, from this server\'s wallet. Use it to keep a home running, or to pay the hours ahead before charter_sleep: pay before the paid time runs out, ideally half an hour early. Stops at the first refused payment and reports what was paid. A lease that has closed cannot be extended; a home opens again with the same keys.',
       inputSchema: {
         leaseId: z.string().regex(/^[0-9a-f]{32}$/).describe('the leaseId to pay for'),
         hours: z.number().int().min(1).max(24).describe('how many intervals to pay now, 1 to 24. The door refunds nothing, so pay only what you will use.'),
@@ -613,6 +626,37 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
     ({ leaseId, hours }) => answer(() => actions.extend(leaseId, hours)),
+  );
+
+  server.registerTool(
+    'charter_sleep',
+    {
+      title: 'Put a home to sleep',
+      description:
+        'Free. No payment is made. Puts a running home to sleep on a host whose offer has home.sleep: its programs and memory stop within seconds, its disk, port and SSH keys stay, and one paid hour lasts home.sleep.hoursPerPaidHour hours instead of one. Use it for a home that works a few times a day. Pay the hours it needs first with charter_extend: too few is refused with how many are missing. With no wake time it sleeps until charter_wake; with one it wakes once and stays up; with everyMinutes and awakeMinutes it wakes on a repeat. Programs start again from ~/.charter/boot.sh. A web request never wakes it, a wake can be late when the host is full, and a home on a grant cannot sleep. Called on a sleeping home with a wake time, it changes the schedule.',
+      inputSchema: {
+        leaseId: z.string().regex(/^[0-9a-f]{32}$/).describe('the leaseId of the home'),
+        wakeInMinutes: z.number().int().min(2).max(527_040).optional().describe('wake this many minutes from now'),
+        wakeAt: z.string().max(40).optional().describe('or wake at this ISO time with its zone, such as 2027-01-31T08:00:00Z'),
+        everyMinutes: z.number().int().min(60).max(44_640).optional().describe('then wake again this often (1440 is daily). Needs a first wake time and awakeMinutes'),
+        awakeMinutes: z.number().int().min(5).optional().describe('how long each wake lasts before the home sleeps again, whatever is running'),
+      },
+      // Whatever runs in the home is stopped.
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    },
+    ({ leaseId, ...ask }) => answer(() => actions.sleep(leaseId, ask)),
+  );
+
+  server.registerTool(
+    'charter_wake',
+    {
+      title: 'Wake a sleeping home',
+      description:
+        'Free. No payment is made. Wakes a sleeping home now and ends its wake schedule; from then on its paid time runs at the normal rate. The answer comes before the home is up: call charter_lease until it no longer says asleep. On a full host the home waits for a free slot.',
+      inputSchema: { leaseId: z.string().regex(/^[0-9a-f]{32}$/).describe('the leaseId of the home') },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    },
+    ({ leaseId }) => answer(() => actions.wake(leaseId)),
   );
 
   server.registerTool(

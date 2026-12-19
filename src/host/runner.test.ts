@@ -666,7 +666,7 @@ test('ensureHome makes the disk and volume once and refuses a new disk under the
   const t = await homeSetup();
   const disk = join(t.homesDir, HOME_ID, 'disk.img');
   const rec = await t.r.ensureHome(HOME_ID);
-  assert.deepEqual(rec, { homeId: HOME_ID, port: 22000, createdAt: 1_700_000_000_000, paidOnce: false });
+  assert.deepEqual(rec, { homeId: HOME_ID, port: 22000, createdAt: 1_700_000_000_000, paidOnce: false, shortHold: true });
   assert.deepEqual(t.homes.get(HOME_ID), rec);
   assert.deepEqual(t.tools, [`truncate -s 2G ${disk}`, `mkfs -F -q -m 0 -E root_owner=10001:10001 ${disk}`]);
   const vol = `charter-home-${HOME_ID}`;
@@ -1002,6 +1002,10 @@ test('web domain: a home the door opened with WEB=0 (a grant\'s, or a blocked on
   assert.equal(a[0], 'create');
   assert.ok(a.includes(`SSH_KEYS=${KEYS.join('\n')}`));
   assert.ok(!a.some((x) => x.startsWith('WEB=')), 'WEB is the host\'s, not an env of the box');
+  t.calls.length = 0;
+  await t.r.create('l2', { ...HOME, args: { ...HOME.args, WEB: 'static' } });
+  assert.equal(t.calls[0]!.args[0], 'create');
+  assert.ok(!t.calls[0]!.args.some((x) => x.startsWith('WEB=')));
 });
 
 test('WEB is taken only as the door sets it, on a home: any other value, or on a job, is refused', async () => {

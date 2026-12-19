@@ -86,22 +86,27 @@ export interface WebLease {
   stopped: boolean;
   /** Its host gives homes a web address (the offer's home.http at open). */
   http: boolean;
+  /** Its host says now that it can serve a home's static files (the offer's home.staticWeb). */
+  staticWeb?: boolean;
 }
+
+/** A lease's web address at its host: full, static files only, or none. */
+export type WebState = boolean | 'static';
 
 /**
  * One pass: every lease the door still pays, on a home that has a block (set or lifted) and a host with
- * web names, is told its state once: off while blocked, on again once the block is lifted, unless the
- * home is on a grant (a grant's home never has a web address). `applied` remembers what each lease was
+ * web names, is told its state once: off while blocked, else what its grant allows (static files only until the
+ * grantee pays an hour; off on a host that cannot serve those), else on. `applied` remembers what each lease was
  * last told, so a pass with nothing new sends nothing; a call that fails is sent again on the next pass,
  * unless the host answers that the lease is over (409), which ends the matter for that lease.
  */
 export async function enforceWeb(d: {
   blocks: WebBlocks;
   leases: () => WebLease[];
-  web: (leaseId: string, on: boolean) => Promise<void>;
-  applied: Map<string, boolean>;
-  /** A home's web address under a live grant ('off' until the grantee pays an hour), undefined with none. */
-  grantWeb: (homeId: string) => 'on' | 'off' | undefined;
+  web: (leaseId: string, on: WebState) => Promise<void>;
+  applied: Map<string, WebState>;
+  /** A home's web address under a live grant ('static' until the grantee pays an hour), undefined with none. */
+  grantWeb: (homeId: string) => 'on' | 'static' | undefined;
   log?: (m: string) => void;
 }): Promise<void> {
   const blocks = new Map(d.blocks.all().map((b) => [b.homeId, b.blocked]));
@@ -111,7 +116,8 @@ export async function enforceWeb(d: {
     const grant = d.grantWeb(l.homeId);
     // A home neither blocked nor on a grant is left as it opened.
     if (blocked === undefined && grant === undefined) continue;
-    const on = blocked !== true && grant !== 'off';
+    const on: WebState = blocked === true ? false : grant !== 'static' ? true : l.staticWeb === true ? 'static' : false;
+    const word = on === 'static' ? 'static' : on ? 'on' : 'off';
     // Never told anything: the host's state is unknown — a lease opened on a blocked home starts
     // WEB=0, and a restart wipes `applied` before the first pass — so send the desired state once
     // rather than assuming the host is already on. The host handler is idempotent.
@@ -120,14 +126,14 @@ export async function enforceWeb(d: {
     try {
       await d.web(l.leaseId, on);
       d.applied.set(l.leaseId, on);
-      d.log?.(`web ${on ? 'on' : 'off'} for lease ${l.leaseId} (home ${l.homeId})`);
+      d.log?.(`web ${word} for lease ${l.leaseId} (home ${l.homeId})`);
     } catch (e) {
       // The host says the lease is over (409 not_live): nothing to turn off, and nothing to try again.
       if ((e as { status?: unknown } | null)?.status === 409) {
         d.applied.set(l.leaseId, on);
         continue;
       }
-      d.log?.(`web ${on ? 'on' : 'off'} for lease ${l.leaseId} failed, will try again: ${e instanceof Error ? e.message : String(e)}`);
+      d.log?.(`web ${word} for lease ${l.leaseId} failed, will try again: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 }

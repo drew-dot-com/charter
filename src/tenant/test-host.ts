@@ -69,6 +69,9 @@ export interface TestHostOpts {
   skewMs?: number;
   /** The offer the host serves; OFFER (30 s intervals) unless given. */
   offer?: Offer;
+  /** Homes at once, and homes that may use sleep at once. Default 0: none. */
+  maxHomes?: number;
+  maxSleepers?: number;
 }
 
 function kindOf(method: string, path: string): CallKind {
@@ -94,7 +97,7 @@ export async function testHost(opts: TestHostOpts = {}): Promise<TestHost> {
   const account = privateKeyToAccount(DOOR_KEY);
   let origin = '';
   const app = hostHttpApp({
-    store, runner, offer, now: hostNow,
+    store, runner, offer, now: hostNow, maxHomes: opts.maxHomes ?? 0, maxSleepers: opts.maxSleepers ?? 0,
     door: () => account.address, origin: () => origin, tickGate: stubGate(() => offer.tickPrice), offerJson: () => ({}),
   });
   const server = app.listen(0, '127.0.0.1');

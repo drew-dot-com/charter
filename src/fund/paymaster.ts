@@ -6,6 +6,7 @@ import type { GrantState } from '../door/grants.js';
 import type { Answer, DoorClient } from './door-client.js';
 import { UNREADABLE, type PitchIn, type Verdict } from './judge.js';
 import type { DoorPatch, FundGrant, FundState } from './state.js';
+import { SLEEP_HOURS_PER_PAID_HOUR } from '../sleep.js';
 
 /** A grant is this many hours of a home. */
 export const GRANT_HOURS = 720;
@@ -55,12 +56,18 @@ export function dayCapOk(spentToday: bigint, live: number, tick: bigint, cost: b
   return (spentToday + cost) * 2n <= BigInt(live) * 24n * tick * 3n;
 }
 
-/** A running lease's next tick is due half an interval before its paid time runs out, never earlier. */
-export function tickDue(lease: { state: string; paidThrough?: number }, intervalSeconds: number, now: number): boolean {
+/**
+ * A running lease's next tick is due half an interval before its paid time runs out, never earlier. A sleeping
+ * home's is due while under an interval and a half of awake time is left: it can wake between two hourly reads,
+ * and must not run out before the next one. The rate is Charter's own, never the host's word for it.
+ */
+export function tickDue(lease: { state: string; paidThrough?: number; sleep?: unknown }, intervalSeconds: number, now: number): boolean {
   if (lease.state !== 'running') return false;
   if (typeof lease.paidThrough !== 'number' || !Number.isFinite(lease.paidThrough)) return false;
   if (!Number.isFinite(intervalSeconds) || intervalSeconds <= 0) return false;
-  return lease.paidThrough - (intervalSeconds * 1000) / 2 <= now;
+  const asleep = isObj(lease.sleep) && lease.sleep.phase !== 'awake';
+  const leadMs = intervalSeconds * 1000 * (asleep ? 1.5 * SLEEP_HOURS_PER_PAID_HOUR : 0.5);
+  return lease.paidThrough - leadMs <= now;
 }
 
 // ---- what the door says ----

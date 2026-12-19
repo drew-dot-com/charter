@@ -1,4 +1,5 @@
 // The door's registry of hosts anyone may register, and how much of its capital each may lock up.
+import { SLEEP_HOURS_PER_PAID_HOUR } from '../sleep.js';
 import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { isIP } from 'node:net';
@@ -479,7 +480,9 @@ export function leasesTicking(leases: DoorLease[], hostId: string, now: number):
     if (l.offer.hostId !== hostId || l.stopped || l.lastTickAt === undefined) return false;
     const intervalMs = Math.min(l.offer.intervalSeconds, MAX_INTERVAL_SECONDS) * 1000;
     if (now - l.lastTickAt < 2 * intervalMs + TICKING_GRACE_MS) return true;
-    return l.ticksPaidToHost > 0 && now < Math.min(l.createdAt, l.lastTickAt) + l.ticksPaidToHost * intervalMs + TICKING_GRACE_MS;
+    // Asleep, each paid interval lasts longer (src/sleep.ts).
+    const lasts = intervalMs * (l.slept ? SLEEP_HOURS_PER_PAID_HOUR : 1);
+    return l.ticksPaidToHost > 0 && now < Math.min(l.createdAt, l.lastTickAt) + l.ticksPaidToHost * lasts + TICKING_GRACE_MS;
   });
 }
 

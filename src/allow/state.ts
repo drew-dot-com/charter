@@ -53,6 +53,8 @@ export interface AllowEntry {
    * when a read succeeds.
    */
   nextReadAttemptAt?: number;
+  /** When the door first answered this lease's tick 409 busy, in a run of busy answers. */
+  busySince?: number;
   /**
    * What the biller has booked to credit from the permission's period that ends at `periodEndsAt`. Only the
    * biller can spend the permission, so any period spend above `micro` is a pull that landed unbooked (an
@@ -90,7 +92,7 @@ function check(s: unknown): string | undefined {
     if (!isObj(e) || e.allowanceId !== id) return `entry ${id}`;
     if (!isMicro(e.creditMicro)) return `entry ${id} creditMicro`;
     if (e.periodSpentSeen !== undefined && !isMicro(e.periodSpentSeen)) return `entry ${id} periodSpentSeen`;
-    if (![e.lapsedSince, e.nextTryAt, e.nextReadAt, e.nextReadAttemptAt].every(optTime)) return `entry ${id} times`;
+    if (![e.lapsedSince, e.nextTryAt, e.nextReadAt, e.nextReadAttemptAt, e.busySince].every(optTime)) return `entry ${id} times`;
     const p = e.pullInFlight;
     if (p !== undefined && !(isObj(p) && isMicro(p.micro) && isTime(p.at) && optTime(p.periodEndsAt))) return `entry ${id} pullInFlight`;
     const t = e.tickInFlight;

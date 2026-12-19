@@ -64,7 +64,7 @@ Then SSH in over an Anyone SOCKS port (the `toon` VM has one), follow `/agents#o
 (install, start, boot script), and check: `ldd --version` says 2.41, `/health` is 200, the core's RSS
 stays near 100 MB after a minute, `docker restart` of the box brings it back. For the second tick, paid
 from inside: `charter-x402 address` in the box, send that address 0.02 USDC on Base, `charter-x402 renew
---once`. Let the lease lapse after; a home that paid keeps its disk 7 days.
+--once`. Let the lease lapse after; a home that paid keeps its disk: 7 days once the home has paid 24 hours in all, 1 day before that.
 
 ## 4. The door
 

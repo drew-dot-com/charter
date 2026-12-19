@@ -286,3 +286,8 @@ test('comment: a verified status with no challenge is published', async () => {
   const body = { comment: { id: 'n1', verification_status: 'verified' } };
   assert.deepEqual(await new MoltbookClient('k', fake([{ status: 201, body }]).fn).comment('p', 'c', 'hi'), { id: 'n1' });
 });
+
+test('a repeat that Moltbook answers with the earlier item is an error, not a missing challenge', async () => {
+  const { fn } = fake([{ status: 200, body: { success: true, already_existed: true, post: { id: 'p1', verification_status: 'pending' } } }]);
+  await assert.rejects(new MoltbookClient('k', fn).createPost('agents', 'T', 'B'), (e: unknown) => e instanceof MoltbookError && e.status === 409 && /already exists as p1/.test(e.message));
+});

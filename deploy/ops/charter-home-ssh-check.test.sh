@@ -64,6 +64,27 @@ expect '^miss h-na no address (3 in a row)' "$out"
 echo "{\"lease\":{\"id\":\"L-na\",\"homeId\":\"h-na\",\"job\":{\"image\":\"charter-home\"},\"access\":{\"ssh\":{\"host\":\"127.0.0.1\",\"port\":$OKP,\"user\":\"u\"}}}}" > "$T/www/v1/leases/L-na"
 DATA_DIR="$T/d2" STATE_DIR="$T/s2" run --alert >/dev/null
 [ "$(cat "$T/s2/home-ssh-h-na.state")" = ok ] && grep -q RECOVERED "$T/s2/alerts.log" && echo "PASS recovered once it has an address" || { echo "FAIL no recovery"; fail=1; }
+# sleep: a home asleep is no miss however long, one whose wake failed is, one that slept outlives its awake hours, and
+# a lease that closed drops its alert at once and is not asked about again
+mkdir -p "$T/d3" "$T/s3"
+lease() { echo "{\"lease\":{\"id\":\"$1\",\"homeId\":\"h-$1\",\"state\":\"$2\",\"job\":{\"image\":\"charter-home\"},$3\"access\":{\"ssh\":{\"host\":\"127.0.0.1\",\"port\":$4,\"user\":\"u\"}}}}" > "$T/www/v1/leases/$1"; }
+row() { echo "{\"leaseId\":\"$1\",\"createdAt\":$2,\"offer\":$off,\"offerId\":\"o\",\"stopped\":false,\"slept\":true,\"ticksPaidToHost\":$3}"; }
+lease S-asleep running '"sleep":{"phase":"asleep","wakeAt":1},' $DEADP
+lease S-stuck running '"sleep":{"phase":"asleep","wakeError":"boot_failed","failures":2},' $DEADP
+lease S-late running '' $DEADP
+lease S-shut running '' $DEADP
+echo "[$(row S-asleep $now 5),$(row S-stuck $now 5),$(row S-late $((now - 600000)) 5),$(row S-shut $now 5),$(row S-gone $((now - 3600000)) 5)]" > "$T/d3/door-ledger.json"
+for i in 1 2 3 4; do out=$(DATA_DIR="$T/d3" STATE_DIR="$T/s3" run --alert); done
+expect '^skip h-S-asleep: asleep' "$out"
+[ -e "$T/s3/home-ssh-h-S-asleep.state" ] && { echo "FAIL a sleeping home alerted"; fail=1; } || echo "PASS a sleeping home never alerts"
+[ "$(cat "$T/s3/home-ssh-h-S-stuck.state" 2>/dev/null)" = fail ] && grep -q 'could not wake it (boot_failed)' "$T/s3/alerts.log" && echo "PASS a wake that fails alerts" || { echo "FAIL wake failure not alerted"; fail=1; }
+expect '^miss h-S-late .*(4 in a row)' "$out"
+if grep -q S-gone <<<"$out"; then echo "FAIL a lease past 12 times its hours listed"; fail=1; else echo "PASS a lease past 12 times its hours is not listed"; fi
+[ "$(cat "$T/s3/home-ssh-h-S-shut.state")" = fail ] || { echo "FAIL S-shut did not alert first"; fail=1; }
+lease S-shut closed '' $DEADP
+out=$(DATA_DIR="$T/d3" STATE_DIR="$T/s3" run --alert); expect '^skip h-S-shut: lease S-shut is over' "$out"
+[ ! -e "$T/s3/home-ssh-h-S-shut.state" ] && ! grep -q 'RECOVERED.*S-shut\|S-shut.*RECOVERED' "$T/s3/alerts.log" && echo "PASS a closed lease clears its alert quietly" || { echo "FAIL closed lease"; fail=1; }
+out=$(DATA_DIR="$T/d3" STATE_DIR="$T/s3" run --alert); if grep -q S-shut <<<"$out"; then echo "FAIL a lease that is over was looked at again"; fail=1; else echo "PASS a lease that is over is left alone"; fi
 # second run must not GET again: kill the door; cached answers still work
 kill %1 2>/dev/null; sleep 0.5
 out=$(run); expect '(3 in a row)' "$out"; expect '^ok h-ok' "$out"

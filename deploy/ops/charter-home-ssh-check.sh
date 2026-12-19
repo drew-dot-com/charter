@@ -4,11 +4,15 @@
 #   charter-home-ssh-check.sh [--alert]
 #
 # Reads the door's ledger ($CHARTER_DOOR_DATA/door-ledger.json) for leases that are still paid and not
-# stopped: paid time = createdAt + ticksPaidToHost x offer.intervalSeconds x 1000 (epoch ms). The ledger
+# stopped: paid time = createdAt + ticksPaidToHost x offer.intervalSeconds x 1000 (epoch ms). A lease that has
+# slept (`slept`) can last up to 12 times as long: it stays on the list until then, or until the door says it
+# closed. The ledger
 # does not record an image, so each lease gets ONE free GET $CHARTER_DOOR_URL/v1/leases/<id> (every GET
 # costs the door a paid host status read) and the answer is cached in
 # $CHARTER_OPS_STATE/home-ssh-<leaseId>.cache, "not a home" included. A home's address never changes.
 # Onion-only access (*.anyone) is skipped.
+# A home that does not answer is looked up at the door before it counts as a miss: asleep is not a miss (unless
+# its host failed to wake it), and a lease that is over is cached as "over" and left alone from then on.
 # Probe: timeout 30 nc -N -w 20 host port; the banner must start SSH-.
 # Without --alert: one line per home (ok / miss / skip). With --alert: charter-alert.sh under the key
 # home-ssh-<homeId>, fail after 3 misses in a row, one recovered when it answers again. State of leases
@@ -40,11 +44,11 @@ if [ -z "$DOOR" ]; then echo "skip: CHARTER_DOOR_URL is not set"; exit 0; fi
 now_ms=$(( $(date +%s) * 1000 ))
 live=$(jq -r --argjson now "$now_ms" '
   .[] | select((.stopped // false) == false)
-      | select((.createdAt + (.ticksPaidToHost * .offer.intervalSeconds * 1000)) > $now)
+      | select((.createdAt + (.ticksPaidToHost * .offer.intervalSeconds * 1000 * (if .slept then 12 else 1 end))) > $now)
       | .leaseId' "$LEDGER" 2>/dev/null)
 if [ $? -ne 0 ]; then echo "skip: $LEDGER does not parse"; exit 0; fi
 
-# cache line: "home <homeId> <host> <port>" | "onion <homeId>" | "nothome". A retry caches nothing.
+# cache line: "home <homeId> <host> <port>" | "onion <homeId>" | "nothome" | "over <homeId>". A retry caches nothing.
 # learn <leaseId> returns 0 and writes the cache file; 1 (nothing cached, asked again next run) when the GET
 # failed or the answer cannot be classified; 2 when the lease is a home with no address yet (nothing cached,
 # NOHOME_ID set: it counts as a miss for that home).
@@ -70,6 +74,17 @@ learn() {
   case "$line" in "noaddr "*) NOADDR_ID="${line#noaddr }"; return 2 ;; esac
   [ -n "$line" ] || return 1
   echo "$line" > "$STATE/home-ssh-$id.cache"
+}
+
+# why <leaseId>: what the door says of a home that gave no answer: "over", "asleep", "wakefailed <code>", or
+# nothing when it should be up or the door could not say.
+why() {
+  curl -fsS -m 20 "$DOOR/v1/leases/$1" 2>/dev/null | jq -r '
+    .lease | if . == null then empty
+      elif .state == "closed" or .state == "done" then "over"
+      elif .sleep == null or .sleep.phase == "awake" then empty
+      elif .sleep.wakeError != null then "wakefailed \(.sleep.wakeError)"
+      else "asleep" end' 2>/dev/null
 }
 
 probe() { # probe <host> <port>
@@ -102,7 +117,7 @@ for id in $live; do
   fi
   read -r kind hid host port < "$cache"
   case "$kind" in
-    nothome) continue ;;
+    nothome|over) continue ;;
     onion) echo "skip $hid: onion-only access"; continue ;;
     home) ;;
     *) continue ;;
@@ -113,7 +128,18 @@ for id in $live; do
     rm -f "$STATE/home-ssh-$id.miss"
     [ "$alert" = 1 ] && "$here/charter-alert.sh" "$key" ok "$title" "answers SSH at $host:$port"
   else
-    miss "$id" "$hid" "$host:$port" "no SSH banner from $host:$port"
+    said=$(why "$id")
+    case "$said" in
+      asleep)
+        echo "skip $hid: asleep"; rm -f "$STATE/home-ssh-$id.miss" ;;
+      over)
+        # No recovered alert: nothing came back. A later lease of the same home starts afresh.
+        echo "skip $hid: lease $id is over"; echo "over $hid" > "$cache"
+        rm -f "$STATE/home-ssh-$id.miss" "$STATE/$key.state" "$STATE/$key.state.since" "$STATE/$key.state.alerted" ;;
+      wakefailed*)
+        miss "$id" "$hid" "$host:$port asleep, wake failed" "the host could not wake it (${said#wakefailed })" ;;
+      *) miss "$id" "$hid" "$host:$port" "no SSH banner from $host:$port" ;;
+    esac
   fi
 done
 

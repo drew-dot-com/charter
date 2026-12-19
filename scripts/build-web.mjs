@@ -1,4 +1,4 @@
-// Bundles the storefront into web/dist: app.js, grants.js, allow.js and residents.js (esbuild); index.html, home.html, home.css, agents.html, grants.html, residents.html, allow.html, privacy.html, llms.txt, style.css, fonts/, openhuman/SKILL.md, well-known/x402list.txt, well-known/sealkeeper-claim.txt and well-known/agent-registration.json (copied).
+// Bundles the storefront into web/dist: app.js, grants.js, allow.js, residents.js and bounties.js (esbuild); index.html, home.html, home.css, agents.html, grants.html, residents.html, bounties.html, allow.html, privacy.html, llms.txt, style.css, fonts/, openhuman/SKILL.md, well-known/x402list.txt, well-known/sealkeeper-claim.txt and well-known/agent-registration.json (copied).
 import { copyFileSync, mkdirSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +9,7 @@ const out = join(root, 'web', 'dist');
 mkdirSync(out, { recursive: true });
 
 await build({
-  entryPoints: { app: join(root, 'web', 'app.ts'), grants: join(root, 'web', 'grants.ts'), allow: join(root, 'web', 'allow.ts'), residents: join(root, 'web', 'residents.ts') },
+  entryPoints: { app: join(root, 'web', 'app.ts'), grants: join(root, 'web', 'grants.ts'), allow: join(root, 'web', 'allow.ts'), residents: join(root, 'web', 'residents.ts'), bounties: join(root, 'web', 'bounties.ts') },
   outdir: out,
   bundle: true,
   format: 'esm',
@@ -20,7 +20,7 @@ await build({
   logLevel: 'info',
 });
 
-for (const f of ['index.html', 'home.html', 'home.css', 'agents.html', 'grants.html', 'residents.html', 'allow.html', 'privacy.html', 'llms.txt', 'style.css', 'favicon.svg']) copyFileSync(join(root, 'web', f), join(out, f));
+for (const f of ['index.html', 'home.html', 'home.css', 'agents.html', 'grants.html', 'residents.html', 'bounties.html', 'allow.html', 'privacy.html', 'llms.txt', 'style.css', 'favicon.svg']) copyFileSync(join(root, 'web', f), join(out, f));
 // The skill an OpenHuman agent in a home installs: served at /openhuman/SKILL.md.
 mkdirSync(join(out, 'openhuman'), { recursive: true });
 copyFileSync(join(root, 'web', 'openhuman', 'SKILL.md'), join(out, 'openhuman', 'SKILL.md'));

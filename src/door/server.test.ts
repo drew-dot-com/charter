@@ -2383,6 +2383,7 @@ test('GET /openapi.json describes the paid rent route for x402 indexes, with the
     assert.equal(doc.info.title, 'Charter');
     assert.match(doc.info['x-guidance'], /POST \/v1\/rent/);
     assert.match(doc.info['x-guidance'], /\/v1\/leases\/\{leaseId\}\/ticks/);
+    assert.doesNotMatch(doc.info['x-guidance'], /home\.sleep/, 'sleep is off on this door');
     const rent = doc.paths['/v1/rent']!.post!;
     assert.deepEqual(rent['x-payment-info'], { price: { mode: 'fixed', currency: 'USD', amount: '0.005000' }, protocols: [{ x402: {} }] });
     assert.ok(rent.requestBody);
@@ -2521,6 +2522,17 @@ test('a door given a request sink reports each request', async () => {
     assert.equal(got[0]?.p, '/openapi.json');
     assert.equal(got[0]?.s, 200);
     assert.equal(got[0]?.paid, false);
+  } finally {
+    d.close();
+  }
+});
+
+test('GET /moltbook sends a reader on to the agents page', async () => {
+  const d = await start(fakeHost());
+  try {
+    const r = await d.get('/moltbook');
+    assert.equal(r.redirected, true);
+    assert.equal(new URL(r.url).pathname, '/agents');
   } finally {
     d.close();
   }
@@ -3219,6 +3231,24 @@ test('a home is opened with WEB=0 when the door says it gets no web address, on 
   assert.equal(asked.at(-1), id, 'asked by the home\'s id');
   assert.deepEqual(await run({ ...terms, http: true }, false), { SSH_KEYS: key }, 'any other home keeps its web address');
   assert.deepEqual(await run(terms, true), { SSH_KEYS: key }, 'a host with no web names is sent nothing new');
+});
+
+test('a grant home is opened with WEB=static on a host that can serve it, WEB=0 on one that cannot, and WEB=0 when blocked', async () => {
+  const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl';
+  const terms = { diskGiB: 10, retentionDays: 7, slots: 6, http: true as const };
+  const run = async (home: Offer['home'], webStatic: boolean) => {
+    const host = fakeHost();
+    const d = await start(host, { offers: async () => [{ ...OFFER, images: ['charter-home'], home }], webOff: () => true, webStatic: () => webStatic });
+    try {
+      assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: [key] } })).status, 200);
+      return host.opened[0]!.args.WEB;
+    } finally {
+      await d.close();
+    }
+  };
+  assert.equal(await run({ ...terms, staticWeb: true }, true), 'static');
+  assert.equal(await run(terms, true), '0', 'an older host would refuse WEB=static');
+  assert.equal(await run({ ...terms, staticWeb: true }, false), '0', 'blocked');
 });
 
 test('output and receipt: a malformed host 200 part answers 502 bad_host_answer without poisoning disk or signing wrong bytes', async () => {

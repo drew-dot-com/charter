@@ -93,6 +93,14 @@ test('an offer carries its home terms; home.root only as true; home.free within 
   ]) assert.equal(offerFromJson(json({ home: bad })), null, JSON.stringify(bad));
 });
 
+test('an offer carries home.shortRetentionDays, only as a whole number of days no longer than retentionDays', () => {
+  const o = offer({ home: { diskGiB: 10, retentionDays: 7, shortRetentionDays: 1, slots: 6 } });
+  assert.deepEqual(offerFromJson(offerToJson(o)), o);
+  for (const bad of [0, -1, 1.5, 8, '1']) {
+    assert.equal(offerFromJson(json({ home: { diskGiB: 10, retentionDays: 7, shortRetentionDays: bad, slots: 6 } })), null, String(bad));
+  }
+});
+
 test('xHandle is optional: a valid handle is kept, a malformed one is not an offer', () => {
   assert.equal(offerFromJson(offerToJson(offer()))!.xHandle, undefined);
   assert.equal(offerFromJson(offerToJson(offer({ xHandle: 'host_op1' })))!.xHandle, 'host_op1');
@@ -108,4 +116,20 @@ test('an offer carries home.http, only as true: homes on that host have a public
   for (const bad of [false, 'yes', 1]) {
     assert.equal(offerFromJson(json({ home: { diskGiB: 10, retentionDays: 7, slots: 6, http: bad } })), null, String(bad));
   }
+});
+
+test('an offer carries home.sleep whole, or is not an offer', () => {
+  const o = offer({ home: { diskGiB: 10, retentionDays: 7, slots: 6, sleep: { hoursPerPaidHour: 12, places: 4 } } });
+  assert.deepEqual(offerFromJson(offerToJson(o)), o);
+  for (const bad of [null, true, {}, { hoursPerPaidHour: 12 }, { hoursPerPaidHour: 0, places: 4 }, { hoursPerPaidHour: 12, places: 1.5 }]) {
+    assert.equal(offerFromJson(json({ home: { diskGiB: 10, retentionDays: 7, slots: 6, sleep: bad } })), null, JSON.stringify(bad));
+  }
+});
+
+test('an offer carries home.staticWeb, only as true', () => {
+  const home = { diskGiB: 10, retentionDays: 7, slots: 6, http: true as const };
+  const o = offer({ home: { ...home, staticWeb: true } });
+  assert.deepEqual(offerFromJson(offerToJson(o)), o);
+  assert.equal('staticWeb' in offerFromJson(offerToJson(offer({ home })))!.home!, false);
+  assert.equal(offerFromJson(json({ home: { ...home, staticWeb: 'yes' } })), null);
 });

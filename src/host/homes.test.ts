@@ -7,7 +7,9 @@ import type { Exec } from '../exec.js';
 import {
   HomeError,
   HomeStore,
+  HOME_LONG_STAY_MS,
   HOME_RETENTION_MS,
+  HOME_SHORT_RETENTION_MS,
   allocatePort,
   attachDisk,
   createDisk,
@@ -237,6 +239,22 @@ test('sweepDue: an unpaid home with no live lease is due at once, a paid one exa
   assert.deepEqual(ids(T + HOME_RETENTION_MS), ['orphan', 'paid', 'unpaid']);
   assert.deepEqual(ids(T + 10 * HOME_RETENTION_MS), ['orphan', 'paid', 'unpaid']);
   assert.deepEqual(sweepDue(s, new Set(['live', 'unpaid', 'paid', 'orphan']), T + 10 * HOME_RETENTION_MS), []);
+});
+
+test('sweepDue: a new home that paid under 24 hours in all is kept 1 day, any other paid home 7 days', () => {
+  const T = 1_000_000;
+  const s = new HomeStore();
+  const put = (homeId: string, over: object) => s.put({ homeId, port: 22000, createdAt: 0, paidOnce: true, lastClosedAt: T, ...over });
+  put('short', { shortHold: true, paidMs: HOME_LONG_STAY_MS - 1 });
+  put('long', { shortHold: true, paidMs: HOME_LONG_STAY_MS });
+  put('old', { paidMs: 3_600_000 }); // made before the rule: promised 7 days
+  put('unknown', { shortHold: true });
+  const ids = (now: number, live: string[] = []) => sweepDue(s, new Set(live), now).map((r) => r.homeId).sort();
+  assert.deepEqual(ids(T + HOME_SHORT_RETENTION_MS - 1), []);
+  assert.deepEqual(ids(T + HOME_SHORT_RETENTION_MS), ['short']);
+  assert.deepEqual(ids(T + HOME_SHORT_RETENTION_MS, ['short']), []);
+  assert.deepEqual(ids(T + HOME_RETENTION_MS - 1), ['short']);
+  assert.deepEqual(ids(T + HOME_RETENTION_MS), ['long', 'old', 'short', 'unknown']);
 });
 
 test('webPortOf: the loopback port of a home\'s web server is its SSH port plus 1000', () => {
