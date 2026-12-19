@@ -99,3 +99,9 @@ test('a throwing before alerts and the sweep still sends', async () => {
   assert.match(t.alerts[0]!, /^referral /);
   assert.match(t.alerts[0]!, /payout rpc down/);
 });
+
+test('a failed sweep whose alert also fails still returns null', async () => {
+  const t = deps(40_000_000n, async () => { throw new Error('out of gas'); });
+  t.d.alert = async () => { throw new Error('telegram down'); };
+  assert.equal(await sweepOnce(t.d), null);
+});
