@@ -3,9 +3,9 @@ import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { LOCK_FILE, LOCK_STALE_MS, LockHeld, processAlive, takeLock, type LockWho } from './lock.js';
+import { LOCK_FILE, LOCK_STALE_MS, LockHeld, processAlive, takeLock, type LockWho } from './loop-lock.js';
 
-const dir = () => mkdtempSync(join(tmpdir(), 'allow-lock-'));
+const dir = () => mkdtempSync(join(tmpdir(), 'loop-lock-'));
 const T0 = Date.UTC(2026, 10, 24, 12, 0);
 const who = (over: Partial<LockWho> = {}): LockWho => ({ pid: 100, host: 'box', now: () => T0, alive: () => true, ...over });
 
@@ -92,4 +92,55 @@ test('a lock file with a non-positive pid is treated as corrupt rather than live
   const held = takeLock(d, who({ pid: 100, host: 'box', now: () => Date.now(), alive: processAlive }));
   assert.equal(held.mine(), true);
   held.release();
+});
+
+test('a takeover that was paused while a successor took the lock refuses and leaves the fresh lock', () => {
+  const d = dir();
+  const file = join(d, LOCK_FILE);
+  // A stale lock: pid 999 on this host, gone.
+  writeFileSync(file, JSON.stringify({ pid: 999, host: 'box', nonce: 'stale', at: T0 }));
+  // The log hook stands in for the pause between judging the lock stale and removing it: in that
+  // window a successor takes a fresh lock. Removing by path would delete the successor's lock and
+  // both loops would run.
+  let swapped = false;
+  assert.throws(
+    () => takeLock(d, who({ pid: 200, alive: () => false }), () => {
+      if (!swapped) { swapped = true; writeFileSync(file, JSON.stringify({ pid: 300, host: 'box', nonce: 'fresh', at: T0 })); }
+    }),
+    (e: unknown) => e instanceof LockHeld && /pid 300/.test((e as Error).message),
+  );
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).nonce, 'fresh', "the successor's lock is intact");
+});
+
+test('beat does not overwrite a successor that took over while the beat was being written', () => {
+  const d = dir();
+  const file = join(d, LOCK_FILE);
+  let swap = false;
+  // now() is called while beat() builds its replacement body, after its first ownership check:
+  // the successor's lock lands in that window.
+  const a = takeLock(d, who({
+    now: () => {
+      if (swap) { swap = false; writeFileSync(file, JSON.stringify({ pid: 200, host: 'box', nonce: 'successor', at: T0 })); }
+      return T0;
+    },
+  }));
+  swap = true;
+  assert.equal(a.beat(), false);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).nonce, 'successor', "the successor's lock is intact");
+  assert.equal(a.mine(), false);
+});
+
+test('the fund loop takes the same lock under its own name, and a second fund loop refuses', () => {
+  const d = dir();
+  const fund = { name: 'fund', commands: 'stop, stop-all, status', harm: 'pay a grant twice' };
+  const first = takeLock(d, who({ pid: 100 }), () => {}, fund);
+  assert.equal(first.mine(), true);
+  assert.throws(
+    () => takeLock(d, who({ pid: 200, alive: (p) => p === 100 }), () => {}, fund),
+    (e: unknown) => e instanceof LockHeld && /another fund loop/.test((e as Error).message)
+      && /pay a grant twice/.test((e as Error).message) && /stop, stop-all, status/.test((e as Error).message),
+  );
+  assert.equal(first.mine(), true, 'the refused one changed nothing');
+  first.release();
+  assert.equal(existsSync(join(d, LOCK_FILE)), false);
 });
