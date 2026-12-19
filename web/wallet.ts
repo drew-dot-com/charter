@@ -95,5 +95,28 @@ export function payFetchFor(address: `0x${string}`, eth: Eip1193, expected: Expe
     // And once one is chosen, check it again before anything is signed.
     .onBeforePaymentCreation(async ({ selectedRequirements }) =>
       matches(selectedRequirements, expected) ? undefined : { abort: true, reason: UNEXPECTED_PAYMENT });
-  return wrapFetchWithPayment(fetchImpl, client) as typeof fetch;
+  // The x402 client validates a 402's accepts before the policy above runs, and its validation
+  // error is not the unexpected-payment halt the page keys on. So a 402 whose accepts hold no
+  // entry matching `expected` (a null payTo, a numeric amount, any other wrong entry) is refused
+  // here, before the client sees it and before the wallet is asked. An unparsable header is left
+  // to the client, as before.
+  const guarded: typeof fetch = async (input, init) => {
+    const res = await fetchImpl(input, init);
+    if (res.status !== 402) return res;
+    const header = res.headers.get('PAYMENT-REQUIRED');
+    if (!header) return res;
+    let accepts: unknown;
+    try {
+      accepts = (JSON.parse(atob(header)) as { accepts?: unknown }).accepts;
+    } catch {
+      return res;
+    }
+    if (!Array.isArray(accepts)) return res;
+    const ok = accepts.some(
+      (r) => typeof r === 'object' && r !== null && matches(r as PaymentRequirements, expected) && (batch || (r as PaymentRequirements).scheme === 'exact'),
+    );
+    if (!ok) throw new Error(UNEXPECTED_PAYMENT);
+    return res;
+  };
+  return wrapFetchWithPayment(guarded, client) as typeof fetch;
 }
