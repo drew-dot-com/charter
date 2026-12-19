@@ -74,7 +74,9 @@ export function chooseWallet(found: readonly AnnouncedWallet[], chosen: string |
 /** `eth_requestAccounts`, with any wallet error turned into a line the renter can act on. */
 export async function requestAccounts(eth: Eip1193): Promise<string[]> {
   try {
-    return (await eth.request({ method: 'eth_requestAccounts' })) as string[];
+    const accounts = await eth.request({ method: 'eth_requestAccounts' });
+    if (!Array.isArray(accounts) || typeof accounts[0] !== 'string' || !accounts[0]) throw new Error(WALLET_REFUSED);
+    return accounts as string[];
   } catch {
     throw new Error(WALLET_REFUSED);
   }
@@ -98,6 +100,10 @@ export function onWalletChange(eth: Eip1193 & WalletEvents, address: string, cha
     if (typeof first !== 'string' || first.toLowerCase() !== address.toLowerCase()) onStale();
   });
   eth.on?.('chainChanged', (chainId) => {
-    if (chainId !== chainIdHex) onStale();
+    // A hex quantity spelled with upper-case digits or leading zeros is the same chain, as an
+    // upper-case account address is the same account above.
+    const norm = (v: unknown): string | undefined =>
+      typeof v === 'string' && /^0x[0-9a-f]+$/i.test(v) ? v.slice(2).toLowerCase().replace(/^0+(?=.)/, '') : undefined;
+    if (norm(chainId) === undefined || norm(chainId) !== norm(chainIdHex)) onStale();
   });
 }
