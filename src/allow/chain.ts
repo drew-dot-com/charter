@@ -114,7 +114,24 @@ const MANAGER = '0xf85210B21cC50302F477BA56686d2019dC9b67Ad';
 const MANAGER_ABI = parseAbi([
   'struct SpendPermission { address account; address spender; address token; uint160 allowance; uint48 period; uint48 start; uint48 end; uint256 salt; bytes extraData; }',
   'function isRevoked(SpendPermission spendPermission) view returns (bool)',
+  'function isValid(SpendPermission spendPermission) view returns (bool)',
+  'function approveWithSignature(SpendPermission spendPermission, bytes signature) returns (bool)',
 ]);
+
+function spendPermissionStruct(p: SignedPermission) {
+  const q = p.permission;
+  return {
+    account: getAddress(q.account),
+    spender: getAddress(q.spender),
+    token: getAddress(q.token),
+    allowance: BigInt(q.allowance),
+    period: q.period,
+    start: q.start,
+    end: q.end,
+    salt: BigInt(q.salt),
+    extraData: q.extraData as Hex,
+  };
+}
 
 /**
  * The permission is in force at `nowSec` (unix seconds): from its start until its end. Outside it the
@@ -209,31 +226,50 @@ export function baseChain(o: { key: `0x${string}`; rpcUrl: string }): Chain {
 
     canPull: (p, micro) =>
       guard(async () => {
-        const account = p.permission.account as Hex;
-        const held = await pub.readContract({ address: BASE_USDC, abi: erc20Abi, functionName: 'balanceOf', args: [account] });
-        if (held < micro) return { ok: false, why: 'short', detail: `the account holds ${held} micro-USDC, short of ${micro}` };
+        const simulate = async (c: Call): Promise<CanPull | undefined> => {
+          try {
+            await pub.call({ account: me, to: c.to, data: c.data, value: c.value ?? 0n });
+            return undefined;
+          } catch (e) {
+            const data = revertData(e);
+            if (data === undefined) throw e;
+            return judgeRevert(data);
+          }
+        };
         let calls: Call[];
         try {
           calls = (await prepareSpendCallData(p, micro, undefined, opts)) as Call[];
         } catch (e) {
           const m = clean(e);
           if (/revoked/i.test(m)) return { ok: false, why: 'revoked', detail: m };
-          if (/insufficient/i.test(m)) return { ok: false, why: 'over_limit', detail: m };
+          if (/insufficient/i.test(m)) {
+            // Even when remainingSpend < micro, verify an unapproved permission's signature first so a forged
+            // signature cannot activate into spent_for_period.
+            const sp = spendPermissionStruct(p);
+            const approved = await pub.readContract({ address: MANAGER, abi: MANAGER_ABI, functionName: 'isValid', args: [sp] });
+            if (!approved) {
+              const data = encodeFunctionData({ abi: MANAGER_ABI, functionName: 'approveWithSignature', args: [sp, p.signature as Hex] });
+              const bad = await simulate({ to: MANAGER, data });
+              if (bad !== undefined) return bad;
+            }
+            return { ok: false, why: 'over_limit', detail: m };
+          }
           if (/cannot be 0/i.test(m)) return { ok: false, why: 'invalid', detail: m };
           throw e;
         }
-        // eth_call each prepared call from the spender. A first pull is [approveWithSignature, spend]: the spend
-        // cannot be simulated before the approve is on chain, so only the approve is, after the balance and
-        // limit checks above.
-        const toTry = calls.length > 1 ? calls.slice(0, 1) : calls;
-        for (const c of toTry) {
-          try {
-            await pub.call({ account: me, to: c.to, data: c.data, value: c.value ?? 0n });
-          } catch (e) {
-            const data = revertData(e);
-            if (data === undefined) throw e;
-            return judgeRevert(data);
-          }
+        // A first pull is [approveWithSignature, spend]: simulate approveWithSignature before reading balanceOf so a
+        // forged signature on a 0-USDC wallet is refused (`invalid`) instead of activating into `short`.
+        if (calls.length > 1) {
+          const bad = await simulate(calls[0]!);
+          if (bad !== undefined) return bad;
+        }
+        const account = p.permission.account as Hex;
+        const held = await pub.readContract({ address: BASE_USDC, abi: erc20Abi, functionName: 'balanceOf', args: [account] });
+        if (held < micro) return { ok: false, why: 'short', detail: `the account holds ${held} micro-USDC, short of ${micro}` };
+        // Already approved on chain ([spend]): simulate spend now that balance is known to cover `micro`.
+        if (calls.length === 1) {
+          const bad = await simulate(calls[0]!);
+          if (bad !== undefined) return bad;
         }
         return { ok: true };
       }),
