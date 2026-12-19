@@ -64,6 +64,21 @@ test('homeFacts adds paid hours over every lease of the home and takes the earli
   assert.deepEqual(homeFacts(ls, 'C'), { residentSince: 0, paidHours: 0 });
 });
 
+test('homeFacts counts paid time, not ticks: a tick is an hour only at a 3600 s interval', () => {
+  const at = (intervalSeconds: number, ticksPaidByRenter: number) =>
+    lease({ homeId: 'A', createdAt: 1, ticksPaidByRenter, offer: { intervalSeconds } as DoorLease['offer'] });
+  // 24 minute-long ticks are 24 minutes, not the 24 paid hours a listing needs.
+  assert.equal(homeFacts([at(60, 24)], 'A').paidHours, 0);
+  // One day-long tick is a full day.
+  assert.equal(homeFacts([at(86_400, 1)], 'A').paidHours, 24);
+  // Partial hours from different leases add up before rounding down.
+  assert.equal(homeFacts([at(1800, 1), at(1800, 1)], 'A').paidHours, 1);
+  assert.equal(homeFacts([at(1800, 1)], 'A').paidHours, 0);
+  // A pre-cap poisoned interval buys at most one bounded interval, and an unusable one buys nothing.
+  assert.equal(homeFacts([at(1_000_000_000, 1)], 'A').paidHours, 24);
+  assert.equal(homeFacts([at(0, 99), at(Number.NaN, 99)], 'A').paidHours, 0);
+});
+
 test('leaseLive keeps a lease that paid ahead until its paid time runs out, plus one interval and ten minutes', () => {
   const H = 3_600_000;
   const M = 60_000;
@@ -94,6 +109,17 @@ test('a lease with a 24 hour interval is still live 30 hours after its last tick
   assert.equal(leaseLive(daily(now - 30 * H), now), true);
   assert.equal(leaseLive(daily(now - 48 * H - 10 * 60_000), now), true);
   assert.equal(leaseLive(daily(now - 48 * H - 10 * 60_000 - 1), now), false);
+});
+
+test('leaseLive caps a pre-cap poisoned interval at one day, so a stale lease does not stay live for decades', () => {
+  const H = 3_600_000;
+  const start = 1_000 * H;
+  const poisoned = lease({ createdAt: start, lastTickAt: start, ticksPaidToHost: 1, offer: { intervalSeconds: 1_000_000_000 } as DoorLease['offer'] });
+  // At the one-day cap the same lease is long dead a year on, and still live inside its capped window.
+  assert.equal(leaseLive(poisoned, start + 365 * 24 * H), false);
+  assert.equal(leaseLive(poisoned, start + 30 * H), true);
+  assert.equal(leaseLive(poisoned, start + 48 * H + 10 * 60_000), true);
+  assert.equal(leaseLive(poisoned, start + 48 * H + 10 * 60_000 + 1), false);
 });
 
 test('homeWebOrigin takes only the bare https origin on the home\'s own name', () => {

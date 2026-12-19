@@ -4,7 +4,7 @@ import { mkdtemp, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Lease } from '../types.js';
-import { fixTickPrices, LeaseStore, leasePrices } from './store.js';
+import { fixLeaseIntervals, fixTickPrices, LeaseStore, leasePrices } from './store.js';
 
 const L: Lease = { id: 'a', offerId: 'o', job: { image: 'i', args: {} }, state: 'running', createdAt: 1, paidIntervals: 2 };
 
@@ -39,6 +39,26 @@ test('fixTickPrices fixes live leases with no price at the current one and touch
   assert.equal(s.get('priced')!.tickPrice, '5000');
   assert.equal(s.get('closed')!.tickPrice, undefined);
   assert.equal(s.get('booting')!.tickPrice, '7000');
+});
+
+test('fixLeaseIntervals fixes live leases with no usable interval at the current one and touches nothing else', () => {
+  const s = new LeaseStore();
+  s.put(L);
+  s.put({ ...L, id: 'pinned', intervalSeconds: 1800 });
+  s.put({ ...L, id: 'poisoned', intervalSeconds: 1_000_000_000 });
+  s.put({ ...L, id: 'closed', state: 'closed', closedReason: 'missed_tick' });
+  s.put({ ...L, id: 'booting', state: 'awaiting_first_tick' });
+  fixLeaseIntervals(s, 3600);
+  assert.equal(s.get('a')!.intervalSeconds, 3600);
+  assert.equal(s.get('pinned')!.intervalSeconds, 1800);
+  assert.equal(s.get('poisoned')!.intervalSeconds, 3600);
+  assert.equal(s.get('closed')!.intervalSeconds, undefined);
+  assert.equal(s.get('booting')!.intervalSeconds, 3600);
+  // An over-cap current interval stamps nothing.
+  const s2 = new LeaseStore();
+  s2.put(L);
+  fixLeaseIntervals(s2, 1_000_000_000);
+  assert.equal(s2.get('a')!.intervalSeconds, undefined);
 });
 
 test('leasePrices: a raised host price never reaches a lease fixed lower; an unknown lease pays the current price', () => {

@@ -1,4 +1,5 @@
 import { HOME_IMAGES } from './images.js';
+import { isIntervalSeconds } from './offer.js';
 import { hoursPerPaidHour } from './sleep.js';
 import type { CloseReason, JobSpec, Lease, Micro, Offer } from './types.js';
 
@@ -32,7 +33,7 @@ export class LeaseError extends Error {
 
 /** A home's id comes from the caller: computing it here would pull node:crypto into the browser bundle. */
 export function newLease(id: string, offer: Offer, job: JobSpec, now: number, homeId?: string): Lease {
-  const l: Lease = { id, offerId: offer.id, job, state: 'booting', createdAt: now, paidIntervals: 0, tickPrice: offer.tickPrice.toString() };
+  const l: Lease = { id, offerId: offer.id, job, state: 'booting', createdAt: now, paidIntervals: 0, tickPrice: offer.tickPrice.toString(), intervalSeconds: offer.intervalSeconds };
   if (isHome(l)) {
     if (!homeId) throw new Error('homeId required for a home');
     return { ...l, homeId, restarts: 0, access: null };
@@ -49,6 +50,17 @@ export function leaseTickPrice(l: Pick<Lease, 'tickPrice'>, current: Micro): Mic
   if (l.tickPrice === undefined || !/^\d{1,15}$/.test(l.tickPrice)) return current;
   const fixed = BigInt(l.tickPrice);
   return fixed < current ? fixed : current;
+}
+
+/**
+ * How long one interval of this lease lasts when the host now runs at `current`: the interval fixed at
+ * open, so a config change and restart cannot shorten or stretch paid time the door already sold at the
+ * old interval. A lease with no usable fixed interval (opened before intervals were fixed, or a stored
+ * value past the cap) runs at `current`, itself refused past the cap in favour of the hourly default.
+ */
+export function leaseIntervalSeconds(l: Pick<Lease, 'intervalSeconds'>, current: number): number {
+  if (isIntervalSeconds(l.intervalSeconds)) return l.intervalSeconds;
+  return isIntervalSeconds(current) ? current : 3600;
 }
 
 /** A lease that holds the host now: still booting, waiting for its first tick, or running. */

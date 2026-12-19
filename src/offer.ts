@@ -38,8 +38,19 @@ function isPositiveInt(v: unknown): v is number {
   return typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
 }
 
-function isIntervalSeconds(v: unknown): v is number {
+export function isIntervalSeconds(v: unknown): v is number {
   return isPositiveInt(v) && v <= MAX_INTERVAL_SECONDS;
+}
+
+/**
+ * The interval a stored lease snapshot may be judged by: its own, capped at a day, or undefined when it
+ * carries no usable one. Snapshots written before the cap (or by another process) are read back verbatim,
+ * so no consumer may take a stored `intervalSeconds` raw: one tick buys at most one bounded interval,
+ * however the snapshot spells it. A payer that would act early on a long interval must instead refuse an
+ * over-cap value outright (`isIntervalSeconds`) and fall back, never cap-and-act.
+ */
+export function boundedIntervalSeconds(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.min(v, MAX_INTERVAL_SECONDS) : undefined;
 }
 
 function isStringArray(v: unknown): v is string[] {

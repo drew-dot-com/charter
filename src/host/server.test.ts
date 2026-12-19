@@ -207,6 +207,21 @@ test('POST /tick: index 0 pays one interval, a repeat is a duplicate, index 3 is
   }
 });
 
+test('POST /tick counts the interval fixed at open, not the interval the host runs at now', async () => {
+  const t = await setup();
+  try {
+    const leaseId = await opened(t);
+    assert.equal(t.store.get(leaseId)!.intervalSeconds, OFFER.intervalSeconds);
+    // The lease opened at an hourly interval; the host has since restarted at 30 s (this app's offer).
+    t.store.put({ ...t.store.get(leaseId)!, intervalSeconds: 3600 });
+    const first = await t.post(t.urls.tick, '/tick', { leaseId, index: 0 });
+    assert.equal(first.status, 200);
+    assert.deepEqual(first.body, { paidIntervals: 1, paidThrough: T0 + 3_600_000, duplicate: false });
+  } finally {
+    t.done();
+  }
+});
+
 test('F-C3: the paid tick 0 starts the container, once; later and duplicate ticks never start it again', async () => {
   const t = await setup();
   try {

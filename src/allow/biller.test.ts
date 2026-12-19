@@ -398,6 +398,19 @@ test('does not pay a tick that is not due', async () => {
   assert.equal(r.credit(id), '0');
 });
 
+test('an over-cap interval from a pre-cap lease snapshot does not make a tick due every cycle', async () => {
+  const r = rig();
+  const { id } = r.door.home({}, { paidThrough: T0 + 50 * 60_000 });
+  r.state.entries[id] = { allowanceId: id, creditMicro: '14000' };
+  r.door.offer = { ...r.door.offer, intervalSeconds: 1_000_000_000 };
+  await r.run();
+  r.clock.t += 60_000;
+  await r.run();
+  assert.deepEqual(r.chain.sends(), []);
+  assert.equal(r.door.tickPays().length, 0);
+  assert.equal(r.credit(id), '14000');
+});
+
 test('a lease read that fails is backed off, not retried every cycle', async () => {
   const r = rig();
   const { id, leaseId } = r.door.home();

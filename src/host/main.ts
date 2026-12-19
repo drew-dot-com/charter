@@ -14,7 +14,7 @@ import { HOME_SWEEP_MS, homesFree, OFFER_LIFETIME_MS, homeSweep, reconcile, wind
 import { freeBytes, homeDisksFit, HomeStore, pendingGrowthBytes } from './homes.js';
 import { hostHttpApp } from './http.js';
 import { dockerRunner } from './runner.js';
-import { fixTickPrices, LeaseStore, leasePrices } from './store.js';
+import { fixLeaseIntervals, fixTickPrices, LeaseStore, leasePrices } from './store.js';
 import { dockerSiteCopy, siteReader } from './site.js';
 import { homeWebHandler, homeWebLookup, runningLease } from './web.js';
 import { hostTickGate } from './x402.js';
@@ -79,6 +79,7 @@ async function main(argv: string[]): Promise<number> {
   mkdirSync(cfg.dataDir, { recursive: true, mode: 0o700 });
   const store = new LeaseStore(join(cfg.dataDir, 'leases.json'));
   fixTickPrices(store, cfg.offer.tickPrice);
+  fixLeaseIntervals(store, cfg.offer.intervalSeconds);
 
   const log = (m: string) => console.error(m);
   const homes = cfg.home ? new HomeStore(join(cfg.dataDir, 'homes.json')) : undefined;

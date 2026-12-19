@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import express from 'express';
 import { homeIdOf, normalizeSshKeys } from '../jobs.js';
-import { isHome, isLive, LeaseError, newLease, onBootFailed, onBooted, onTick } from '../lease.js';
+import { isHome, isLive, LeaseError, leaseIntervalSeconds, newLease, onBootFailed, onBooted, onTick } from '../lease.js';
 import { asleep, boxLeft, fallAsleep, holdsBox, parseSleep, reschedule, ticksNeeded, wakeDue, withoutInterval } from '../sleep.js';
 import type { CloseReason, JobSpec, Lease, Offer } from '../types.js';
 import { HomeError, type HomeStore } from './homes.js';
@@ -136,7 +136,6 @@ export function openHandler(deps: HostDeps): express.RequestHandler {
 /** `POST` tick of `:id`, body `{ index }`: records a paid interval, and on tick 0 starts the job. */
 export function tickHandler(deps: HostDeps): express.RequestHandler {
   const { store, runner, offer, now } = deps;
-  const intervalMs = offer.intervalSeconds * 1000;
   const log = deps.log ?? ((msg: string) => console.error(msg));
 
   return async (req, res) => {
@@ -151,7 +150,8 @@ export function tickHandler(deps: HostDeps): express.RequestHandler {
     if (lease.state === 'done') return void res.status(409).json({ error: 'lease_done' });
     let r: ReturnType<typeof onTick>;
     try {
-      r = onTick(lease, index, now(), intervalMs);
+      // The lease's own interval, fixed at open: a config change since must not shift its paid time.
+      r = onTick(lease, index, now(), leaseIntervalSeconds(lease, offer.intervalSeconds) * 1000);
     } catch (e) {
       if (e instanceof LeaseError) return void res.status(409).json({ error: e.code });
       throw e;
@@ -222,7 +222,7 @@ export async function undoTick(deps: HostDeps, before: Lease): Promise<void> {
     await closeAndStop(loopDeps, unpaid, 'missed_tick', now());
     return;
   }
-  const unpaid = withoutInterval(cur, deps.offer.intervalSeconds * 1000);
+  const unpaid = withoutInterval(cur, leaseIntervalSeconds(cur, deps.offer.intervalSeconds) * 1000);
   log(`tick ${before.paidIntervals} of ${before.id} did not settle: taken back, paid time unchanged`);
   store.put(unpaid);
   if (isHome(unpaid) && unpaid.homeId && unpaid.paidThrough !== undefined && !asleep(unpaid)) {
@@ -280,7 +280,7 @@ export function sleepHandler(deps: HostDeps): express.RequestHandler {
     const schedule = ask.wakeAt === undefined ? undefined : ask;
     const next = !asleep(lease) ? fallAsleep(lease, t, schedule) : schedule ? reschedule(lease, schedule) : lease;
     // Only a schedule being set now is judged: a home going back to sleep is better off asleep however little is left.
-    const missing = schedule && allowShort !== true ? ticksNeeded(next, t, deps.offer.intervalSeconds * 1000) : 0;
+    const missing = schedule && allowShort !== true ? ticksNeeded(next, t, leaseIntervalSeconds(lease, deps.offer.intervalSeconds) * 1000) : 0;
     if (missing > 0) return no('not_enough_paid', { ticksNeeded: missing });
     store.put(next);
     res.json({ lease: next });
