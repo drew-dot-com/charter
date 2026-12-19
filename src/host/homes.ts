@@ -121,8 +121,11 @@ export function webNameOf(homeId: string, domain: string): string {
 /** The home a Host header names, or undefined when it is not exactly one home's name under `domain`. */
 export function homeIdOfWebName(host: string | undefined, domain: string): string | undefined {
   if (!host) return undefined;
-  const name = host.toLowerCase().replace(/:\d+$/, '');
-  const suffix = `.${domain.toLowerCase()}`;
+  // One trailing dot is the DNS root label: the same name, resolving the same. Two are no name at all,
+  // and stay refused because only the one dot comes off.
+  const bare = (s: string): string => (s.endsWith('.') ? s.slice(0, -1) : s);
+  const name = bare(host.toLowerCase().replace(/:\d+$/, ''));
+  const suffix = `.${bare(domain.toLowerCase())}`;
   if (!name.endsWith(suffix)) return undefined;
   const m = /^h([0-9a-f]{16})$/.exec(name.slice(0, -suffix.length));
   return m ? m[1] : undefined;

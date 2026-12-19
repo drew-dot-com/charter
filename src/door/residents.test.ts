@@ -44,6 +44,15 @@ test('parseCard refuses a name of 41 characters, an about of 281, no services, n
   assert.equal(parseCard(card({ name: 5 })), undefined);
 });
 
+test('parseCard refuses a service path URL parsing would rewrite off the home', () => {
+  for (const path of ['/\\evil.example/x', '/\\/evil.example/x', '/\t/evil.example/x', '/\r/evil.example/x', '/\n/evil.example/x']) {
+    assert.equal(parseCard(svc({ path })), undefined, JSON.stringify(path));
+  }
+  for (const path of ['/forecast', '/a/b?x=1', '/a%20b']) {
+    assert.notEqual(parseCard(svc({ path })), undefined, path);
+  }
+});
+
 test('parseCard ignores unknown fields', () => {
   assert.deepEqual(parseCard(card({ extra: 1 })), { payTo: PAY.toLowerCase() });
 });

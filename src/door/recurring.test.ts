@@ -219,6 +219,30 @@ test('proofReused compares a tx, an address without its query, and a report with
   assert.equal(proofReused(live, { report: 'three' }), false);
 });
 
+test('proofReused reads a respelled address as the file the site serves', () => {
+  const live = [
+    { claimId: 'a', state: 'paid', url: 'https://h1.x.test/log.json' },
+    { claimId: 'b', state: 'paid', url: 'https://h1.x.test/week/index.html' },
+    { claimId: 'c', state: 'paid', url: 'https://h1.x.test/index.html' },
+  ] as BountyClaim[];
+  // The site decodes each name and answers a folder with its index.html, so these are the same files.
+  for (const url of [
+    'https://h1.x.test/%6cog.json',
+    'https://h1.x.test/log%2ejson',
+    'https://h1.x.test/week/',
+    'https://h1.x.test/',
+    'https://h1.x.test./log.json',
+    'https://h1.x.test/log.json?week=2',
+  ]) {
+    assert.equal(proofReused(live, { url }), true, url);
+  }
+  // A different file, a decoded slash inside one name (never served), and a name that does not decode
+  // are not the file already used.
+  for (const url of ['https://h1.x.test/week-2.json', 'https://h1.x.test/week%2findex.html', 'https://h1.x.test/log%zz.json']) {
+    assert.equal(proofReused(live, { url }), false, url);
+  }
+});
+
 test('claim records from before recurring bounties load and keep their rules', () => {
   const { s, file, add } = store();
   const old = (id: string, wallet: number, state = 'pending') =>
