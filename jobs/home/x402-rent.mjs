@@ -203,6 +203,7 @@ export async function renewLoop({ leaseId, maxIntervals = 720, once = false }, d
   const { get, pay, now, sleep, log, paidThroughFile = () => undefined } = deps;
   let paid = 0;
   let failures = 0;
+  let bootingLogged = false;
   const retry = async () => {
     const ms = Math.min(RETRY_MS * 2 ** failures++, RETRY_MAX_MS);
     await sleep(ms);
@@ -230,6 +231,15 @@ export async function renewLoop({ leaseId, maxIntervals = 720, once = false }, d
     if (lease.state === 'closed' || lease.state === 'done' || st.body.stopped) {
       log(`renew: the lease is over (${lease.closedReason ?? lease.state}${st.body.stopped ? ', stopped by the door' : ''}). Open again with the same keys to get the same disk back.`);
       return 'over';
+    }
+    // A lease opened through the door is still booting for its first seconds;
+    // the host refuses a tick until it awaits the first one (409 not_running),
+    // which must not be read as the lease being over.
+    if (lease.state === 'booting') {
+      if (!bootingLogged) log('renew: the lease is still booting; waiting for the machine to start.');
+      bootingLogged = true;
+      await sleep(5_000);
+      continue;
     }
     const interval = (st.body.offer?.intervalSeconds ?? 3600) * 1000;
     // The box's own file is rewritten by the host on every tick, so it is never behind the door's cached read.
