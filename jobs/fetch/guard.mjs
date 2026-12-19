@@ -127,3 +127,7 @@ export async function checkUrl(url, { lookup = dnsLookup, lookupFailure = 'block
   }
   return { ok: true };
 }
+
+export function makeVerdictFor(check) {
+  return (url) => check(url);
+}

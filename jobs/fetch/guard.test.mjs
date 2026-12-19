@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isBlockedAddress, isBlockedHostname, checkUrl } from './guard.mjs';
+import { isBlockedAddress, isBlockedHostname, checkUrl, makeVerdictFor } from './guard.mjs';
 
 test('blocks loopback, private, link-local, CGNAT and unspecified IPv4', () => {
   for (const a of [
@@ -93,4 +93,13 @@ test('checkUrl refuses other schemes but lets data and about through', async () 
   assert.equal((await checkUrl('ftp://example.com/', { lookup })).ok, false);
   assert.equal((await checkUrl('data:text/plain,hi', { lookup })).ok, true);
   assert.equal((await checkUrl('about:blank', { lookup })).ok, true);
+});
+
+test('makeVerdictFor checks a second request to the same origin again', async () => {
+  let calls = 0;
+  const answers = [{ ok: true }, { ok: false, host: 'rebind.test', reason: 'blocked address' }];
+  const verdictFor = makeVerdictFor(async () => answers[calls++]);
+  assert.deepEqual(await verdictFor('https://rebind.test/a'), { ok: true });
+  assert.equal((await verdictFor('https://rebind.test/b')).ok, false);
+  assert.equal(calls, 2);
 });

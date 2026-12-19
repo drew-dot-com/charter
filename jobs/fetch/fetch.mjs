@@ -4,7 +4,7 @@
 // cannot start: /out/error.txt and exit 2.
 import { chromium } from 'playwright';
 import { writeFile } from 'node:fs/promises';
-import { checkUrl } from './guard.mjs';
+import { checkUrl, makeVerdictFor } from './guard.mjs';
 import { chromiumArgs } from './launch.mjs';
 import { shouldFollowRedirect, downgradeForRedirect, stripContentHeaders } from './redirect.mjs';
 import { collectPages, loadPage } from './pages.mjs';
@@ -53,22 +53,7 @@ async function main() {
     // redirects off and checks every hop before anything is fulfilled.
     // When a proxy resolves names itself, a local DNS miss is not a reason to refuse.
     const lookupFailure = proxy ? 'allow' : 'block';
-    const decisions = new Map();
-    const verdictFor = async (url) => {
-      let key;
-      try {
-        const u = new URL(url);
-        key = `${u.protocol}//${u.host}`;
-      } catch {
-        return { ok: false, host: url, reason: 'bad url' };
-      }
-      let verdict = decisions.get(key);
-      if (!verdict) {
-        verdict = await checkUrl(url, { lookupFailure });
-        decisions.set(key, verdict);
-      }
-      return verdict;
-    };
+    const verdictFor = makeVerdictFor((url) => checkUrl(url, { lookupFailure }));
 
     let blockedNavigation; // host that stopped the top-level navigation
     let pendingRedirect; // next hop of a top-level redirect, followed by navigate()
