@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { privateKeyToAccount } from 'viem/accounts';
 import { FitStore, type FitJob } from './jobs.js';
@@ -22,17 +23,35 @@ export function exec(cmd: string, args: string[], opts: { input?: string; timeou
     const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
-    const keep = (have: string, d: Buffer): string => (have.length >= MAX_OUTPUT_BYTES ? have : have + d.toString('utf8').slice(0, MAX_OUTPUT_BYTES - have.length));
-    child.stdout.on('data', (d: Buffer) => (stdout = keep(stdout, d)));
-    child.stderr.on('data', (d: Buffer) => (stderr = keep(stderr, d)));
+    // A decoder per stream: a multi-byte character can be split across pipe chunks, and decoding
+    // each chunk on its own turns both halves into replacement characters.
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
+    const keep = (have: string, text: string): string => {
+      if (have.length >= MAX_OUTPUT_BYTES) return have;
+      const kept = have + text.slice(0, MAX_OUTPUT_BYTES - have.length);
+      const last = kept.charCodeAt(kept.length - 1);
+      return kept.length < have.length + text.length && last >= 0xd800 && last <= 0xdbff ? kept.slice(0, -1) : kept;
+    };
+    child.stdout.on('data', (d: Buffer) => (stdout = keep(stdout, stdoutDecoder.write(d))));
+    child.stderr.on('data', (d: Buffer) => (stderr = keep(stderr, stderrDecoder.write(d))));
     const timer = setTimeout(() => child.kill('SIGKILL'), opts.timeoutMs);
-    child.on('error', (e) => {
+    let settled = false;
+    const finish = (result: ExecResult) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
-      resolve({ code: null, stdout, stderr: stderr + e.message });
+      resolve(result);
+    };
+    child.on('error', (e) => {
+      stdout = keep(stdout, stdoutDecoder.end());
+      stderr = keep(stderr, stderrDecoder.end());
+      finish({ code: null, stdout, stderr: stderr + e.message });
     });
     child.on('close', (code) => {
-      clearTimeout(timer);
-      resolve({ code, stdout, stderr });
+      stdout = keep(stdout, stdoutDecoder.end());
+      stderr = keep(stderr, stderrDecoder.end());
+      finish({ code, stdout, stderr });
     });
     child.stdin.on('error', () => {});
     child.stdin.end(opts.input ?? '');

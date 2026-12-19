@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 
 export type Exec = (
   args: string[],
@@ -42,9 +43,16 @@ export function execBytes(bin: string): ExecBytes {
       let size = 0;
       let stderr = '';
       let over = false;
+      // One decoder for stderr: a multi-byte character can be split across pipe chunks, and
+      // decoding each chunk on its own turns both halves into replacement characters.
+      const stderrDecoder = new StringDecoder('utf8');
       const timer = setTimeout(() => p.kill('SIGKILL'), timeoutMs);
+      let settled = false;
       const done = (code: number) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
+        stderr = (stderr + stderrDecoder.end()).slice(-4000);
         resolve({ code, stdout: over ? Buffer.alloc(0) : Buffer.concat(chunks), stderr, over });
       };
       p.stdout.on('data', (c: Buffer) => {
@@ -56,7 +64,7 @@ export function execBytes(bin: string): ExecBytes {
           p.kill('SIGKILL');
         } else chunks.push(c);
       });
-      p.stderr.on('data', (c: Buffer) => (stderr = (stderr + c.toString('utf8')).slice(-4000)));
+      p.stderr.on('data', (c: Buffer) => (stderr = (stderr + stderrDecoder.write(c)).slice(-4000)));
       p.on('error', (e) => {
         stderr ||= e.message;
         done(127);

@@ -24,3 +24,9 @@ test('exec feeds stdin, returns the exit code, and kills at the timeout', async 
   assert.equal((await exec('sleep', ['30'], { timeoutMs: 200 })).code, null);
   assert.equal((await exec('/no/such/program', [], { timeoutMs: 1000 })).code, null);
 });
+
+test('exec keeps a multi-byte character split across output chunks', async () => {
+  // The two bytes of é, written far enough apart to arrive as separate pipe chunks on each stream.
+  const script = "printf '\\303'; sleep 0.05; printf '\\251'; printf '\\303' >&2; sleep 0.05; printf '\\251' >&2";
+  assert.deepEqual(await exec('sh', ['-c', script], { timeoutMs: 5000 }), { code: 0, stdout: 'é', stderr: 'é' });
+});
