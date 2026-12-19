@@ -110,3 +110,11 @@ test('a thrown model call is tried again, but only SOLVE_TRIES times', async () 
   assert.deepEqual(await solveChallenge(model(99), 'w', 'c', 'x', none), { noAnswer: 'a model call failed' });
   assert.equal(calls, 3);
 });
+
+test('an answer at or past 1e21 is a plain decimal, not exponential notation', async () => {
+  assert.deepEqual(await solveChallenge(fake({ answer: 1e21 }, { answer: 1e21 }), 'w', 'c', TEXT), { answer: '1' + '0'.repeat(21) + '.00' });
+  assert.deepEqual(await solveChallenge(fake({ answer: 1.5e21 }, { answer: '1500000000000000000000' }), 'w', 'c', TEXT), {
+    answer: '15' + '0'.repeat(20) + '.00',
+  });
+  assert.deepEqual(await solveChallenge(fake({ answer: -1e21 }, { answer: -1e21 }), 'w', 'c', TEXT), { answer: '-1' + '0'.repeat(21) + '.00' });
+});
