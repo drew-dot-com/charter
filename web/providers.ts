@@ -66,6 +66,10 @@ export type WalletChoice =
 export function chooseWallet(found: readonly AnnouncedWallet[], chosen: string | undefined, injected: Eip1193 | undefined): WalletChoice {
   const picked = chosen ? found.find((w) => w.info.rdns === chosen) : undefined;
   if (picked) return { kind: 'provider', provider: picked.provider, rdns: picked.info.rdns };
+  // A pick that is not among the announced wallets asks again, even when only one other wallet
+  // has announced so far: using that one would connect (and later sign from) a wallet the renter
+  // did not choose, just because their pick was slower to announce or is no longer installed.
+  if (chosen && found.length >= 1) return { kind: 'pick', wallets: [...found] };
   if (found.length === 1) return { kind: 'provider', provider: found[0]!.provider, rdns: found[0]!.info.rdns };
   if (found.length > 1) return { kind: 'pick', wallets: [...found] };
   return injected ? { kind: 'provider', provider: injected } : { kind: 'none' };
