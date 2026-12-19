@@ -61,7 +61,8 @@ test('a repeating schedule keeps its place, sleeps again after its window, and s
   assert.equal(again.sleep!.sleepAt, undefined);
   assert.equal(nextWake({ wakeAt: T0, everyMinutes: 60 }, T0), T0 + HOUR);
   assert.equal(nextWake({ wakeAt: T0 + 1, everyMinutes: 60 }, T0), T0 + 1);
-  assert.equal(nextWake({ wakeAt: T0 }, T0 + 1), undefined, 'a single wake does not repeat');
+  assert.equal(nextWake({ wakeAt: T0 }, T0 + 1), T0, 'a single wake already past is due, not dropped: it does not repeat, and it is not lost');
+  assert.equal(fallAsleep(home(), T0, { wakeAt: T0 - MIN }).sleep!.wakeAt, T0 - MIN, 'a wake the door judged ahead, past on this clock, is kept');
 });
 
 test('parseSleep takes the three forms and nothing else', () => {
