@@ -48,7 +48,7 @@ export function replyGate(
   if (ctx.blocklist.has(bare(m.authorHandle))) return no('blocklisted author');
   const handle = bare(m.authorHandle);
   if (ctx.banned.some((w) => w.trim() && handle.includes(w.trim().toLowerCase()))) return no('banned word in handle');
-  if (!Number.isFinite(m.createdAt) || ctx.now - m.createdAt > MENTION_MAX_AGE_MS) return no('too old');
+  if (!Number.isFinite(m.createdAt) || Math.abs(ctx.now - m.createdAt) > MENTION_MAX_AGE_MS) return no('too old');
   if (s.repliedConversations.includes(m.conversationId)) return no('conversation already replied');
   if (s.repliesToday >= MAX_REPLIES_DAY) return no('daily reply cap: 20 replies today');
   if ((s.authorRepliesToday[m.authorId] ?? 0) >= MAX_REPLIES_AUTHOR_DAY) return no('author reply cap: 2 replies today');
