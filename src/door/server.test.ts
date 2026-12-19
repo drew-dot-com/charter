@@ -286,6 +286,49 @@ test('a home body naming charter-hermes reaches the host as that image; an offer
   }
 });
 
+test('a home with a paid hermes lease refuses a lease or rent under another image; a fresh home still opens', async () => {
+  const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl you@host';
+  const fresh = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA other@host';
+  const terms = { diskGiB: 10, retentionDays: 30, slots: 2 };
+  const withHermes: Offer = { ...OFFER, images: ['charter-home', 'charter-hermes'], home: terms };
+  const opened: Array<{ image: string; args: Record<string, string> }> = [];
+  let seq = 0;
+  const host = fakeHost({
+    open: async (job) => (opened.push(job), { leaseId: (seq++).toString(16).padStart(32, '0'), state: 'awaiting_first_tick' }),
+  });
+  const d = await start(host, { offers: async () => [withHermes] });
+  try {
+    const homeId = homeIdOf(normalizeSshKeys([key])!);
+    d.ledger.open({ leaseId: 'e'.repeat(32), offerId: OFFER_ID, createdAt: 5, offer: snapshotOffer(withHermes), fee: '100', homeId, image: 'charter-hermes' });
+    d.ledger.renterTick('e'.repeat(32), '0xpayer');
+    d.registry.setHomeHost(homeId, OFFER.hostId);
+    // The image defaults to charter-home: refused on both open routes, and the host is never asked.
+    const def = await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: [key] } });
+    assert.equal(def.status, 400);
+    assert.deepEqual(await def.json(), { error: 'image_mismatch' });
+    const named = await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: [key], image: 'charter-home' } });
+    assert.equal(named.status, 400);
+    assert.deepEqual(await named.json(), { error: 'image_mismatch' });
+    const rent = await d.post('/v1/rent', { offerId: OFFER_ID, home: { sshKeys: [key] } });
+    assert.equal(rent.status, 400);
+    assert.deepEqual(await rent.json(), { error: 'image_mismatch' });
+    assert.deepEqual(opened, []);
+    // The home's own image still opens, on both routes.
+    const ok = await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: [key], image: 'charter-hermes' } });
+    assert.equal(ok.status, 200);
+    assert.equal(opened.at(-1)!.image, 'charter-hermes');
+    const okRent = await d.post('/v1/rent', { offerId: OFFER_ID, home: { sshKeys: [key], image: 'charter-hermes' } });
+    assert.equal(okRent.status, 200);
+    assert.equal(opened.at(-1)!.image, 'charter-hermes');
+    // A home with no paid lease yet takes the body's image as before.
+    const freshOpen = await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: [fresh] } });
+    assert.equal(freshOpen.status, 200);
+    assert.equal(opened.at(-1)!.image, 'charter-home');
+  } finally {
+    d.close();
+  }
+});
+
 test('GET /v1/offers lists in the door\'s ranking: a proven 0.95 host before a cheaper new host, a host below the floor next, one waiting for funding last', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'door-rank-'));
   const record = (hostId: string, finished: number, hostFailed: number) => ({
