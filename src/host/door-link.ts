@@ -23,7 +23,9 @@ export function doorWatch(o: { doorUrl: string; fetch?: typeof fetch; timeoutMs?
   const timeoutMs = o.timeoutMs ?? DOOR_LINK_TIMEOUT_MS;
   let door: `0x${string}` | undefined;
   let timer: NodeJS.Timeout | undefined;
+  let generation = 0;
   const refresh = async (): Promise<void> => {
+    const gen = ++generation;
     const signal = AbortSignal.timeout(timeoutMs);
     try {
       const res = await f(`${o.doorUrl}/v1/door`, { headers: { accept: 'application/json' }, signal });
@@ -31,6 +33,7 @@ export function doorWatch(o: { doorUrl: string; fetch?: typeof fetch; timeoutMs?
         if (signal.aborted) throw signal.reason ?? e;
         return null;
       })) as { payer?: unknown } | null;
+      if (gen !== generation) return; // a newer refresh started; its answer, not this stale one, decides
       if (!res.ok || typeof body?.payer !== 'string' || !ADDRESS.test(body.payer)) {
         o.log(`door ${o.doorUrl} gave no payer address (status ${res.status}); keeping ${door ?? 'none'}`);
         return;
@@ -38,6 +41,7 @@ export function doorWatch(o: { doorUrl: string; fetch?: typeof fetch; timeoutMs?
       if (body.payer.toLowerCase() !== door?.toLowerCase()) o.log(`door payer is ${body.payer}`);
       door = body.payer as `0x${string}`;
     } catch (e) {
+      if (gen !== generation) return;
       o.log(`door ${o.doorUrl} unreachable: ${String(e instanceof Error ? e.message : e).slice(0, 160)}; keeping ${door ?? 'none'}`);
     }
   };
