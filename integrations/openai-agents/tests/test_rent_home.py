@@ -110,6 +110,21 @@ class CharterOpenAIAgentsExampleTests(unittest.IsolatedAsyncioTestCase):
                 ["charter_rent_home", "charter_lease", "charter_lease"],
             )
 
+    async def test_lease_for_another_id_stops_before_extend(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            server, call_log = self.fake_server(Path(tmp), "wrong_lease")
+            with self.assertRaisesRegex(rent_home.ToolRefusal, "different lease"):
+                await rent_home.run_example(
+                    PUBLIC_KEY,
+                    server,
+                    poll_interval_seconds=0,
+                    max_lease_polls=3,
+                )
+            self.assertEqual(
+                [call["name"] for call in self.calls(call_log)],
+                ["charter_rent_home", "charter_lease"],
+            )
+
     async def test_polling_waits_the_full_timeout(self) -> None:
         sleeps: list[float] = []
 
