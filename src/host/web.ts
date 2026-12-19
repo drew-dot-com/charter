@@ -52,8 +52,12 @@ function refuse(res: ServerResponse, home: NotServing): void {
   if (home === 'off') return note(res, 404, 'This home has no web address.');
   if (home === 'stopped') return note(res, 503, 'This home is not running.');
   if (home.wakeAt === undefined) return note(res, 503, 'This home is asleep.');
+  // A wake time no Date can hold (parseSleep at the host takes any safe integer) has no
+  // date or retry delay to name: say asleep plainly instead of throwing out of the handler.
+  const when = new Date(home.wakeAt);
+  if (Number.isNaN(when.getTime())) return note(res, 503, 'This home is asleep.');
   if (!res.headersSent) res.setHeader('retry-after', String(Math.max(1, Math.ceil((home.wakeAt - Date.now()) / 1000))));
-  return note(res, 503, `This home is asleep until ${new Date(home.wakeAt).toISOString()}.`);
+  return note(res, 503, `This home is asleep until ${when.toISOString()}.`);
 }
 
 function passed(headers: IncomingMessage['headers']): Record<string, string | string[]> {
