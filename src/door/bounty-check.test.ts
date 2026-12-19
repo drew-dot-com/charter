@@ -121,3 +121,13 @@ test('bounties check: a weekly-fault claim passes the limits and is left to a pe
   assert.match(s.out.join('\n'), /READ IT: /);
   assert.equal(await s.run('nope', async () => ''), 1);
 });
+
+test('bounties check: a recurring claim for a period the wallet did not pay for fails, instead of passing to a person', async () => {
+  const s = setup(); // the lease paid for period 1 only
+  const c = s.store.add('weekly-fault', { payoutWallet: ME, leaseId: LEASE, report: 'r' }, 't', { ...s.period, period: 2, periodStart: START + 7 * DAY });
+  assert.equal(await s.run(c.claimId, async () => assert.fail('nothing to fetch')), 1);
+  const text = s.out.join('\n');
+  assert.match(text, /0 paid hours/);
+  assert.match(text, /FAIL: only 0 paid hours in period 2, needs 144/);
+  assert.doesNotMatch(text, /READ IT/);
+});
