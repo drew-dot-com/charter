@@ -915,6 +915,8 @@ test('sleep says why it was refused, and what to do about a lost answer', async 
     return r.err;
   };
   assert.match(await err(409, { error: 'not_enough_paid', ticksNeeded: 2 }), /pay 2 more first/);
+  assert.match(await err(409, { error: 'not_enough_paid', ticksNeeded: 0 }), /pay more first/);
+  assert.match(await err(409, { error: 'not_enough_paid', ticksNeeded: -5 }), /pay more first/);
   assert.match(await err(409, { error: 'grant_home' }), /paid by a grant cannot sleep/);
   assert.match(await err(502, { error: 'host_unreachable' }), /may or may not have changed/);
 });
