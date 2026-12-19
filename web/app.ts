@@ -711,7 +711,7 @@ async function readStatus(p: LeasePage): Promise<void> {
     if (!p.alive) return;
     const lease = (a.body as { lease?: Lease } | undefined)?.lease;
     if (a.status === 200 && lease) {
-      applyStatus(p.t, lease);
+      applyStatus(p.t, lease, (a.body as { stopped?: unknown }).stopped === true);
       p.notice = undefined;
       const offer = parseOffer((a.body as { offer?: unknown }).offer);
       if (offer) {
@@ -867,7 +867,8 @@ function render(p: LeasePage): void {
   ui.throughSub.textContent = lease && lease.state === 'awaiting_first_tick' && next ? next : ui.throughSub.textContent;
 
   const closed = lease?.state === 'closed' ? (lease.closedReason ? CLOSE_REASON[lease.closedReason] : undefined) ?? 'The lease closed.' : '';
-  const needsWallet = !dev && !wallet && !!lease && !isFinal(lease);
+  // A halt with no retry (the door stopped the lease, say) takes no further payment: no wallet is asked for.
+  const needsWallet = !dev && !wallet && !!lease && !isFinal(lease) && !(p.t.halt && !p.t.halt.retry);
   // The announced wallets are in the key: a second wallet announcing late must rebuild the connect box
   // with its picker, or Connect throws CHOOSE_WALLET with no picker ever appearing to choose from.
   setRegion(ui.msg, `${p.t.halt?.message}|${p.t.halt?.retry}|${p.notice}|${closed}|${needsWallet}|${lease?.state}|${announcedWalletsKey(wallets)}`, () => {

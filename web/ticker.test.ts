@@ -234,6 +234,36 @@ test('a stale status never takes back the state the page has seen: a running lea
   assert.equal(shouldTick(s, 140_000), true);
 });
 
+test('a status that says the door stopped the lease halts the page at once, in the words of the 409 stopped answer', () => {
+  const STOPPED = { message: 'The door stopped this lease. No further payment will be taken.', retry: false };
+  // The host counted the first tick but the door's send timed out: the door stopped the lease. The tick answered
+  // 502, so the page shows a retryable halt; the status read it asks for says running, paid for an hour, stopped.
+  const s = started();
+  s.intervalSeconds = 3600;
+  s.halt = { message: 'The door could not take this payment (502 host_timeout).', retry: true };
+  applyStatus(s, lease({ state: 'running', paidIntervals: 1, paidThrough: 3_700_000 }), true);
+  assert.deepEqual(s.halt, STOPPED);
+  assert.equal(shouldTick(s, 3_699_999), false, 'no tick the door would refuse');
+  // "Try again" or a reload: the next status still says stopped.
+  clearHalt(s);
+  applyStatus(s, lease({ state: 'running', paidIntervals: 1, paidThrough: 3_700_000 }), true);
+  assert.deepEqual(s.halt, STOPPED);
+  const fresh = newTickState();
+  applyStatus(fresh, lease({ state: 'running', paidIntervals: 1, paidThrough: 3_700_000 }), true);
+  assert.deepEqual(fresh.halt, STOPPED);
+  // A halt that already says why the ticks ended is kept; a lease that is over needs no word; not stopped, no halt.
+  const dup = started();
+  dup.halt = { message: 'The host had already counted this payment, so the door stopped this lease.', retry: false };
+  applyStatus(dup, lease(), true);
+  assert.equal(dup.halt?.message, 'The host had already counted this payment, so the door stopped this lease.');
+  const over = started();
+  applyStatus(over, lease({ state: 'closed', closedReason: 'missed_tick', paidIntervals: 1 }), true);
+  assert.equal(over.halt, undefined);
+  const live = started();
+  applyStatus(live, lease({ state: 'running', paidIntervals: 1, paidThrough: 3_700_000 }), false);
+  assert.equal(live.halt, undefined);
+});
+
 test('a page that has left sends nothing and changes nothing after a wait', async () => {
   const s = started();
   let alive = true;
@@ -241,4 +271,34 @@ test('a page that has left sends nothing and changes nothing after a wait', asyn
   await runTick(s, t.deps);
   assert.deepEqual(t.posts, [0]);
   assert.equal(s.nextIndex, 0);
+});
+
+test('a stopped status that lands during the retry_later wait sends no second tick', async () => {
+  const running = lease({ state: 'running', paidIntervals: 1, paidThrough: 130_000 });
+  const s = started({ state: 'running', paidIntervals: 1, paidThrough: 130_000 });
+  s.intervalSeconds = 30;
+  const t = rig([err(503, 'retry_later'), ok(2, 160_000)], { sleep: async () => void applyStatus(s, running, true) });
+  t.clock.t = 115_000;
+  await runTick(s, t.deps);
+  assert.deepEqual(t.posts, [1], 'one send only');
+  assert.equal(s.halt?.retry, false);
+});
+
+test('a stopped status that lands while a tick is out is kept when the tick then fails', async () => {
+  const running = lease({ state: 'running', paidIntervals: 1, paidThrough: 130_000 });
+  for (const fail of [err(502, 'host_timeout'), new Error('wallet refused')]) {
+    const s = started({ state: 'running', paidIntervals: 1, paidThrough: 130_000 });
+    s.intervalSeconds = 30;
+    const t = rig([], {
+      post: async () => {
+        applyStatus(s, running, true);
+        if (fail instanceof Error) throw fail;
+        return fail;
+      },
+    });
+    t.clock.t = 115_000;
+    await runTick(s, t.deps);
+    assert.equal(s.halt?.retry, false);
+    assert.equal(s.halt?.message, 'The door stopped this lease. No further payment will be taken.');
+  }
 });
