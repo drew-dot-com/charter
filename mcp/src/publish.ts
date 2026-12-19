@@ -221,7 +221,8 @@ export const publishIo: PublishIo = {
       const chunks: Uint8Array[] = [];
       let n = 0;
       for await (const c of res.body) {
-        chunks.push(c);
+        // A chunk can cross the cap whole: keep only what fits, so at most maxBytes comes back.
+        chunks.push(c.subarray(0, Math.max(0, maxBytes - n)));
         if ((n += c.length) >= maxBytes) break;
       }
       return Buffer.concat(chunks);
