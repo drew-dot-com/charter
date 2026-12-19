@@ -250,10 +250,12 @@ export async function checkResidents(d: {
 
 /**
  * Reads a resident's card for the door: https only, exactly CARD_PATH, no query or hash, a url that URL
- * parsing leaves as it is, through safeFetch (no redirect, no private address, CARD_MAX_BYTES), and a 2xx
- * answer.
+ * parsing leaves as it is, through safeFetch (no redirect, no private address, CARD_MAX_BYTES), a 2xx
+ * answer, and `Access-Control-Allow-Origin: *`: the residents page reads the card in the visitor's
+ * browser, so a card without that header lists and then never shows its name or services there. The
+ * fetch is a parameter so tests can answer without a network.
  */
-export function doorFetchCard(): (url: string) => Promise<string> {
+export function doorFetchCard(fetchFn: typeof safeFetch = safeFetch): (url: string) => Promise<string> {
   return async (url) => {
     let u: URL;
     try {
@@ -265,14 +267,16 @@ export function doorFetchCard(): (url: string) => Promise<string> {
     if (url.includes('/..') || url.includes('/./') || url.includes('\\') || url.endsWith('?') || url.endsWith('#') || u.href !== url) {
       throw new Error('card url refused');
     }
-    const res = await safeFetch(url, { maxBytes: CARD_MAX_BYTES });
-    if (res.status < 200 || res.status > 299) {
+    const res = await fetchFn(url, { maxBytes: CARD_MAX_BYTES });
+    if (res.status < 200 || res.status > 299 || res.headers.get('access-control-allow-origin') !== '*') {
       try {
         await res.body?.cancel();
       } catch {
         // The body is dropped either way.
       }
-      throw new Error(`card answered ${res.status}`);
+      throw new Error(
+        res.status < 200 || res.status > 299 ? `card answered ${res.status}` : 'card answered without Access-Control-Allow-Origin: *',
+      );
     }
     return await res.text();
   };

@@ -43,6 +43,9 @@ test('a missing resident-facts.md answers 503 on /about and the card keeps answe
     }
     assert.ok(card, `card server never answered: ${stderr}`);
     assert.equal(card.status, 200);
+    // The residents page reads the card cross-origin in a visitor's browser, and the door
+    // refuses a card without this header, so our own card server must send it.
+    assert.equal(card.headers.get('access-control-allow-origin'), '*');
     assert.equal(await card.text(), '{"name":"resident"}\n');
 
     const about = await fetch(`${base}/about`);
