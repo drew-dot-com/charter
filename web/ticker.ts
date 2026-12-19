@@ -145,7 +145,9 @@ export async function runTick(s: TickState, deps: TickDeps): Promise<void> {
             return;
           }
           await deps.sleep(RETRY_LATER_DELAY_MS);
-          if (!deps.alive()) return;
+          // The lease may have finished, or a halt may have landed, while waiting:
+          // a retry is a new send, so it needs the same readiness the first send had.
+          if (!deps.alive() || !ready(s, deps.now())) return;
           continue;
         case 'resync':
           if (++s.resyncs > MAX_RESYNCS) {
