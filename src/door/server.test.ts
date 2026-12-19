@@ -2211,6 +2211,41 @@ test('rent and tick: a host tick answer cannot overwrite the door leaseId or sta
   }
 });
 
+test('rent and tick: a host tick answer cannot book paid time far past the intervals the door paid for', async () => {
+  // One 30 s interval is bought per tick, so a paidThrough a year out is not time anyone paid for: shown to
+  // the renter and kept in the ledger, it would hold the home home_in_use long after the lease ended.
+  const year = 365 * 86_400_000;
+  const host = fakeHost({
+    tick: async () => ({ paidIntervals: 1_000_000, paidThrough: 1_000_000 + year, duplicate: false }),
+  });
+  const d = await start(host);
+  try {
+    const r = await d.post('/v1/rent', { offerId: OFFER_ID, urls: URLS });
+    assert.equal(r.status, 200);
+    const body = (await r.json()) as Record<string, unknown>;
+    assert.equal(body.paidIntervals, undefined, 'intervals no tick bought are not shown as paid');
+    assert.equal(body.paidThrough, undefined, 'paid time no tick bought is not shown as paid');
+    assert.equal(d.ledger.get(LEASE)!.paidThrough, undefined, 'and not kept in the ledger');
+    assert.equal(d.ledger.get(LEASE)!.ticksPaidToHost, 1, 'the tick itself still counts');
+  } finally {
+    d.close();
+  }
+  // Paid ahead, the same door keeps the host's word: two intervals bought at once run two intervals out.
+  const ahead = fakeHost({
+    tick: async (_id, index) => ({ paidIntervals: index + 1, paidThrough: 1_000_000 + (index + 1) * 30_000, duplicate: false }),
+  });
+  const d2 = await start(ahead);
+  try {
+    const r = await d2.post('/v1/rent', { offerId: OFFER_ID, urls: URLS });
+    assert.equal(((await r.json()) as Record<string, unknown>).paidThrough, 1_030_000);
+    const t = await d2.post(`/v1/leases/${LEASE}/ticks`, { index: 1 });
+    assert.deepEqual(await t.json(), { paidIntervals: 2, paidThrough: 1_060_000, duplicate: false });
+    assert.equal(d2.ledger.get(LEASE)!.paidThrough, 1_060_000);
+  } finally {
+    d2.close();
+  }
+});
+
 test('rent: with no offerId the door picks the cheapest listed offer that carries the job image', async () => {
   const pricey: Offer = { ...OFFER, id: 'o2', tickPrice: 9000n };
   const host = fakeHost();
@@ -3301,7 +3336,8 @@ test('output and receipt: a malformed host 200 part answers 502 bad_host_answer 
 test('a home that already has a running lease answers 409 home_in_use before payment; one the door has not seen running gets 409 from the host answer', async () => {
   let paidThrough = 0;
   const m = multiHost({ tick: async (_id, index) => ({ paidIntervals: index + 1, paidThrough, duplicate: false }) });
-  const offers = async () => [{ ...OFFER, images: ['charter-home'], home: HOME_TERMS }];
+  // An hourly home offer: one tick buys the hour paidThrough below runs to.
+  const offers = async () => [{ ...OFFER, intervalSeconds: 3600, images: ['charter-home'], home: HOME_TERMS }];
   const d = await start(m.host, { offers, api: m.api });
   try {
     paidThrough = d.clock.t + 3_600_000;
