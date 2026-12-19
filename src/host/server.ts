@@ -66,7 +66,7 @@ export function openHandler(deps: HostDeps): express.RequestHandler {
   const maxLeases = deps.maxLeases ?? 1;
   const maxHomes = deps.maxHomes ?? 0;
   // A sleeping home holds no slot, until it is due to wake: then it goes before a new renter.
-  const holdsSlot = (l: Lease): boolean => isLive(l) && (holdsBox(l) || wakeDue(l, now()));
+  const holdsSlot = (l: Lease): boolean => boxLeft(l) || (isLive(l) && (holdsBox(l) || wakeDue(l, now())));
   const live = (): number => store.all().filter(holdsSlot).length;
 
   return async (req, res) => {
