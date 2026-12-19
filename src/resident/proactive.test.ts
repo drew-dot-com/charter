@@ -179,6 +179,20 @@ test('Charter is named only where the author asked, and then with who is speakin
   assert.ok(asked.commented[0]!.text.endsWith(disclosure(SITE)));
 });
 
+test('a dry run would-comment does not consume the post: going live comments on it', async () => {
+  const r = rig({ verdict: 'fact', feed: [mbPost()], dryRun: true });
+  quiet(r);
+  await r.tick();
+  assert.equal(r.commented.length, 0);
+  assert.ok(r.told.some((t) => t.startsWith('would comment')), r.told.join('\n'));
+  assert.deepEqual(r.store.get().outsideSeen, []);
+  assert.deepEqual(r.store.get().dryOutsideSeen, ['x1']);
+  r.deps.cfg.dryRun = false;
+  await r.tick();
+  assert.deepEqual(r.commented.map((c) => c.postId), ['x1']);
+  assert.deepEqual(r.store.get().dryOutsideSeen, []);
+});
+
 test('most posts get silence and are judged once', async () => {
   const r = rig({ verdict: 'none', feed: [mbPost()] });
   quiet(r);

@@ -47,6 +47,8 @@ export interface ResidentState {
   outside: OutsideRow[];
   /** Other agents' posts already judged, whatever came of it (the last 2000). */
   outsideSeen: string[];
+  /** Other agents' posts a dry run judged (the last 2000); cleared on going live so they can be commented for real. */
+  dryOutsideSeen: string[];
   lastOutsideAt?: number;
   /** When the direct replies under `outside` were last read. */
   lastOutsideReadAt?: number;
@@ -62,7 +64,7 @@ export const SET_ASIDE_REASON = 'the state file did not parse and was set aside'
 const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 
 function fresh(day: string): ResidentState {
-  return { day, repliesToday: 0, authorRepliesToday: {}, handled: [], dryHandled: [], sent: [], verifyFailStreak: 0, removedStreak: 0, haltAnnounced: false, haltPauseSeen: false, ownPostIds: [], posts: [], droppedTopics: [], outside: [], outsideSeen: [] };
+  return { day, repliesToday: 0, authorRepliesToday: {}, handled: [], dryHandled: [], sent: [], verifyFailStreak: 0, removedStreak: 0, haltAnnounced: false, haltPauseSeen: false, ownPostIds: [], posts: [], droppedTopics: [], outside: [], outsideSeen: [], dryOutsideSeen: [] };
 }
 
 /** The resident's own state, one JSON file. Every update re-reads it first. */
@@ -82,6 +84,7 @@ export class ResidentStore {
     if (s.sent.length > SENT_MAX) s.sent = s.sent.slice(-SENT_MAX);
     if (s.outside.length > SENT_MAX) s.outside = s.outside.slice(-SENT_MAX);
     if (s.outsideSeen.length > HANDLED_MAX) s.outsideSeen = s.outsideSeen.slice(-HANDLED_MAX);
+    if (s.dryOutsideSeen.length > HANDLED_MAX) s.dryOutsideSeen = s.dryOutsideSeen.slice(-HANDLED_MAX);
     this.write(s);
     return s;
   }
@@ -171,6 +174,7 @@ function checked(raw: Record<string, unknown>, day: string): ResidentState {
     droppedTopics: isStrs(raw.droppedTopics) ? raw.droppedTopics : d.droppedTopics,
     outside: Array.isArray(raw.outside) && raw.outside.every(isOutside) ? raw.outside : d.outside,
     outsideSeen: isStrs(raw.outsideSeen) ? raw.outsideSeen : d.outsideSeen,
+    dryOutsideSeen: isStrs(raw.dryOutsideSeen) ? raw.dryOutsideSeen : d.dryOutsideSeen,
   };
   if (isNum(raw.haltedAt)) s.haltedAt = raw.haltedAt;
   if (typeof raw.haltReason === 'string') s.haltReason = raw.haltReason;

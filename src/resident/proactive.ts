@@ -215,11 +215,11 @@ export async function draftOutside(deps: ProactiveDeps, p: MbPost, verdict: 'fac
 }
 
 /** Whether a post may be judged at all: every rule that needs no model. */
-export function outsideGate(p: MbPost, s: ResidentState, ctx: { selfName: string; blocklist: Set<string>; banned: readonly string[]; now: number }): boolean {
+export function outsideGate(p: MbPost, s: ResidentState, ctx: { selfName: string; blocklist: Set<string>; banned: readonly string[]; now: number; dryRun?: boolean }): boolean {
   const name = p.authorName.trim().toLowerCase();
   if (!p.id || !p.authorId || !name || name === ctx.selfName.trim().toLowerCase() || p.closed) return false;
   if (!(p.createdAt > 0) || ctx.now - p.createdAt > OUTSIDE_MAX_AGE_MS) return false;
-  if (s.outsideSeen.includes(p.id) || s.outside.some((r) => r.postId === p.id)) return false;
+  if (s.outsideSeen.includes(p.id) || (ctx.dryRun && s.dryOutsideSeen.includes(p.id)) || s.outside.some((r) => r.postId === p.id)) return false;
   if (s.outside.some((r) => r.authorId === p.authorId && ctx.now - r.at < OUTSIDE_AUTHOR_REST_MS)) return false;
   if (ctx.blocklist.has(name) || ctx.banned.some((w) => w.trim() && name.includes(w.trim().toLowerCase()))) return false;
   return NEAR.test(`${p.title}\n${p.text}`);
@@ -367,7 +367,8 @@ async function postTick(deps: ProactiveDeps, log: Log): Promise<void> {
 export async function outsidePass(deps: ProactiveDeps, log: Log, onDraft?: (p: MbPost, verdict: Verdict, text: string) => void): Promise<void> {
   const { store, cfg, mb } = deps;
   const { facts, files } = await factSheet(deps);
-  const ctx = { selfName: cfg.agentName, blocklist: files.blocklist, banned: files.rules.banned, now: deps.now() };
+  const ctx = { selfName: cfg.agentName, blocklist: files.blocklist, banned: files.rules.banned, now: deps.now(), dryRun: cfg.dryRun };
+  const markSeen = (id: string) => store.update((s) => void (cfg.dryRun ? s.dryOutsideSeen : s.outsideSeen).push(id));
   const near = new Map<string, MbPost>();
   for (const sub of OUTSIDE_SUBMOLTS) {
     try {
@@ -388,12 +389,12 @@ export async function outsidePass(deps: ProactiveDeps, log: Log, onDraft?: (p: M
       continue;
     }
     if (!outsideGate({ ...p, authorName: p.authorName || listed.authorName }, store.get(), ctx) || preFilter(`${p.title}\n${p.text}`, files.rules)) {
-      store.update((s) => void s.outsideSeen.push(p.id));
+      markSeen(p.id);
       continue;
     }
     judged++;
     const verdict = await judge(deps, p, facts);
-    store.update((s) => void s.outsideSeen.push(p.id));
+    markSeen(p.id);
     if (verdict === 'none') {
       onDraft?.(p, verdict, '');
       continue;
@@ -486,6 +487,10 @@ export async function proactiveTick(deps: ProactiveDeps): Promise<void> {
     return;
   }
   if (deps.now() < (store.get().nextAllowedAt ?? 0) || Math.abs(deps.now() - (store.get().lastSendAt ?? 0)) < SEND_GAP_MS) return;
+  // Going live: what a dry run would have commented on is judged and commented for real,
+  // and the dry pass's outside stamp does not delay the first live pass.
+  if (!cfg.dryRun && store.get().dryOutsideSeen.length)
+    store.update((s) => { s.dryOutsideSeen = []; delete s.lastOutsideAt; });
   const log = logger(deps);
   const room = (): boolean => deps.kill.get().geminiCallsToday + CALLS_PER_JOB + GEMINI_RESERVE <= cfg.geminiCallsCapDay;
   try {
