@@ -83,7 +83,7 @@ export function parseReport(raw: string): FitReport {
   // A script that ignores the timeout's TERM is KILLed after the 5 s grace and `timeout` reports 137,
   // the same code as an OOM kill; only that path runs to SCRIPT_SECONDS + 5, so the seconds tell them apart.
   const verdict: Verdict =
-    code === 0 ? 'fits' : code === 124 || (code === 137 && secs >= SCRIPT_SECONDS + 5) ? 'timed_out' : code === 137 ? 'killed' : 'script_failed';
+    code === 0 ? 'fits' : (code === 124 && secs >= SCRIPT_SECONDS) || (code === 137 && secs >= SCRIPT_SECONDS + 5) ? 'timed_out' : code === 137 ? 'killed' : 'script_failed';
   const summary =
     verdict === 'fits'
       ? `The script ended with exit code 0. Memory in use peaked at ${peak} MiB of ${HOME_MEMORY_MIB} and was ${after} MiB ${SETTLE_SECONDS} seconds after it ended.`

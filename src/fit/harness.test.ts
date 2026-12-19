@@ -17,10 +17,15 @@ test('a report line with exit code 0 is the verdict fits, with the numbers', () 
 });
 
 test('exit codes 124, 137 and others are timed_out, killed and script_failed', () => {
-  const line = (code: number): string => `FITREPORT base=1 peak=2 after=1 disk0=1 disk1=1 code=${code} secs=3\nFITOUTPUT\n`;
-  assert.equal(parseReport(line(124)).verdict, 'timed_out');
+  const line = (code: number, secs = 3): string => `FITREPORT base=1 peak=2 after=1 disk0=1 disk1=1 code=${code} secs=${secs}\nFITOUTPUT\n`;
+  assert.equal(parseReport(line(124, 6)).verdict, 'script_failed');
+  assert.ok(parseReport(line(124, 6)).summary.includes('exit code 124'));
+  assert.equal(parseReport(line(124, 599)).verdict, 'script_failed');
+  assert.equal(parseReport(line(124, 600)).verdict, 'timed_out');
+  assert.equal(parseReport(line(124, 605)).verdict, 'timed_out');
   assert.equal(parseReport(line(137)).verdict, 'killed');
   assert.equal(parseReport(line(2)).verdict, 'script_failed');
+  assert.equal(parseReport(line(0)).verdict, 'fits');
 });
 
 test('a script that ignores the timeout TERM and is KILLed after the grace is timed_out, not killed', () => {
