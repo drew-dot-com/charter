@@ -217,10 +217,18 @@ export async function freeBytes(dir: string): Promise<number> {
  * leave the host with none. A missing directory, or one with no disks, is 0.
  */
 export async function pendingGrowthBytes(homesDir: string): Promise<number> {
-  const names = await readdir(homesDir).catch(() => [] as string[]);
+  // Only a missing directory has no disks: one that cannot be read must not count as no pending
+  // growth, or homeDisksFit admits new disks against space the existing ones may still take.
+  const names = await readdir(homesDir).catch((e: NodeJS.ErrnoException) => {
+    if (e.code === 'ENOENT') return [] as string[];
+    throw e;
+  });
   let total = 0;
   for (const name of names) {
-    const s = await stat(diskPath(homesDir, name)).catch(() => undefined);
+    const s = await stat(diskPath(homesDir, name)).catch((e: NodeJS.ErrnoException) => {
+      if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return undefined;
+      throw e;
+    });
     if (!s?.isFile()) continue;
     // `blocks` counts 512-byte units whatever the filesystem's block size.
     total += Math.max(0, s.size - s.blocks * 512);
