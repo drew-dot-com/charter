@@ -40,3 +40,18 @@ test('stripContentHeaders drops the body headers and keeps the rest', () => {
   assert.deepEqual(stripContentHeaders(headers), { accept: '*/*' });
   assert.deepEqual(headers, { 'content-length': '11', 'content-type': 'application/json', accept: '*/*' });
 });
+
+test('stripContentHeaders drops every header describing the dropped body, not just length and type', () => {
+  const headers = {
+    'content-length': '11',
+    'content-type': 'application/json',
+    'content-encoding': 'gzip',
+    'content-language': 'en',
+    'content-location': '/posted',
+    'content-digest': 'sha-256=:abc:',
+    'content-md5': 'abc',
+    authorization: 'Bearer x',
+    accept: '*/*',
+  };
+  assert.deepEqual(stripContentHeaders(headers), { authorization: 'Bearer x', accept: '*/*' });
+});
