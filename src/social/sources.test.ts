@@ -107,3 +107,21 @@ test('other payers are untouched, and without allowAddress nothing is remapped',
   assert.ok(!('error' in b));
   assert.equal(b.leases[1]!.payer, BILLER);
 });
+
+test('each biller lease takes the newest eligible allowance for its own home', () => {
+  const d = dir();
+  writeFileSync(join(d, 'door-ledger.json'), JSON.stringify([
+    { ...lease, leaseId: 'L1', payer: BILLER, homeId: 'H1', createdAt: 50, lastTickAt: 90 },
+    { ...lease, leaseId: 'L2', payer: BILLER, homeId: 'H2', createdAt: 50, lastTickAt: 90 },
+    { ...lease, leaseId: 'L3', payer: BILLER, homeId: 'H3', createdAt: 50, lastTickAt: 90 },
+  ]));
+  writeFileSync(join(d, 'allowances.jsonl'),
+    allow({ allowanceId: 'A1', homeId: 'H1', createdAt: 10, account: '0xH1Old' }) +
+    allow({ allowanceId: 'A2', homeId: 'H2', createdAt: 80, account: '0xH2New' }) +
+    allow({ allowanceId: 'A3', homeId: 'H1', createdAt: 40, account: '0xH1New' }) +
+    allow({ allowanceId: 'A4', homeId: 'H2', createdAt: 20, account: '0xH2Old' }) +
+    allow({ allowanceId: 'A5', homeId: 'H1', createdAt: 200, account: '0xH1Later' }));
+  const s = readSources(d, { allowAddress: BILLER });
+  assert.ok(!('error' in s));
+  assert.deepEqual(s.leases.map((l) => l.payer), ['0xh1new', '0xh2new', undefined]);
+});

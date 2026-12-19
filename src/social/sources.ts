@@ -61,10 +61,16 @@ function payerBehindBiller(leases: DoorLease[], allowancesText: string | undefin
     else byId.delete(a.allowanceId);
   }
   const allowances = [...byId.values()].sort((x, y) => y.createdAt - x.createdAt);
+  const allowancesByHome = new Map<string, AllowanceLite[]>();
+  for (const a of allowances) {
+    const forHome = allowancesByHome.get(a.homeId);
+    if (forHome) forHome.push(a);
+    else allowancesByHome.set(a.homeId, [a]);
+  }
   return leases.map((l) => {
     if (l.payer?.toLowerCase() !== biller) return l;
     const at = l.lastTickAt ?? l.createdAt;
-    const hit = l.homeId ? allowances.find((a) => a.homeId === l.homeId && a.createdAt <= at) : undefined;
+    const hit = l.homeId ? allowancesByHome.get(l.homeId)?.find((a) => a.createdAt <= at) : undefined;
     const { payer: _biller, ...rest } = l;
     return hit ? { ...rest, payer: hit.account } : rest;
   });
