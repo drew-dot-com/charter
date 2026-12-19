@@ -198,7 +198,7 @@ export class GrantStore {
   grantWeb(homeId: string): 'on' | 'static' | undefined {
     const mine = this.all().filter((g) => g.homeId === homeId);
     const live = mine.filter((g) => g.state === 'approved_waiting' || g.state === 'active');
-    if (live.length > 0) return live.every((g) => g.renewedByGrantee) ? 'on' : 'static';
+    if (live.length > 0) return live.some((g) => g.renewedByGrantee) ? 'on' : 'static';
     return mine.some((g) => g.renewedByGrantee) ? 'on' : undefined;
   }
 
