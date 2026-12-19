@@ -136,6 +136,9 @@ test('the policy signs only exact USDC on Base to the door payee, within the hou
   ];
   assert.deepEqual(pick(2, refused), []);
   assert.deepEqual(pick(2, [...refused, ok]), [ok]);
+  // An array amount is read as its string form: no TypeError inside the filter, cap still applies.
+  assert.equal(pick(2, [{ ...ok, amount: ['7000'] } as any]).length, 1);
+  assert.deepEqual(pick(2, [{ ...ok, amount: ['10001'] } as any]), []);
 });
 
 test('I2: the first offer in the door\'s order that runs the job is picked, whatever is cheaper later; no fitting offer is an error before any payment', async () => {
@@ -146,6 +149,9 @@ test('I2: the first offer in the door\'s order that runs the job is picked, what
   assert.equal((await firstFitOffer(d, { urls: ['https://example.com'] })).offerId, 'host:dear');
   await assert.rejects(firstFitOffer(d, { home: { sshKeys: ['k'], image: 'charter-hermes' } }), /no machine on sale runs charter-hermes/);
   await assert.rejects(firstFitOffer({ ...fake({}), maxHour: 10_000n }, { urls: ['https://example.com'] }), /answered 404/);
+  // An array tickPrice is read as its string form, not a TypeError in the offer filter.
+  const arrayPriced = { ...fake({ '/v1/offers': { status: 200, body: [{ ...OFFER, tickPrice: ['7000'] }] } }), maxHour: 10_000n };
+  assert.equal((await firstFitOffer(arrayPriced, { python: { script: 'x' } })).offerId, OFFER.offerId);
 });
 
 test('I2: an offer over the hourly cap, funding waiting, or (for a home) with no free slot is skipped', async () => {
