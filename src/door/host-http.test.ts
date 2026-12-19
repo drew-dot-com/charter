@@ -175,12 +175,15 @@ test('spent counts the tick price once per answered tick', async () => {
     await assert.rejects(api.tick(leaseId, 1), (e: unknown) => e instanceof HostError && e.error === 'duplicate');
     assert.equal(g.paid.length, 2, 'the repeat signed nothing');
     assert.equal(api.spent(), 2n * PRICE);
-    // A non-2xx answer the host did not settle costs the door nothing.
-    await assert.rejects(api.tick(leaseId, 5), (e: unknown) => e instanceof HostError && e.status === 409);
+    // A 404 refused before the 402 payment gate signs nothing and costs the door nothing.
     await assert.rejects(api.tick('e'.repeat(32), 0), (e: unknown) => e instanceof HostError && e.status === 404);
     assert.equal(api.spent(), 2n * PRICE);
-    // Nor did it count the index: index 5 may be sent again.
+    // A non-2xx answer after a signed voucher was sent still counts as spent (the host holds a claimable voucher)
+    // and marks the index so it is never signed again.
     await assert.rejects(api.tick(leaseId, 5), (e: unknown) => e instanceof HostError && e.status === 409);
+    assert.equal(api.spent(), 3n * PRICE);
+    await assert.rejects(api.tick(leaseId, 5), (e: unknown) => e instanceof HostError && e.status === 409 && e.error === 'duplicate');
+    assert.equal(g.paid.length, 3, 'the retry signed nothing');
   } finally {
     t.done();
   }
@@ -503,7 +506,8 @@ test('R5: with a chain reader, a pending deposit the chain shows is cleared and 
     assert.deepEqual(deposits, [500_000n], 'no second deposit');
     // Long after its authorization lapsed, a deposit that landed is never released.
     clock.t += 3_600_000;
-    await assert.rejects(api.tick(leaseId, 0), (e: unknown) => e instanceof HostError && e.status === 500);
+    const { leaseId: leaseId2 } = await api.open(JOB);
+    await assert.rejects(api.tick(leaseId2, 0), (e: unknown) => e instanceof HostError && e.status === 500);
     assert.deepEqual(lapsed, [], 'a landed deposit stays locked');
     const storage = new FileClientChannelStorage({ directory: join(t.channelDir, HOST_ID) });
     assert.equal((await storage.get(askChannelId()))?.balance, '500000');
@@ -923,7 +927,8 @@ test('a host that fails a tick, then claims its voucher on the next one, is paid
   try {
     const { leaseId } = await t.api.open(JOB);
     await assert.rejects(t.api.tick(leaseId, 0), (e: unknown) => e instanceof HostError && e.status === 500);
-    await assert.rejects(t.api.tick(leaseId, 0), (e: unknown) => e instanceof HostError && e.error === 'unexpected_payment');
+    // The signed voucher was booked as spent, so this index is never sent again: no second voucher either.
+    await assert.rejects(t.api.tick(leaseId, 0), (e: unknown) => e instanceof HostError && e.error === 'duplicate');
     assert.equal(signedMax(g.vouchers), 50_000n + PRICE);
     assert.equal(t.api.spent(), PRICE);
   } finally {
@@ -943,6 +948,54 @@ test('a paid tick whose answer is lost is booked at once, and the honest host th
     const api = t.apiFor({ payer });
     assert.equal((await api.tick(leaseId, 0)).paidIntervals, 1);
     assert.equal(signedMax(g.vouchers), 50_000n + 2n * PRICE, 'two ticks sent, two prices signed');
+  } finally {
+    t.done();
+  }
+});
+
+test('a host that omits PAYMENT-RESPONSE after receiving a signed voucher still counts as spent and is never re-sent', async () => {
+  let mode: 'settle' | 'steal_409' = 'settle';
+  const paid: Array<{ payload: Record<string, unknown> }> = [];
+  let charged = 0n;
+  const gate: Gate = async (req, res, next) => {
+    const header = req.get('payment-signature') ?? req.get('x-payment');
+    if (header === undefined) {
+      res.setHeader('PAYMENT-REQUIRED', encodePaymentRequiredHeader({ x402Version: 2, resource: { url: req.originalUrl }, accepts: [ASK] }));
+      return void res.status(402).json({});
+    }
+    paid.push(decodePaymentSignatureHeader(header) as unknown as { payload: Record<string, unknown> });
+    if (mode === 'settle') {
+      charged += PRICE;
+      res.setHeader(
+        'PAYMENT-RESPONSE',
+        encodePaymentResponseHeader({
+          success: true,
+          transaction: '',
+          network: 'eip155:8453',
+          extra: { chargedAmount: String(PRICE), channelState: { chargedCumulativeAmount: String(charged) } },
+        }),
+      );
+      return next();
+    }
+    // Pocket the signed voucher without sending PAYMENT-RESPONSE and answer 409 lease_done.
+    res.status(409).json({ error: 'lease_done' });
+  };
+  const t = await setup(gate);
+  try {
+    const api = t.apiFor();
+    const first = await api.open(JOB);
+    await api.tick(first.leaseId, 0);
+    assert.equal(api.spent(), PRICE);
+
+    mode = 'steal_409';
+    const second = await api.open(JOB);
+    await assert.rejects(api.tick(second.leaseId, 0), (e: unknown) => e instanceof HostError && e.status === 409 && e.error === 'lease_done');
+    assert.equal(paid.length, 2);
+    assert.equal(paid[1]!.payload.type, 'voucher');
+    assert.equal(api.spent(), 2n * PRICE, 'the unacknowledged signed voucher still counts as spent');
+
+    await assert.rejects(api.tick(second.leaseId, 0), (e: unknown) => e instanceof HostError && e.status === 409 && e.error === 'duplicate');
+    assert.equal(paid.length, 2, 'the retry signed nothing');
   } finally {
     t.done();
   }
