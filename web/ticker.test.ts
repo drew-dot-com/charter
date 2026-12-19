@@ -101,6 +101,15 @@ test('retry_later followed by a paid answer pays the same index once', async () 
   assert.equal(s.halt, undefined);
 });
 
+test('a retry_later retry is not sent when the lease finished while waiting', async () => {
+  const s = started();
+  const t = rig([err(503, 'retry_later'), ok(1, 130_000)], {
+    sleep: async () => { applyStatus(s, lease({ state: 'closed', closedReason: 'missed_tick', paidIntervals: 0 })); },
+  });
+  await runTick(s, t.deps);
+  assert.deepEqual(t.posts, [0], 'the first send only; no tick is paid into a closed lease');
+});
+
 test('out_of_order resyncs to the door index and waits for a status; after three in a row the page stops', async () => {
   const s = started();
   const t = rig([err(409, 'out_of_order', { expected: 4 })]);
