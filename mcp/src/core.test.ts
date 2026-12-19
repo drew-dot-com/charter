@@ -810,6 +810,8 @@ test('sleep and wake refusals are said in words, and a lost answer is not called
   };
   await says(409, { error: 'not_enough_paid', ticksNeeded: 2 }, /Pay 2 more hours first/);
   await says(409, { error: 'not_enough_paid', ticksNeeded: 1 }, /Pay 1 more hour first/);
+  await says(409, { error: 'not_enough_paid', ticksNeeded: 0 }, /Pay more hours first/);
+  await says(409, { error: 'not_enough_paid', ticksNeeded: -5 }, /Pay more hours first/);
   await says(409, { error: 'grant_home' }, /paid by a grant cannot sleep.*Nothing was changed/);
   await says(409, { error: 'sleep_full' }, /sleep place/);
   await says(502, { error: 'host_unreachable' }, /may or may not have changed/);
