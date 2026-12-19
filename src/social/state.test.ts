@@ -61,6 +61,25 @@ test('wrong-typed fields fall back to fresh defaults; a bad paused falls back to
   assert.equal(s.paused, true);
 });
 
+test('a negative or fractional counter falls back to zero, instead of buying past the day caps', () => {
+  const f = join(dir(), 'state.json');
+  writeFileSync(f, JSON.stringify({
+    day: '2026-11-24', postsToday: -5, repliesToday: 1.5, spendUsdToday: -100, geminiCallsToday: -1,
+    attempts: { a: -2 }, authorRepliesToday: { x: 0.5 }, daily: { day: '2026-11-24', topic: 1.5 },
+    leads: { cursors: {}, authors: [], sentToday: -3, readsToday: 2.5 },
+  }));
+  const s = new StateStore(f, () => D1).get();
+  assert.equal(s.postsToday, 0);
+  assert.equal(s.repliesToday, 0);
+  assert.equal(s.spendUsdToday, 0);
+  assert.equal(s.geminiCallsToday, 0);
+  assert.deepEqual(s.attempts, {});
+  assert.deepEqual(s.authorRepliesToday, {});
+  assert.equal(s.daily.topic, 0);
+  assert.equal(s.leads.sentToday, 0);
+  assert.equal(s.leads.readsToday, 0);
+});
+
 test('an absent paused stays false and well-typed fields are kept', () => {
   const f = join(dir(), 'state.json');
   writeFileSync(f, JSON.stringify({ seen: ['a'], attempts: { a: 2 }, log: [{ at: 1, kind: 'post', text: 't' }] }));
