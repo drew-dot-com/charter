@@ -96,7 +96,9 @@ export function offerFromJson(text: string): Offer | null {
       home.http = true;
     }
     if (h.staticWeb !== undefined) {
-      if (h.staticWeb !== true) return null;
+      // Static files are served at the home's web address: a host that claims them without that
+      // address (home.http) is not a well-formed offer, and the door would never hold it to either.
+      if (h.staticWeb !== true || home.http !== true) return null;
       home.staticWeb = true;
     }
     if (h.free !== undefined) {
