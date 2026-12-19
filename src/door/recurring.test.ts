@@ -190,6 +190,8 @@ test('proofReused compares a tx, an address without its query, and a report with
   assert.equal(proofReused(live, { url: 'https://h1.x.test/week-2.json' }), false);
   assert.equal(proofReused(live, { txHash: hash(1) }), true);
   assert.equal(proofReused(live, { report: 'three' }), false);
+  // The same report with its accents decomposed is the same report.
+  assert.equal(proofReused([{ ...live[0]!, report: 'caf\u00e9 fault' }], { report: 'cafe\u0301 fault' }), true);
 });
 
 test('claim records from before recurring bounties load and keep their rules', () => {
