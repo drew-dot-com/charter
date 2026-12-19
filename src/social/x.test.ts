@@ -161,4 +161,8 @@ test('a list past the page bound answers complete: false, never a silent whole',
   const s = await x.search('host my agent', '100', 2);
   assert.equal(calls, 2, 'search buys at most the pages its budget allows');
   assert.equal(s.complete, false);
+  calls = 0;
+  const z = await x.search('host my agent', '100', 0);
+  assert.equal(calls, 0, 'a budget that buys zero pages buys none');
+  assert.deepEqual(z, { posts: [], newestId: undefined, complete: false });
 });
