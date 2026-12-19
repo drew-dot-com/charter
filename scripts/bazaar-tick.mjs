@@ -48,14 +48,28 @@ async function pickOffer() {
   return offer;
 }
 
-/** Whether the catalog lists a route of this door. */
+/** Whether the catalog lists a route of this door. A page is not the whole catalog: page until the door
+ * is found or every entry was seen, so a listing past page one is not reported as not listed (the advice
+ * that follows a false "not listed" is a rerun, and a rerun pays another tick). */
 async function listed(payTo) {
-  const q = payTo ? `?payTo=${encodeURIComponent(payTo)}&limit=100` : '?limit=100';
-  const res = await fetch(`${CATALOG}${q}`);
-  if (!res.ok) return `catalog answered ${res.status}`;
-  const { items = [], pagination } = await json(res);
-  const mine = items.filter((i) => typeof i.resource === 'string' && i.resource.startsWith(DOOR));
-  return mine.length ? `LISTED: ${mine.map((i) => i.resource).join(', ')}` : `not listed: the catalog has ${pagination?.total ?? items.length} entries for payee ${payTo}, none from this door`;
+  const mine = [];
+  let seen = 0;
+  let total;
+  for (let page = 0; page < 20; page++) {
+    const q = `?${payTo ? `payTo=${encodeURIComponent(payTo)}&` : ''}limit=100&offset=${seen}`;
+    const res = await fetch(`${CATALOG}${q}`);
+    if (!res.ok) return `catalog answered ${res.status}`;
+    const { items = [], pagination } = await json(res);
+    if (typeof pagination?.total === 'number') total = pagination.total;
+    mine.push(...items.filter((i) => typeof i.resource === 'string' && i.resource.startsWith(DOOR)));
+    seen += items.length;
+    if (mine.length) return `LISTED: ${mine.map((i) => i.resource).join(', ')}`;
+    if (items.length === 0 || items.length < 100 || (total !== undefined && seen >= total)) break;
+    if (page === 19) {
+      return `not found in the first ${seen} of ${total ?? 'unknown'} catalog entries for payee ${payTo}; the rest were not read, so this does not say the door is unlisted`;
+    }
+  }
+  return `not listed: the catalog has ${total ?? seen} entries for payee ${payTo}, none from this door`;
 }
 
 const door = await json(await fetch(`${DOOR}/v1/door`));

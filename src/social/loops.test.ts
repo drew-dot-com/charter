@@ -61,11 +61,11 @@ function fakeTg(): Telegram & { sent: string[] } {
 function fakeX() {
   const posts: { text: string; replyTo?: string }[] = [];
   const reads: (string | undefined)[] = [];
-  let next: { mentions: Mention[]; newestId?: string } = { mentions: [] };
+  let next: { mentions: Mention[]; newestId?: string; complete?: boolean } = { mentions: [] };
   return {
     posts,
     reads,
-    setMentions(m: { mentions: Mention[]; newestId?: string }) {
+    setMentions(m: { mentions: Mention[]; newestId?: string; complete?: boolean }) {
       next = m;
     },
     async post(text: string, replyTo?: string) {
@@ -361,6 +361,17 @@ test('a pause that lands during a compose keeps the cursor before that mention',
   assert.deepEqual(t.x.reads, ['100', '201']);
   assert.deepEqual(t.x.posts.map((p) => p.replyTo), ['201', '202', '203']);
   assert.equal(t.state.get().mentionSinceId, '203');
+});
+
+test('a mentionTick whose read hit the page bound names the unread remainder', async () => {
+  const t = setup({});
+  t.state.update((s) => {
+    s.mentionsInitialized = true;
+    s.mentionSinceId = '100';
+  });
+  t.x.setMentions({ mentions: [mention('200')], newestId: '200', complete: false });
+  await mentionTick(t.deps);
+  assert.ok(t.state.get().log.some((r) => r.kind === 'error' && /past the page bound were not read/.test(r.text)));
 });
 
 test('a paused mentionTick reads nothing and keeps the since id', async () => {

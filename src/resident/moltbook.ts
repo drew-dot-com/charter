@@ -201,6 +201,11 @@ export class MoltbookClient {
   }
 
   async comments(postId: string): Promise<MbComment[]> {
+    return (await this.commentsPaged(postId)).all;
+  }
+
+  /** The comments read, and whether the read was whole: a page is not the whole list. */
+  private async commentsPaged(postId: string): Promise<{ all: MbComment[]; complete: boolean }> {
     const out: MbComment[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < MAX_PAGES; page++) {
@@ -208,10 +213,10 @@ export class MoltbookClient {
       const { body } = await this.call('GET', `/posts/${encodeURIComponent(postId)}/comments?${qs}`);
       flatten(body.comments, postId, out);
       const next = str(body.next_cursor);
-      if (body.has_more !== true || !next) break;
+      if (body.has_more !== true || !next) return { all: out, complete: true };
       cursor = next;
     }
-    return out;
+    return { all: out, complete: false };
   }
 
   /** The newest posts of one submolt, newest first. */
@@ -275,11 +280,16 @@ export class MoltbookClient {
     return body.success === true;
   }
 
-  /** false when the comment is gone, deleted or flagged spam. */
-  async commentAlive(postId: string, commentId: string): Promise<boolean> {
-    const all = await this.comments(postId);
+  /**
+   * false when the comment is gone, deleted or flagged spam. undefined when it was not found but the
+   * comment read was cut at the page bound: a reply past the pages read is not a removed reply, and
+   * absence is only evidence from a complete read.
+   */
+  async commentAlive(postId: string, commentId: string): Promise<boolean | undefined> {
+    const { all, complete } = await this.commentsPaged(postId);
     const c = all.find((x) => x.id === commentId);
-    return !!c && !c.isDeleted && !c.isSpam;
+    if (!c) return complete ? false : undefined;
+    return !c.isDeleted && !c.isSpam;
   }
 
   async markRead(postId: string): Promise<void> {

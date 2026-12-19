@@ -291,3 +291,15 @@ test('a repeat that Moltbook answers with the earlier item is an error, not a mi
   const { fn } = fake([{ status: 200, body: { success: true, already_existed: true, post: { id: 'p1', verification_status: 'pending' } } }]);
   await assert.rejects(new MoltbookClient('k', fn).createPost('agents', 'T', 'B'), (e: unknown) => e instanceof MoltbookError && e.status === 409 && /already exists as p1/.test(e.message));
 });
+
+test('commentAlive is inconclusive, not removed, when the reply sits past the pages read', async () => {
+  // Every page says has_more: the read is cut at the page bound and c1 is never reached.
+  const busy = fake([{ body: { comments: [rawComment('other')], has_more: true, next_cursor: 'next' } }]);
+  assert.equal(await new MoltbookClient('k', busy.fn).commentAlive('p', 'c1'), undefined);
+  assert.equal(busy.calls.length, 10, 'the page bound, no more');
+  // Found within the pages read, even a truncated read answers plainly.
+  const del = fake([{ body: { comments: [rawComment('c1', { is_deleted: true })], has_more: true, next_cursor: 'next' } }]);
+  assert.equal(await new MoltbookClient('k', del.fn).commentAlive('p', 'c1'), false);
+  const alive = fake([{ body: { comments: [rawComment('c1')], has_more: true, next_cursor: 'next' } }]);
+  assert.equal(await new MoltbookClient('k', alive.fn).commentAlive('p', 'c1'), true);
+});

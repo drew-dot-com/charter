@@ -73,7 +73,7 @@ interface MbOpts {
   ownPosts?: string[];
   byPost?: Record<string, MbComment[]>;
   commentsFail?: (postId: string) => Error | undefined;
-  alive?: (replyId: string) => boolean;
+  alive?: (replyId: string) => boolean | undefined;
   onComment?: () => void;
   commentFail?: () => Error | undefined;
   markReadFail?: (postId: string) => Error | undefined;
@@ -431,6 +431,23 @@ test('a live reply resets the removed streak; at most five rows are checked a ti
   assert.equal(t.store.get().removedStreak, 0);
   await t.next();
   assert.deepEqual(t.mb.calls.alive, ['r0', 'r1', 'r2', 'r3', 'r4', 'r5', 'r6']);
+});
+
+test('an inconclusive removed check marks the row checked and leaves the streak alone', async () => {
+  const t = setup({ byPost: { p1: [comment()] }, alive: () => undefined });
+  t.store.update((s) => {
+    s.removedStreak = 1;
+    s.sent.push(
+      { postId: 'p1', commentId: 'cA', replyId: 'rA', at: NOW - 20 * 60_000, checked: false },
+      { postId: 'p1', commentId: 'cB', replyId: 'rB', at: NOW - 10 * 60_000, checked: false },
+    );
+  });
+  await t.tick();
+  const s = t.store.get();
+  assert.deepEqual(s.sent.map((r) => r.checked), [true, true]);
+  assert.equal(s.removedStreak, 1, 'neither grown toward a halt nor reset');
+  assert.equal(s.haltedAt, undefined);
+  assert.ok(!t.tg.sent.some((m) => /removed/.test(m)), 'no removed alert for an unread reply');
 });
 
 test('a dry run does not check for removed replies', async () => {

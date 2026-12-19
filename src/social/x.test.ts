@@ -81,7 +81,7 @@ test('mentions returns newestId from meta.newest_id, and empty is fine', async (
   const a = await new XClient(keys, fake(200, mentionsBody).fn).mentions();
   assert.equal(a.newestId, '10');
   const b = await new XClient(keys, fake(200, { meta: { result_count: 0 } }).fn).mentions();
-  assert.deepEqual(b, { mentions: [], newestId: undefined });
+  assert.deepEqual(b, { mentions: [], newestId: undefined, complete: true });
 });
 
 test('a non-2xx answer throws XError with the status and no secrets', async () => {
@@ -118,5 +118,47 @@ test('search asks recent search for original English posts and maps them like me
   assert.equal(u.searchParams.get('query'), '(host my agent) -is:retweet -is:reply lang:en');
   assert.equal(u.searchParams.get('since_id'), '5');
   assert.equal(u.searchParams.get('max_results'), '10');
-  assert.deepEqual(r, { posts: [{ id: '7', text: 'where do I host my agent', authorId: 'u1', authorHandle: 'ada', conversationId: '7', createdAt: Date.parse('2026-11-26T10:00:00.000Z') }], newestId: '7' });
+  assert.deepEqual(r, { posts: [{ id: '7', text: 'where do I host my agent', authorId: 'u1', authorHandle: 'ada', conversationId: '7', createdAt: Date.parse('2026-11-26T10:00:00.000Z') }], newestId: '7', complete: true });
+});
+
+test('mentions follows next_token so the oldest page is read, not jumped past', async () => {
+  const seen: string[] = [];
+  const page = (ids: string[], meta: object) => ({
+    data: ids.map((id) => ({ id, text: `m${id}`, author_id: 'a1', conversation_id: id, created_at: '2026-11-24T10:00:00.000Z' })),
+    includes: { users: [{ id: 'a1', username: 'alice' }] },
+    meta,
+  });
+  const fetchFn = (async (url: string | URL) => {
+    seen.push(String(url));
+    const body = seen.length === 1
+      ? page(['103', '102'], { newest_id: '103', next_token: 'TOK 1' })
+      : page(['102', '101'], { newest_id: '102' }); // overlap: 102 arrived on both pages, kept once
+    return new Response(JSON.stringify(body), { status: 200 });
+  }) as typeof fetch;
+  const r = await new XClient(keys, fetchFn).mentions('100');
+  assert.deepEqual(r.mentions.map((m) => m.id), ['103', '102', '101']);
+  assert.equal(r.newestId, '103');
+  assert.equal(r.complete, true);
+  assert.equal(new URL(seen[1]!).searchParams.get('pagination_token'), 'TOK 1');
+  assert.equal(new URL(seen[1]!).searchParams.get('since_id'), '100');
+});
+
+test('a list past the page bound answers complete: false, never a silent whole', async () => {
+  let calls = 0;
+  const fetchFn = (async () => {
+    calls++;
+    return new Response(JSON.stringify({
+      data: [{ id: String(200 - calls), text: 'm', author_id: 'a1', conversation_id: '1', created_at: '2026-11-24T10:00:00.000Z' }],
+      includes: { users: [{ id: 'a1', username: 'alice' }] },
+      meta: { newest_id: '199', next_token: `tok${calls}` },
+    }), { status: 200 });
+  }) as typeof fetch;
+  const x = new XClient(keys, fetchFn);
+  const m = await x.mentions('100');
+  assert.equal(calls, 5, 'mentions buys at most five pages');
+  assert.equal(m.complete, false);
+  calls = 0;
+  const s = await x.search('host my agent', '100', 2);
+  assert.equal(calls, 2, 'search buys at most the pages its budget allows');
+  assert.equal(s.complete, false);
 });

@@ -287,7 +287,7 @@ async function removedCheck(deps: ResidentDeps, log: (kind: LogRow['kind'], text
     .sort((a, b) => a.at - b.at)
     .slice(0, REMOVED_CHECKS_PER_TICK);
   for (const row of due) {
-    let alive: boolean;
+    let alive: boolean | undefined;
     try {
       alive = await deps.mb.commentAlive(row.postId, row.replyId);
     } catch (e) {
@@ -299,6 +299,15 @@ async function removedCheck(deps: ResidentDeps, log: (kind: LogRow['kind'], text
       }
       // The reply's post is gone, and the reply with it.
       alive = false;
+    }
+    if (alive === undefined) {
+      // Not found, but the comment read was cut at its page bound: inconclusive. The row is marked
+      // checked (it is not re-read every tick) and the removed streak neither grows nor resets.
+      store.update((s) => {
+        for (const r of s.sent) if (r.replyId === row.replyId) r.checked = true;
+      });
+      log('error', `reply ${row.replyId}: removed check inconclusive, the post's comments run past the pages read`);
+      continue;
     }
     let streak = 0;
     store.update((s) => {

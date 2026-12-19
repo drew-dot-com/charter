@@ -26,12 +26,13 @@ async function searchFrom(
   x: LeadsDeps['x'],
   query: string,
   sinceId: string | undefined,
-): Promise<{ posts: Mention[]; newestId?: string; cursorRefused: boolean }> {
+  maxPages: number,
+): Promise<{ posts: Mention[]; newestId?: string; complete?: boolean; cursorRefused: boolean }> {
   try {
-    return { ...(await x.search(query, sinceId)), cursorRefused: false };
+    return { ...(await x.search(query, sinceId, maxPages)), cursorRefused: false };
   } catch (e) {
     if (!sinceId || !(e instanceof XError) || e.status !== 400 || !/since_id/.test(e.message)) throw e;
-    return { ...(await x.search(query, undefined)), cursorRefused: true };
+    return { ...(await x.search(query, undefined, maxPages)), cursorRefused: true };
   }
 }
 
@@ -118,7 +119,10 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
 
     let r: Awaited<ReturnType<typeof searchFrom>>;
     try {
-      r = await searchFrom(deps.x, query, st.leads.cursors[query]);
+      // Page as far as the day's remaining read budget buys (a page is PAGE reads), so a busy period's
+      // posts are read whole instead of the cursor jumping past the oldest page unread.
+      const maxPages = Math.min(5, Math.floor((cfg.maxReadsPerDay - st.leads.readsToday) / PAGE));
+      r = await searchFrom(deps.x, query, st.leads.cursors[query], maxPages);
     } catch (e) {
       // No query read yet: the run never happened, so its slot is not spent either (as with a facts
       // failure above) and the next tick retries. Once a search has answered, the run stands.
@@ -131,6 +135,17 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
       throw e;
     }
     searched = true;
+    if (r.complete === false) {
+      // The read budget's pages ran out with older posts still unread; they are named, not silently
+      // jumped past when the handled posts move the cursor.
+      deps.state.update((s) =>
+        void s.log.push({
+          at: now,
+          kind: 'error',
+          text: `lead search ${query}: more than ${r.posts.length} posts since the cursor; older posts past the read budget were not read`,
+        }),
+      );
+    }
     const posts = [...r.posts].sort((a, b) => (idNum(a.id) < idNum(b.id) ? -1 : 1));
     const newest = r.newestId ?? posts[posts.length - 1]?.id;
     deps.state.update((s) => {

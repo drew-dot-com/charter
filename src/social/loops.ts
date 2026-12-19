@@ -286,6 +286,18 @@ export async function mentionTick(deps: LoopDeps): Promise<void> {
   const st = deps.state.get();
   const r = await deps.x.mentions(st.mentionSinceId);
   deps.state.update((s) => void (s.spendUsdToday += costOf('read', { count: r.mentions.length })));
+  if (r.complete === false) {
+    // The page bound was hit with older mentions still unread. The ones read are handled below and the
+    // cursor moves past them, so the unread remainder is named here instead of vanishing silently:
+    // holding the cursor instead would re-read (and re-charge) the same pages every tick.
+    deps.state.update((s) =>
+      void s.log.push({
+        at: now,
+        kind: 'error',
+        text: `mentions: more than ${r.mentions.length} since the cursor; older mentions past the page bound were not read`,
+      }),
+    );
+  }
 
   if (!st.mentionsInitialized) {
     // Ruling R16: an empty first read still counts, so the account's first real mentions are answered.

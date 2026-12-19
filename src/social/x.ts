@@ -76,7 +76,7 @@ const BASE = 'https://api.x.com';
 interface MentionsBody {
   data?: { id: string; text: string; author_id: string; conversation_id: string; created_at: string }[];
   includes?: { users?: { id: string; username: string }[] };
-  meta?: { newest_id?: string };
+  meta?: { newest_id?: string; next_token?: string };
 }
 
 export class XClient {
@@ -115,7 +115,49 @@ export class XClient {
     await this.call('DELETE', `/2/tweets/${encodeURIComponent(id)}`);
   }
 
-  async mentions(sinceId?: string): Promise<{ mentions: Mention[]; newestId?: string }> {
+  /**
+   * One newest-first list, paged to a bound. A page is not the whole list: `meta.next_token` is followed
+   * until it runs out or `maxPages` pages were read (every returned post is charged as a read, so the bound
+   * is the caller's budget). `complete` is false when the bound was hit with older posts still unread, so a
+   * caller never mistakes the pages it got for everything since its cursor. Pages can overlap as new posts
+   * arrive, so posts are kept once, by id.
+   */
+  private async paged(
+    path: string,
+    q: Record<string, string>,
+    maxPages: number,
+  ): Promise<{ posts: Mention[]; newestId?: string; complete: boolean }> {
+    const posts: Mention[] = [];
+    const seen = new Set<string>();
+    const tokens = new Set<string>();
+    let newestId: string | undefined;
+    let token: string | undefined;
+    for (let page = 0; page < Math.max(1, Math.floor(maxPages) || 1); page++) {
+      const query = token ? { ...q, pagination_token: token } : q;
+      const r = (await this.call('GET', path, query)) as MentionsBody;
+      if (page === 0) newestId = r.meta?.newest_id;
+      const handles = new Map((r.includes?.users ?? []).map((u) => [u.id, u.username]));
+      for (const t of r.data ?? []) {
+        if (seen.has(t.id)) continue;
+        seen.add(t.id);
+        posts.push({
+          id: t.id,
+          text: t.text,
+          authorId: t.author_id,
+          authorHandle: handles.get(t.author_id) ?? '',
+          conversationId: t.conversation_id,
+          createdAt: Date.parse(t.created_at),
+        });
+      }
+      token = r.meta?.next_token;
+      if (!token) return { posts, newestId, complete: true };
+      if (tokens.has(token)) break; // a token that repeats would page forever; the read is not complete
+      tokens.add(token);
+    }
+    return { posts, newestId, complete: false };
+  }
+
+  async mentions(sinceId?: string): Promise<{ mentions: Mention[]; newestId?: string; complete?: boolean }> {
     const q: Record<string, string> = {
       'tweet.fields': 'conversation_id,created_at,author_id',
       expansions: 'author_id',
@@ -123,24 +165,22 @@ export class XClient {
       max_results: '100',
     };
     if (sinceId) q.since_id = sinceId;
-    const r = (await this.call('GET', `/2/users/${encodeURIComponent(this.keys.userId)}/mentions`, q)) as MentionsBody;
-    const handles = new Map((r.includes?.users ?? []).map((u) => [u.id, u.username]));
-    const mentions = (r.data ?? []).map((t) => ({
-      id: t.id,
-      text: t.text,
-      authorId: t.author_id,
-      authorHandle: handles.get(t.author_id) ?? '',
-      conversationId: t.conversation_id,
-      createdAt: Date.parse(t.created_at),
-    }));
-    return { mentions, newestId: r.meta?.newest_id };
+    // Five pages: a burst or a pause that piled up more than one page is read whole, oldest included,
+    // instead of the cursor jumping past the oldest mentions (opt-ins among them) unread.
+    const r = await this.paged(`/2/users/${encodeURIComponent(this.keys.userId)}/mentions`, q, 5);
+    return { mentions: r.posts, newestId: r.newestId, complete: r.complete };
   }
 
   /**
    * Recent search (the last 7 days): original posts in English that match `query`, never a repost or a reply.
-   * Ten posts at most, the endpoint's smallest page, since every returned post is charged as a read.
+   * Ten posts a page, the endpoint's smallest page, since every returned post is charged as a read;
+   * `maxPages` bounds how many pages one search may buy.
    */
-  async search(query: string, sinceId?: string): Promise<{ posts: Mention[]; newestId?: string }> {
+  async search(
+    query: string,
+    sinceId?: string,
+    maxPages = 5,
+  ): Promise<{ posts: Mention[]; newestId?: string; complete?: boolean }> {
     const q: Record<string, string> = {
       query: `(${query}) -is:retweet -is:reply lang:en`,
       'tweet.fields': 'conversation_id,created_at,author_id',
@@ -149,16 +189,8 @@ export class XClient {
       max_results: '10',
     };
     if (sinceId) q.since_id = sinceId;
-    const r = (await this.call('GET', '/2/tweets/search/recent', q)) as MentionsBody;
-    const handles = new Map((r.includes?.users ?? []).map((u) => [u.id, u.username]));
-    const posts = (r.data ?? []).map((t) => ({
-      id: t.id,
-      text: t.text,
-      authorId: t.author_id,
-      authorHandle: handles.get(t.author_id) ?? '',
-      conversationId: t.conversation_id,
-      createdAt: Date.parse(t.created_at),
-    }));
-    return { posts, newestId: r.meta?.newest_id };
+    // Paged like mentions: more than one page since the cursor is read whole (within the caller's page
+    // bound, which is its read budget), not jumped past.
+    return this.paged('/2/tweets/search/recent', q, maxPages);
   }
 }
