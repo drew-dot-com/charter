@@ -8,6 +8,7 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { base } from 'viem/chains';
 import type { SignedPermission } from '../door/allowances.js';
 import { BASE_USDC } from '../fund/door-client.js';
+import { receiptSucceeded } from '../tx-receipt.js';
 
 /**
  * `unknown`: the contract refused for a reason the biller does not know (a revert with no data, or an error it
@@ -165,7 +166,9 @@ export function baseChain(o: { key: `0x${string}`; rpcUrl: string }): Chain {
     }
     const hash = await wallet.sendRawTransaction({ serializedTransaction: raw });
     const r = await pub.waitForTransactionReceipt({ hash, timeout: RECEIPT_MS });
-    if (r.status !== 'success') throw new NotSent(`transaction ${hash} reverted`);
+    // A replacement receipt throws here as a plain Error, never NotSent: the
+    // outcome of our send is unknown, so a retry-as-if-unsent would be wrong.
+    if (!receiptSucceeded(hash, r)) throw new NotSent(`transaction ${hash} reverted`);
     return hash;
   };
 

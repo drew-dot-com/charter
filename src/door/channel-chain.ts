@@ -3,6 +3,7 @@ import { BATCH_SETTLEMENT_ADDRESS, type ChannelConfig } from '@x402/evm';
 import { createPublicClient, createWalletClient, http } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { base } from 'viem/chains';
+import { receiptSucceeded } from '../tx-receipt.js';
 
 /** One of the door's channels to a host: its id, the config that names it on chain, and what the door's record holds. */
 export interface DoorChannel {
@@ -54,7 +55,7 @@ export function baseChannelChain(rpcUrl: string, key: `0x${string}`): ChannelCha
   const address = BATCH_SETTLEMENT_ADDRESS;
   const send = async (hash: `0x${string}`): Promise<void> => {
     const receipt = await pub.waitForTransactionReceipt({ hash });
-    if (receipt.status !== 'success') throw new Error(`transaction ${hash} reverted`);
+    if (!receiptSucceeded(hash, receipt)) throw new Error(`transaction ${hash} reverted`);
   };
   return {
     async state(channelId) {
