@@ -874,6 +874,19 @@ test('the state file is 0600 and an unreadable one throws', () => {
   assert.throws(() => loadState(file), /refusing to start fresh/);
   writeFileSync(file, JSON.stringify({ version: 1, entries: { a: { allowanceId: 'a', creditMicro: '-5' } } }));
   assert.throws(() => loadState(file), /refusing to start fresh/);
+  // An ending the door would refuse (bad endReason, non-string or over-long reason, an unknown field the
+  // biller would spread into its post) throws here instead of being refused by the door every cycle.
+  for (const ending of [
+    { state: 'ended', endReason: 'whatever' },
+    { state: 'refused', reason: 42 },
+    { state: 'refused', reason: 'x'.repeat(2001) },
+    { state: 'ended', endReason: 'stopped', extra: 1 },
+  ]) {
+    writeFileSync(file, JSON.stringify({ version: 1, entries: { a: { allowanceId: 'a', creditMicro: '0', ending } } }));
+    assert.throws(() => loadState(file), /refusing to start fresh/, JSON.stringify(ending));
+  }
+  writeFileSync(file, JSON.stringify({ version: 1, entries: { a: { allowanceId: 'a', creditMicro: '0', ending: { state: 'ended', endReason: 'stopped' } } } }));
+  assert.equal(loadState(file).entries.a?.ending?.endReason, 'stopped');
 });
 
 // ---- fix round 1 ----

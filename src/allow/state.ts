@@ -84,6 +84,15 @@ const isMicro = (x: unknown) => typeof x === 'string' && /^\d{1,78}$/.test(x);
 const isTime = (x: unknown) => typeof x === 'number' && Number.isFinite(x);
 const isCount = (x: unknown) => typeof x === 'number' && Number.isSafeInteger(x) && x >= 0;
 const optTime = (x: unknown) => x === undefined || isTime(x);
+// An ending is spread into the door post as-is, and the door refuses a field it does not know, an endReason
+// outside its list, or a reason that is not a short string: such an ending would be refused every cycle and
+// the allowance would never end on the door, so it is not a state saveState could have written.
+const isEnding = (x: unknown) =>
+  isObj(x) &&
+  (x.state === 'ended' || x.state === 'refused') &&
+  Object.keys(x).every((k) => k === 'state' || k === 'endReason' || k === 'reason') &&
+  (x.endReason === undefined || x.endReason === 'cancelled' || x.endReason === 'stopped' || x.endReason === 'home_gone' || x.endReason === 'operator') &&
+  (x.reason === undefined || (typeof x.reason === 'string' && x.reason.length <= 2000));
 
 function check(s: unknown): string | undefined {
   if (!isObj(s) || s.version !== 1) return 'version';
@@ -102,7 +111,7 @@ function check(s: unknown): string | undefined {
     const pp = e.periodPulled;
     if (pp !== undefined && !(isObj(pp) && isTime(pp.periodEndsAt) && isMicro(pp.micro))) return `entry ${id} periodPulled`;
     const en = e.ending;
-    if (en !== undefined && !(isObj(en) && (en.state === 'ended' || en.state === 'refused'))) return `entry ${id} ending`;
+    if (en !== undefined && !isEnding(en)) return `entry ${id} ending`;
     const r = e.refundInFlight;
     if (r !== undefined && !(isObj(r) && typeof r.to === 'string' && isMicro(r.micro) && isTime(r.at))) return `entry ${id} refundInFlight`;
     if (e.abandonedMicro !== undefined && !isMicro(e.abandonedMicro)) return `entry ${id} abandonedMicro`;
