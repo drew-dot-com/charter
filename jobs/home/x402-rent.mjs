@@ -203,6 +203,7 @@ export async function renewLoop({ leaseId, maxIntervals = 720, once = false }, d
   const { get, pay, now, sleep, log, paidThroughFile = () => undefined } = deps;
   let paid = 0;
   let failures = 0;
+  let idlePayer;
   const retry = async () => {
     const ms = Math.min(RETRY_MS * 2 ** failures++, RETRY_MAX_MS);
     await sleep(ms);
@@ -235,6 +236,20 @@ export async function renewLoop({ leaseId, maxIntervals = 720, once = false }, d
     // The box's own file is rewritten by the host on every tick, so it is never behind the door's cached read.
     const through = Math.max(lease.paidThrough ?? 0, paidThroughFile() ?? 0);
     const due = through - interval / 2;
+    // While an allowance or a grant pays this lease, renew pays nothing so it never races the door's biller.
+    const externalPayer = st.body.paidBy === 'allowance' ? 'an allowance' : st.body.paidBy === 'grant' ? 'a grant' : undefined;
+    if (externalPayer !== undefined) {
+      if (idlePayer !== externalPayer) {
+        log(`renew: lease is paid by ${externalPayer}: paying nothing while it is`);
+        idlePayer = externalPayer;
+      }
+      await sleep(Math.min(Math.max(due - now(), RETRY_MS), NAP_MS));
+      continue;
+    }
+    if (idlePayer !== undefined) {
+      log('renew: lease is no longer paid by an allowance or a grant: paying from here');
+      idlePayer = undefined;
+    }
     if (lease.state === 'running' && now() < due) {
       await sleep(Math.min(due - now(), NAP_MS));
       continue;

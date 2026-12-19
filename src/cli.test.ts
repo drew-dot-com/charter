@@ -179,6 +179,69 @@ test('renew on a lease a grant pays never pays, and stops when the lease closes'
   assert.equal(door.calls.filter((c) => c.startsWith('PAY')).length, 0);
 });
 
+test('renew pauses when an allowance takes over mid-lease, skips ticks it paid, and resumes once it ends', async () => {
+  const t0 = 1_000_000;
+  const clock = { t: t0 };
+  let count = 3;
+  let paidThrough = t0;
+  let billerPaid = false;
+  const paid: unknown[] = [];
+  const calls: string[] = [];
+  const client: DoorClient = {
+    payTo: `0x${'2'.repeat(40)}`,
+    get: async (path) => {
+      calls.push(`GET ${path}`);
+      if (path !== `/v1/leases/${LEASE}`) return { status: 404, body: { error: 'not_found' } };
+      // After tick 3 is paid, an allowance owns the lease until t0 + 90 min (and pays tick 4 at t0 + 40 min).
+      const allowanceActive = paid.length === 1 && clock.t < t0 + 90 * 60_000;
+      if (allowanceActive && !billerPaid && clock.t >= t0 + 40 * 60_000) {
+        billerPaid = true;
+        count = 5;
+        paidThrough = t0 + 2 * 3_600_000;
+      }
+      const lease = {
+        id: LEASE, offerId: `${HOST}:o1`, job: { image: 'charter-job-fetch', args: {} },
+        state: 'running', createdAt: 0, paidIntervals: count, paidThrough,
+      };
+      return { status: 200, body: { lease, stopped: false, offer: offer(`${HOST}:o1`), ...(allowanceActive ? { paidBy: 'allowance' } : {}) } };
+    },
+    post: async () => assert.fail('unexpected POST'),
+    pay: async (path, json) => {
+      calls.push(`PAY ${path}`);
+      paid.push(json);
+      const index = (json as { index: number }).index;
+      if (index !== count) return { status: 409, body: { error: 'out_of_order', expected: count } };
+      count++;
+      paidThrough = Math.max(paidThrough, clock.t) + 3_600_000;
+      return { status: 200, body: { paidIntervals: count, paidThrough, duplicate: false }, paid: 7000n };
+    },
+    fund: async () => assert.fail('unexpected fund'),
+  };
+  const door: FakeDoor = { client, built: [], calls, paid };
+  const r = await cli(['renew', '--lease', LEASE, '--max-intervals', '2', '--json'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /paid by an allowance/);
+  assert.match(r.err, /no longer paid by an allowance or a grant/);
+  assert.deepEqual(paid, [{ index: 3 }, { index: 5 }], 'must not pay tick 4 while allowance owns the lease');
+  assert.equal(JSON.parse(r.out).paidIntervals, 6);
+});
+
+test('renew pauses when a grant takes over mid-lease and stops without paying again when the lease closes', async () => {
+  const t0 = 1_000_000;
+  const clock = { t: t0 };
+  const door = fakeDoor({
+    paidIntervals: 3,
+    clock,
+    paidBy: () => (door.paid.length >= 1 ? 'grant' : undefined),
+    closed: () => door.paid.length >= 1 && clock.t >= t0 + 90 * 60_000,
+  });
+  const r = await cli(['renew', '--lease', LEASE, '--max-intervals', '5'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /paid by a grant/);
+  assert.doesNotMatch(r.err, /no longer paid/);
+  assert.deepEqual(door.paid, [{ index: 3 }], 'must pay tick 3 before the grant, and nothing after');
+});
+
 test('idleWaitMs reads again when the next tick comes due, at least a minute and at most an interval apart', () => {
   const now = 10_000_000;
   // An hourly lease paid 50 minutes ahead is due (30 minutes before its end) in 20 minutes.

@@ -427,34 +427,51 @@ async function renewCommand(rest: string[], env: Env, d: CliDeps): Promise<numbe
 
   // The lease's offer, as the door snapshotted it at open, sets the price and the interval.
   type LeaseRead = { lease?: Lease; offer?: DoorOffer; paidBy?: unknown };
-  let body = (await read(c, leasePath(leaseId))) as LeaseRead;
-  const offer = body.offer;
+  const path = leasePath(leaseId);
+  let latest = (await read(c, path)) as LeaseRead;
+  const offer = latest.offer;
   if (!offer) throw new Error(`the door names no offer for lease ${leaseId}`);
   checkPrice(offer, cap);
   // While an allowance or a grant pays this lease, renew pays nothing: a second payer would only race the
   // biller for the door's per-lease lock. It reads the lease again when the next tick comes due, and pays
   // from then on if nobody else does (an allowance that ended, say).
   const payer = (b: LeaseRead) => (b.paidBy === 'allowance' ? 'an allowance' : b.paidBy === 'grant' ? 'a grant' : undefined);
-  let idle = payer(body);
-  if (idle !== undefined) {
+  const waitWhileExternallyPaid = async (): Promise<boolean> => {
+    let idle = payer(latest);
+    if (idle === undefined) return false;
     d.err(`lease ${leaseId} is paid by ${idle}: renew pays nothing while it is, and reads the lease again when each tick comes due`);
-    while ((idle = payer(body)) !== undefined) {
-      const l = body.lease;
+    while ((idle = payer(latest)) !== undefined) {
+      const l = latest.lease;
       if (l?.state === 'closed' || l?.state === 'done') break;
       await d.sleep(idleWaitMs(l?.paidThrough, offer.intervalSeconds, d.now()));
-      body = (await read(c, leasePath(leaseId))) as LeaseRead;
+      latest = (await read(c, path)) as LeaseRead;
     }
-    if (body.lease?.state !== 'closed' && body.lease?.state !== 'done') d.err(`lease ${leaseId} is no longer paid by an allowance or a grant: renew pays it from here`);
-  }
+    if (latest.lease?.state !== 'closed' && latest.lease?.state !== 'done') d.err(`lease ${leaseId} is no longer paid by an allowance or a grant: renew pays it from here`);
+    return true;
+  };
+  await waitWhileExternallyPaid();
+  // Observe `paidBy` on the lease reads continueLease already performs so an allowance or grant attached
+  // mid-lease pauses payment before the next tick without extra GETs when none is attached.
+  const observed: DoorClient = {
+    ...c,
+    get: async (p, headers) => {
+      const a = await c.get(p, headers);
+      if (p === path && a.status >= 200 && a.status < 300 && a.body && typeof a.body === 'object') {
+        latest = a.body as LeaseRead;
+      }
+      return a;
+    },
+  };
   // A home never reaches done, so this runs until --max-intervals or the lease closes.
   let r: RunLeaseResult;
   try {
-    r = await continueLease(doorHostApi(c), leaseOfferOf(offer), leaseId, {
+    r = await continueLease(doorHostApi(observed), leaseOfferOf(offer), leaseId, {
       ...(from !== undefined ? { from } : {}),
       maxIntervals,
       now: d.now,
       sleep: d.sleep,
       onEvent: leaseProgress(d, values.json),
+      beforePay: waitWhileExternallyPaid,
     });
   } catch (e) {
     if (!(e instanceof FromMismatchError)) throw e;

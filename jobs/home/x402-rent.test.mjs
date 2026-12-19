@@ -120,6 +120,45 @@ test('renew stops after a paid tick whose answer names no paid time, instead of 
   }
 });
 
+test('renew pays nothing while an allowance pays the lease, then resumes from the host count once it stops', async () => {
+  const w = world({ paidIntervals: 2, minutesLeft: 10 });
+  let reads = 0;
+  w.deps.get = async () => {
+    reads++;
+    // Allowance pays ticks while active (reads 1..3), advances paidIntervals to 3 on read 2, then ends.
+    if (reads === 2) {
+      w.lease.paidIntervals = 3;
+      w.lease.paidThrough = w.t + 60 * 60_000;
+    }
+    const paidBy = reads <= 3 ? 'allowance' : undefined;
+    return { status: 200, body: { lease: { ...w.lease }, stopped: false, offer: { intervalSeconds: 3600 }, ...(paidBy ? { paidBy } : {}) } };
+  };
+  assert.equal(await renewLoop({ leaseId: LEASE, once: true }, w.deps), 'once');
+  assert.deepEqual(w.ticks.map((x) => x.index), [3], 'must not pay tick 2 while allowance owns the lease');
+  const text = w.logs.join('\n');
+  assert.match(text, /paid by an allowance/);
+  assert.match(text, /no longer paid by an allowance or a grant/);
+});
+
+test('renew pauses when a grant takes over mid-lease and stops without paying when the lease closes', async () => {
+  const w = world({ paidIntervals: 1, minutesLeft: 10 });
+  let grantReads = 0;
+  w.deps.get = async () => {
+    const paidBy = w.ticks.length >= 1 ? 'grant' : undefined;
+    if (paidBy) {
+      grantReads++;
+      if (grantReads > 8) {
+        w.lease.state = 'closed';
+        w.lease.closedReason = 'stopped';
+      }
+    }
+    return { status: 200, body: { lease: { ...w.lease }, stopped: false, offer: { intervalSeconds: 3600 }, ...(paidBy ? { paidBy } : {}) } };
+  };
+  assert.equal(await renewLoop({ leaseId: LEASE, maxIntervals: 5 }, w.deps), 'over');
+  assert.deepEqual(w.ticks.map((x) => x.index), [1], 'must stop paying once a grant takes over');
+  assert.match(w.logs.join('\n'), /paid by a grant/);
+});
+
 test('the payment policy signs only exact USDC on Base to the door payee, at or under the cap', () => {
   const ok = { scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAYEE, amount: '7000' };
   const policy = onlyDoorExact(PAYEE.toLowerCase(), 10000n);
