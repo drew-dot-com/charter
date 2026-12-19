@@ -223,6 +223,33 @@ test('HomeStore round-trips through its file like LeaseStore', async () => {
   assert.equal(new HomeStore(file).get('h1'), undefined);
 });
 
+test('HomeStore throws on a homes file that is not the records save() writes, instead of sweeping a paid home as unpaid', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'charter-homes-bad-'));
+  const good = { homeId: 'h1', port: 22000, createdAt: 5, paidOnce: true, lastClosedAt: 6 };
+  const cases: unknown[] = [
+    { ...good },
+    [null],
+    [{ ...good, paidOnce: undefined }],
+    [{ ...good, paidOnce: 'true' }],
+    [{ ...good, port: '22000' }],
+    [{ ...good, port: 22000.5 }],
+    [{ ...good, createdAt: '5' }],
+    [{ ...good, lastClosedAt: '6' }],
+    [{ ...good, layout: 1 }],
+    [{ ...good, sys: 'img' }],
+    [good, { ...good, port: 22001 }],
+    [good, { ...good, homeId: 'h2' }],
+  ];
+  for (const [i, c] of cases.entries()) {
+    const file = join(dir, `homes-${i}.json`);
+    await writeFile(file, JSON.stringify(c));
+    assert.throws(() => new HomeStore(file).all(), /is not the home records save\(\) writes/, JSON.stringify(c));
+  }
+  const file = join(dir, 'homes-good.json');
+  await writeFile(file, JSON.stringify([good, { homeId: 'h2', port: 22001, createdAt: 7, paidOnce: false, layout: 2, sys: ['img'] }]));
+  assert.equal(new HomeStore(file).all().length, 2);
+});
+
 test('sweepDue: an unpaid home with no live lease is due at once, a paid one exactly 7 days after its close, a live one never', () => {
   const T = 1_000_000;
   const s = new HomeStore();

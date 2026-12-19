@@ -49,6 +49,38 @@ export class HomeError extends Error {
   }
 }
 
+/**
+ * The records `save()` writes, or a throw. A record read back with a missing or wrong-typed
+ * `paidOnce` must not be trusted: `isSweepDue` reads a falsy one as never paid, so a paid home
+ * would be due for disk deletion at once instead of after HOME_RETENTION_MS. Duplicate ids or
+ * ports are likewise refused rather than silently dropping a record on the next save.
+ */
+function parseHomeRecords(raw: string, file: string): Map<string, HomeRecord> {
+  const bad = (): never => {
+    throw new Error(`${file} is not the home records save() writes`);
+  };
+  const list: unknown = JSON.parse(raw);
+  if (!Array.isArray(list)) bad();
+  const map = new Map<string, HomeRecord>();
+  const ports = new Set<number>();
+  for (const r of list as unknown[]) {
+    if (typeof r !== 'object' || r === null || Array.isArray(r)) bad();
+    const rec = r as Record<string, unknown>;
+    if (typeof rec.homeId !== 'string' || rec.homeId === '') bad();
+    if (typeof rec.port !== 'number' || !Number.isSafeInteger(rec.port) || rec.port < 1 || rec.port > 65_535) bad();
+    if (typeof rec.createdAt !== 'number' || !Number.isFinite(rec.createdAt) || rec.createdAt < 0) bad();
+    if (typeof rec.paidOnce !== 'boolean') bad();
+    if (rec.lastClosedAt !== undefined && (typeof rec.lastClosedAt !== 'number' || !Number.isFinite(rec.lastClosedAt) || rec.lastClosedAt < 0)) bad();
+    if (rec.layout !== undefined && rec.layout !== 2) bad();
+    if (rec.sys !== undefined && (!Array.isArray(rec.sys) || rec.sys.some((s) => typeof s !== 'string'))) bad();
+    const home = rec as unknown as HomeRecord;
+    if (map.has(home.homeId) || ports.has(home.port)) bad();
+    map.set(home.homeId, home);
+    ports.add(home.port);
+  }
+  return map;
+}
+
 /** Home records by id; same temp-and-rename file pattern as LeaseStore. */
 export class HomeStore {
   private mem = new Map<string, HomeRecord>();
@@ -64,8 +96,7 @@ export class HomeStore {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') return new Map();
       throw e;
     }
-    const list = JSON.parse(raw) as HomeRecord[];
-    return new Map(list.map((r) => [r.homeId, r]));
+    return parseHomeRecords(raw, this.file);
   }
 
   private save(map: Map<string, HomeRecord>): void {
