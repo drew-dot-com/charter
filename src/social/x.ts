@@ -132,7 +132,10 @@ export class XClient {
     const tokens = new Set<string>();
     let newestId: string | undefined;
     let token: string | undefined;
-    for (let page = 0; page < Math.max(1, Math.floor(maxPages) || 1); page++) {
+    // A budget that buys no pages buys none: flooring at one would spend reads past the caller's cap.
+    const bound = Math.floor(maxPages);
+    if (!(bound > 0)) return { posts, newestId, complete: false };
+    for (let page = 0; page < bound; page++) {
       const query = token ? { ...q, pagination_token: token } : q;
       const r = (await this.call('GET', path, query)) as MentionsBody;
       if (page === 0) newestId = r.meta?.newest_id;
