@@ -51,6 +51,18 @@ export function parseSite(tar: Buffer): Site | 'too_big' {
     const h = tar.subarray(at, at + 512);
     if (h.length < 512) throw new Error('the archive is cut short');
     if (h.every((b) => b === 0)) return site;
+    // The header checksum (the sum of the header with its own field read as spaces; some old tars sum signed
+    // bytes): a damaged header is refused, instead of serving its file under a name nobody published.
+    const sumText = text(h.subarray(148, 156)).trim();
+    if (!/^[0-7]+$/.test(sumText)) throw new Error('bad checksum in the archive');
+    let sum = 0;
+    let signed = 0;
+    for (let i = 0; i < 512; i++) {
+      const b = i >= 148 && i < 156 ? 0x20 : h[i]!;
+      sum += b;
+      signed += b < 128 ? b : b - 256;
+    }
+    if (parseInt(sumText, 8) !== sum && parseInt(sumText, 8) !== signed) throw new Error('bad checksum in the archive');
     const sizeText = text(h.subarray(124, 136)).trim();
     if (!/^[0-7]+$/.test(sizeText)) throw new Error('bad size in the archive');
     const size = parseInt(sizeText, 8);
