@@ -93,6 +93,15 @@ test('comment returns the challenge when verification is required', async () => 
   assert.deepEqual(await new MoltbookClient('k', none.fn).comment('p1', 'c1', 'hello'), { id: 'n3' });
 });
 
+test('comment: an empty top-level verification does not shadow the challenge under the comment', async () => {
+  const v = { verification_code: 'code-1', challenge_text: 'a lobster', expires_at: '2026-12-12T10:05:00.000Z' };
+  for (const verification of [{}, 'pending', { verification_code: '' }]) {
+    const body = { success: true, verification, comment: { id: 'n1', verification_status: 'pending', verification: v } };
+    const r = await new MoltbookClient('k', fake([{ status: 201, body }]).fn).comment('p1', 'c1', 'hello');
+    assert.deepEqual(r, { id: 'n1', challenge: { code: 'code-1', text: 'a lobster', expiresAt: Date.parse('2026-12-12T10:05:00.000Z') } });
+  }
+});
+
 test('verify: 200 success true, 200/400 wrong answer false, 410 throws', async () => {
   const ok = fake([{ body: { success: true } }]);
   assert.equal(await new MoltbookClient('k', ok.fn).verify('c', '15.00'), true);
