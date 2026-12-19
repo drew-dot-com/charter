@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { collectSite, publishSite, REMOTE_SCRIPT, SITE_MAX_BYTES, SITE_MAX_FILES, uploadOf, type PublishIo } from './publish.js';
+import { collectSite, publishIo, publishSite, REMOTE_SCRIPT, SITE_MAX_BYTES, SITE_MAX_FILES, uploadOf, type PublishIo } from './publish.js';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'publish-'));
 const site = (files: Record<string, string>): string => {
@@ -124,4 +124,15 @@ test('publishSite: a failed ssh is an error with ssh\'s own words, and a bad fol
   const g = fakeIo();
   await assert.rejects(publishSite(g.io, tmp(), TO), /no files/);
   assert.deepEqual(g.ssh, []);
+});
+
+test('publishIo.get: at most maxBytes comes back, even when one chunk crosses the cap whole', async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(Buffer.alloc(10, 65), { status: 200 });
+  try {
+    assert.equal((await publishIo.get('https://example.net/', 5))?.length, 5);
+    assert.equal((await publishIo.get('https://example.net/', 10))?.length, 10);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
