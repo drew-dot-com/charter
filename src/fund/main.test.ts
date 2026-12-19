@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import type { Answer, DoorClient } from './door-client.js';
 import { usdcBalance } from './door-client.js';
-import { addSecrets, redact, grantsLeft, parseFundKey, parseArgs, readStops, runLoop, runOnce, statusReport, stopCommand, updateHealth } from './main.js';
+import { addSecrets, redact, grantsLeft, parseFundKey, parseArgs, readOffers, readStops, runLoop, runOnce, statusReport, stopCommand, updateHealth } from './main.js';
 import { emptyState, loadState, saveState, type FundState } from './state.js';
 
 const hex = () => randomBytes(16).toString('hex');
@@ -179,6 +179,17 @@ test('an unrelated non-home offer at a higher tick does not close grant intake',
   });
   // 10 USDC covers one grant at tick 7000 (720 x 7000 x 1.1 = 5.544 USDC); at tick 20000 it would cover none.
   assert.deepEqual(puts, [{ address: ADDRESS, balanceMicro: '10000000', grantsLeft: 1, open: true }]);
+});
+
+test('readOffers counts slots only from home offers whose tick price the fund can pay', async () => {
+  const offers = { offers: [
+    { offerId: 'affordable', tickPrice: '7000', intervalSeconds: 3600, home: { slots: 2, free: 1 } },
+    { offerId: 'too-expensive', tickPrice: '50000', intervalSeconds: 3600, home: { slots: 20, free: 20 } },
+    { offerId: 'zero-price', tickPrice: '0', intervalSeconds: 3600, home: { slots: 5, free: 5 } },
+    { offerId: 'missing-price', intervalSeconds: 3600, home: { slots: 4, free: 4 } },
+    { offerId: 'job-only', tickPrice: '15000', intervalSeconds: 3600 },
+  ] };
+  assert.deepEqual(await readOffers(fakeDoor([], offers)), { slots: 2, tick: 7000n });
 });
 
 test('a stopAll fund reports closed, and one with no grant left too', async () => {

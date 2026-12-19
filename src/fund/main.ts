@@ -103,8 +103,8 @@ function liveCount(s: FundState): number {
   return Object.values(s.grants).filter((g) => g.endedAt === undefined && g.watchUntil === undefined).length;
 }
 
-/** The offers' summed home slots and the highest tick price a grant can pay, or undefined when the door gave none. */
-async function readOffers(door: DoorClient): Promise<{ slots: number; tick: bigint } | undefined> {
+/** The payable home offers' summed home slots and highest tick price a grant can pay, or undefined when the door gave none. */
+export async function readOffers(door: DoorClient): Promise<{ slots: number; tick: bigint } | undefined> {
   const a = await door.get('/v1/offers');
   const list = Array.isArray(a.body) ? a.body : isObj(a.body) && Array.isArray(a.body.offers) ? a.body.offers : undefined;
   if (a.status !== 200 || !list) throw new Error(`GET /v1/offers answered ${a.status}`);
@@ -116,10 +116,12 @@ async function readOffers(door: DoorClient): Promise<{ slots: number; tick: bigi
     // (paymaster priceOf): an unrelated job offer at a higher tick must not close intake.
     const home = isObj(o.home) ? o.home : undefined;
     const homeSlots = home && Number.isSafeInteger(home.slots) && (home.slots as number) > 0 ? (home.slots as number) : 0;
-    slots += homeSlots;
     if (homeSlots > 0 && typeof o.tickPrice === 'string' && /^\d{1,12}$/.test(o.tickPrice)) {
       const p = BigInt(o.tickPrice);
-      if (p > 0n && p <= MAX_TICK_MICRO && p > tick) tick = p;
+      if (p > 0n && p <= MAX_TICK_MICRO) {
+        slots += homeSlots;
+        if (p > tick) tick = p;
+      }
     }
   }
   return tick > 0n ? { slots, tick } : undefined;
