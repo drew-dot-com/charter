@@ -309,6 +309,17 @@ test('the oldest approved grant opens first, one open a cycle', async () => {
   assert.equal(r.door.paid().length, 1);
 });
 
+test('an oldest approved grant with no fitting offer does not block a younger grant that fits', async () => {
+  const r = rig();
+  r.door.offers = [offer({ images: ['charter-home'] })];
+  const old = r.door.grant({ decidedAt: T0 - 5000, image: 'charter-hermes' });
+  const young = r.door.grant({ decidedAt: T0 - 1000, image: 'charter-home' });
+  await r.run();
+  assert.equal(r.door.g(old).state, 'approved_waiting');
+  assert.equal(r.door.g(young).state, 'active');
+  assert.equal(r.door.paid().filter((p) => p.path === '/v1/rent').length, 1);
+});
+
 test('a grant waits while the balance cannot cover it', async () => {
   const short = ((720n * 7000n * 11n) / 10n) - 1n;
   const r = rig({ balance: short });
