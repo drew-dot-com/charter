@@ -6,7 +6,7 @@ import { chromium } from 'playwright';
 import { writeFile } from 'node:fs/promises';
 import { checkUrl } from './guard.mjs';
 import { chromiumArgs } from './launch.mjs';
-import { shouldFollowRedirect, downgradeForRedirect, stripContentHeaders } from './redirect.mjs';
+import { shouldFollowRedirect, downgradeForRedirect, stripContentHeaders, resolveRedirect } from './redirect.mjs';
 import { collectPages, loadPage } from './pages.mjs';
 
 const MAX_URLS = 5;
@@ -97,7 +97,8 @@ async function main() {
         }
         const location = response.headers()['location'];
         if (location && shouldFollowRedirect(response.status())) {
-          const next = new URL(location, url).href;
+          const next = resolveRedirect(location, url);
+          if (next === undefined) return route.abort('failed');
           if (isMain) {
             pendingRedirect = next;
             return route.abort('aborted');
