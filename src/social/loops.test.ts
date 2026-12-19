@@ -574,6 +574,58 @@ test('the Gemini cap reached during a mention keeps the cursor before it', async
   await mentionTick(t.deps);
   assert.equal(t.x.posts.length, 0);
   assert.equal(t.state.get().mentionSinceId, '100');
+  assert.equal(t.state.get().attempts['reply:200'], 1);
+  assert.ok(!t.tg.sent.some((m) => m.startsWith('reply dropped')));
+  assert.equal(t.state.get().log.filter((r) => r.kind === 'skip').length, 0);
+});
+
+test('a mention that hits the Gemini cap MAX_ATTEMPTS times gives up and advances the cursor so later mentions proceed', async () => {
+  let store: StateStore | undefined;
+  const capped = cappedModel(() => store!, cfg.geminiCallsCapDay);
+  let failClassify = true;
+  const model: Model = {
+    async json<T>(m: string, prompt: string, system?: string): Promise<T> {
+      if (failClassify && prompt.startsWith('Label the mention')) throw new Error('gemini 503');
+      return capped.json<T>(m, prompt, system);
+    },
+  };
+  const t = setup({ model });
+  store = t.state;
+  initMentions(t);
+
+  // Keep each mention's createdAt immutable across reads, as X returns the original creation time.
+  const t0 = Date.UTC(2026, 10, 24, 23, 30);
+  const m200 = mention('200', { createdAt: t0 - 60_000 });
+  const m300 = mention('300', { createdAt: t0 - 30_000 });
+  t.x.setMentions({ mentions: [m200, m300], newestId: '300' });
+
+  // 23:30 and 23:40 UTC: two transient classifier failures spend attempts 1 and 2; cursor stays at 100.
+  for (const offsetMin of [0, 10]) {
+    t.clock.now = t0 + offsetMin * 60_000;
+    t.beat();
+    await mentionTick(t.deps);
+  }
+  assert.equal(t.state.get().attempts['reply:200'], 2);
+  assert.equal(t.state.get().mentionSinceId, '100');
+  assert.equal(t.tg.sent.filter((m) => m.startsWith('reply dropped')).length, 0);
+
+  // 23:50 UTC: classifier recovers with 1 call left; writer hits the Gemini cap on attempt 3 -> gives up and advances cursor to 200.
+  failClassify = false;
+  t.clock.now = t0 + 20 * 60_000;
+  t.beat();
+  t.state.update((s) => void (s.geminiCallsToday = cfg.geminiCallsCapDay - 1));
+  await mentionTick(t.deps);
+  assert.equal(t.state.get().attempts['reply:200'], 3);
+  assert.equal(t.state.get().mentionSinceId, '200', 'cursor moves past 200 after MAX_ATTEMPTS even while gemini cap is active');
+  assert.equal(t.tg.sent.filter((m) => m.startsWith('reply dropped: gave up after 3 attempts')).length, 1);
+
+  // 00:00 UTC (next UTC day, same immutable m300): budget resets and 300 proceeds without being blocked by 200.
+  t.clock.now = Date.UTC(2026, 10, 25, 0, 0);
+  t.beat();
+  t.x.setMentions({ mentions: [m300], newestId: '300' });
+  await mentionTick(t.deps);
+  assert.deepEqual(t.x.posts, [{ text: REPLY, replyTo: '300' }]);
+  assert.equal(t.state.get().mentionSinceId, '300');
 });
 
 test('outsideHoursPaid counts whole hours from each lease interval', () => {
