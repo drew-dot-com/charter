@@ -24,6 +24,13 @@ export const LEASE_ID = /^[0-9a-f]{32}$/;
 
 /** Longest text handed back for one page or one stream, so a tool answer stays readable. */
 export const MAX_TEXT = 20_000;
+/** Most fetch pages handed back: the fetch job loads at most five urls, so a sixth page is a host's invention. */
+export const MAX_PAGES = 5;
+/**
+ * Most characters a decoded output may serialize to, whatever shape the host sent: five pages of cut
+ * url, error and text are the largest genuine answer, and this is the backstop over every field bound.
+ */
+export const MAX_DECODED = 16 * MAX_TEXT;
 /**
  * The most output parts and bytes read for one lease, whatever the door says there are: the host's own output
  * bound, 8 MiB in parts of 48 KiB, so 171 parts (the door's MAX_OUTPUT_PARTS in src/door/host-http.ts).
@@ -295,10 +302,69 @@ export async function rent(d: Deps, job: Job, referral?: string | null): Promise
 }
 
 const iso = (ms: unknown): string => (typeof ms === 'number' && Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 19) + 'Z' : 'unknown');
+/**
+ * One host-sent text, bounded for the tool answer: cut at MAX_TEXT, never inside a surrogate pair (a
+ * straddling astral character is dropped whole and counted in the cut note, as the fund judge's cut
+ * does), and a value that is not a string reads as empty instead of being repeated as its spelling.
+ */
 const cut = (s: unknown): string => {
   const t = typeof s === 'string' ? s : '';
-  return t.length > MAX_TEXT ? `${t.slice(0, MAX_TEXT)}\n[cut: ${t.length - MAX_TEXT} more characters]` : t;
+  if (t.length <= MAX_TEXT) return t;
+  let kept = t.slice(0, MAX_TEXT);
+  const code = kept.charCodeAt(kept.length - 1);
+  if (code >= 0xd800 && code <= 0xdbff) kept = kept.slice(0, -1);
+  return `${kept}\n[cut: ${t.length - kept.length} more characters]`;
 };
+
+/**
+ * The fields a python job's result carries (jobs/python/run.py), each kept only in the shape that job
+ * writes: every other field a host adds to the output is dropped instead of repeated, however large.
+ */
+const PYTHON_FIELDS: Record<string, (v: unknown) => unknown> = {
+  kind: (v) => (typeof v === 'string' && v.length <= 32 ? v : undefined),
+  exitCode: (v) => (v === null || (typeof v === 'number' && Number.isInteger(v)) ? v : undefined),
+  signal: (v) => (v === null || (typeof v === 'string' && v.length <= 32) ? v : undefined),
+  timedOut: (v) => (typeof v === 'boolean' ? v : undefined),
+  seconds: (v) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined),
+  stdoutTruncated: (v) => (typeof v === 'boolean' ? v : undefined),
+  stderrTruncated: (v) => (typeof v === 'boolean' ? v : undefined),
+};
+
+/**
+ * A finished job's output text, decoded into the one bounded shape a tool answer carries, whatever the
+ * host sent: at most MAX_PAGES fetch pages with url, error and text each cut, a python result's known
+ * fields only with its streams cut, and any other shape as cut raw text. A decoded answer still past
+ * MAX_DECODED serialized falls back to the cut raw text, so no field this decoder missed can hand an
+ * agent an unbounded answer. The door's copy (src/door/mcp.ts) decodes the same way.
+ */
+function decodeOutput(text: string): unknown {
+  let out: any;
+  try {
+    out = JSON.parse(text);
+  } catch {
+    return { raw: cut(text) };
+  }
+  let decoded: unknown;
+  if (Array.isArray(out?.pages)) {
+    const pages = out.pages.slice(0, MAX_PAGES).map((p: any) => ({
+      url: cut(p?.url),
+      ...(p?.error ? { error: cut(p.error) } : {}),
+      text: cut(p?.text),
+      screenshot: p?.jpegBase64 ? 'taken (not returned here; it is in the raw output part)' : 'none',
+    }));
+    const dropped = out.pages.length - pages.length;
+    decoded = { pages, ...(dropped > 0 ? { note: `${dropped} more page${dropped === 1 ? '' : 's'} not returned: a fetch job returns at most ${MAX_PAGES}, and the whole output is in the raw output parts` } : {}) };
+  } else if (out && typeof out === 'object' && ('stdout' in out || 'exitCode' in out)) {
+    decoded = {
+      ...Object.fromEntries(Object.entries(PYTHON_FIELDS).flatMap(([k, keep]) => (k in out && keep(out[k]) !== undefined ? [[k, keep(out[k])]] : []))),
+      stdout: cut(out.stdout),
+      stderr: cut(out.stderr),
+    };
+  } else {
+    return { raw: cut(text) };
+  }
+  return JSON.stringify(decoded).length <= MAX_DECODED ? decoded : { raw: cut(text) };
+}
 
 export interface LeaseView {
   leaseId: string;
@@ -382,7 +448,15 @@ export function sshHow(ssh: { host?: unknown; port?: unknown; user?: unknown }):
   return `Plain SSH: ssh -p ${port} tenant@${host}`;
 }
 
-const way = (a: { host?: unknown; port?: unknown; user?: unknown }) => ({ host: String(a.host), port: Number(a.port ?? 22), user: String(a.user ?? 'tenant'), how: sshHow(a) });
+/**
+ * A way in as the lease view repeats it, or undefined when sshHow refuses it: repeating the refused
+ * host, port and user in the structured fields would hand the agent the very login the refusal told
+ * it not to build, so a refused way in is omitted whole and only the note in the view says it came.
+ */
+const way = (a: { host?: unknown; port?: unknown; user?: unknown }): LeaseView['ssh'] => {
+  const how = sshHow(a);
+  return how === BAD_SSH ? undefined : { host: String(a.host), port: Number(a.port ?? 22), user: String(a.user ?? 'tenant'), how };
+};
 
 /**
  * A home's https address as a host publishes it (https://<name>, no userinfo, port or path), or undefined: a URL of
@@ -404,8 +478,16 @@ export async function lease(d: Pick<Deps, 'get' | 'now'>, leaseId: string): Prom
   const l = r.body?.lease;
   if (r.status !== 200 || !l) throw new Error(`the status read answered ${r.status}`);
   const through = typeof l.paidThrough === 'number' ? l.paidThrough : undefined;
-  const ssh = l.access?.ssh;
+  const ssh = l.access?.ssh?.host ? way(l.access.ssh) : undefined;
+  // The onion field is only an onion login for a real onion name, as the CLI's extraAccess checks: a
+  // plain hostname published there is not repeated as the home's onion way in.
+  const onion = typeof l.access?.onion?.host === 'string' && ONION.test(l.access.onion.host) ? way(l.access.onion) : undefined;
+  const refusedWay = (l.access?.ssh?.host && !ssh) || (l.access?.onion?.host && !onion);
   const http = httpAccess(l.access?.http);
+  const notes = [
+    ...(refusedWay ? ['the host sent a way in that is not a valid ssh login, so it is not repeated here; do not build one from it'] : []),
+    ...(r.body.stopped ? ['stopped by the door'] : []),
+  ];
   const view: LeaseView = {
     leaseId,
     state: String(l.state),
@@ -413,11 +495,11 @@ export async function lease(d: Pick<Deps, 'get' | 'now'>, leaseId: string): Prom
     paidIntervals: Number(l.paidIntervals ?? 0),
     paidThrough: iso(through),
     minutesLeft: through === undefined ? null : Math.round((through - d.now()) / 60_000),
-    ...(ssh?.host ? { ssh: way(ssh) } : {}),
-    ...(l.access?.onion?.host ? { onion: way(l.access.onion) } : {}),
+    ...(ssh ? { ssh } : {}),
+    ...(onion ? { onion } : {}),
     ...(http ? { http } : {}),
     outputParts: Number.isSafeInteger(l.outputParts) && l.outputParts > 0 ? l.outputParts : 0,
-    ...(r.body.stopped ? { note: 'stopped by the door' } : {}),
+    ...(notes.length ? { note: notes.join('; ') } : {}),
   };
   return { view, raw: r.body };
 }
@@ -435,28 +517,7 @@ export async function output(d: Pick<Deps, 'get'>, leaseId: string, parts: numbe
     if (bytes > MAX_OUTPUT_BYTES) throw new Error(`the output is over ${MAX_OUTPUT_BYTES} bytes; not read further`);
     chunks.push(chunk);
   }
-  const text = Buffer.concat(chunks).toString('utf8');
-  let out: any;
-  try {
-    out = JSON.parse(text);
-  } catch {
-    return { raw: cut(text) };
-  }
-  if (Array.isArray(out?.pages)) {
-    return {
-      pages: out.pages.map((p: any) => ({
-        url: p.url,
-        ...(p.error ? { error: p.error } : {}),
-        text: cut(p.text),
-        screenshot: p.jpegBase64 ? 'taken (not returned here; it is in the raw output part)' : 'none',
-      })),
-    };
-  }
-  if (out && typeof out === 'object' && ('stdout' in out || 'exitCode' in out)) {
-    const { stdout, stderr, ...rest } = out;
-    return { ...rest, stdout: cut(stdout), stderr: cut(stderr) };
-  }
-  return out;
+  return decodeOutput(Buffer.concat(chunks).toString('utf8'));
 }
 
 /** How long one status read is given to answer before the wait gives up on it, in steps: the clock here is the injected one, so a single sleep to the deadline would let a fast read lose the race in tests, where a sleep resolves at once. The last step is shortened to land exactly on the deadline instead of up to one step past it. */
@@ -738,6 +799,22 @@ export async function allowanceLink(d: Pick<Deps, 'post'>, p: AllowanceRequest):
   const r = await d.post('/v1/allowances', { sshKeys: keys, ...(p.image ? { image: p.image } : {}) });
   const b = r.body;
   if (r.status !== 201 || typeof b?.allowanceId !== 'string' || typeof b?.ownerToken !== 'string' || typeof b?.approveUrl !== 'string') throw allowanceRefusal(r);
+  // The answer is repeated to the agent and its link forwarded to a person as it is, so it is checked
+  // the way the tools that spend it check: an id charter_allowance_status/stop would refuse, an empty
+  // token, or a link that is not https on a public name with no credential in it is not handed on.
+  let approve: URL | undefined;
+  try {
+    approve = new URL(b.approveUrl);
+  } catch {
+    approve = undefined;
+  }
+  const approveHost = approve?.hostname ?? '';
+  const approvePublic = IPV4.test(approveHost)
+    ? isPublicIPv4(approveHost)
+    : HOSTNAME.test(approveHost) && isPublicHostname(approveHost) && !approveHost.toLowerCase().endsWith('.anyone');
+  if (!ALLOWANCE_ID.test(b.allowanceId) || b.ownerToken.trim().length < 1 || b.approveUrl.length > 2000 || !approve || approve.protocol !== 'https:' || approve.username !== '' || approve.password !== '' || !approvePublic) {
+    throw new Error('the door answered an allowance link that does not check out, so none of it is handed on. Nothing was paid.');
+  }
   return {
     allowanceId: b.allowanceId,
     ownerToken: b.ownerToken,

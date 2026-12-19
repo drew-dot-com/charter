@@ -4,6 +4,8 @@ import {
   BASE,
   BASE_USDC,
   CapError,
+  MAX_DECODED,
+  MAX_PAGES,
   MAX_PARTS,
   MAX_TEXT,
   POLL_MS,
@@ -329,10 +331,22 @@ test('a lease view gives no ssh command for an address that is not a valid login
   for (const ssh of bad) {
     const d = fake({ [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals: 1, access: { ssh } } } } });
     const { view } = await lease(d, ID);
-    assert.match(view.ssh!.how, /not a valid ssh login/, JSON.stringify(ssh));
-    assert.ok(!view.ssh!.how.includes(String(ssh.host)), `no value repeated: ${JSON.stringify(ssh)}`);
-    assert.ok(!view.ssh!.how.includes(String(ssh.port)), `no port repeated: ${JSON.stringify(ssh)}`);
+    assert.equal(view.ssh, undefined, `a refused way in is omitted whole: ${JSON.stringify(ssh)}`);
+    assert.match(view.note!, /not a valid ssh login/, JSON.stringify(ssh));
+    assert.ok(!JSON.stringify(view).includes(String(ssh.host)), `no host repeated anywhere in the view: ${JSON.stringify(ssh)}`);
   }
+  // A refused onion beside a good ssh: the good way in is kept, the refused one omitted and noted.
+  const mixed = fake({
+    [`/v1/leases/${ID}`]: {
+      status: 200,
+      body: { lease: { state: 'running', paidIntervals: 1, access: { ssh: { host: 'box.example.com', port: 22003, user: 'tenant' }, onion: { host: 'evil.example.com', port: 22, user: 'tenant' } } } },
+    },
+  });
+  const { view: mixedView } = await lease(mixed, ID);
+  assert.equal(mixedView.ssh?.how, 'Plain SSH: ssh -p 22003 tenant@box.example.com');
+  assert.equal(mixedView.onion, undefined);
+  assert.match(mixedView.note!, /not repeated/);
+  assert.ok(!JSON.stringify(mixedView).includes('evil.example.com'));
   assert.equal(sshHow({ host: 'box.example.com', port: 22003, user: 'tenant' }), 'Plain SSH: ssh -p 22003 tenant@box.example.com');
   // A hex-looking label beside a real name is still a DNS name, not an inet_aton address.
   assert.equal(sshHow({ host: '0x7f.example.com', port: 22003, user: 'tenant' }), 'Plain SSH: ssh -p 22003 tenant@0x7f.example.com');
@@ -492,6 +506,56 @@ test('fetch output drops the screenshots and long text is cut', async () => {
   await assert.rejects(output(d, ID, MAX_PARTS + 1), new RegExp(`at most ${MAX_PARTS} are read`));
   await assert.rejects(output(d, ID, 1e9), new RegExp(`at most ${MAX_PARTS} are read`));
   assert.equal(d.gets.length, 5);
+});
+
+test('decoded output is bounded as a whole: page fields cut, pages capped, unknown fields and shapes not repeated', async () => {
+  const huge = 'u'.repeat(100_000);
+  const one = async (o: unknown) => output(fake({ [`/v1/leases/${ID}/output/0`]: part(o) }), ID, 1) as Promise<any>;
+
+  // A huge url and error are cut like the text, not handed back whole.
+  const page = await one({ pages: [{ url: huge, error: huge, text: 'x' }] });
+  assert.ok(page.pages[0].url.length <= MAX_TEXT + 40, `url cut: ${page.pages[0].url.length}`);
+  assert.match(page.pages[0].url, /\[cut: 80000 more characters\]$/);
+  assert.match(page.pages[0].error, /\[cut: 80000 more characters\]$/);
+  assert.equal(page.pages[0].text, 'x');
+
+  // More pages than a fetch job returns: the first five, and a note naming the rest.
+  const many = await one({ pages: Array.from({ length: 20_000 }, () => ({})) });
+  assert.equal(many.pages.length, MAX_PAGES);
+  assert.match(many.note, /19995 more pages not returned/);
+  assert.ok(JSON.stringify(many).length <= MAX_DECODED);
+
+  // A null or non-object page entry reads as an empty page, as the door's copy does.
+  const nulls = await one({ pages: [null, 42, { url: 'https://a.example', text: 'hi' }] });
+  assert.deepEqual(nulls.pages[0], { url: '', text: '', screenshot: 'none' });
+  assert.deepEqual(nulls.pages[1], { url: '', text: '', screenshot: 'none' });
+  assert.equal(nulls.pages[2].text, 'hi');
+
+  // A python result keeps only the fields the job writes, in their shapes; an extra field is dropped.
+  const py = await one({ kind: 'python', exitCode: 0, signal: null, timedOut: false, seconds: 0.1, stdout: 'ok', stderr: '', stdoutTruncated: false, stderrTruncated: true, blob: huge });
+  assert.deepEqual(py, { kind: 'python', exitCode: 0, signal: null, timedOut: false, seconds: 0.1, stdout: 'ok', stderr: '', stdoutTruncated: false, stderrTruncated: true });
+  const misshapen = await one({ exitCode: '0', seconds: 'soon', timedOut: 'no', signal: huge, stdout: 42, stderr: null });
+  assert.deepEqual(misshapen, { stdout: '', stderr: '' });
+
+  // An unknown shape is cut raw text, not the shape repeated whole.
+  const unknown = await one({ blob: huge });
+  assert.ok(unknown.raw.length <= MAX_TEXT + 40, `raw cut: ${unknown.raw.length}`);
+  assert.equal(unknown.blob, undefined);
+});
+
+test('a cut never lands inside a surrogate pair', async () => {
+  const straddling = 'a'.repeat(MAX_TEXT - 1) + '\u{1F600}' + 'xyz';
+  const one = async (o: unknown) => output(fake({ [`/v1/leases/${ID}/output/0`]: part(o) }), ID, 1) as Promise<any>;
+  const py = await one({ exitCode: 0, stdout: straddling, stderr: '' });
+  assert.equal(py.stdout, 'a'.repeat(MAX_TEXT - 1) + '\n[cut: 5 more characters]');
+  assert.ok(py.stdout.isWellFormed());
+  const page = await one({ pages: [{ url: 'https://a.example', text: straddling }] });
+  assert.equal(page.pages[0].text, 'a'.repeat(MAX_TEXT - 1) + '\n[cut: 5 more characters]');
+  assert.ok(page.pages[0].text.isWellFormed());
+  // An astral character that fits whole is kept whole.
+  const fits = 'a'.repeat(MAX_TEXT - 2) + '\u{1F600}';
+  const kept = await one({ exitCode: 0, stdout: fits, stderr: '' });
+  assert.equal(kept.stdout, fits);
 });
 
 test('an output the host may store whole, past 3 MiB, is read in every part the door serves', async () => {
@@ -679,6 +743,34 @@ test('allowanceLink checks keys before any request, refuses private keys, and ma
   });
   d.postAnswer = { status: 429, body: { error: 'rate_limited' } };
   await assert.rejects(allowanceLink(d, { sshKeys: [KEY] }), /rate_limited/);
+});
+
+test('allowanceLink refuses a door answer that does not check out, instead of repeating it', async () => {
+  const bad: Record<string, unknown>[] = [
+    { ...LINK, allowanceId: 'not-an-id' },
+    { ...LINK, allowanceId: AID.toUpperCase() },
+    { ...LINK, ownerToken: '' },
+    { ...LINK, ownerToken: '   ' },
+    { ...LINK, approveUrl: 'http://charterhome.dev/allow/' + AID },
+    { ...LINK, approveUrl: 'https://user:pass@charterhome.dev/allow/' + AID },
+    { ...LINK, approveUrl: 'https://router.local/allow/' + AID },
+    { ...LINK, approveUrl: 'https://localhost/allow/' + AID },
+    { ...LINK, approveUrl: 'https://127.0.0.1/allow/' + AID },
+    { ...LINK, approveUrl: 'https://192.168.1.1/allow/' + AID },
+    { ...LINK, approveUrl: 'https://' + 'x'.repeat(56) + '.anyone/allow/' + AID },
+    { ...LINK, approveUrl: 'https://charterhome.dev/' + 'p'.repeat(2000) },
+    { ...LINK, approveUrl: 'not a url' },
+  ];
+  for (const body of bad) {
+    const d = fake({});
+    d.postAnswer = { status: 201, body };
+    await assert.rejects(allowanceLink(d, { sshKeys: [KEY] }), /does not check out/, JSON.stringify(body).slice(0, 90));
+  }
+  // A public https link on a public address still passes, as the genuine one does above.
+  const d = fake({});
+  d.postAnswer = { status: 201, body: { ...LINK, approveUrl: 'https://37.27.86.235/allow/' + AID } };
+  const r = await allowanceLink(d, { sshKeys: [KEY] });
+  assert.equal(r.approveUrl, 'https://37.27.86.235/allow/' + AID);
 });
 
 test('allowanceStatus reads the owner view with the token header', async () => {

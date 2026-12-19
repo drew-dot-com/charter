@@ -159,6 +159,46 @@ test('charter_lease reads a lease the door knows, with a finished job\'s output 
   }
 });
 
+test('charter_lease bounds a crafted job output as a whole, instead of repeating it', async () => {
+  const done: Lease = { leaseId: LEASE, state: 'done', createdAt: 1_000, paidIntervals: 1, paidThrough: 31_000, outputParts: 1 } as Lease;
+  const huge = 'u'.repeat(100_000);
+  const crafted = [
+    { pages: [{ url: huge, error: huge, text: 'x' }, null, ...Array.from({ length: 20 }, () => ({}))] },
+    { kind: 'python', exitCode: 0, stdout: 'ok', stderr: '', blob: huge },
+    { blob: huge },
+    { exitCode: 0, stdout: 'a'.repeat(19_999) + '\u{1F600}' + 'xyz', stderr: '' },
+  ];
+  for (const shape of crafted) {
+    const api = host({
+      status: async () => done,
+      outputPart: async (_id, part) => ({ part, parts: 1, data: Buffer.from(JSON.stringify(shape)).toString('base64') }),
+    });
+    const d = await start({}, api);
+    try {
+      assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
+      const c = await d.client();
+      const r = await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } });
+      assert.equal(isError(r), false, textOf(r).slice(0, 200));
+      const body = JSON.parse(textOf(r));
+      assert.ok(JSON.stringify(body.output).length <= 16 * 20_000, `bounded: ${JSON.stringify(body.output).length}`);
+      assert.ok(!JSON.stringify(body.output).includes(huge), 'no field repeated whole');
+      if ('pages' in shape) {
+        assert.equal(body.output.pages.length, 5);
+        assert.match(body.output.note, /more pages not returned/);
+        assert.deepEqual(body.output.pages[1], { url: '', text: '', screenshot: 'none' });
+      }
+      if ('blob' in shape && 'stdout' in shape) assert.deepEqual(body.output, { kind: 'python', exitCode: 0, stdout: 'ok', stderr: '' });
+      if ('blob' in shape && !('stdout' in shape)) assert.ok(body.output.raw.length <= 20_100);
+      if ('stdout' in shape && !('blob' in shape)) {
+        assert.ok(body.output.stdout.isWellFormed());
+        assert.match(body.output.stdout, /\[cut: 5 more characters;/);
+      }
+    } finally {
+      await d.close();
+    }
+  }
+});
+
 test('charter_grant_pitch and charter_grant_status go through the grant routes', async () => {
   const d = await start();
   try {
