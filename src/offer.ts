@@ -16,6 +16,13 @@ const MAX_URL_CHARS = 2048;
 const MAX_IMAGES = 16;
 
 /**
+ * The longest one image entry may be. A full image reference (registry, path, tag, digest) is far
+ * shorter; without a bound the count cap above is bypassed by entry length — one huge "image"
+ * fills every stored and re-served copy of the offer just as a long list would.
+ */
+const MAX_IMAGE_CHARS = 512;
+
+/**
  * The longest paid interval an offer may carry: one day. The door derives its batch-claim idle window
  * from the longest lease interval it has opened (twice the interval), so an unbounded interval would
  * let one host freeze every claim and refund door-wide. A day is far above every interval in use
@@ -85,7 +92,7 @@ export function offerFromJson(text: string): Offer | null {
   // One entry per image: a repeat names nothing new, and keeping it only repeats the chip and the
   // CLI line. The count is of distinct images, so a list of repeats is the short list it names.
   const images = [...new Set(c.images)];
-  if (images.length > MAX_IMAGES) return null;
+  if (images.length > MAX_IMAGES || images.some((image) => image.length > MAX_IMAGE_CHARS)) return null;
   if (typeof c.hiddenHost !== 'boolean' || typeof c.hiddenEgress !== 'boolean') return null;
 
   let home: Offer['home'];

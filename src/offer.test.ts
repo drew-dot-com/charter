@@ -133,4 +133,8 @@ test('an offer lists at most sixteen distinct images, and repeats are kept once'
   assert.deepEqual(offerFromJson(json({ images: ['alpine:3.20', 'alpine:3.20', 'charter-home', 'alpine:3.20'] }))!.images, ['alpine:3.20', 'charter-home']);
   assert.deepEqual(offerFromJson(json({ images: Array.from({ length: 1_000 }, () => 'alpine:3.20') }))!.images, ['alpine:3.20']);
   assert.deepEqual(offerFromJson(json({ images: [] }))!.images, [], 'no images is still a v1 offer');
+  // Entry length is bounded too: one huge entry, or sixteen long ones, fill the offer as a long list would.
+  assert.equal(offerFromJson(json({ images: ['x'.repeat(513)] })), null);
+  assert.equal(offerFromJson(json({ images: Array.from({ length: 16 }, (_, i) => `${i}` + 'x'.repeat(512)) })), null);
+  assert.deepEqual(offerFromJson(json({ images: ['x'.repeat(512)] }))!.images, ['x'.repeat(512)]);
 });
