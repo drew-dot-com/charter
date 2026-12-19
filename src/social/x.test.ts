@@ -120,3 +120,20 @@ test('search asks recent search for original English posts and maps them like me
   assert.equal(u.searchParams.get('max_results'), '10');
   assert.deepEqual(r, { posts: [{ id: '7', text: 'where do I host my agent', authorId: 'u1', authorHandle: 'ada', conversationId: '7', createdAt: Date.parse('2026-11-26T10:00:00.000Z') }], newestId: '7' });
 });
+
+test('a 200 body that is not the mentions shape is an XError, not a TypeError', async () => {
+  for (const body of [null, [], { data: [null] }, { data: [{ id: 10, text: 'x', author_id: 'a', conversation_id: '9', created_at: '2026-11-24T10:00:00.000Z' }] }, { includes: { users: [null] } }, { meta: { newest_id: 10 } }]) {
+    await assert.rejects(new XClient(keys, fake(200, body).fn).mentions(), (e: unknown) => e instanceof XError && e.status === 502);
+    await assert.rejects(new XClient(keys, fake(200, body).fn).search('host'), (e: unknown) => e instanceof XError && e.status === 502);
+  }
+});
+
+test('a post answer with no string id, and a body that is not JSON, are XErrors', async () => {
+  for (const body of [null, { data: { id: 99 } }, { data: {} }]) {
+    await assert.rejects(new XClient(keys, fake(201, body).fn).post('hi'), (e: unknown) => e instanceof XError && e.status === 502);
+  }
+  const notJson = (async () => new Response('not json', { status: 200 })) as unknown as typeof fetch;
+  await assert.rejects(new XClient(keys, notJson).mentions(), (e: unknown) => e instanceof XError && e.status === 502);
+  const noContent = (async () => new Response(null, { status: 204 })) as unknown as typeof fetch;
+  await new XClient(keys, noContent).delete('55');
+});
