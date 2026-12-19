@@ -1752,6 +1752,7 @@ export function doorApp(deps: DoorDeps): express.Express {
       const mine = live.filter((c) => c.bountyId === bounty.id);
       if (mine.some((c) => c.leaseId === v.claim.leaseId || c.payoutWallet === v.claim.payoutWallet)) return void res.status(409).json({ error: 'already_claimed' });
       if (v.claim.txHash !== undefined && live.some((c) => c.txHash === v.claim.txHash)) return void res.status(409).json({ error: 'tx_already_used' });
+      if (proofReused(live, v.claim)) return void res.status(409).json({ error: 'proof_already_used' });
       if (mine.filter((c) => c.state === 'pending').length >= PENDING_CAP) return void res.status(503).json({ error: 'full' });
       const token = randomBytes(24).toString('hex');
       accepted(res, bounties.store.add(bounty.id, v.claim, token), token);
