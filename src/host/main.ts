@@ -117,7 +117,7 @@ async function main(argv: string[]): Promise<number> {
         : undefined,
   });
   // One object for reconcile, windowTick and homeSweep, so watched and published persist across ticks.
-  const deps = { store, runner, now, homes, intervalMs: cfg.offer.intervalSeconds * 1000, log, published: new Set<string>(), maxHomes: cfg.maxHomes, maxLeases: cfg.maxLeases, onionBeside: !!(h?.publicHost && h.onion) };
+  const deps = { store, runner, now, homes, intervalMs: cfg.offer.intervalSeconds * 1000, log, published: new Set<string>(), stopRetry: new Set<string>(), maxHomes: cfg.maxHomes, maxLeases: cfg.maxLeases, onionBeside: !!(h?.publicHost && h.onion) };
   await reconcile(deps);
 
   // Ticks are paid to CHARTER_HOST_PAY_TO by the door's batch-settlement vouchers, claimed here through the facilitator.
@@ -152,7 +152,7 @@ async function main(argv: string[]): Promise<number> {
   };
   const origin = new URL(cfg.hostUrl).origin;
   const app = hostHttpApp({
-    store, runner, offer: cfg.offer, now, maxLeases: cfg.maxLeases, maxHomes: cfg.maxHomes, maxSleepers: cfg.maxSleepers, log, homes, published: deps.published,
+    store, runner, offer: cfg.offer, now, maxLeases: cfg.maxLeases, maxHomes: cfg.maxHomes, maxSleepers: cfg.maxSleepers, log, homes, published: deps.published, stopRetry: deps.stopRetry,
     door: watch.door,
     origin: () => origin,
     tickGate: hostTickGate(x402, leasePrices(store, () => cfg.offer.tickPrice), schemes, watch.door),

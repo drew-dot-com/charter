@@ -37,7 +37,9 @@ export type RunnerErrorCode =
   /** No room for a new home's disk: the host is full, not broken. */
   | 'no_disk'
   /** docker did not answer: nothing can be said about any container. */
-  | 'docker_unavailable';
+  | 'docker_unavailable'
+  /** docker would not remove the container: it may still be running, so the lease is not done with. */
+  | 'stop_failed';
 
 export class RunnerError extends Error {
   constructor(
@@ -74,7 +76,11 @@ export interface Runner {
   retireHome(homeId: string): Promise<void>;
   /** How to reach the home, once anon has published its hostname. */
   homeAccess(homeId: string): Promise<HomeAccess | null>;
-  /** Volume, directory, then record: the home is gone for good. */
+  /**
+   * Volume, directory, then record: the home is gone for good. A failed volume removal or loop
+   * detach throws before the directory and record are touched, so the sweep can retry the whole
+   * removal instead of leaking a volume or device nothing can find again.
+   */
   removeHome(homeId: string): Promise<void>;
   /** Tells the box how far it is paid, in epoch ms. */
   writePaidThrough(homeId: string, paidThrough: number): Promise<void>;
@@ -330,13 +336,20 @@ export function dockerRunner(opts: {
       await chmod(resolv, 0o644);
     } catch (e) {
       // An unformatted image would pass the next call's exists check and never get mkfs.
+      const cleanup: string[] = [];
       if (madeDisk) {
-        await removeVolume(exec, volumeName(homeId));
-        if (device) await detachDisk(h.tools.losetup, device);
-        await rm(madeDir ? dir : disk, { recursive: true, force: true });
+        // Each step is tried even when an earlier one fails, and a cleanup failure is named on the
+        // error that travels instead of replacing it or skipping the disk removal.
+        await removeVolume(exec, volumeName(homeId)).catch((x) => cleanup.push(`volume: ${String(x)}`));
+        if (device) await detachDisk(h.tools.losetup, device).catch((x) => cleanup.push(`detach: ${String(x)}`));
+        await rm(madeDir ? dir : disk, { recursive: true, force: true }).catch((x) => cleanup.push(`disk: ${String(x)}`));
       }
-      if (e instanceof RunnerError) throw e;
-      throw new RunnerError('boot_failed', e instanceof Error ? e.message : String(e));
+      const detail = cleanup.length ? `; cleanup failed: ${cleanup.join('; ')}` : '';
+      if (e instanceof RunnerError && !detail) throw e;
+      throw new RunnerError(
+        e instanceof RunnerError ? e.code : 'boot_failed',
+        `${e instanceof Error ? e.message : String(e)}${detail}`,
+      );
     }
     if (!existing) h.homes.put(rec);
     return rec;
@@ -344,7 +357,9 @@ export function dockerRunner(opts: {
 
   async function detachAttached(h: HomeRunnerOpts, disk: string): Promise<void> {
     const j = await h.tools.losetup(['-j', disk], {});
-    const dev = j.code === 0 ? loopDevice(j.stdout) : undefined;
+    // No answer is not "nothing attached": deleting the image under a live loop device leaks it.
+    if (j.code !== 0) throw new HomeError('detach_failed', j.stderr.trim() || `losetup -j ${disk} exit ${j.code}`);
+    const dev = loopDevice(j.stdout);
     if (dev) await detachDisk(h.tools.losetup, dev);
   }
 
@@ -454,7 +469,12 @@ export function dockerRunner(opts: {
     },
 
     async stop(leaseId) {
-      await docker(['rm', '-f', containerName(leaseId)]);
+      const r = await docker(['rm', '-f', containerName(leaseId)]);
+      // Already gone counts as stopped; any other failure throws, so no caller records a
+      // container as removed while it may still be running unpaid.
+      if (r.code !== 0 && !/no such (object|container)/i.test(r.stderr)) {
+        throw new RunnerError('stop_failed', r.stderr.trim() || `rm exit ${r.code}`);
+      }
     },
 
     async output(leaseId) {

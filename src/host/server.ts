@@ -5,7 +5,7 @@ import { isHome, isLive, LeaseError, newLease, onBootFailed, onBooted, onTick } 
 import { asleep, boxLeft, fallAsleep, holdsBox, parseSleep, reschedule, ticksNeeded, wakeDue, withoutInterval } from '../sleep.js';
 import type { CloseReason, JobSpec, Lease, Offer } from '../types.js';
 import { HomeError, type HomeStore } from './homes.js';
-import { closeAndStop, OUTPUT_PART_BYTES } from './loop.js';
+import { closeAndStop, OUTPUT_PART_BYTES, stopWithRetry } from './loop.js';
 import { RunnerError, type Runner } from './runner.js';
 import type { LeaseStore } from './store.js';
 
@@ -27,6 +27,8 @@ export interface HostDeps {
   homes?: HomeStore;
   /** The loop's set of published homes, shared so a release here clears it there. */
   published?: Set<string>;
+  /** The loop's set of containers docker would not remove yet, shared so the tick retries them. */
+  stopRetry?: Set<string>;
 }
 
 const LEASE_ID = /^[0-9a-f]{32}$/;
@@ -99,7 +101,7 @@ export function openHandler(deps: HostDeps): express.RequestHandler {
       const cur = store.get(leaseId)!;
       const closed = onBootFailed(cur);
       if (closed !== cur) store.put(closed);
-      if (stop) await runner.stop(leaseId).catch(() => undefined);
+      if (stop) await stopWithRetry(deps, leaseId);
       res.json({ leaseId, state: 'closed', closedReason: 'boot_failed', error });
     };
 
@@ -176,13 +178,13 @@ export function tickHandler(deps: HostDeps): express.RequestHandler {
       } catch {
         // The 409 below settles nothing, so tick 0 was never paid: close the lease as it was before
         // the tick, so a never-paid home is removed instead of kept as paid.
-        const loopDeps = { store, runner, now, log, ...(deps.homes ? { homes: deps.homes } : {}), ...(deps.published ? { published: deps.published } : {}) };
+        const loopDeps = { store, runner, now, log, ...(deps.homes ? { homes: deps.homes } : {}), ...(deps.published ? { published: deps.published } : {}), ...(deps.stopRetry ? { stopRetry: deps.stopRetry } : {}) };
         await closeAndStop(loopDeps, lease, 'boot_failed', now());
         return void res.status(409).json({ error: 'not_running' });
       }
       const cur = store.get(leaseId)!;
       if (cur.state !== 'running') {
-        await runner.stop(leaseId).catch(() => undefined);
+        await stopWithRetry(deps, leaseId);
         return void res.status(409).json({ error: 'not_running' });
       }
       store.put({ ...cur, startedAt: now() });
@@ -218,7 +220,7 @@ export async function undoTick(deps: HostDeps, before: Lease): Promise<void> {
     const { paidThrough: _paid, ...rest } = cur;
     const unpaid: Lease = { ...rest, paidIntervals: before.paidIntervals };
     log(`tick ${before.paidIntervals} of ${before.id} did not settle: the lease is stopped and closed unpaid`);
-    const loopDeps = { store, runner, now, log, ...(deps.homes ? { homes: deps.homes } : {}), ...(deps.published ? { published: deps.published } : {}) };
+    const loopDeps = { store, runner, now, log, ...(deps.homes ? { homes: deps.homes } : {}), ...(deps.published ? { published: deps.published } : {}), ...(deps.stopRetry ? { stopRetry: deps.stopRetry } : {}) };
     await closeAndStop(loopDeps, unpaid, 'missed_tick', now());
     return;
   }

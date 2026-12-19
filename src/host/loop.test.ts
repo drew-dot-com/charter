@@ -394,6 +394,38 @@ test('a home that misses its tick keeps its disk when it paid, loses it when it 
   assert.equal(homes.get(idB), undefined);
 });
 
+test('a failed stop on close is retried next tick, and the home is released only once the box is gone', async () => {
+  const store = new LeaseStore();
+  store.put(homeLease({ id: 'unpaid', state: 'awaiting_first_tick', paidIntervals: 0, paidThrough: undefined, startedAt: undefined }));
+  const homes = homeStore({ homeId: HOME_ID });
+  const removed: string[] = [];
+  const logs: string[] = [];
+  let stopFails = true;
+  const { r, stops } = fakeRunner({
+    stop: async (id) => {
+      stops.push(id);
+      if (stopFails) throw new RunnerError('stop_failed', 'cannot remove container');
+    },
+    removeHome: async (id) => void removed.push(id),
+  });
+  const deps = { store, runner: r, homes, now: () => T0 + 90_001, log: (m: string) => void logs.push(m) };
+  await windowTick(deps);
+  assert.equal(store.get('unpaid')!.state, 'closed');
+  assert.deepEqual(removed, [], 'the home is not released under a container still running');
+  assert.ok(homes.get(HOME_ID));
+  assert.ok(logs.some((m) => /stop unpaid failed, will retry/.test(m)));
+  await windowTick(deps);
+  assert.deepEqual(stops, ['unpaid', 'unpaid'], 'every tick retries the removal');
+  assert.deepEqual(removed, []);
+  stopFails = false;
+  await windowTick(deps);
+  assert.deepEqual(stops, ['unpaid', 'unpaid', 'unpaid']);
+  assert.deepEqual(removed, [HOME_ID], 'released once the box is known gone');
+  assert.equal(homes.get(HOME_ID), undefined);
+  await windowTick(deps);
+  assert.equal(stops.length, 3, 'a landed stop is not retried again');
+});
+
 test('closing a home leaves its disk and onion alone while another live lease holds the same home', async () => {
   const store = new LeaseStore();
   store.put(homeLease({ id: 'old', paidIntervals: 0, state: 'awaiting_first_tick', paidThrough: undefined, startedAt: undefined }));

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, open, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, open, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Exec } from '../exec.js';
@@ -179,16 +179,54 @@ test('attachDisk throws attach_failed on a failed or unparseable losetup', async
   await assert.rejects(attachDisk(j.exec, '/h/disk.img'), (e: unknown) => e instanceof HomeError && e.code === 'attach_failed');
 });
 
-test('detachDisk runs losetup -d and ignores errors', async () => {
-  const f = fake(() => ({ code: 1, stderr: 'busy' }));
-  await detachDisk(f.exec, '/dev/loop2');
-  assert.deepEqual(f.calls[0]!.args, ['-d', '/dev/loop2']);
+test('detachDisk runs losetup -d; already-gone counts as detached, a real failure throws detach_failed', async () => {
+  const ok = fake();
+  await detachDisk(ok.exec, '/dev/loop2');
+  assert.deepEqual(ok.calls[0]!.args, ['-d', '/dev/loop2']);
+  const gone = fake(() => ({ code: 1, stderr: 'losetup: /dev/loop2: detach failed: No such device or address' }));
+  await detachDisk(gone.exec, '/dev/loop2');
+  const busy = fake(() => ({ code: 1, stderr: 'losetup: /dev/loop2: detach failed: Device or resource busy' }));
+  await assert.rejects(
+    detachDisk(busy.exec, '/dev/loop2'),
+    (e: unknown) => e instanceof HomeError && e.code === 'detach_failed' && /busy/.test(e.message),
+  );
 });
 
-test('removeVolume forces removal and ignores errors', async () => {
-  const f = fake(() => ({ code: 1, stderr: 'gone' }));
-  await removeVolume(f.exec, 'v');
-  assert.deepEqual(f.calls[0]!.args, ['volume', 'rm', '-f', 'v']);
+test('removeVolume forces removal; already-gone counts as removed, a real failure throws volume_failed', async () => {
+  const ok = fake();
+  await removeVolume(ok.exec, 'v');
+  assert.deepEqual(ok.calls[0]!.args, ['volume', 'rm', '-f', 'v']);
+  const gone = fake(() => ({ code: 1, stderr: 'Error response from daemon: get v: no such volume' }));
+  await removeVolume(gone.exec, 'v');
+  const inUse = fake(() => ({ code: 1, stderr: 'Error response from daemon: remove v: volume is in use - [abc123]' }));
+  await assert.rejects(
+    removeVolume(inUse.exec, 'v'),
+    (e: unknown) => e instanceof HomeError && e.code === 'volume_failed' && /in use/.test(e.message),
+  );
+});
+
+test('createDisk removes its own partial image when truncate or mkfs fails, so a retry can format', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'charter-disk-'));
+  const file = join(dir, 'disk.img');
+  // Like the real tools, truncate leaves the file behind before mkfs runs.
+  const truncate: Exec = async (a) => (await writeFile(a[a.length - 1]!, ''), { code: 0, stdout: '', stderr: '' });
+  const badMkfs = fake(() => ({ code: 1, stderr: 'no space' }));
+  await assert.rejects(
+    createDisk({ truncate, mkfs: badMkfs.exec }, file, 2),
+    (e: unknown) => e instanceof HomeError && e.code === 'mkfs_failed',
+  );
+  await assert.rejects(access(file), 'the unformatted image is gone, not left for disk_exists');
+  const good = fake();
+  await createDisk({ truncate, mkfs: good.exec }, file, 2);
+  await access(file);
+  // A truncate that fails after creating the file leaves nothing behind either.
+  const file2 = join(dir, 'disk2.img');
+  const badTruncate: Exec = async (a) => (await writeFile(a[a.length - 1]!, ''), { code: 1, stdout: '', stderr: 'eperm' });
+  await assert.rejects(
+    createDisk({ truncate: badTruncate, mkfs: good.exec }, file2, 2),
+    (e: unknown) => e instanceof HomeError && e.code === 'mkfs_failed' && e.message === 'truncate: eperm',
+  );
+  await assert.rejects(access(file2));
 });
 
 test('pendingGrowthBytes adds up what each home disk may still grow by, and is 0 with no homes', async () => {

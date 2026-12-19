@@ -54,6 +54,11 @@ export interface LoopDeps {
   maxLeases?: number;
   /** Wakes under way in this process, by lease id. Created on first use. */
   waking?: Map<string, Promise<void>>;
+  /**
+   * Lease ids whose container docker would not remove yet. Created on first use; every window
+   * tick retries them, so a failed stop is never the last word on a container still running.
+   */
+  stopRetry?: Set<string>;
   log?: (msg: string) => void;
   /** Injectable for tests. Default: a real timer. */
   sleep?: (ms: number) => Promise<void>;
@@ -145,8 +150,9 @@ export async function closeAndStop(deps: LoopDeps, l: Lease, reason: NonNullable
     markPaidClosed(deps, l.homeId, now);
   }
   const closed = close(deps, l, reason);
-  await stop(deps, l.id);
-  if (isHome(closed)) await releaseHome(deps, closed, now);
+  // The home is released only once its box is known gone; a failed stop leaves the lease in
+  // stopRetry, and the tick that finally removes the box releases the home then.
+  if ((await stop(deps, l.id)) && isHome(closed)) await releaseHome(deps, closed, now);
 }
 
 /**
@@ -289,11 +295,43 @@ function close(deps: LoopDeps, l: Lease, reason: NonNullable<Lease['closedReason
   return closed;
 }
 
-async function stop(deps: LoopDeps, id: string): Promise<void> {
+/**
+ * Removes a lease's container, or records it for the window tick to retry. True only when docker
+ * says the container is gone (or already was): a failed removal is never recorded as done, and
+ * the lease id stays in `stopRetry` until a retry lands. Exported for the server's boot-failure
+ * stops, which share the loop's set.
+ */
+export async function stopWithRetry(
+  deps: Pick<LoopDeps, 'runner' | 'log' | 'stopRetry'>,
+  id: string,
+): Promise<boolean> {
+  const retry = (deps.stopRetry ??= new Set());
   try {
     await deps.runner.stop(id);
   } catch (e) {
-    deps.log?.(`stop ${id} failed: ${String(e)}`);
+    if (!retry.has(id)) deps.log?.(`stop ${id} failed, will retry: ${String(e)}`);
+    retry.add(id);
+    return false;
+  }
+  if (retry.delete(id)) deps.log?.(`stop ${id}: container removed on retry`);
+  return true;
+}
+
+async function stop(deps: LoopDeps, id: string): Promise<boolean> {
+  return stopWithRetry(deps, id);
+}
+
+/**
+ * Retries every container docker would not remove. A live lease is left to its own path (sleep
+ * stopping, wake), which stops it again; once a closed home's box finally goes, its home is
+ * released here, as closeAndStop would have released it had the first stop landed.
+ */
+async function retryStops(deps: LoopDeps): Promise<void> {
+  for (const id of [...(deps.stopRetry ?? [])]) {
+    const l = deps.store.get(id);
+    if (l && isLive(l)) continue;
+    if (!(await stop(deps, id))) continue;
+    if (l && l.state === 'closed' && isHome(l) && !boxLeft(l)) await releaseHome(deps, l, deps.now());
   }
 }
 
@@ -340,6 +378,7 @@ function watchExit(deps: LoopDeps, id: string): void {
  * against a fresh clock, right before it is decided; the write goes before the await.
  */
 export async function windowTick(deps: LoopDeps): Promise<void> {
+  await retryStops(deps);
   const watched = (deps.watched ??= new Set());
   for (const { id } of deps.store.all()) {
     const l = deps.store.get(id);
@@ -353,8 +392,7 @@ export async function windowTick(deps: LoopDeps): Promise<void> {
       if (now > l.createdAt + BOOT_TIMEOUT_MS) {
         const failed = onBootFailed(l);
         deps.store.put(failed);
-        await stop(deps, id);
-        if (isHome(failed)) await releaseHome(deps, failed, now);
+        if ((await stop(deps, id)) && isHome(failed)) await releaseHome(deps, failed, now);
       }
       continue;
     }
