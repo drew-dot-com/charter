@@ -74,6 +74,7 @@ test('the picked wallet is used, and a pick of a wallet no longer installed asks
   const ws = [announced('io.metamask'), announced('app.phantom')];
   assert.deepEqual(chooseWallet(ws, 'app.phantom', undefined), { kind: 'provider', provider: ws[1]!.provider, rdns: 'app.phantom' });
   assert.equal(chooseWallet(ws, 'io.rabby', undefined).kind, 'pick');
+  assert.equal(chooseWallet([ws[0]!], 'io.rabby', undefined).kind, 'pick', 'one other wallet is not the pick');
 });
 
 test('with no announced wallet, window.ethereum is the fallback, and with neither there is none', () => {
