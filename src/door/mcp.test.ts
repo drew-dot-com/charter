@@ -159,6 +159,48 @@ test('charter_lease reads a lease the door knows, with a finished job\'s output 
   }
 });
 
+test('charter_lease keeps the lease view when the output part fails, with outputError and a next step', async () => {
+  const done: Lease = { leaseId: LEASE, state: 'done', createdAt: 1_000, paidIntervals: 1, paidThrough: 31_000, outputParts: 1 } as Lease;
+  const d = await start({}, host({
+    status: async () => done,
+    outputPart: async () => { throw new Error('host unreachable'); },
+  }));
+  try {
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
+    const c = await d.client();
+    const r = await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } });
+    assert.equal(isError(r), false, textOf(r));
+    const body = JSON.parse(textOf(r));
+    assert.equal(body.lease.state, 'done');
+    assert.equal(body.output, undefined);
+    assert.match(body.outputError, /output part 0 answered/);
+    assert.match(body.next, /charter_lease again/);
+  } finally {
+    await d.close();
+  }
+});
+
+test('charter_lease bounds the retry hint when the output part read is rate limited', async () => {
+  const done: Lease = { leaseId: LEASE, state: 'done', createdAt: 1_000, paidIntervals: 1, paidThrough: 31_000, outputParts: 1 } as Lease;
+  const d = await start({}, host({ status: async () => done }));
+  try {
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
+    // Spend the per-IP GET budget (120/minute, clock frozen) so the lease read itself is the
+    // last allowed GET and the output part read answers 429 rate_limited.
+    for (let i = 0; i < 119; i++) await fetch(`${d.base}/v1/leases/${LEASE}`);
+    const c = await d.client();
+    const r = await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } });
+    assert.equal(isError(r), false, textOf(r));
+    const body = JSON.parse(textOf(r));
+    assert.equal(body.lease.state, 'done');
+    assert.match(body.outputError, /rate_limited/);
+    assert.match(body.next, /stop polling/);
+    assert.match(body.next, /host-read budget/);
+  } finally {
+    await d.close();
+  }
+});
+
 test('charter_grant_pitch and charter_grant_status go through the grant routes', async () => {
   const d = await start();
   try {

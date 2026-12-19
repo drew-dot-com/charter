@@ -215,7 +215,21 @@ function serverFor(door: Door, receipts: boolean): McpServer {
         if (r.status !== 200 || !l) throw new Error(`the lease read answered ${errorOf(r)}`);
         const parts = Number.isSafeInteger(l.outputParts) && l.outputParts > 0 ? (l.outputParts as number) : 0;
         const finished = l.state === 'done' || l.state === 'closed';
-        return { ...r.body, ...(finished && parts > 0 ? { output: await outputOf(door, leaseId, parts) } : {}) };
+        if (!finished || parts === 0) return r.body;
+        try {
+          return { ...r.body, output: await outputOf(door, leaseId, parts) };
+        } catch (e) {
+          // The lease read succeeded and is free; only the output part failed (the host is gone or
+          // briefly unreachable). Keep the lease view, as the local MCP server does, so the agent
+          // can see the state and retry the free read instead of losing the lease to a bare error.
+          const msg = (e as Error)?.message ?? String(e);
+          // A rate_limited part may never recover: the finished lease's host-read budget can be
+          // spent, so the retry hint is bounded instead of inviting endless polling.
+          const next = /rate_limited/.test(msg)
+            ? `The lease finished but its output read was rate limited (${msg}). Wait a minute and call charter_lease once more; if it repeats, stop polling: the finished lease may have exhausted its host-read budget.`
+            : `The lease finished but its output could not be read (${msg}). Call charter_lease again; it costs nothing.`;
+          return { ...r.body, outputError: msg, next };
+        }
       }),
   );
 
