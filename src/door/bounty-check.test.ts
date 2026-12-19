@@ -53,6 +53,8 @@ test('each kind of bad day is named and does not count', async () => {
     [{ at: START + 12 * HOUR }, /day 1: .*before its last line/],
     [{ log: dayLog(START, 10) }, /day 1: .*10 of 24 hours/],
     [{ log: 'hello\n' + dayLog(START) }, /day 1: line 1/],
+    // 24:00 is not a time of that day; Date.parse would roll it into the next day's first hour.
+    [{ log: dayLog(START, 19) + NETWORK_TARGETS.map((t) => `2027-01-04T24:00:00Z ${t} 200 10`).join('\n') + '\n' }, /day 1: line 115 is not/],
   ];
   for (const [bad, message] of cases) {
     const r = await checkNetworkWeek(await week({ 0: bad }), ctx);
