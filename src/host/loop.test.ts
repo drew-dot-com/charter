@@ -772,6 +772,9 @@ test('homesFree counts only live home leases', () => {
   assert.equal(homesFree(store, 4, 1), 1, 'no more than the disks that fit');
   assert.equal(homesFree(store, 4, 0), 0);
   assert.equal(homesFree(store, 2, 9), 1, 'and no more than the slots');
+  // Home slots sit inside the lease cap: the live job holds the second lease slot, so no home can open.
+  assert.equal(homesFree(store, 2, 9, 2), 0, 'no more than the lease slots left');
+  assert.equal(homesFree(store, 4, 9, 3), 1, 'one lease slot left, however many home slots');
 });
 
 test('windowTick stores no https address for a home lease opened with WEB=0', async () => {
