@@ -28,6 +28,18 @@ test('cutCard cuts an about of 5,000 characters to 280 and a name of 41 to 40', 
   assert.equal(c.about.length, 280);
 });
 
+test('cutCard does not split an emoji at a cap into a lone surrogate', () => {
+  const c = cutCard({
+    name: 'n'.repeat(39) + '\u{1F600}x',
+    about: 'a'.repeat(279) + '\u{1F600}x',
+    services: [{ name: 's'.repeat(59) + '\u{1F600}x', priceMicro: 1 }],
+  });
+  assert.ok(c);
+  assert.equal(c.name, 'n'.repeat(39));
+  assert.equal(c.about, 'a'.repeat(279));
+  assert.equal(c.services[0]?.name, 's'.repeat(59));
+});
+
 test('cutCard keeps 8 services, valid ones only, with names cut to 60', () => {
   const services = [
     ...Array.from({ length: 10 }, (_, i) => ({ name: 's'.repeat(70), priceMicro: i, method: 'GET', path: '/x' })),
