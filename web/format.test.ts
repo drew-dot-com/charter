@@ -247,3 +247,14 @@ test('recordLabel says what a renter can check about a host', () => {
   assert.equal(recordLabel({ probesPassed: 4, leasesFinished: 12, successRate: 0.917, new: false }), '12 leases finished, 92% success, 4 probes passed');
   assert.equal(recordLabel({ probesPassed: 2, leasesFinished: 1, successRate: 1, new: false }), '1 lease finished, 100% success, 2 probes passed');
 });
+
+test('parseOffer drops an offer past the door bounds: a day interval, fifteen price digits, sixteen images', () => {
+  const base = { offerId: 'a:b', cpu: 1, memoryMiB: 1024, intervalSeconds: 86_400, tickPrice: '9'.repeat(15), hiddenHost: false };
+  assert.ok(parseOffer(base), 'the bounds themselves are offers');
+  assert.equal(parseOffer({ ...base, intervalSeconds: 86_401 }), undefined);
+  assert.equal(parseOffer({ ...base, tickPrice: '9'.repeat(16) }), undefined);
+  const names = Array.from({ length: 16 }, (_, i) => `image-${i}`);
+  assert.deepEqual(parseOffer({ ...base, images: names })?.images, names);
+  assert.equal(parseOffer({ ...base, images: [...names, 'image-16'] }), undefined);
+  assert.deepEqual(parseOffer({ ...base, images: ['charter-home', 'charter-home'] })?.images, ['charter-home'], 'a repeat is one chip');
+});

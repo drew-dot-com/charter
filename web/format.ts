@@ -265,13 +265,19 @@ export function parseOffer(o: unknown): PublicOffer | undefined {
     typeof x.offerId === 'string' &&
     pos(x.cpu) &&
     pos(x.memoryMiB) &&
-    pos(x.intervalSeconds) &&
+    // An interval is at most a day (the door's own offer bound) and a tick price at most fifteen
+    // digits of micro-USDC (the lease's fixed-price bound): past either, the page would schedule
+    // its next tick and poll from numbers no real offer carries.
+    pos(x.intervalSeconds) && x.intervalSeconds <= 86_400 &&
     typeof x.tickPrice === 'string' &&
-    /^\d+$/.test(x.tickPrice) &&
+    /^\d{1,15}$/.test(x.tickPrice) &&
     typeof x.hiddenHost === 'boolean'
   ) {
     const { offerId, cpu, memoryMiB, intervalSeconds, tickPrice, hiddenHost } = x;
-    const images = Array.isArray(x.images) ? x.images.filter((i): i is string => typeof i === 'string') : [];
+    // At most sixteen distinct images, as the door bounds an offer's list: every entry becomes a
+    // chip on the offer card, so a longer list is a page filled with one offer's repeats.
+    const images = Array.isArray(x.images) ? [...new Set(x.images.filter((i): i is string => typeof i === 'string'))] : [];
+    if (images.length > 16) return undefined;
     const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
     const expiresAt = num(x.expiresAt);
     const leases = num(x.leases);
