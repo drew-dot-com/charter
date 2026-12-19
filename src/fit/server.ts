@@ -53,14 +53,23 @@ function readBody(req: IncomingMessage): Promise<Buffer | undefined> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let size = 0;
-    let over = false;
+    let done = false;
+    const finish = (body: Buffer | undefined): void => {
+      if (!done) {
+        done = true;
+        resolve(body);
+      }
+    };
     req.on('data', (c: Buffer) => {
       size += c.length;
-      if (size > MAX_BODY_BYTES) over = true;
+      // Refuse as soon as the limit is passed: waiting for `end` would let an
+      // unauthenticated sender hold the handler open with a body that never finishes.
+      if (size > MAX_BODY_BYTES) finish(undefined);
       else chunks.push(c);
     });
-    req.on('end', () => resolve(over ? undefined : Buffer.concat(chunks)));
-    req.on('error', () => resolve(undefined));
+    req.on('end', () => finish(Buffer.concat(chunks)));
+    req.on('error', () => finish(undefined));
+    req.on('close', () => finish(undefined));
   });
 }
 
@@ -130,7 +139,11 @@ export function fitHandler(d: FitDeps): (req: IncomingMessage, res: ServerRespon
 
       if (req.method === 'POST' && path === '/v1/fit') {
         const raw = await readBody(req);
-        if (!raw) return send(res, { status: 413, body: { error: 'body_too_large' } });
+        if (!raw) {
+          // The rest of an oversize body is not read; hang up once the 413 is out.
+          res.on('finish', () => req.destroy());
+          return send(res, { status: 413, headers: { connection: 'close' }, body: { error: 'body_too_large' } });
+        }
         let parsed: unknown;
         try {
           parsed = JSON.parse(raw.toString('utf8'));

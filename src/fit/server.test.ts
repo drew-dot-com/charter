@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -156,4 +156,26 @@ test('the card example passes the door\'s own card check once payTo is an addres
   const { parseCard } = await import('../door/residents.js');
   const raw = readFileSync(new URL('../../deploy/resident/card.json.example', import.meta.url), 'utf8').replace("<the home's wallet address>", '0x' + '1'.repeat(40));
   assert.deepEqual(parseCard(raw), { payTo: '0x' + '1'.repeat(40) });
+});
+
+test('an oversize body is refused 413 as soon as it passes the limit, without waiting for the rest', async () => {
+  const s = await start();
+  try {
+    const port = Number(new URL(s.base).port);
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port, path: '/v1/fit', method: 'POST', headers: { 'content-type': 'application/json' } }, (res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      });
+      req.on('error', () => {}); // the server hangs up after answering; that is the point
+      req.write('x'.repeat(MAX_BODY_BYTES + 1));
+      // Deliberately never end the body: the 413 must not wait for it.
+      setTimeout(() => { req.destroy(); reject(new Error('no 413 while the oversize body was still open')); }, 3000);
+    });
+    assert.equal(status, 413);
+    assert.equal(s.settles(), 0);
+    assert.equal(s.ran.length, 0);
+  } finally {
+    await s.close();
+  }
 });
