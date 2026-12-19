@@ -61,7 +61,7 @@ export function cleanDoorUrl(u) {
 /** A requirement's terms check out: more than zero, EIP-3009 (never Permit2), a signing window of 1 to 300 seconds. */
 const checkedTerms = (r) =>
   /^\d+$/.test(String(r.amount)) &&
-  BigInt(r.amount) > 0n &&
+  BigInt(String(r.amount)) > 0n &&
   (r.extra?.assetTransferMethod === undefined || r.extra.assetTransferMethod === 'eip3009') &&
   typeof r.maxTimeoutSeconds === 'number' &&
   Number.isSafeInteger(r.maxTimeoutSeconds) &&
@@ -83,7 +83,7 @@ export function onlyDoorExact(payTo, maxTick) {
         String(r.asset).toLowerCase() === BASE_USDC.toLowerCase() &&
         String(r.payTo).toLowerCase() === String(payTo).toLowerCase() &&
         checkedTerms(r) &&
-        BigInt(r.amount) <= maxTick,
+        BigInt(String(r.amount)) <= maxTick,
     );
 }
 
@@ -97,7 +97,7 @@ const isBaseUsdcExact = (r) =>
 
 /** The pin policy: of what Pinata's 402 offers, only `exact` in USDC on Base, to the payee its price named, at no more than `max`. */
 export function onlyPinataExact(payTo, max) {
-  return (_version, reqs) => reqs.filter((r) => isBaseUsdcExact(r) && String(r.payTo).toLowerCase() === String(payTo).toLowerCase() && BigInt(r.amount) <= max);
+  return (_version, reqs) => reqs.filter((r) => isBaseUsdcExact(r) && String(r.payTo).toLowerCase() === String(payTo).toLowerCase() && BigInt(String(r.amount)) <= max);
 }
 
 /** The price in an x402 v2 `payment-required` header: `{ amount, payTo }` of its exact USDC-on-Base offer. Throws when there is none. */
@@ -110,7 +110,7 @@ export function pinPrice(header) {
   }
   const offer = Array.isArray(accepts) ? accepts.find((r) => isBaseUsdcExact(r) && /^0x[0-9a-fA-F]{40}$/.test(String(r.payTo))) : undefined;
   if (!offer) throw new Error('Pinata offered no exact USDC price on Base: nothing signed');
-  return { amount: BigInt(offer.amount), payTo: offer.payTo };
+  return { amount: BigInt(String(offer.amount)), payTo: offer.payTo };
 }
 
 /** A regular, non-empty file: its bytes and their SHA-256 as hex. */
