@@ -44,6 +44,15 @@ async function ask(model: Model, name: string, challengeText: string): Promise<n
   return undefined;
 }
 
+/** Two decimals as a plain decimal: `toFixed(2)` switches to exponential notation at 1e21 ("1e+21"), which is not the plain answer form sent on. */
+function twoDecimals(n: number): string {
+  const s = n.toFixed(2);
+  const m = /^(-?)(\d+)(?:\.(\d+))?e\+(\d+)$/.exec(s);
+  if (!m) return s;
+  const frac = m[3] ?? '';
+  return `${m[1]}${m[2]}${frac}${'0'.repeat(Number(m[4]) - frac.length)}.00`;
+}
+
 /**
  * Two models read the challenge one after the other; the answer stands only if both give the same number after
  * rounding to two decimals. Never throws: a call that fails SOLVE_TRIES times, a non-number or a disagreement is a `noAnswer`. Reasons are fixed
@@ -66,8 +75,8 @@ export async function solveChallenge(
     return { noAnswer: 'a model call failed' };
   }
   if (first === undefined || second === undefined) return { noAnswer: 'an answer is not a number' };
-  const a = first.toFixed(2);
-  const b = second.toFixed(2);
+  const a = twoDecimals(first);
+  const b = twoDecimals(second);
   if (a !== b) return { noAnswer: 'the models disagree' };
   return { answer: a === '-0.00' ? '0.00' : a };
 }
