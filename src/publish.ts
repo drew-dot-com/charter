@@ -43,7 +43,11 @@ export interface LocalSite {
  */
 export function collectSite(dir: string): LocalSite {
   if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`${dir} is not a folder`);
-  const found: string[] = [];
+  // `at` is the name on this disk; `path` is the name it is published under. They differ when
+  // the disk spells a name decomposed (macOS writes café decomposed): a browser asks for
+  // the composed spelling, so the published name is composed (NFC), or the file 404s.
+  const found: { path: string; at: string }[] = [];
+  const published = new Set<string>();
   const skipped: string[] = [];
   let size = 0;
   const tooBig = () => new Error(`${dir} is over what a home's site may hold (${SITE_MAX_TEXT}); nothing was sent`);
@@ -60,7 +64,10 @@ export function collectSite(dir: string): LocalSite {
       if (s.isDirectory()) walk(path);
       else if (!s.isFile()) throw new Error(`${path} is not a regular file; nothing was sent`);
       else {
-        found.push(path);
+        const as = path.normalize('NFC');
+        if (published.has(as)) throw new Error(`${path} and another file both publish as ${as}; nothing was sent`);
+        published.add(as);
+        found.push({ path: as, at: path });
         size += s.size;
         if (found.length > SITE_MAX_FILES || size > SITE_MAX_BYTES) throw tooBig();
       }
@@ -69,9 +76,9 @@ export function collectSite(dir: string): LocalSite {
   walk('');
   if (found.length === 0) throw new Error(`${dir} holds no files to publish`);
   let bytes = 0;
-  const files = found.map((path) => {
+  const files = found.map(({ path, at }) => {
     // NOFOLLOW, and the opened file looked at again: it may have been swapped since the walk.
-    const fd = openSync(join(dir, path), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const fd = openSync(join(dir, at), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     try {
       const s = fstatSync(fd);
       if (!s.isFile() || bytes + s.size > SITE_MAX_BYTES) throw new Error(`${path} changed while it was read; nothing was sent`);
