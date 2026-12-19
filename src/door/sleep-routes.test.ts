@@ -168,6 +168,21 @@ test('what the door refuses: a bad body, an unknown lease, too few hours, a gran
   }
 });
 
+test('a sleep the door itself refuses does not spend the hourly sleep and wake calls', async () => {
+  const d = await rig();
+  try {
+    const id = await d.rent(3);
+    const t = d.host.clock.t;
+    for (let i = 0; i < SLEEP_CALLS_PER_HOUR; i++) {
+      assert.equal((await d.req('POST', `/v1/leases/${id}/sleep`, { wakeAt: t })).status, 400, 'a wake time in the past');
+    }
+    assert.equal((await d.req('POST', `/v1/leases/${id}/sleep`, {})).status, 200, 'the first call that reaches the host');
+    assert.equal((await d.req('POST', `/v1/leases/${id}/wake`, {})).status, 200);
+  } finally {
+    d.close();
+  }
+});
+
 test('a host answer that is not this lease is refused, and an unreachable host is a 502', async () => {
   let answer: () => Promise<Lease> = async () => ({ id: 'b'.repeat(32), state: 'closed' }) as Lease;
   const d = await rig({ api: (real) => ({ ...real, sleep: () => answer() }) });
