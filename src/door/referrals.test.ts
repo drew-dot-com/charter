@@ -34,7 +34,7 @@ test('store: accrue keeps the first owedSince; markPaid to zero clears it; a lat
   const s = new ReferralStore(file());
   s.accrue(R, 700n, 1_000);
   s.accrue(R, 300n, 2_000);
-  assert.deepEqual(s.get(R), { earned: 1000n, paid: 0n, hours: 2, owedSince: 1_000 });
+  assert.deepEqual(s.get(R), { earned: 1000n, paid: 0n, seconds: 7_200, hours: 2, owedSince: 1_000 });
   assert.equal(s.owed(R), 1000n);
   assert.equal(s.totalOwed(), 1000n);
   s.markPaid(R, 400n, 'p1');
@@ -78,10 +78,59 @@ test('store: hold on an address never seen creates a held record with nothing ow
   const f = file();
   const s = new ReferralStore(f);
   s.hold(R.toUpperCase().replace('0X', '0x'), 'unresolved payout x');
-  assert.deepEqual(s.get(R), { earned: 0n, paid: 0n, hours: 0, held: 'unresolved payout x' });
+  assert.deepEqual(s.get(R), { earned: 0n, paid: 0n, seconds: 0, hours: 0, held: 'unresolved payout x' });
   assert.equal(new ReferralStore(f).get(R)?.held, 'unresolved payout x');
   s.release('0x' + '99'.repeat(20));
   assert.equal(s.get('0x' + '99'.repeat(20)), undefined);
+});
+
+test('store: accrue counts the interval in hours, not the tick', () => {
+  const s = new ReferralStore(file());
+  // Two 30-minute ticks are one paid hour, not two.
+  s.accrue(R, 700n, 1_000, 1800);
+  s.accrue(R, 700n, 2_000, 1800);
+  assert.equal(s.get(R)?.hours, 1);
+  // Four 15-minute ticks are one paid hour.
+  s.accrue(R, 700n, 3_000, 900);
+  s.accrue(R, 700n, 4_000, 900);
+  s.accrue(R, 700n, 5_000, 900);
+  s.accrue(R, 700n, 6_000, 900);
+  assert.equal(s.get(R)?.hours, 2);
+  // A two-hour tick is two paid hours; no interval is an hourly tick, as before.
+  s.accrue(R, 700n, 7_000, 7200);
+  assert.equal(s.get(R)?.hours, 4);
+  s.accrue(R, 700n, 8_000);
+  assert.equal(s.get(R)?.hours, 5);
+});
+
+test('store: 3,600 one-minute ticks read as exactly 60 hours, no float drift', () => {
+  const s = new ReferralStore(file());
+  for (let i = 0; i < 3600; i++) s.accrue(R, 1n, i * 1_000, 60);
+  assert.equal(s.get(R)?.seconds, 216_000);
+  // Strict equality: adding 60/3600 to a float total 3,600 times leaves 59.999999999997875.
+  assert.equal(s.get(R)?.hours, 60);
+});
+
+test('store: a legacy file with float hours migrates to whole seconds on load', () => {
+  const f = file();
+  const other = '0x' + 'cd'.repeat(20);
+  // The first record is what the old float accumulation left after 3,600 one-minute ticks;
+  // the second is a plain fractional total. Neither file record carries `seconds`.
+  writeFileSync(f, JSON.stringify({
+    referrers: {
+      [R]: { earned: '3600', paid: '0', hours: 59.999999999997875 },
+      [other]: { earned: '700', paid: '0', hours: 1.5 },
+    },
+    homes: {},
+  }));
+  const s = new ReferralStore(f);
+  assert.equal(s.get(R)?.seconds, 216_000, 'rounding to whole seconds repairs the drifted total');
+  assert.equal(s.get(R)?.hours, 60);
+  assert.equal(s.get(other)?.seconds, 5_400);
+  assert.equal(s.get(other)?.hours, 1.5);
+  // Migrated records keep accruing in whole seconds and survive a reload.
+  s.accrue(R, 1n, 9_000, 60);
+  assert.equal(new ReferralStore(f).get(R)?.seconds, 216_060);
 });
 
 test('store: bindHome keeps the first; setHome replaces and unbinds', () => {
@@ -105,7 +154,7 @@ test('store: a new store on the same file reads everything back', () => {
   s.hold(R, 'why');
   s.bindHome('h1', R);
   const t = new ReferralStore(f);
-  assert.deepEqual(t.get(R), { earned: 1234n, paid: 34n, hours: 1, held: 'why', owedSince: 5, lastPayoutId: 'p1' });
+  assert.deepEqual(t.get(R), { earned: 1234n, paid: 34n, seconds: 3_600, hours: 1, held: 'why', owedSince: 5, lastPayoutId: 'p1' });
   assert.equal(t.homeReferrer('h1'), R);
   assert.equal(t.totalOwed(), 1200n);
 });

@@ -382,7 +382,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     if (payer !== undefined && payer.toLowerCase() === deps.fundAddress?.toLowerCase()) return;
     const fee = BigInt(rec.fee ?? '0');
     const share = shareOf({ paid: BigInt(rec.offer.tickPrice) + fee, fee, bps: r.bps, hostListed: r.hosts.has(rec.offer.hostId) });
-    if (share > 0n) r.store.accrue(earner, share, now());
+    if (share > 0n) r.store.accrue(earner, share, now(), rec.offer.intervalSeconds);
   };
 
   /** What a referrer earns from one hour of this offer at this fee, as a public offer shows it; 0 when none is earned. */

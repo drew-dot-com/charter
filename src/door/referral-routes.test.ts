@@ -140,6 +140,24 @@ test('rent with a referral: 200, echoed lower case, kept on the lease, 10% of ea
   });
 });
 
+test('rent with a referral on a 30-minute offer: a settled tick accrues half an hour', async () => {
+  const HALF_HOUR: Offer = { ...OFFER, intervalSeconds: 1800 };
+  await withDoor({ over: { offers: async () => [HALF_HOUR] } }, async (d) => {
+    const r = await d.rent({ referral: getAddress(A) });
+    assert.equal(r.status, 200);
+    const j = (await r.json()) as { leaseId: string };
+    assert.equal(d.store.get(A)!.hours, 0.5);
+    const referral = (await (await d.get(`/v1/referrals/${A}`)).json()) as { hours: number };
+    assert.equal(referral.hours, 0.5);
+    const doc = (await (await d.get('/openapi.json')).json()) as {
+      paths: Record<string, Record<string, { responses: Record<string, { content: Record<string, { schema: { properties: Record<string, { type: string }> } }> }> }>>;
+    };
+    assert.equal(doc.paths['/v1/referrals/{address}']!.get!.responses['200']!.content['application/json']!.schema.properties.hours!.type, 'number', 'the published 200 schema admits the fractional hours the first read returns');
+    assert.equal((await d.tick(j.leaseId, 1)).status, 200);
+    assert.equal(d.store.get(A)!.hours, 1);
+  });
+});
+
 test('bad_referral on rent and on open: broken checksum, zero address, door payer, fund address; nothing opens', async () => {
   // A door per value: each IP may open only so many leases an hour, refused ones included.
   for (const bad of [brokenChecksum(A), '0x' + '0'.repeat(40), DOOR_PAYER, getAddress(DOOR_PAYER), FUND, 'nope', 42]) {
