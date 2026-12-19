@@ -120,6 +120,21 @@ test('renew stops after a paid tick whose answer names no paid time, instead of 
   }
 });
 
+test('renew pays nothing for a running lease whose status names no paid time', async () => {
+  for (const paidThrough of [undefined, null, 'x', 0, Number.NaN]) {
+    const w = world({ paidIntervals: 1, minutesLeft: 60 });
+    w.lease.paidThrough = paidThrough;
+    assert.equal(await renewLoop({ leaseId: LEASE }, w.deps), 'no_paid_through', String(paidThrough));
+    assert.deepEqual(w.ticks, [], String(paidThrough));
+  }
+  const w = world({ paidIntervals: 1, minutesLeft: 60 });
+  w.lease.paidThrough = undefined;
+  const ahead = w.t + 70 * 60_000;
+  w.deps.paidThroughFile = () => ahead;
+  assert.equal(await renewLoop({ leaseId: LEASE, once: true }, w.deps), 'once');
+  assert.deepEqual(w.ticks.map((x) => x.index), [1]);
+});
+
 test('the payment policy signs only exact USDC on Base to the door payee, at or under the cap', () => {
   const ok = { scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAYEE, amount: '7000' };
   const policy = onlyDoorExact(PAYEE.toLowerCase(), 10000n);

@@ -231,9 +231,19 @@ export async function renewLoop({ leaseId, maxIntervals = 720, once = false }, d
       log(`renew: the lease is over (${lease.closedReason ?? lease.state}${st.body.stopped ? ', stopped by the door' : ''}). Open again with the same keys to get the same disk back.`);
       return 'over';
     }
-    const interval = (st.body.offer?.intervalSeconds ?? 3600) * 1000;
+    const intervalSeconds = st.body.offer?.intervalSeconds ?? 3600;
+    if (typeof intervalSeconds !== 'number' || !Number.isFinite(intervalSeconds) || intervalSeconds <= 0) {
+      log(`renew: status read named no usable interval, ${soon()}`);
+      await retry();
+      continue;
+    }
+    const interval = intervalSeconds * 1000;
     // The box's own file is rewritten by the host on every tick, so it is never behind the door's cached read.
-    const through = Math.max(lease.paidThrough ?? 0, paidThroughFile() ?? 0);
+    const through = Math.max(paidThroughOf(lease.paidThrough) ?? 0, paidThroughOf(paidThroughFile()) ?? 0);
+    if (lease.state === 'running' && through === 0) {
+      log('renew: the lease is running but neither the door nor the box clock file names a paid time; stopping, no further tick is paid.');
+      return 'no_paid_through';
+    }
     const due = through - interval / 2;
     if (lease.state === 'running' && now() < due) {
       await sleep(Math.min(due - now(), NAP_MS));
