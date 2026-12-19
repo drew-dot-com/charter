@@ -1,7 +1,7 @@
 // The biller's own record of the money it holds for each allowance. The door's allowance log is the public
 // mirror; this file is what keeps the biller from pulling, paying or refunding twice, so a broken one stops
 // the biller rather than starting it fresh.
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { EndReason } from '../door/allowances.js';
 
@@ -112,10 +112,19 @@ function check(s: unknown): string | undefined {
 
 /** The biller's state, or a fresh one when the file does not exist. A file that does not read back throws. */
 export function loadState(file: string): AllowState {
-  if (!existsSync(file)) return emptyState();
+  let text: string;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch (e) {
+    // Only a missing file is a fresh start: existsSync also answers false for a file that is
+    // there but cannot be stat'ed or read (EACCES, ENOTDIR), and starting fresh on that record
+    // is exactly the double payment this file exists to prevent.
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return emptyState();
+    throw new Error(`allow state ${file} does not read (${(e as NodeJS.ErrnoException).code ?? 'error'}); refusing to start fresh, which could pull or refund twice`);
+  }
   let s: unknown;
   try {
-    s = JSON.parse(readFileSync(file, 'utf8'));
+    s = JSON.parse(text);
   } catch {
     throw new Error(`allow state ${file} is not JSON; refusing to start fresh, which could pull or refund twice`);
   }
