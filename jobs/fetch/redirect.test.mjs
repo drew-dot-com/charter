@@ -5,6 +5,7 @@ import {
   shouldFollowRedirect,
   downgradeForRedirect,
   stripContentHeaders,
+  resolveRedirect,
 } from './redirect.mjs';
 
 test('only 301/302/303/307/308 are followed, like fetch', () => {
@@ -39,4 +40,10 @@ test('stripContentHeaders drops the body headers and keeps the rest', () => {
   const headers = { 'content-length': '11', 'content-type': 'application/json', accept: '*/*' };
   assert.deepEqual(stripContentHeaders(headers), { accept: '*/*' });
   assert.deepEqual(headers, { 'content-length': '11', 'content-type': 'application/json', accept: '*/*' });
+});
+
+test('resolveRedirect resolves a relative Location and refuses a malformed one', () => {
+  assert.equal(resolveRedirect('/next', 'https://example.com/a'), 'https://example.com/next');
+  assert.equal(resolveRedirect('https://other.example/x', 'https://example.com/a'), 'https://other.example/x');
+  assert.equal(resolveRedirect('http://[invalid', 'https://example.com/a'), undefined);
 });
