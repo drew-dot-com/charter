@@ -202,12 +202,16 @@ test('get() stops an answer past the cap instead of buffering it whole', async (
 });
 
 test('get() refuses a declared identity length past the cap before reading', async () => {
-  let pulled = false;
+  // A ReadableStream pulls once to fill its queue even unread, so refusal is
+  // pinned by the rejection plus cancellation, not by an unpulled stream.
+  let cancelled = false;
   const body = new ReadableStream<Uint8Array>({
     pull(controller) {
-      pulled = true;
       controller.enqueue(new TextEncoder().encode('{}'));
       controller.close();
+    },
+    cancel() {
+      cancelled = true;
     },
   });
   const { f } = fake({}, (u) =>
@@ -217,5 +221,5 @@ test('get() refuses a declared identity length past the cap before reading', asy
   );
   const c = await mk(f);
   await assert.rejects(c.get('/v1/offers'), /door answer over/);
-  assert.equal(pulled, false);
+  assert.equal(cancelled, true);
 });
