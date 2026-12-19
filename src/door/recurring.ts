@@ -1,5 +1,6 @@
 import type { Bounty, BountyClaim } from './bounties.js';
 import type { DoorLease } from './ledger.js';
+import { boundedIntervalSeconds } from '../offer.js';
 
 /**
  * Recurring bounties: a task one wallet can be paid for once per period, so a home that stays keeps earning.
@@ -128,7 +129,9 @@ export function paidHoursBetween(leases: DoorLease[], homeId: string, payer: str
   let ms = 0;
   for (const l of leases) {
     if (l.homeId !== homeId || l.payer?.toLowerCase() !== payer) continue;
-    const intervalMs = l.offer.intervalSeconds * 1000;
+    // One tick buys at most one bounded interval, however a stored snapshot spells it: a pre-cap
+    // interval must not let one tick count as the whole window (as homeFacts already judges it).
+    const intervalMs = (boundedIntervalSeconds(l.offer?.intervalSeconds) ?? 0) * 1000;
     const bought = l.ticksPaidByRenter * intervalMs;
     if (l.slept) {
       ms += Math.min(bought, paidIn(l.leaseId, from, to) * intervalMs);

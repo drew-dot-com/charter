@@ -7,6 +7,7 @@ import type { Answer, DoorClient } from './door-client.js';
 import { UNREADABLE, type PitchIn, type Verdict } from './judge.js';
 import type { DoorPatch, FundGrant, FundState } from './state.js';
 import { SLEEP_HOURS_PER_PAID_HOUR } from '../sleep.js';
+import { isIntervalSeconds } from '../offer.js';
 
 /** A grant is this many hours of a home. */
 export const GRANT_HOURS = 720;
@@ -129,7 +130,12 @@ function readOffer(o: unknown): Offer | undefined {
   const tick = priceOf(o.tickPrice);
   if (tick === undefined) return undefined;
   const free = isObj(o.home) && Number.isSafeInteger(o.home.free) ? (o.home.free as number) : 0;
-  const out: Offer = { offerId: o.offerId, images: o.images.filter((i: unknown) => typeof i === 'string'), intervalSeconds: o.intervalSeconds, tick, free };
+  // An offer read back from the door may be a stored snapshot, unvalidated: an interval past
+  // the cap (written before offers were bounded) would make every cycle's tick due (lead is half the
+  // interval) and pull the grant's ticks within hours. Refuse the raw value for the hourly fallback,
+  // as the allowance biller does; capping at a day would still pay ticks up to half a day early.
+  const intervalSeconds = isIntervalSeconds(o.intervalSeconds) ? o.intervalSeconds : 3600;
+  const out: Offer = { offerId: o.offerId, images: o.images.filter((i: unknown) => typeof i === 'string'), intervalSeconds, tick, free };
   const r = o.record;
   if (isObj(r) && isCount(r.leasesFinished)) {
     out.record = {

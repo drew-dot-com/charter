@@ -602,6 +602,23 @@ test('a tick is paid only when due', async () => {
   assert.equal(r.door.pays.length, 2, 'not twice for one hour');
 });
 
+test('an over-cap stored interval falls back to hourly: not due 50 minutes ahead, due inside half an hour', async () => {
+  const r = rig();
+  const { leaseId } = await opened(r);
+  // The lease snapshot now spells a pre-cap interval. Raw, its half-interval lead would make a tick
+  // due every cycle; capped at a day it would still pay up to half a day early. The hourly fallback
+  // (the allowance biller's rule) pays only inside half an hour of paid-through.
+  r.door.offers[0] = offer({ intervalSeconds: 1_000_000_000 });
+  r.clock.t += 31 * 60_000; // past the first re-read
+  r.door.lease(leaseId).paidThrough = r.clock.t + 50 * 60_000;
+  await r.run();
+  assert.equal(r.door.pays.length, 1, 'paid 50 minutes ahead: an hourly tick is not due, and 1e9 must not make it due');
+  r.clock.t += 21 * 60_000; // paid-through is now 29 minutes ahead, past the next read
+  await r.run();
+  assert.equal(r.door.pays.length, 2, 'inside half an hour the fallback tick is due and paid once');
+  assert.deepEqual(r.problems, []);
+});
+
 test('a lease is read about once an hour, not every cycle', async () => {
   // A door lease read is a paid host status call the door pays for.
   const r = rig();

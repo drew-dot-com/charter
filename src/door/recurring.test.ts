@@ -100,6 +100,15 @@ test('paidHoursBetween counts only this home, this payer, and time inside the pe
   assert.equal(hours([leaseOf({ ticksPaidByRenter: 30 })]), 30);
 });
 
+test('paidHoursBetween: one tick on a pre-cap interval counts one bounded interval, not the whole window', () => {
+  const end = START + 30 * DAY;
+  const hours = (intervalSeconds: number) =>
+    paidHoursBetween([leaseOf({ ticksPaidByRenter: 1, offer: { intervalSeconds } as DoorLease['offer'] })], home(1), w(1), START, end);
+  assert.equal(hours(1_000_000_000), 24, 'one poisoned tick in 30 days is a day, not 720 hours');
+  assert.equal(hours(86_400), 24, 'a day-long interval still counts its day');
+  assert.equal(hours(3600), 1, 'an hourly tick still counts its hour');
+});
+
 test('paidHoursBetween: a home that slept counts the hours paid in the period, not the hours they lasted', () => {
   const end = START + 7 * DAY;
   // 140 hours used before the week; the last 12 paid hours carry it asleep through all 168 hours of it.
