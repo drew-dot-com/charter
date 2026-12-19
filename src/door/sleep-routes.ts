@@ -53,7 +53,7 @@ export function mountSleep(app: express.Express, d: SleepRoutesDeps): void {
       if (e.status === 404 || e.error === 'sleep_off') return void res.status(409).json({ error: 'sleep_not_supported' });
       if (e.status !== 409 || !REFUSALS.has(e.error)) return void res.status(502).json({ error: 'bad_host_answer' });
       const n = (e.body as { ticksNeeded?: unknown } | null | undefined)?.ticksNeeded;
-      res.status(409).json({ error: e.error, ...(Number.isSafeInteger(n) ? { ticksNeeded: n } : {}) });
+      res.status(409).json({ error: e.error, ...(typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? { ticksNeeded: n } : {}) });
     }
   };
 
