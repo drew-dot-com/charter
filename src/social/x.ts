@@ -84,41 +84,41 @@ function parseMentions(r: unknown): { mentions: Mention[]; newestId?: string } {
   const bad = (): never => {
     throw new XError('X returned a malformed mentions body', 502);
   };
-  if (!isRecord(r)) bad();
-  const body = r as Record<string, unknown>;
-  if (body.data !== undefined && !Array.isArray(body.data)) bad();
-  if (body.includes !== undefined && !isRecord(body.includes)) bad();
-  const users = (body.includes as Record<string, unknown> | undefined)?.users;
-  if (users !== undefined && !Array.isArray(users)) bad();
+  if (!isRecord(r)) return bad();
+  const data: unknown[] = r.data === undefined ? [] : Array.isArray(r.data) ? r.data : bad();
+  const includes: Record<string, unknown> = r.includes === undefined ? {} : isRecord(r.includes) ? r.includes : bad();
+  const users: unknown[] = includes.users === undefined ? [] : Array.isArray(includes.users) ? includes.users : bad();
   const handles = new Map<string, string>();
-  for (const u of (users as unknown[] | undefined) ?? []) {
-    if (!isRecord(u) || typeof u.id !== 'string' || typeof u.username !== 'string') bad();
-    handles.set(u.id as string, u.username as string);
+  for (const u of users) {
+    if (!isRecord(u)) return bad();
+    const { id, username } = u;
+    if (typeof id !== 'string' || typeof username !== 'string') return bad();
+    handles.set(id, username);
   }
-  if (body.meta !== undefined && !isRecord(body.meta)) bad();
-  const newestId = (body.meta as Record<string, unknown> | undefined)?.newest_id;
-  if (newestId !== undefined && typeof newestId !== 'string') bad();
+  const meta: Record<string, unknown> = r.meta === undefined ? {} : isRecord(r.meta) ? r.meta : bad();
+  const newestId: unknown = meta.newest_id;
+  if (newestId !== undefined && typeof newestId !== 'string') return bad();
   const mentions: Mention[] = [];
-  for (const t of (body.data as unknown[] | undefined) ?? []) {
+  for (const t of data) {
+    if (!isRecord(t)) return bad();
+    const { id, text, author_id, conversation_id, created_at } = t;
     if (
-      !isRecord(t) ||
-      typeof t.id !== 'string' || !t.id ||
-      typeof t.text !== 'string' ||
-      typeof t.author_id !== 'string' || !t.author_id ||
-      typeof t.conversation_id !== 'string' || !t.conversation_id ||
-      typeof t.created_at !== 'string' || !Number.isFinite(Date.parse(t.created_at))
-    ) bad();
-    const row = t as Record<string, string>;
+      typeof id !== 'string' || !id ||
+      typeof text !== 'string' ||
+      typeof author_id !== 'string' || !author_id ||
+      typeof conversation_id !== 'string' || !conversation_id ||
+      typeof created_at !== 'string' || !Number.isFinite(Date.parse(created_at))
+    ) return bad();
     mentions.push({
-      id: row.id!,
-      text: row.text!,
-      authorId: row.author_id!,
-      authorHandle: handles.get(row.author_id!) ?? '',
-      conversationId: row.conversation_id!,
-      createdAt: Date.parse(row.created_at!),
+      id,
+      text,
+      authorId: author_id,
+      authorHandle: handles.get(author_id) ?? '',
+      conversationId: conversation_id,
+      createdAt: Date.parse(created_at),
     });
   }
-  return { mentions, newestId: newestId as string | undefined };
+  return { mentions, newestId };
 }
 
 export class XClient {
