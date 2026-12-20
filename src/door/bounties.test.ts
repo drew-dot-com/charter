@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BOUNTIES, BountyStore, bountiesCommand, bountyById, bountyStatus, publicBounty, slotsOf, validateClaim } from './bounties.js';
@@ -66,4 +66,25 @@ test('rent-cold pays 4 different wallets, then is taken; a wallet is paid once',
   assert.equal(bountyStatus(s, b, 0, 10), 'taken');
   assert.deepEqual(publicBounty(s, b, 0, 10).payoutTxs, [1, 2, 3, 4].map(tx));
   assert.throws(() => s.markPaid(claims[4]!.claimId, tx(5)), /already paid to claim/);
+});
+
+test('a record the other process appends during add() is seen by the next read, not counted as read', () => {
+  const d = dir();
+  const file = join(d, 'bounty-claims.jsonl');
+  let t = 1;
+  const s = new BountyStore(file, () => t++);
+  const a = s.add('paid-inference', { payoutWallet: PAYOUT, leaseId: LEASE, txHash: TX }, 'tok');
+  // The command process marks a paid while this store is inside add() for b: after its load, before its
+  // append. The now() call sits exactly there, so it stands in for the other process.
+  let raced = false;
+  const racing = new BountyStore(file, () => {
+    if (!raced) {
+      raced = true;
+      appendFileSync(file, JSON.stringify({ ...a, state: 'paid', payoutTx: '0x' + 'ab'.repeat(32), updatedAt: 99 }) + '\n');
+    }
+    return t++;
+  });
+  racing.add('paid-inference', { payoutWallet: '0x' + '88'.repeat(20), leaseId: 'b'.repeat(32), txHash: TX }, 'tok2');
+  assert.equal(racing.get(a.claimId)!.state, 'paid');
+  assert.throws(() => racing.markPaid(a.claimId, '0x' + 'cd'.repeat(32)), /not pending/);
 });
