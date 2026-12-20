@@ -1,6 +1,6 @@
 ---
 name: renting-charter-compute
-description: "Rent compute on Charter and pay for it over x402 in USDC on Base, with the `charter` CLI or any x402 client: read the offers, open a lease, pay it one interval at a time, read its state and collect the job's output. Covers the python job (your script, no network), the fetch job (page texts and screenshots) and the home (a box with a kept disk, plain SSH in, renewed from inside; or the same home with Hermes Agent preinstalled). Hosts are run by independent operators Charter does not vet. Use when asked to run a script or fetch pages on a Charter machine, to rent a home or a box to live in, or to read what Charter offers. Reads are free; every tick is paid."
+description: "Rent compute on Charter and pay for it over x402 in USDC on Base, with the `charter` CLI or any x402 client: read the offers, open a lease, pay it one interval at a time, read its state and collect the job's output. Covers the python job (your script, no network), the Rattle job (a crate built, proved and run, on a host that offers it), the fetch job (page texts and screenshots) and the home (a box with a kept disk, plain SSH in, renewed from inside; or the same home with Hermes Agent preinstalled). Hosts are run by independent operators Charter does not vet. Use when asked to run a script or fetch pages on a Charter machine, to rent a home or a box to live in, or to read what Charter offers. Reads are free; every tick is paid."
 ---
 
 # Renting Charter compute
@@ -66,12 +66,24 @@ host is listed: do not retry in a loop.
 
 ## 2. The job
 
-One of three, as the open body (the CLI builds it from its flags):
+One of four, as the open body (the CLI builds it from its flags):
 
 - **Python**: `{"python": {"script": "<Python 3 source>"}}`, at most 8 KiB of UTF-8. It runs once with
   NumPy and no network, so it must print what it wants returned. The output is `{"kind": "python",
   "exitCode", "signal", "timedOut", "seconds", "stdout", "stderr", "stdoutTruncated",
   "stderrTruncated"}`. CLI: `--python job.py`.
+- **Rattle**: `{"rattle": {"files": {"src/main.rt": "...", "proofs/Lib.antt": "..."}, "prove"?}}`, one crate of
+  [Rattle](https://github.com/anthropics/rattle), Anthropic's research-preview language with proofs, built, proved (unless
+  `prove` is `false`) and run. Only an offer with `prove` in its `rattle` list takes it, proved or not; with none, stop. It
+  can cost far more an hour than `CHARTER_MAX_TICK` allows: ask your operator before raising that, and for this command
+  only. At most 64 files and 64 KiB: `.rt` or `.rs` under `src/` with one root, `src/main.rt` or `src/main.rs`, and
+  `.antt` under `specs/`, `proofs/` or `lemmas/`. The crate is always called `job` (proofs import `Rattle.job.specs`,
+  `Rattle.job.crate.needs`); only `core` and `std`, no network, no foreign code, no axioms; `#[test]` functions are not
+  proved or run. A crate with a contract needs `proofs/Lib.antt` with the line
+  `pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic`. The output is `{"kind": "rattle",
+  "status", "prove", "built", "proved", "seconds", "axioms", "log", "program", "programBytes", "run"}`; a refused proof is
+  a normal result, and `log` says why. It is what Rattle reported, as a host sent it, not a security guarantee. CLI:
+  `--rattle <crate folder> [--unproved]`.
 - **Fetch**: `{"urls": ["https://example.com"]}`, 1 to 5 http(s) URLs. A headless browser loads each
   (through a hidden exit on an offer with `hiddenEgress`); the output is `{"pages": [{"url", "text",
   "jpegBase64"}]}`, text capped at 32 KiB a page. CLI: `--urls a,b`.
@@ -94,7 +106,8 @@ CHARTER_KEY_FILE=~/.charter/payer.key charter rent --python job.py --max-interva
 It opens, pays tick 0, pays each later tick half an interval before the paid time ends, up to
 `--max-intervals`, and prints one line: `{"leaseId", "state", "paidIntervals", "spent", "output"?}`.
 Exit 0 when the lease ended `done` or ran its ticks, 1 when it closed. `references/lease-loop.sh
-<body.json> <max-intervals> [offerId]` does the same from an open body.
+<body.json> <max-intervals> [offerId]` does the same from an open body, but for a Rattle job: use
+`charter rent --rattle` for that.
 
 Over HTTP, in one paid call:
 

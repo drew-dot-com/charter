@@ -16,6 +16,7 @@
 
 import { isDeepStrictEqual } from 'node:util';
 import { verifyMessage } from 'viem';
+import { rattleView } from './rattle-crate.js';
 
 export const BASE = 'eip155:8453';
 export const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
@@ -174,11 +175,12 @@ export interface Offer {
 
 export type Job =
   | { python: { script: string } }
+  | { rattle: { files: Record<string, string>; prove: boolean } }
   | { urls: string[] }
   | { home: { sshKeys: string[]; image?: string } };
 
 const IMAGE_OF = (job: Job): string =>
-  'python' in job ? 'charter-job-python' : 'urls' in job ? 'charter-job-fetch' : (job.home.image ?? 'charter-home');
+  'python' in job ? 'charter-job-python' : 'rattle' in job ? 'charter-job-rattle' : 'urls' in job ? 'charter-job-fetch' : (job.home.image ?? 'charter-home');
 
 /**
  * The first offer in the door's order (GET /v1/offers lists them as the door ranks them: record, then price) that
@@ -192,8 +194,11 @@ function pickFitOffer(list: unknown[], job: Job, maxHour: bigint): Offer {
     (o) =>
       Array.isArray(o?.images) && o.images.includes(image) && /^\d{1,12}$/.test(String(o.tickPrice)) && BigInt(o.tickPrice) > 0n &&
       (o.record as { funding?: unknown } | undefined)?.funding !== 'waiting' &&
+      // A build with no proof is the same job, so it too needs a host that says it proves.
+      !('rattle' in job && !(Array.isArray(o.rattle) && o.rattle.includes('prove'))) &&
       !('home' in job && (o.home as { free?: unknown } | undefined)?.free === 0),
   );
+  if (usable.length === 0 && 'rattle' in job) throw new Error('no machine on sale takes Rattle jobs right now (an offer that does has "prove" in its rattle list). Try again later; nothing was paid.');
   if (usable.length === 0) throw new Error(`no machine on sale runs ${image} right now (GET /v1/offers lists ${list.length}). Try again later; nothing was paid.`);
   return usable.find((o) => BigInt(o.tickPrice) <= maxHour) ?? usable[0]!;
 }
@@ -486,7 +491,7 @@ export async function wakeHome(d: Pick<Deps, 'post' | 'now'>, leaseId: string): 
   return sleepCall(d, leaseId, 'wake', {});
 }
 
-/** A finished job's output, decoded: a python job's streams and exit code, or a fetch job's pages without the screenshots. */
+/** A finished job's output, decoded: a python job's streams and exit code, a Rattle job's verdict and run without the program, or a fetch job's pages without the screenshots. */
 export async function output(d: Pick<Deps, 'get'>, leaseId: string, parts: number): Promise<unknown> {
   if (!Number.isSafeInteger(parts) || parts < 1 || parts > MAX_PARTS) throw new Error(`the lease names ${parts} output parts; at most ${MAX_PARTS} are read`);
   const chunks: Buffer[] = [];
@@ -516,6 +521,8 @@ export async function output(d: Pick<Deps, 'get'>, leaseId: string, parts: numbe
       })),
     };
   }
+  const rattle = rattleView(out, MAX_TEXT);
+  if (rattle) return rattle;
   if (out && typeof out === 'object' && ('stdout' in out || 'exitCode' in out)) {
     const { stdout, stderr, ...rest } = out;
     return { ...rest, stdout: cut(stdout), stderr: cut(stderr) };
@@ -551,7 +558,7 @@ export interface JobResult {
   next?: string;
 }
 
-/** Rents a python or fetch job, waits for it to finish (it has one paid hour), and hands back the output. A status read that has not answered by the end of the wait is abandoned: the leaseId comes back so the client can collect the output with charter_lease, instead of the tool running past the client's timeout with nothing to show for it. */
+/** Rents a python, Rattle or fetch job, waits for it to finish (it has one paid hour), and hands back the output. A status read that has not answered by the end of the wait is abandoned: the leaseId comes back so the client can collect the output with charter_lease, instead of the tool running past the client's timeout with nothing to show for it. */
 export async function runJob(d: Deps, job: Job, waitSeconds: number, referral?: string | null): Promise<JobResult> {
   const rented = await rent(d, job, referral);
   const until = d.now() + waitSeconds * 1000;

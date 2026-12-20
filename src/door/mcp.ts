@@ -11,6 +11,7 @@ import type express from 'express';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
+import { rattleView } from '../rattle-crate.js';
 import { slidingLimit } from './limit.js';
 
 /** JSON-RPC posts one caller may make in a minute. A client spends three on connecting and listing tools. */
@@ -33,6 +34,8 @@ const HOW_TO_RENT = `Renting on Charter is one x402 payment in USDC on Base. Thi
    POST https://charterhome.dev/v1/rent with a JSON body naming one job:
      { "python": { "script": "print(2 + 2)" } }          a Python 3 script, up to 8 KiB, NumPy included, no network
      { "urls": ["https://example.com"] }                  up to five pages loaded in a headless browser
+     { "rattle": { "files": { "src/main.rt": "..." } } }   builds, proves and runs a Rattle crate: only on an offer whose
+                                                          rattle list has "prove"; see charter_offers and llms.txt
      { "home": { "sshKeys": ["ssh-ed25519 AAAA..."] } }   a Linux home with a disk and SSH; 1 to 8 PUBLIC keys
    "offerId" is optional: left out, the first machine in the door's ranking that runs the job. The door answers 402
    for one interval by the "exact" scheme; paid, the lease is open with its first hour paid and the answer carries
@@ -48,7 +51,7 @@ const HOW_TO_RENT = `Renting on Charter is one x402 payment in USDC on Base. Thi
 
 2. The local MCP server, which pays from its own capped wallet:
    npx -y charter-mcp
-   Its tools charter_run_python, charter_fetch_pages, charter_rent_home and charter_extend do the calls above; charter_sleep and
+   Its tools charter_run_python, charter_run_rattle, charter_fetch_pages, charter_rent_home and charter_extend do the calls above; charter_sleep and
    charter_wake are free. Its
    operator funds the wallet it prints; it never signs more than its caps (0.02 USDC an hour, 0.50 a day by default).
 
@@ -95,7 +98,7 @@ const cut = (s: unknown): string => {
   return t.length > MAX_TEXT ? `${t.slice(0, MAX_TEXT)}\n[cut: ${t.length - MAX_TEXT} more characters; the whole output is at /v1/leases/<leaseId>/output/<part>]` : t;
 };
 
-/** A finished job's output, decoded: a python job's streams and exit code, or a fetch job's pages without the screenshots. */
+/** A finished job's output, decoded: a python job's streams and exit code, a Rattle job's verdict and run without the program, or a fetch job's pages without the screenshots. */
 async function outputOf(door: Door, leaseId: string, parts: number): Promise<unknown> {
   const raw = `read the parts yourself at https://charterhome.dev/v1/leases/${leaseId}/output/<n>, n from 0 to ${parts - 1}`;
   if (parts > MAX_PARTS) return { note: `the output is ${parts} parts, more than this server reads; ${raw}` };
@@ -126,6 +129,8 @@ async function outputOf(door: Door, leaseId: string, parts: number): Promise<unk
       })),
     };
   }
+  const rattle = rattleView(out, MAX_TEXT);
+  if (rattle) return rattle;
   if (out && typeof out === 'object' && ('stdout' in out || 'exitCode' in out)) {
     const { stdout, stderr, ...rest } = out;
     return { ...rest, stdout: cut(stdout), stderr: cut(stderr) };
@@ -153,7 +158,7 @@ function serverFor(door: Door, receipts: boolean): McpServer {
     {
       title: 'Charter machines on sale',
       description:
-        'Free. The machines for rent on Charter right now: price per interval in micro-USDC (tickPrice; each host sets its own), CPU, memory, the job images each runs, how many home slots it has, whether a home there can sleep for a twelfth of the price (home.sleep) and whether its home is tested, and the host\'s record (probes passed, leases finished, success rate). Hosts are run by independent operators, not vetted by Charter, and an operator can see what runs on its machine. Charter rents a sandboxed machine by the hour with no account: a Python job, a page-fetch job, or a Linux home with SSH. Call this first to see the price, then charter_how_to_rent.',
+        'Free. The machines for rent on Charter right now: price per interval in micro-USDC (tickPrice; each host sets its own), CPU, memory, the job images each runs, how many home slots it has, whether a home there can sleep for a twelfth of the price (home.sleep) and whether its home is tested, what it does with Rattle programs (rattle, when it has it: prove takes a Rattle job), and the host\'s record (probes passed, leases finished, success rate). Hosts are run by independent operators, not vetted by Charter, and an operator can see what runs on its machine. Charter rents a sandboxed machine by the hour with no account: a Python job, a page-fetch job, or a Linux home with SSH. Call this first to see the price, then charter_how_to_rent.',
       inputSchema: {},
       annotations: read,
     },
@@ -207,7 +212,7 @@ function serverFor(door: Door, receipts: boolean): McpServer {
     {
       title: 'Read a Charter lease',
       description:
-        'Free. The state of any lease opened through the door, by its id: running, done or closed, the time paid through, a home\'s SSH address once the host has published it (access.ssh: ssh -p <port> tenant@<host>), whether a home is asleep (sleep.phase and sleep.wakeAt; a sleeping home\'s state stays running and SSH does not answer), and a finished job\'s output (a Python job\'s stdout, stderr and exit code, or a fetch job\'s page text). Whoever holds the leaseId can read it.',
+        'Free. The state of any lease opened through the door, by its id: running, done or closed, the time paid through, a home\'s SSH address once the host has published it (access.ssh: ssh -p <port> tenant@<host>), whether a home is asleep (sleep.phase and sleep.wakeAt; a sleeping home\'s state stays running and SSH does not answer), and a finished job\'s output (a Python job\'s stdout, stderr and exit code, a Rattle job\'s report and its program\'s output, or a fetch job\'s page text). Whoever holds the leaseId can read it.',
       inputSchema: { leaseId: z.string().regex(/^[0-9a-f]{32}$/).describe('the 32 hex character leaseId the rent call returned') },
       annotations: read,
     },
@@ -316,7 +321,7 @@ function serverFor(door: Door, receipts: boolean): McpServer {
     {
       title: 'How to rent a Charter machine',
       description:
-        'Free. How to rent, since this remote server holds no wallet and cannot pay: the one x402 call to make with your own wallet (the request body for a Python job, a page-fetch job or a home), how to keep a lease running, and the local MCP server that pays from its own capped wallet (npx -y charter-mcp).',
+        'Free. How to rent, since this remote server holds no wallet and cannot pay: the one x402 call to make with your own wallet (the request body for a Python job, a Rattle job, a page-fetch job or a home), how to keep a lease running, and the local MCP server that pays from its own capped wallet (npx -y charter-mcp).',
       inputSchema: {},
       annotations: { readOnlyHint: true, openWorldHint: false },
     },

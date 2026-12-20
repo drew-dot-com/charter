@@ -1,6 +1,7 @@
 // Runs the door locally for looking at the storefront: no payment gate, no wallet, a fake host with two offers.
 // A python lease runs the real job wrapper (jobs/python/run.py) with the local python3, on the host itself, unsandboxed.
 //   npm run build:web && npm run dev:door      then open http://127.0.0.1:8787
+// DEV_RATTLE=1 adds a third offer that takes Rattle jobs; its result is made up (a crate that says `unproved` is refused).
 // DEV_DOOR_PORT changes the port; DEV_INTERVAL_SECONDS (default 30, at least 12) shortens the interval.
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync } from 'node:fs';
@@ -34,6 +35,7 @@ const offer = (id: string, key: string, cpu: number, memoryMiB: number, hiddenHo
 const OFFERS = [
   offer('small', 'ab', 1, 1024, true, ['charter-job-fetch', 'charter-job-python', 'charter-home', 'charter-hermes']),
   offer('medium', 'cd', 2, 4096, false, ['charter-job-fetch', 'charter-home']),
+  ...(process.env.DEV_RATTLE ? [{ ...offer('large', 'ef', 8, 16384, false, ['charter-job-rattle', 'charter-rattle-home']), tickPrice: 300_000n, rattle: ['run' as const, 'prove' as const] }] : []),
 ];
 const RUN_PY = join(dirname(fileURLToPath(import.meta.url)), '..', 'jobs', 'python', 'run.py');
 
@@ -66,6 +68,16 @@ function resultJson(f: FakeLease): Buffer {
       }
     }
     return f.result;
+  }
+  if (f.lease.job.image === 'charter-job-rattle') {
+    const prove = f.lease.job.args.PROVE !== '0';
+    const refused = prove && (f.lease.job.args.FILES ?? '').includes('unproved');
+    return Buffer.from(JSON.stringify({
+      kind: 'rattle', prove, status: refused ? 'failed' : prove ? 'proved' : 'built', built: !refused, proved: prove && !refused, exitCode: refused ? 1 : 0,
+      signal: null, timedOut: false, seconds: 7.3, axioms: prove && !refused ? [] : null, log: refused ? 'dev door: a made-up goal that did not close\nresult ≡ 3\n' : 'dev door: nothing was built\n', logTruncated: false,
+      program: refused ? null : 'f0VMRg==', programBytes: refused ? null : 4,
+      run: refused ? null : { exitCode: 0, signal: null, timedOut: false, stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false },
+    }));
   }
   const pages = f.urls.map((url, i) => ({
     url,
@@ -135,6 +147,8 @@ const app = doorApp({
   api: apiFor,
   // Both fake hosts listed, as if each had passed a probe.
   registry: listedRegistry(dir, OFFERS.map((o) => o.hostId)),
+  // Only a host the operator named may charge what the Rattle one does.
+  largeHosts: new Set(OFFERS.filter((o) => o.rattle).map((o) => o.hostId)),
   ledger: new DoorLedger(join(dir, 'ledger.json')),
   dataDir: dir,
   x402: 'free-for-tests',

@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { access, chmod, lstat, mkdir, open, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Exec } from '../exec.js';
-import { FETCH_IMAGE, HERMES_IMAGE, HOME_IMAGE, homeIdOf, MAX_SCRIPT_BYTES, normalizeSshKeys, PYTHON_IMAGE } from '../jobs.js';
+import { FETCH_IMAGE, HOME_IMAGES, homeIdOf, MAX_RATTLE_BYTES, MAX_SCRIPT_BYTES, normalizeSshKeys, PYTHON_IMAGE, RATTLE_IMAGE } from '../jobs.js';
 import type { HomeAccess, JobSpec } from '../types.js';
 import { onionHostname, publishHiddenService, retireHiddenService, type AnonDeps } from './anon.js';
 import {
@@ -103,6 +103,8 @@ export interface JobProfile {
   network: 'proxy' | 'none' | 'home';
   /** Default 256. */
   pidsLimit?: number;
+  /** No swap past the container's memory. */
+  noSwap?: true;
   /** Extra `docker create` flags for this image only. */
   flags: string[];
 }
@@ -174,11 +176,21 @@ export const JOB_PROFILES: Record<string, JobProfile> = {
     maxArgBytes: MAX_SCRIPT_BYTES,
     // Renter code: no network, so it can reach no one, and nothing it writes can outgrow the caps.
     network: 'none',
-    flags: ['--tmpfs', '/tmp:size=64m', '--memory-swap', '1g', '--ulimit', 'fsize=8388608', '-e', `CHARTER_WALL_SECONDS=${PYTHON_WALL_SECONDS}`],
+    noSwap: true,
+    flags: ['--tmpfs', '/tmp:size=64m', '--ulimit', 'fsize=8388608', '-e', `CHARTER_WALL_SECONDS=${PYTHON_WALL_SECONDS}`],
   },
-  [HOME_IMAGE]: HOME_PROFILE,
-  // The same box under a second name: one profile keeps the two images from drifting.
-  [HERMES_IMAGE]: HOME_PROFILE,
+  [RATTLE_IMAGE]: {
+    args: ['FILES', 'PROVE'],
+    maxArgBytes: MAX_RATTLE_BYTES,
+    // Renter code, and a compiler its authors say not to trust with hostile input: the sandbox is what contains it.
+    network: 'none',
+    pidsLimit: 1024,
+    noSwap: true,
+    // The build writes under /tmp, which is memory: it counts against the container's own limit.
+    flags: ['--tmpfs', '/tmp:size=4g,exec', '--ulimit', 'fsize=2147483648', '-e', `CHARTER_WALL_SECONDS=${PYTHON_WALL_SECONDS}`],
+  },
+  // One profile for every home image, so they cannot drift apart.
+  ...Object.fromEntries(HOME_IMAGES.map((image) => [image, HOME_PROFILE])),
 };
 
 function profileFor(image: string, allowArgs?: string[]): JobProfile {
@@ -268,12 +280,18 @@ export function dockerRunner(opts: {
   allowArgs?: string[];
   /** An OCI runtime for every job, such as `runsc` (gVisor). Default: docker's own. */
   runtime?: string;
+  /** What each container gets, as the offer says (CHARTER_CPU, CHARTER_MEMORY_MIB). Default 1 CPU and 1024 MiB. */
+  cpu?: number;
+  memoryMiB?: number;
+  /** What a job that is not a home gets instead, as the offer's `job` says. */
+  jobSize?: { cpu: number; memoryMiB: number };
   /** Without it the host serves no homes. */
   home?: HomeRunnerOpts;
   /** How long `ready` waits for `docker info`. Default READY_TIMEOUT_MS. */
   readyTimeoutMs?: number;
 }): Runner {
   const { exec, outRoot, allow, proxy, runtime } = opts;
+  const homeSize = { cpu: opts.cpu ?? 1, memoryMiB: opts.memoryMiB ?? 1024 };
   const docker = (args: string[]) => exec(args, {});
   const needHome = (): HomeRunnerOpts => {
     if (!opts.home) throw new RunnerError('image_not_allowed', 'a home image');
@@ -403,11 +421,14 @@ export function dockerRunner(opts: {
         }
       }
 
+      const size = h ? homeSize : (opts.jobSize ?? homeSize);
+      const memory = `${size.memoryMiB}m`;
       const argv = [
         'create',
         '--name', cname,
-        '--cpus', '1',
-        '--memory', '1g',
+        '--cpus', String(size.cpu),
+        '--memory', memory,
+        ...(profile.noSwap ? ['--memory-swap', memory] : []),
         '--pids-limit', String(profile.pidsLimit ?? 256),
         '--read-only',
         // No Linux capabilities, and no setuid path back to any.

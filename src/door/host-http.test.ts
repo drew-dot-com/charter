@@ -947,3 +947,96 @@ test('a paid tick whose answer is lost is booked at once, and the honest host th
     t.done();
   }
 });
+
+/** A small seeded generator (mulberry32), so a failing run is replayed from its seed. */
+function seeded(seed: number): { below: (n: number) => number; pick: <T>(xs: readonly T[]) => T } {
+  let s = seed >>> 0;
+  const next = (): number => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+  };
+  const below = (n: number): number => Math.floor(next() * n);
+  return { below, pick: (xs) => xs[below(xs.length)]! };
+}
+
+const HOSTILE = ['honest', 'honest', 'honest', 'fail', 'fail_charged', 'reset', 'mismatch_now', 'mismatch_old', 'mismatch_forged', 'inflate', 'deflate', 'price_rise', 'garbage'] as const;
+
+/** A host that does anything it likes with each payment, and keeps every voucher it was ever sent. */
+function hostileGate(r: ReturnType<typeof seeded>, log: string[]) {
+  const vouchers: SentVoucher[] = [];
+  const gate: Gate = async (req, res, next) => {
+    const ask = (error?: string, extra: Record<string, unknown> = {}, amount = PRICE) => {
+      const accepts = [{ ...ASK, amount: String(amount), extra: { ...ASK.extra, ...extra } }];
+      res.setHeader('PAYMENT-REQUIRED', encodePaymentRequiredHeader({ x402Version: 2, resource: { url: req.originalUrl }, accepts, ...(error ? { error } : {}) }));
+      res.status(402).json({});
+    };
+    const header = req.get('payment-signature') ?? req.get('x-payment');
+    if (header === undefined) return r.below(12) === 0 ? ask(undefined, {}, PRICE * 3n) : ask();
+    const v = voucherOf(decodePaymentSignatureHeader(header) as unknown as { payload: Record<string, unknown> });
+    vouchers.push(v);
+    const act = r.pick(HOSTILE);
+    log.push(`${act}(${v.maxClaimableAmount})`);
+    const mismatch = (claimed: string, signature: string) =>
+      ask(MISMATCH, { channelState: { chargedCumulativeAmount: claimed }, voucherState: { signedMaxClaimable: claimed, signature } });
+    const charge = (cumulative: bigint) => {
+      const extra = { chargedAmount: String(PRICE), channelState: { chargedCumulativeAmount: String(cumulative) } };
+      res.setHeader('PAYMENT-RESPONSE', encodePaymentResponseHeader({ success: true, transaction: '', network: 'eip155:8453', extra }));
+    };
+    const max = BigInt(v.maxClaimableAmount);
+    if (act === 'reset') return void req.socket.destroy();
+    if (act === 'fail') return void res.status(500).json({ error: 'boom' });
+    if (act === 'garbage') return void res.status(200).setHeader('PAYMENT-RESPONSE', 'not-base64!').end('{');
+    if (act === 'mismatch_now') return mismatch(v.maxClaimableAmount, v.signature);
+    if (act === 'mismatch_old') {
+      const old = r.pick(vouchers);
+      return mismatch(old.maxClaimableAmount, old.signature);
+    }
+    if (act === 'mismatch_forged') return mismatch(String(max + PRICE * BigInt(1 + r.below(40))), v.signature);
+    if (act === 'price_rise') return ask(undefined, {}, PRICE * 2n);
+    charge(act === 'inflate' ? max + PRICE * BigInt(1 + r.below(40)) : act === 'deflate' ? max - PRICE * BigInt(r.below(3)) : max);
+    if (act === 'fail_charged') return void res.status(500).json({ error: 'boom' });
+    next();
+  };
+  return { gate, vouchers };
+}
+
+test('rule: whatever a host answers, and across door restarts, one tick never signs for more than one tick\'s price', async () => {
+  const RUNS = 60;
+  const TICKS = 15;
+  const only = process.env.CHARTER_HOSTILE_SEED;
+  const seeds = only ? [Number(only)] : Array.from({ length: RUNS }, (_, i) => i + 1);
+  for (const seed of seeds) {
+    const r = seeded(seed);
+    const log: string[] = [];
+    const g = hostileGate(r, log);
+    const t = await funded(g.gate);
+    const deposits: bigint[] = [];
+    const restart = () => {
+      const payer = t.payerFor({ onDeposit: (_h, _c, amount) => void deposits.push(amount), readContract: fakeChain(new Map([[askChannelId(), [500_000n, 0n]]])).readContract });
+      return t.apiFor({ payer });
+    };
+    try {
+      let api = restart();
+      const { leaseId } = await api.open(JOB);
+      let signed = 50_000n;
+      let index = 0;
+      for (let i = 0; i < TICKS; i++) {
+        if (r.below(6) === 0) {
+          api = restart();
+          log.push('restart');
+        }
+        const sent = await api.tick(leaseId, index).then(() => true, () => false);
+        if (sent || r.below(2) === 0) index++;
+        const now = [signed, signedMax(g.vouchers)].reduce((a, b) => (a > b ? a : b));
+        assert.ok(now - signed <= PRICE, `seed ${seed}, tick ${i}: signed ${now - signed} more for one tick of ${PRICE}: ${log.join(' ')}`);
+        signed = now;
+      }
+      assert.deepEqual(deposits, [], `seed ${seed}: a funded channel needed no deposit: ${log.join(' ')}`);
+    } finally {
+      t.done();
+    }
+  }
+});

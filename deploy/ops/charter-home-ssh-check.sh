@@ -61,7 +61,7 @@ learn() {
     .lease as $l
     | if $l == null or (($l.homeId // "") == "" and $l.job == null) then "retry"
       else
-        (($l.homeId // "") != "" or (($l.job.image // "") | test("charter-home|charter-hermes"))) as $home
+        (($l.homeId // "") != "" or (($l.job.image // "") | test("charter-home|charter-hermes|charter-rattle-home"))) as $home
         | if ($home | not) then "nothome"
           else ($l.homeId // $l.id // "") as $h
             | ($l.access.ssh.host // "") as $host

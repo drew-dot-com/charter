@@ -50,6 +50,8 @@ import {
   type SleepAsk,
   type SpendBook,
 } from './core.js';
+import { crateProblem, MAX_RATTLE_BYTES, MAX_RATTLE_FILES } from './rattle-crate.js';
+import { readCrate } from './rattle-dir.js';
 
 /** The version in the package's own package.json, one folder above this file in src/ and in dist/, so a release cannot leave it behind. */
 export const VERSION: string = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
@@ -225,11 +227,19 @@ async function body(res: Response): Promise<any> {
 const text = (o: unknown) => ({ content: [{ type: 'text' as const, text: typeof o === 'string' ? o : JSON.stringify(o, null, 2) }] });
 const fail = (e: unknown) => ({ content: [{ type: 'text' as const, text: `Error: ${(e as Error)?.message ?? String(e)}` }], isError: true });
 
+/** A Rattle crate to run: its files as text, or the folder they are in on this machine. `prove` is true unless it says false. */
+export interface RattleAsk {
+  files?: Record<string, string>;
+  crateDir?: string;
+  prove?: boolean;
+}
+
 /** What the server can do, as plain functions: the MCP tools and the command line both call these. */
 export interface Actions {
   offers(): Promise<unknown>;
   wallet(): Promise<unknown>;
   runPython(script: string, waitSeconds?: number, referral?: string | null): Promise<unknown>;
+  runRattle(ask: RattleAsk, waitSeconds?: number, referral?: string | null): Promise<unknown>;
   fetchPages(urls: string[], waitSeconds?: number, referral?: string | null): Promise<unknown>;
   rentHome(sshKeys: string[], image?: string, referral?: string | null): Promise<unknown>;
   lease(leaseId: string): Promise<unknown>;
@@ -405,10 +415,12 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
           intervalSeconds: x.intervalSeconds,
           cpu: x.cpu,
           memoryMiB: x.memoryMiB,
+          ...(x.job ? { job: x.job } : {}),
           images: x.images,
           hiddenHost: x.hiddenHost,
           hiddenEgress: x.hiddenEgress,
           home: x.home ?? null,
+          ...(Array.isArray(x.rattle) ? { rattle: x.rattle } : {}),
           operator: x.operator ?? null,
           record: x.record ?? null,
           ...(x.referralShare !== undefined ? { referralShare: x.referralShare, referralShareUsdc: /^\d+$/.test(String(x.referralShare)) ? microToUsdc(x.referralShare) : x.referralShare } : {}),
@@ -436,6 +448,21 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
       if (Buffer.byteLength(script, 'utf8') > 8192) throw new Error('the script is over 8192 bytes; nothing was paid');
       return runJob(deps, { python: { script } }, wait(waitSeconds), referral);
     },
+    runRattle: async ({ files, crateDir, prove = true }, waitSeconds, referral) => {
+      if ((files === undefined) === (crateDir === undefined)) throw new Error('give crateDir or files, one of the two; nothing was paid');
+      let crate = { files: files ?? {}, skipped: [] as string[] };
+      if (crateDir !== undefined) {
+        try {
+          crate = readCrate(crateDir);
+        } catch (e) {
+          throw new Error(`${(e as Error).message}; nothing was paid`);
+        }
+      }
+      const problem = crateProblem(crate.files);
+      if (problem) throw new Error(`${problem}; nothing was paid`);
+      const r = await runJob(deps, { rattle: { files: crate.files, prove } }, wait(waitSeconds), referral);
+      return { ...r, ...(crate.skipped.length > 0 ? { leftOut: crate.skipped } : {}) };
+    },
     fetchPages: async (urls, waitSeconds, referral) => {
       if (!Array.isArray(urls) || urls.length < 1 || urls.length > 5) throw new Error('give one to five URLs; nothing was paid');
       for (const u of urls) {
@@ -454,7 +481,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
             : 'each key must be one public key line starting with ssh-ed25519, ecdsa-sha2-nistp256/384/521 or ssh-rsa; nothing was paid',
         );
       }
-      if (image !== undefined && image !== 'charter-home' && image !== 'charter-hermes') throw new Error('the image is charter-home or charter-hermes; nothing was paid');
+      if (image !== undefined && !['charter-home', 'charter-hermes', 'charter-rattle-home'].includes(image)) throw new Error('the image is charter-home, charter-hermes or charter-rattle-home; nothing was paid');
       const rented = await rent(deps, { home: { sshKeys: keys, ...(image ? { image } : {}) } }, referral);
       return {
         ...rented,
@@ -525,7 +552,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
     {
       title: 'Charter machines on sale',
       description:
-        'Free. The machines for rent on Charter right now: price per interval in USDC (hosts set their own), CPU, memory, the job images each runs, how many home slots it has, whether a home there can sleep for a twelfth of the price (home.sleep) and whether its home is tested, and the host\'s record (probes passed, leases finished, success rate). Hosts are run by independent operators, not vetted by Charter, and an operator can see what runs on its machine. Charter rents a sandboxed machine by the hour with no account: a Python job, a page-fetch job, or a Linux home with SSH. Call this first to see the price before any paid tool. ' + referralNote,
+        'Free. The machines for rent on Charter right now: price per interval in USDC (hosts set their own), CPU, memory, the job images each runs, how many home slots it has, whether a home there can sleep for a twelfth of the price (home.sleep) and whether its home is tested, what it does with Rattle programs (rattle, when it has it: prove takes charter_run_rattle), and the host\'s record (probes passed, leases finished, success rate). Hosts are run by independent operators, not vetted by Charter, and an operator can see what runs on its machine. Charter rents a sandboxed machine by the hour with no account: a Python job, a page-fetch job, or a Linux home with SSH. Call this first to see the price before any paid tool. ' + referralNote,
       inputSchema: {},
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
@@ -560,6 +587,23 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
   );
 
   server.registerTool(
+    'charter_run_rattle',
+    {
+      title: 'Build, prove and run a Rattle crate on a rented machine',
+      description: `PAID. ${cost} Builds one crate of Rattle, Anthropic's research-preview language with proofs, has Rattle check its proofs, runs the program once, and returns what Rattle reported (output.reported), its message (output.log), the program's stdout, stderr and how it ended. A refused proof is a normal answer, not an error. The report is Rattle's word about the crate as an unvetted host sent it back, not a security guarantee. Only a host whose offer has "prove" in its rattle list takes this job; when none is on sale it says so and pays nothing. Such a host can cost more than this server's hourly cap, which then refuses it: only the operator raises CHARTER_MAX_USDC_PER_HOUR. The crate is always called job, so proofs import Rattle.job.specs, Rattle.job.crate.needs and so on; only core and std are available, with no network, no foreign code and no axioms; #[test] functions are not proved or run. A crate with a contract needs proofs/Lib.antt with the line: pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic. A proof can take minutes: if it is still running when the wait ends, charter_lease collects the result for free. ${referralNote}`,
+      inputSchema: {
+        crateDir: z.string().min(1).optional().describe('the crate\'s folder on this machine, the one with src/ in it. Only .rt and .rs files under src/ and .antt files under specs/, proofs/ and lemmas/ are read and sent. Give this or files'),
+        files: z.record(z.string(), z.string()).optional().describe(`or the crate inline, a path to its text: at most ${MAX_RATTLE_FILES} files and ${MAX_RATTLE_BYTES / 1024} KiB in all, code under src/ with exactly one root, src/main.rt or src/main.rs, and .antt files under specs/, proofs/ or lemmas/. No build files`),
+        prove: z.boolean().optional().describe('default true. false builds and runs the crate without checking its proofs'),
+        waitSeconds: z.number().int().min(10).max(240).optional().describe('how long to wait for the job before handing back the leaseId (default 40, under most clients\' 60 s tool timeout)'),
+        referral: referralField,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    ({ waitSeconds, referral, ...ask }) => answer(() => actions.runRattle(ask, waitSeconds, referral)),
+  );
+
+  server.registerTool(
     'charter_fetch_pages',
     {
       title: 'Fetch pages in a headless browser',
@@ -581,7 +625,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
       description: `PAID. ${cost} Opens a Linux box of your own (Debian, 1 CPU, 1 GiB memory, the offer's home.diskGiB of disk kept after the lease ends: 7 days once the home has paid 24 hours in all, 1 day before that, login "tenant", and "root" with apt on a host whose offer says home.root) and pays its first interval. The host's operator can read its disk. Pass 1 to 8 SSH PUBLIC keys; the key set is the home's identity, so the same keys open the same disk again. Read this before renting: SSH is plain: ssh -p <port> tenant@<host> to the public address the lease shows, no special client needed (some hosts publish an onion address on the Anyone network instead, which needs an Anyone client); outbound traffic may be slow; homes are limited (home.slots in the offer) and an open answers busy when they are full. After renting, call charter_lease about once a minute until it shows the SSH address, and charter_extend before the paid time runs out. ${referralNote}`,
       inputSchema: {
         sshKeys: z.array(z.string().max(1023)).min(1).max(8).describe('SSH public key lines (ssh-ed25519, ecdsa-sha2-nistp256/384/521 or ssh-rsa). Public keys only: never a private key.'),
-        image: z.enum(['charter-home', 'charter-hermes']).optional().describe('charter-home (default) is a plain box; charter-hermes has Hermes Agent preinstalled'),
+        image: z.enum(['charter-home', 'charter-hermes', 'charter-rattle-home']).optional().describe('charter-home (default) is a plain box; charter-hermes has Hermes Agent preinstalled; charter-rattle-home has the Rattle toolchain in it, only on a host whose images list it'),
         referral: referralField,
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -594,7 +638,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
     {
       title: 'Read a Charter lease',
       description:
-        'Free. The state of a lease opened by this server: running, done or closed, the paid time left, a home\'s SSH address once published (and its onion address and public https address, when the host publishes them), and a finished job\'s output (a Python job\'s stdout, stderr and exit code, or a fetch job\'s page text).',
+        'Free. The state of a lease opened by this server: running, done or closed, the paid time left, a home\'s SSH address once published (and its onion address and public https address, when the host publishes them), and a finished job\'s output (a Python job\'s stdout, stderr and exit code, a Rattle job\'s report and its program\'s output, or a fetch job\'s page text).',
       inputSchema: { leaseId: z.string().regex(/^[0-9a-f]{32}$/).describe('the 32 hex character leaseId a paid tool returned') },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },

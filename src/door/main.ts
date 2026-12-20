@@ -202,7 +202,9 @@ async function main(): Promise<void> {
   const capital = new CapitalBook(join(dataDir, CAPITAL_FILE));
   // What the caps count: deposits not withdrawn and not yet charged by the host (R10). `payer` is built below; this runs later.
   const locked = capitalAtRisk(capital, (hostId) => payer.chargedNow(hostId));
+  const largeHosts = new Set(funding.largeHosts);
   const depositFor = capitalAllocator({
+    largeHosts,
     registry, locked, probeDeposit: funding.probeDeposit, hostDeposit: funding.hostDeposit, probeCap: funding.probeCap, hostCap: funding.hostCap,
   });
   const key = payerKey(env);
@@ -261,6 +263,7 @@ async function main(): Promise<void> {
     receiptSigner: receiptSigner(key),
     registry,
     fee: funding.doorFee,
+    largeHosts,
     hostDailyLoss: funding.hostDailyLoss,
     depositTimeoutDailyCap: funding.depositTimeoutDailyCap,
     fundingWaiting,
@@ -294,7 +297,7 @@ async function main(): Promise<void> {
   // The refund idle window follows the longest interval of any lease this door has opened (two hours on an hourly offer).
   startClaims(claims, { log: (m) => console.log(m), idleMs: () => idleMsFor(ledger.all().map((l) => l.offer.intervalSeconds)) });
   const stopProbes = startProbes({
-    registry, apiOf, fetchOffer, depositFor, locked, probeMaxTick: funding.probeMaxTick, perDay: funding.probesPerDay,
+    registry, apiOf, fetchOffer, depositFor, locked, probeMaxTick: funding.probeMaxTick, largeHosts, perDay: funding.probesPerDay,
     now: Date.now, log: (m) => console.log(`charter-door: ${m}`),
   });
   // A host's channel goes quiet once neither a renter's lease nor a probe has paid through it.

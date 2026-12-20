@@ -409,6 +409,8 @@ export function capitalAllocator(o: {
   hostDeposit: bigint;
   probeCap: bigint;
   hostCap: bigint;
+  /** Hosts the operator lets charge more (CHARTER_LARGE_HOSTS): they get `hostDeposit` unproven too, still inside `probeCap`. */
+  largeHosts?: ReadonlySet<string>;
 }): DepositFor {
   return (hostId) => {
     const r = o.registry.get(hostId);
@@ -416,7 +418,7 @@ export function capitalAllocator(o: {
     const proven = isProven(r);
     let tier = 0n;
     for (const h of o.registry.all()) if (isProven(h) === proven) tier += o.locked(h.hostId);
-    const [deposit, cap] = proven ? [o.hostDeposit, o.hostCap] : [o.probeDeposit, o.probeCap];
+    const [deposit, cap] = proven ? [o.hostDeposit, o.hostCap] : [o.largeHosts?.has(hostId) ? o.hostDeposit : o.probeDeposit, o.probeCap];
     if (o.locked(hostId) >= deposit) return 'over_cap';
     return tier + deposit <= cap ? deposit : 'over_cap';
   };

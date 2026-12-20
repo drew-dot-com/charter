@@ -878,3 +878,14 @@ test('the reaper does not withdraw a newly registered probing host before IDLE_W
   await r.run();
   assert.deepEqual(f.writes, [`initiate ${ch} 100000`]);
 });
+
+test('allocator: an approved large host gets a host deposit while unproven, still inside the probe cap', () => {
+  const { reg } = registry();
+  const locked = new Map<string, bigint>();
+  const [big, small] = [add(reg, 'big'), add(reg, 'small')];
+  const alloc = capitalAllocator({ registry: reg, locked: (id) => locked.get(id) ?? 0n, ...CAPS, largeHosts: new Set([big]) });
+  assert.equal(alloc(big), 500_000n);
+  assert.equal(alloc(small), 100_000n);
+  locked.set(small, 600_000n);
+  assert.equal(alloc(big), 'over_cap');
+});

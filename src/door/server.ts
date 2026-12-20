@@ -4,7 +4,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Response as ExpressResponse } from 'express';
 import { HostError, type HostApi, type OpenResult, type OutputPart, type TickResult } from '../tenant/host-api.js';
-import { JOB_IMAGES, homeIdOf, isHomeImage, jobFromBody } from '../jobs.js';
+import { LARGE_MAX_TICK } from './config.js';
+import { JOB_IMAGES, homeIdOf, isHomeImage, jobFromBody, RATTLE_IMAGE } from '../jobs.js';
+import { RATTLE_HOME_IMAGE } from '../images.js';
 import { ALLOWED_MOVES as ALLOWANCE_MOVES, KEEP_HOME_FROM_HOURS, BadMove as AllowanceBadMove, LIVE_STATES as ALLOWANCE_LIVE, billerView, personMessage, ownerView as allowanceOwnerView, pageView as allowancePageView, validatePermission, validateRequest as validateAllowanceRequest, type AllowanceState, type AllowanceStore, type EndReason } from './allowances.js';
 import { mountMcp } from './mcp.js';
 import { claimPeriod, isRecurring, nextPeriodOpensAt, proofReused, publicRecurring, RECURRING_BOUNTIES, recurringChecks, recurringRefusal, type RecurringId } from './recurring.js';
@@ -33,6 +35,8 @@ import type { PayoutLog } from './referral-payouts.js';
 import { CARD_PATH, MIN_PAID_HOURS, RESIDENT_CATEGORIES, homeFacts, homeWebOrigin, leaseLive, parseCard, type ResidentCategory, type ResidentStore } from './residents.js';
 
 export interface DoorDeps {
+  /** Hosts the operator lets charge up to LARGE_MAX_TICK (CHARTER_LARGE_HOSTS). Absent: none. */
+  largeHosts?: ReadonlySet<string>;
   /** Live offers. The door caches the answer for 60 s. */
   offers: () => Promise<Offer[]>;
   /** The host's lease API for an offer (one per host and price, so what a tick paid is remembered across calls). */
@@ -196,6 +200,7 @@ function publicOffer(o: Offer, r: HostRecord | undefined, fee: Micro, fundingWai
     offerId: offerIdOf(o),
     cpu: o.cpu,
     memoryMiB: o.memoryMiB,
+    ...(o.job ? { job: o.job } : {}),
     intervalSeconds: o.intervalSeconds,
     tickPrice: (o.tickPrice + fee).toString(),
     images: o.images,
@@ -203,6 +208,7 @@ function publicOffer(o: Offer, r: HostRecord | undefined, fee: Micro, fundingWai
     hiddenEgress: o.hiddenEgress,
     expiresAt: o.expiresAt,
     ...(o.home ? { home: { ...(sleep ? o.home : awake), tested: r?.homeTested ?? false } } : {}),
+    ...(o.rattle ? { rattle: o.rattle } : {}),
     operator: 'independent' as const,
     ...(referralShare > 0n ? { referralShare: referralShare.toString() } : {}),
     ...(r ? { record: publicRecord(r, fundingWaiting) } : {}),
@@ -223,7 +229,7 @@ export const RENTER_TERMS = {
   price: 'a lease keeps the tickPrice it opened at',
   refund: 'none',
   exitFee: '0',
-  perHost: 'GET /v1/offers: cpu, memoryMiB, tickPrice, home.diskGiB, home.retentionDays, home.shortRetentionDays, home.slots, home.free, home.root, home.http, home.staticWeb, home.sleep',
+  perHost: 'GET /v1/offers: cpu, memoryMiB, job.cpu, job.memoryMiB, tickPrice, home.diskGiB, home.retentionDays, home.shortRetentionDays, home.slots, home.free, home.root, home.http, home.staticWeb, home.sleep',
 } as const;
 
 /** How `GET /v1/door` tells an agent to name a referral. */
@@ -338,11 +344,12 @@ export function doorApp(deps: DoorDeps): express.Express {
     return entry.p;
   };
 
+  const maxTickOf = (hostId: string): Micro => (deps.largeHosts?.has(hostId) ? LARGE_MAX_TICK : MAX_TICK_PRICE);
   /** An offer within the door's price maxima. */
   const trusted = (o: Offer): boolean =>
     o.openPrice <= MAX_OPEN_PRICE &&
     o.statusPrice <= MAX_STATUS_PRICE &&
-    o.tickPrice <= MAX_TICK_PRICE;
+    o.tickPrice <= maxTickOf(o.hostId);
   const overCap = (): boolean => ledger.unpaidToday(now()) >= DAILY_UNPAID_CAP;
   /** Offers a renter can open a job on now: trusted, unexpired, carrying a job image, of a listed host. */
   const rentable = (list: Offer[]): Offer[] =>
@@ -428,11 +435,12 @@ export function doorApp(deps: DoorDeps): express.Express {
   /**
    * The offer a rent body opens on, and its job (null for an empty body: a probe, priced at the default).
    * A home goes to the host that holds it (pinnedOffer). Else a named offerId must be listed; with none, the
-   * first offer that runs the job as rankOffers orders them.
+   * first offer that runs the job as rankOffers orders them. That is never a large host's (CHARTER_LARGE_HOSTS) unless
+   * the job needs Rattle: a renter who names no offer must not land on its price because the others are hidden.
    */
   const pickRentOffer = (list: Offer[], body: unknown): { offer: Offer; job: JobSpec | null } | 'bad_request' | 'not_found' | 'image_not_offered' | 'home_host_gone' => {
     if (body !== undefined && (typeof body !== 'object' || body === null || Array.isArray(body))) return 'bad_request';
-    const b = (body ?? {}) as { offerId?: unknown; urls?: unknown; python?: unknown; home?: unknown };
+    const b = (body ?? {}) as { offerId?: unknown; urls?: unknown; python?: unknown; rattle?: unknown; home?: unknown };
     const empty = Object.keys(b).length === 0;
     const job = empty ? null : jobFromBody(b);
     if (!empty && (!job || (b.offerId !== undefined && typeof b.offerId !== 'string'))) return 'bad_request';
@@ -448,7 +456,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     if (pinned) return { offer: pinned, job };
     if (named) return { offer: named, job };
     const fits = rankOffers(
-      open.filter((o) => !job || o.images.includes(job.image)),
+      open.filter((o) => (job?.image === RATTLE_IMAGE || job?.image === RATTLE_HOME_IMAGE || !deps.largeHosts?.has(o.hostId)) && (!job || o.images.includes(job.image))),
       registry,
       { home: homeOf(job) !== undefined, waiting },
     );
@@ -612,11 +620,14 @@ export function doorApp(deps: DoorDeps): express.Express {
   });
   // A POST must say it is JSON. A cross-origin form or a text/plain fetch cannot, without a preflight.
   // A bare probe of the rent route (no payment, no body: what an x402 index sends) is let through to its 402.
+  const crateBody = express.json({ limit: '160kb', type: () => true });
   app.use((req, res, next) => {
     const bareRentProbe = req.path === '/v1/rent' && deps.x402 !== 'free-for-tests' && paymentIdOf(req) === 'none' && !req.headers['content-type'];
     if (req.method === 'POST' && !req.is('application/json') && !bareRentProbe) return void res.status(415).json({ error: 'unsupported_media_type' });
     next();
   });
+  // A Rattle crate is up to 64 KiB of files (src/jobs.ts), on the two routes that open a job; escaping can grow it.
+  app.use(['/v1/leases', '/v1/rent'], (req, res, next) => (req.path === '/' ? crateBody(req, res, next) : next()));
   // A python job carries a script of up to 8 KiB, which JSON escaping can grow.
   app.use(express.json({ limit: '32kb', type: () => true }));
 
@@ -875,7 +886,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     registry,
     fetch: deps.hostFetch ?? ((input, init) => safeFetch(input as string | URL | Request, init ?? {})),
     now,
-    maxTickPrice: MAX_TICK_PRICE,
+    maxTickPrice: maxTickOf,
     waiting,
   }));
 
@@ -944,7 +955,7 @@ export function doorApp(deps: DoorDeps): express.Express {
 
   app.post('/v1/leases', async (req, res) => {
     if (!allowOpen(req.ip ?? 'unknown')) return void res.status(429).json({ error: 'rate_limited' });
-    const body = (typeof req.body === 'object' && req.body !== null ? req.body : {}) as { offerId?: unknown; urls?: unknown; python?: unknown; home?: unknown }; // home: { sshKeys, image? }
+    const body = (typeof req.body === 'object' && req.body !== null ? req.body : {}) as { offerId?: unknown; urls?: unknown; python?: unknown; rattle?: unknown; home?: unknown }; // home: { sshKeys, image? }
     const { offerId } = body;
     const job = jobFromBody(body);
     if (typeof offerId !== 'string' || !job) return void res.status(400).json({ error: 'bad_request' });
@@ -1357,7 +1368,7 @@ export function doorApp(deps: DoorDeps): express.Express {
       // No offers to read: the document still describes the routes, priced as a range up to the door's maximum.
     }
     res.set('Access-Control-Allow-Origin', '*');
-    res.json(openApiDoc(prices, MAX_TICK_PRICE + fee, microToUsdc, deps.contactEmail, deps.sleep));
+    res.json(openApiDoc(prices, (deps.largeHosts?.size ? LARGE_MAX_TICK : MAX_TICK_PRICE) + fee, microToUsdc, deps.contactEmail, deps.sleep));
   });
 
   /** The ledger's lease id, or a 404 written to `res`. */

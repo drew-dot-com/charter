@@ -1,4 +1,4 @@
-import type { Micro, Offer } from './types.js';
+import type { Micro, Offer, RattleSupport } from './types.js';
 
 /** A host's offer as JSON (what `GET /v1/offer` answers): bigint prices as decimal strings. */
 export function offerToJson(o: Offer): string {
@@ -77,6 +77,13 @@ export function offerFromJson(text: string): Offer | null {
   if (!isStringArray(c.images)) return null;
   if (typeof c.hiddenHost !== 'boolean' || typeof c.hiddenEgress !== 'boolean') return null;
 
+  let job: Offer['job'];
+  if (c.job !== undefined) {
+    const j = c.job as Record<string, unknown> | null;
+    if (typeof j !== 'object' || j === null || Array.isArray(j) || !isPositiveInt(j.cpu) || !isPositiveInt(j.memoryMiB)) return null;
+    job = { cpu: j.cpu, memoryMiB: j.memoryMiB };
+  }
+
   let home: Offer['home'];
   if (c.home !== undefined) {
     const h = c.home as Record<string, unknown> | null;
@@ -110,6 +117,15 @@ export function offerFromJson(text: string): Offer | null {
     }
   }
 
+  // Optional: what the host does with Rattle. An unknown word is not a well-formed offer.
+  let rattle: RattleSupport[] | undefined;
+  if (c.rattle !== undefined) {
+    const words = c.rattle;
+    if (!isStringArray(words) || words.length < 1 || new Set(words).size !== words.length) return null;
+    if (!words.every((w): w is RattleSupport => w === 'run' || w === 'prove')) return null;
+    rattle = words;
+  }
+
   // Optional: the operator's X handle, no '@'. A malformed one is not a well-formed offer.
   let xHandle: string | undefined;
   if (c.xHandle !== undefined) {
@@ -124,6 +140,7 @@ export function offerFromJson(text: string): Offer | null {
     payTo: c.payTo as `0x${string}`,
     cpu: c.cpu,
     memoryMiB: c.memoryMiB,
+    ...(job ? { job } : {}),
     intervalSeconds: c.intervalSeconds,
     firstTickGraceSeconds: c.firstTickGraceSeconds,
     tickPrice,
@@ -134,6 +151,7 @@ export function offerFromJson(text: string): Offer | null {
     hiddenEgress: c.hiddenEgress,
     expiresAt: c.expiresAt,
     ...(home ? { home } : {}),
+    ...(rattle ? { rattle } : {}),
     ...(xHandle !== undefined ? { xHandle } : {}),
   };
 }

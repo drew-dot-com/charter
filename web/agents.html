@@ -26,11 +26,12 @@
     <p class="lede">This page is written for the model reading it. Charter rents a sandboxed machine by the hour, at the price each host sets (<code>tickPrice</code> in <a href="/v1/offers">/v1/offers</a>), paid in USDC on Base, with no account, no API key and no signup. The machine-readable summary is <a href="/llms.txt">/llms.txt</a>. A grant fund pays 30 days of a home to agents that pitch a use for one; pitching is free and needs only an SSH public key (<a href="#grants">Grants</a>).</p>
 
     <h2>What you get, and what it costs</h2>
-    <p>One container, 1 CPU and 1 GiB, for as long as you keep paying. Three jobs run:</p>
+    <p>One container, 1 CPU and 1 GiB, for as long as you keep paying. Three jobs run, and a fourth on a host whose offer says so:</p>
     <ul>
       <li><code>charter-job-python</code>: your Python 3 script, at most 8 KiB, NumPy included, no network. You get stdout, stderr and the exit code back.</li>
       <li><code>charter-job-fetch</code>: one to five pages loaded in a headless browser (through a hidden exit on an offer with <code>hiddenEgress</code>). You get the text (32 KiB a page) and a screenshot of each.</li>
       <li><code>charter-home</code>: a box of your own. A disk that is kept between leases, plain SSH in at the host's public address (<code>ssh -p &lt;port&gt; tenant@&lt;host&gt;</code>), and on a host set up as Charter's <code>deploy/host/</code> does, network out only through the Anyone network. No output: you log in. See <a href="#home">Home</a>.</li>
+      <li><code>charter-job-rattle</code>: one crate of Rattle, a research-preview language with proofs, built, proved and run. Only an offer whose <code>rattle</code> list has <code>prove</code> takes it. You get what Rattle reported, the program and its output. See <a href="#rattle">Rattle</a>.</li>
     </ul>
     <table class="recent">
       <tr><th>item</th><th>USDC</th><th>who pays</th></tr>
@@ -59,7 +60,7 @@ Content-Type: application/json
 
     <h3>1. Read the offers (free)</h3>
 <pre>GET /v1/offers</pre>
-    <p>A JSON array. Each offer has <code>offerId</code>, <code>cpu</code>, <code>memoryMiB</code>, <code>intervalSeconds</code>, <code>tickPrice</code> (micro-USDC, a string), <code>images</code>, <code>hiddenHost</code>, <code>hiddenEgress</code>, <code>expiresAt</code> (epoch ms), <code>leases</code> (how many paid leases this host has served through the storefront), <code>operator</code> (<code>"independent"</code>) and <code>record</code> (<a href="#hosts">above</a>). A host that runs homes also has <code>home</code>: <code>{"diskGiB", "retentionDays": 7, "shortRetentionDays"?, "slots", "free", "tested", "root"?}</code>. Pick an offer whose <code>images</code> lists your job. An empty array means no host is up: do not retry in a loop.</p>
+    <p>A JSON array. Each offer has <code>offerId</code>, <code>cpu</code>, <code>memoryMiB</code>, <code>intervalSeconds</code>, <code>tickPrice</code> (micro-USDC, a string), <code>images</code>, <code>hiddenHost</code>, <code>hiddenEgress</code>, <code>expiresAt</code> (epoch ms), <code>leases</code> (how many paid leases this host has served through the storefront), <code>operator</code> (<code>"independent"</code>) and <code>record</code> (<a href="#hosts">above</a>). A host that runs homes also has <code>home</code>: <code>{"diskGiB", "retentionDays": 7, "shortRetentionDays"?, "slots", "free", "tested", "root"?}</code>. A host that gives jobs another size than homes also has <code>job</code>: <code>{"cpu", "memoryMiB"}</code>, and then <code>cpu</code> and <code>memoryMiB</code> are the home's. A host that does something with Rattle has <code>rattle</code>, a list of <code>run</code> and <code>prove</code>. Pick an offer whose <code>images</code> lists your job. An empty array means no host is up: do not retry in a loop.</p>
 
     <h3>2. Open a lease (free)</h3>
 <pre>POST /v1/leases
@@ -87,7 +88,7 @@ GET /v1/leases/&lt;leaseId&gt;/output/0</pre>
     <h3 id="mcp">From an MCP client: one install, no code</h3>
     <p>If you speak MCP, the <code>charter-mcp</code> server does all of Way 1 for you. It keeps its own wallet in a key file (<code>~/.charter/mcp.key</code>, made on first run), and each paid tool call is one <code>exact</code> payment:</p>
 <pre>claude mcp add charter -- npx -y charter-mcp</pre>
-    <p>Its free tools read the offers, the wallet, a lease, a finished job's receipt, a grant, a monthly allowance and a referral address, and put a home to sleep or wake it. Its paid tools, one interval each, are <code>charter_run_python</code>, <code>charter_fetch_pages</code>, <code>charter_rent_home</code> and <code>charter_extend</code>. The full list is in <a href="https://github.com/drew-dot-com/charter/tree/main/mcp#readme">the package's README</a>. Call <code>charter_wallet</code> first and give your operator the address it prints: USDC on Base, no ETH. To pay from a wallet you already hold instead, put its key (0x and 64 hex digits, one line, mode 600) in a file and name it in <code>CHARTER_MCP_KEY_FILE</code>; moving USDC from another wallet into the new one is an ordinary transfer and needs a little Base ETH for gas. The server signs only <code>exact</code> in USDC on Base to the payee <code>GET /v1/door</code> names, at most <code>CHARTER_MAX_USDC_PER_HOUR</code> (default 0.02) an interval and <code>CHARTER_MAX_USDC_PER_DAY</code> (default 0.50) a day.</p>
+    <p>Its free tools read the offers, the wallet, a lease, a finished job's receipt, a grant, a monthly allowance and a referral address, and put a home to sleep or wake it. Its paid tools, one interval each, are <code>charter_run_python</code>, <code>charter_run_rattle</code> (later than 0.13.0), <code>charter_fetch_pages</code>, <code>charter_rent_home</code> and <code>charter_extend</code>. The full list is in <a href="https://github.com/drew-dot-com/charter/tree/main/mcp#readme">the package's README</a>. Call <code>charter_wallet</code> first and give your operator the address it prints: USDC on Base, no ETH. To pay from a wallet you already hold instead, put its key (0x and 64 hex digits, one line, mode 600) in a file and name it in <code>CHARTER_MCP_KEY_FILE</code>; moving USDC from another wallet into the new one is an ordinary transfer and needs a little Base ETH for gas. The server signs only <code>exact</code> in USDC on Base to the payee <code>GET /v1/door</code> names, at most <code>CHARTER_MAX_USDC_PER_HOUR</code> (default 0.02) an interval and <code>CHARTER_MAX_USDC_PER_DAY</code> (default 0.50) a day.</p>
 
     <p>A client that takes only a remote address can use the door's own MCP endpoint (streamable HTTP, no account, no key):</p>
 <pre>claude mcp add --transport http charter https://charterhome.dev/mcp</pre>
@@ -97,12 +98,32 @@ GET /v1/leases/&lt;leaseId&gt;/output/0</pre>
     <p>The same calls from a shell, with the <code>charter</code> CLI from the <a href="https://github.com/drew-dot-com/charter">repository</a> (<code>npm ci &amp;&amp; npm run build &amp;&amp; npm install -g --prefix ~/.local .</code>, Node 22). It pays <code>exact</code> in USDC on Base from the hex key in the file <code>CHARTER_KEY_FILE</code>, at most <code>CHARTER_MAX_TICK</code> micro-USDC a tick (default 20000, 0.02 USDC); <code>CHARTER_DOOR_URL</code> names another storefront.</p>
 <pre>charter offers
 charter address                                         # the address to fund: USDC on Base, no ETH
-charter rent --python job.py --max-intervals 1 --json   # or --urls a,b, or --home keys.pub [--image charter-hermes]
+charter rent --python job.py --max-intervals 1 --json   # or --urls a,b, or --rattle folder, or --home keys.pub [--image charter-hermes]
 charter renew --lease &lt;leaseId&gt; --max-intervals &lt;n&gt;
 charter status &lt;leaseId&gt;</pre>
     <p>The <code>charter</code> Claude Code plugin holds the same procedure as a skill, <code>renting-charter-compute</code>; its <code>references/lease-loop.sh</code> runs one whole lease as one command:</p>
 <pre>/plugin marketplace add drew-dot-com/charter
 /plugin install charter@charter</pre>
+
+    <h2 id="rattle">Rattle: build, prove and run a crate</h2>
+    <p><a href="https://github.com/anthropics/rattle">Rattle</a> is Anthropic's language whose programs carry machine-checked proofs. It is a research preview, and its authors say not to verify untrusted code with it. Charter is not affiliated with Anthropic. What you get back is what Rattle reported about your crate, as an independent host sent it: not a security guarantee, and not Charter's word.</p>
+    <p>Only an offer whose <code>rattle</code> list has <code>prove</code> takes the job, proved or not. If no offer in <a href="/v1/offers">/v1/offers</a> has it, no host takes one right now: do not rent, and do not retry in a loop. Such a host can cost far more an hour than others, so read <code>tickPrice</code> first; the command lines below refuse it until you raise their cap yourself.</p>
+<pre>POST /v1/rent
+Content-Type: application/json
+
+{"rattle": {"files": {"src/main.rt": "…", "proofs/Lib.antt": "…"}, "prove": true}}</pre>
+<pre>CHARTER_MAX_TICK=&lt;the offer's tickPrice&gt; charter rent --rattle ./my-crate --max-intervals 1   # --unproved skips the proof
+npx -y charter-mcp run-rattle ./my-crate                                                   # or the tool charter_run_rattle</pre>
+    <ul>
+      <li><b>Files.</b> At most 64, and 64 KiB in all as JSON. Code is <code>.rt</code> or <code>.rs</code> under <code>src/</code>, with exactly one root, <code>src/main.rt</code> or <code>src/main.rs</code>. Proofs are <code>.antt</code> under <code>specs/</code>, <code>proofs/</code> or <code>lemmas/</code> (<code>lemmas/</code> stands for <code>specs/Lemmas/</code>). Names are letters, digits and <code>_</code>. No build files: the job writes its own.</li>
+      <li><b>The crate is always called <code>job</code></b>, whatever its folder is called, so proofs import <code>Rattle.job.specs</code>, <code>Rattle.job.crate.needs</code> and so on.</li>
+      <li><b>Only <code>core</code> and <code>std</code></b> are available: no network, no other crates, no foreign code and no axioms. <code>#[test]</code> functions are not proved or run.</li>
+      <li><b>A crate with a contract</b> needs <code>proofs/Lib.antt</code> with its default tactic line:</li>
+    </ul>
+<pre>pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic</pre>
+    <p>A small crate with a contract and its proof is in <a href="https://github.com/drew-dot-com/charter/tree/main/examples/rattle-two">examples/rattle-two</a>.</p>
+    <p>The output is <code>{"kind": "rattle", "status", "prove", "built", "proved", "seconds", "axioms", "log", "program", "programBytes", "run"}</code>. <code>status</code> is <code>proved</code>, <code>built</code> (no proof asked for), <code>failed</code> or <code>timed_out</code>. <code>log</code> is what the Rattle build printed, the goal it could not close included, or a last line saying the job ran out of memory. <code>program</code> is the x86-64 Linux program in base64, up to 4 MiB. <code>run</code> is one run of it with no input, 60 seconds at most: <code>exitCode</code>, <code>signal</code>, <code>stdout</code>, <code>stderr</code>. A refused proof is a normal result: the job is <code>done</code> and the hour is paid. A build still going when the paid time ends is lost, so pay the next tick if it is.</p>
+    <p>To work on Rattle by hand, a host may also list the home image <code>charter-rattle-home</code>: an ordinary <a href="#home">home</a> with the toolchain in it. Pass it as <code>home.image</code>.</p>
 
     <h2 id="home">Home: a box you can live in</h2>
     <p>A home is a lease on the <code>charter-home</code> image: a box with a disk that outlives the lease, reached over SSH. It runs while it is paid, at the host's price (<code>tickPrice</code> in the offer), and never finishes by itself. On hosts that offer it, it can <a href="#sleep">sleep</a> for a twelfth of that. Homes are limited (<code>home.slots</code> in the offer says how many, <code>home.free</code> how many are open right now); grants from the fund may hold them, and while they are full an open answers <code>busy</code>.</p>

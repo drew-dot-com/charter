@@ -1,7 +1,7 @@
 // A tenant's HostApi through Charter's door: the door opens, reads and ticks the lease on the host for it.
 // Only a tick is paid, through the door client's x402 `exact` payment; opens and reads are free.
 import type { Answer, DoorClient } from '../fund/door-client.js';
-import { FETCH_IMAGE, PYTHON_IMAGE, isHomeImage } from '../jobs.js';
+import { FETCH_IMAGE, PYTHON_IMAGE, RATTLE_IMAGE, isHomeImage } from '../jobs.js';
 import type { JobSpec, Lease, Micro } from '../types.js';
 import { HostError, type HostApi, type OpenResult, type OutputPart, type TickResult } from './host-api.js';
 import type { LeaseOffer } from './run-lease.js';
@@ -14,6 +14,8 @@ export interface DoorOffer {
   offerId: string;
   cpu: number;
   memoryMiB: number;
+  /** What a job that is not a home gets, when the host gives it another size. */
+  job?: { cpu: number; memoryMiB: number };
   intervalSeconds: number;
   /** Micro-USDC, as a decimal string. */
   tickPrice: string;
@@ -21,6 +23,8 @@ export interface DoorOffer {
   hiddenHost: boolean;
   expiresAt: number;
   home?: { diskGiB: number; retentionDays: number; slots: number; free?: number };
+  /** What the host does with Rattle: a Rattle job runs only where this has `prove`. */
+  rattle?: string[];
   /** The host's record; `funding: 'waiting'` while the door cannot fund it. */
   record?: { funding?: 'waiting' };
 }
@@ -48,6 +52,7 @@ export class DoorOfferMovedError extends Error {
 function bodyOf(job: JobSpec): Record<string, unknown> {
   if (isHomeImage(job.image)) return { home: { sshKeys: (job.args.SSH_KEYS ?? '').split('\n'), image: job.image } };
   if (job.image === PYTHON_IMAGE) return { python: { script: job.args.SCRIPT ?? '' } };
+  if (job.image === RATTLE_IMAGE) return { rattle: { files: JSON.parse(job.args.FILES ?? '{}'), prove: job.args.PROVE !== '0' } };
   if (job.image === FETCH_IMAGE) return { urls: (job.args.URLS ?? '').split(',') };
   throw new Error(`the door runs no ${job.image} job`);
 }

@@ -2225,6 +2225,25 @@ test('rent: with no offerId the door picks the cheapest listed offer that carrie
   }
 });
 
+test('rent: a large host is picked without an offerId for Rattle only, and by name for anything it runs', async () => {
+  const large: Offer = { ...OFFER, hostId: 'cd'.repeat(32), id: 'big', tickPrice: 300_000n, images: ['charter-job-fetch', 'charter-job-rattle'], rattle: ['prove'] };
+  const d = await start(fakeHost(), { offers: async () => [large], largeHosts: new Set([large.hostId]), registry: listedRegistry(mkdtempSync(join(tmpdir(), 'charter-large-')), [large.hostId]) });
+  try {
+    assert.equal((await d.post('/v1/rent', { urls: URLS })).status, 404);
+    assert.deepEqual(d.settled, []);
+    assert.equal((await d.post('/v1/rent', { rattle: { files: { 'src/main.rt': 'fn main() {}' } } })).status, 200);
+    assert.deepEqual(d.settled.map((s) => s.price), [300_000n]);
+  } finally {
+    d.close();
+  }
+  const d2 = await start(fakeHost(), { offers: async () => [large], largeHosts: new Set([large.hostId]), registry: listedRegistry(mkdtempSync(join(tmpdir(), 'charter-large-')), [large.hostId]) });
+  try {
+    assert.equal((await d2.post('/v1/rent', { offerId: `${large.hostId}:big`, urls: URLS })).status, 200);
+  } finally {
+    d2.close();
+  }
+});
+
 test('rent: a bad body, an unknown offer or an image the offer lacks is refused before the gate with no host call', async () => {
   const host = fakeHost();
   const d = await start(host);
@@ -2472,7 +2491,7 @@ test('GET /openapi.json requires a job for POST /v1/leases and lists its errors'
     const post = doc.paths['/v1/leases']!.post!;
     const body = post.requestBody!.content['application/json'].schema;
     assert.ok(body.required!.includes('offerId'));
-    assert.deepEqual(body.oneOf, [{ required: ['python'] }, { required: ['urls'] }, { required: ['home'] }]);
+    assert.deepEqual(body.oneOf, [{ required: ['python'] }, { required: ['rattle'] }, { required: ['urls'] }, { required: ['home'] }]);
     for (const code of ['200', '400', '404', '409', '429', '502', '503']) assert.ok(post.responses[code], `POST /v1/leases documents ${code}`);
     const props = post.responses['200']!.content['application/json'].schema.properties!;
     for (const f of ['leaseId', 'state', 'closedReason', 'error', 'referral']) assert.ok(props[f], `leases 200 carries ${f}`);
@@ -3331,5 +3350,27 @@ test('a home that already has a running lease answers 409 home_in_use before pay
     assert.equal(((await r.json()) as { error: string }).error, 'home_in_use');
   } finally {
     await d2.close();
+  }
+});
+
+test('POST /v1/leases takes a Rattle crate bigger than the other bodies may be, and only on a host that runs the job', async () => {
+  const prover: Offer = { ...OFFER, images: ['charter-job-rattle'], rattle: ['prove'], job: { cpu: 4, memoryMiB: 4096 } };
+  const host = fakeHost();
+  const d = await start(host, { offers: async () => [prover] });
+  const files = { 'src/main.rt': 'fn main() {}\n' + '// x\n'.repeat(9_000) };
+  try {
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, rattle: { files } })).status, 200);
+    assert.deepEqual(((await (await fetch(`${d.base}/v1/offers`)).json()) as { job?: unknown }[])[0]!.job, { cpu: 4, memoryMiB: 4096 });
+    assert.deepEqual(host.opened, [{ image: 'charter-job-rattle', args: { FILES: JSON.stringify(files), PROVE: '1' } }]);
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, rattle: { files: { ...files, 'BUILD.bazel': '' } } })).status, 400);
+    assert.equal((await d.post('/v1/hosts', { url: 'x'.repeat(40_000) })).status, 413);
+  } finally {
+    d.close();
+  }
+  const d2 = await start(fakeHost());
+  try {
+    assert.deepEqual(await (await d2.post('/v1/leases', { offerId: OFFER_ID, rattle: { files } })).json(), { error: 'image_not_offered' });
+  } finally {
+    d2.close();
   }
 });

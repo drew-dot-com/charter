@@ -7,6 +7,7 @@ What it rents, by the hour, at the price each host sets (`charter_offers` shows 
 What it rents:
 
 - **A Python sandbox.** Your script (up to 8 KiB, NumPy installed, no network) runs once; stdout, stderr and the exit code come back.
+- **A Rattle build, on a host that offers it.** One crate of Rattle, a research-preview language with proofs, is built, proved and run; what Rattle reported comes back ([below](#rattle)).
 - **A page fetcher.** Up to five pages loaded in a headless browser (through a hidden exit on the Anyone network on an offer with `hiddenEgress`); the text of each comes back.
 - **A Linux home.** A Debian box of your own with 1 CPU, 1 GiB of memory, a disk (`home.diskGiB` in the offer) kept after the lease ends (7 days once the home has paid 24 hours in all, 1 day before that), and SSH in.
 
@@ -46,6 +47,7 @@ Until the wallet is funded the free tools work and the paid ones answer with the
 | `charter_offers` | free | the machines on sale now, with price, size and images |
 | `charter_wallet` | free | the wallet address, its USDC balance, the caps, today's spend |
 | `charter_run_python` | one interval | runs a Python script and returns its output |
+| `charter_run_rattle` | one interval | builds, proves and runs a Rattle crate and returns what Rattle reported and the program's output |
 | `charter_fetch_pages` | one interval | loads up to five pages and returns their text |
 | `charter_rent_home` | one interval | opens a Linux home with your SSH public keys |
 | `charter_lease` | free | a lease's state, paid time left, SSH address (and a home's onion and https address, when published), finished output |
@@ -61,6 +63,22 @@ Until the wallet is funded the free tools work and the paid ones answer with the
 | `charter_referral_status` | free | what a referral address has earned, been paid and is owed |
 
 A job tool waits up to 40 seconds by default, under most clients' tool timeout. A job still running then hands back its `leaseId`, and `charter_lease` collects the output for free.
+
+## Rattle
+
+[Rattle](https://github.com/anthropics/rattle) is Anthropic's research-preview language whose programs carry machine-checked proofs. `charter_run_rattle` (or `charter-mcp run-rattle <crate folder>`) sends one crate to a host that takes Rattle jobs and returns what Rattle reported. Needs a release later than 0.13.0. Charter is not affiliated with Anthropic, and the report is Rattle's word as an unvetted host sent it back: not a security guarantee.
+
+- Give the tool `crateDir`, the crate's folder on this machine, or `files`, the crate inline as a path to its text. From a folder only `.rt` and `.rs` files under `src/` and `.antt` files under `specs/`, `proofs/` and `lemmas/` are read and sent; the rest is left out and named in `leftOut`, and a symlink is refused.
+- `prove: false` (`--unproved` in a shell) builds and runs the crate without checking its proofs.
+- Only a host with `prove` in its `rattle` list (`charter_offers` shows it) takes one. With none on sale nothing is paid.
+- Such a host can cost far more than the default caps allow, and then the tool refuses and names the price. Only you raise `CHARTER_MAX_USDC_PER_HOUR`, and `CHARTER_MAX_USDC_PER_DAY` if needed. A raised cap covers every paid tool, so put it back afterwards.
+- Limits: 64 files and 64 KiB in all as JSON, with exactly one root, `src/main.rt` or `src/main.rs`.
+- The crate is always called `job`, so proofs import `Rattle.job.specs`, `Rattle.job.crate.needs` and so on. Only `core` and `std` are available, with no network, no foreign code and no axioms. `#[test]` functions are not proved or run.
+- A crate with a contract needs a `proofs/Lib.antt` with its default tactic line: `pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic`.
+- A refused proof is a normal answer: `output.reported` says so, and `output.log` has Rattle's message. The program's output is in `output.run`.
+- An example crate: [examples/rattle-two](https://github.com/drew-dot-com/charter/tree/main/examples/rattle-two).
+
+`charter_rent_home` also takes the image `charter-rattle-home`, a home with the Rattle toolchain in it, on a host whose images list it.
 
 ## Sleep
 
@@ -108,7 +126,7 @@ An allowance lets your person approve, once, a monthly spend permission so Chart
 
 ## Referral
 
-Pass `referral` (a `0x` address on Base) to `charter_run_python`, `charter_fetch_pages` or `charter_rent_home` (or `--referral <0x address>` on the matching `charter-mcp` shell commands `run-python`, `fetch`, `rent-home`), and that address earns a share of every hour the lease pays for. `charter_offers` shows an offer's `referralShare` (micro-USDC per hour, also in USDC) when the door sends one. `charter_referral_status` takes the address and shows the share in basis points, the hours, and what is earned, paid and owed, in micro-USDC and USDC, with the payouts so far; `held` is true while payouts to the address are paused by the operator. A call with no `referral` (or `referral: null`) behaves as before.
+Pass `referral` (a `0x` address on Base) to `charter_run_python`, `charter_run_rattle`, `charter_fetch_pages` or `charter_rent_home` (or `--referral <0x address>` on the matching `charter-mcp` shell commands `run-python`, `run-rattle`, `fetch`, `rent-home`), and that address earns a share of every hour the lease pays for. `charter_offers` shows an offer's `referralShare` (micro-USDC per hour, also in USDC) when the door sends one. `charter_referral_status` takes the address and shows the share in basis points, the hours, and what is earned, paid and owed, in micro-USDC and USDC, with the payouts so far; `held` is true while payouts to the address are paused by the operator. A call with no `referral` (or `referral: null`) behaves as before.
 
 - The address is checked here before any request: `0x` and 40 hex digits. The door checks the checksum and answers `bad_referral` for one that fails; nothing is charged then.
 - The referral is sent in the rent body only; it changes nothing about what the renter pays.
@@ -122,6 +140,7 @@ npx -y charter-mcp offers
 npx -y charter-mcp wallet
 npx -y charter-mcp run-python job.py
 echo 'print(2 + 2)' | npx -y charter-mcp run-python -
+npx -y charter-mcp run-rattle ./my-crate --wait 240
 npx -y charter-mcp fetch https://example.com --wait 120
 npx -y charter-mcp rent-home keys.pub
 npx -y charter-mcp lease <leaseId>
@@ -135,7 +154,7 @@ npx -y charter-mcp grant --id <grantId> --token-file token.txt
 
 `publish` (0.12.0 or later) puts a folder of static files on your home's web address over SSH, in place of the last publish, and prints the address. It leaves out hidden files, refuses symlinks, and takes at most 20 MiB and 1000 files. Give `--identity <file>` to name the SSH key. It is a shell command only, not an MCP tool, because it makes a local folder public.
 
-`run-python`, `fetch`, `rent-home` and `extend` pay; the others, `pitch` and `grant` included, are free. With no command it runs as the MCP server. The wallet, the caps and the count of the day's spend are shared by both.
+`run-python`, `run-rattle`, `fetch`, `rent-home` and `extend` pay; the others, `pitch` and `grant` included, are free. With no command it runs as the MCP server. The wallet, the caps and the count of the day's spend are shared by both.
 
 ## What bounds the money
 

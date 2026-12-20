@@ -1,9 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FETCH_IMAGE, HOME_IMAGES, JOB_IMAGES, MAX_SCRIPT_BYTES, MAX_URLS, PYTHON_IMAGE, fetchJob, homeIdOf, homeJob, isScript, jobFromBody, normalizeSshKeys, pythonJob } from './jobs.js';
+import type { AddressInfo } from 'node:net';
+import express from 'express';
+import { rawJson } from './door-auth.js';
+import { FETCH_IMAGE, HOME_IMAGES, JOB_IMAGES, MAX_RATTLE_BYTES, MAX_RATTLE_FILES, MAX_SCRIPT_BYTES, MAX_URLS, PYTHON_IMAGE, RATTLE_IMAGE, fetchJob, homeIdOf, homeJob, isScript, jobFromBody, normalizeSshKeys, pythonJob } from './jobs.js';
 
 test('the job images are the only ones a renter can ask for', () => {
-  assert.deepEqual(JOB_IMAGES, ['charter-job-fetch', 'charter-job-python', 'charter-home', 'charter-hermes']);
+  assert.deepEqual(JOB_IMAGES, ['charter-job-fetch', 'charter-job-python', 'charter-job-rattle', 'charter-home', 'charter-hermes', 'charter-rattle-home']);
   assert.deepEqual(fetchJob(['https://a.com', 'http://b.com/x?y=1']), { image: FETCH_IMAGE, args: { URLS: 'https://a.com,http://b.com/x?y=1' } });
   assert.deepEqual(pythonJob('print(1)'), { image: PYTHON_IMAGE, args: { SCRIPT: 'print(1)' } });
 });
@@ -162,5 +165,49 @@ test('jobFromBody: home.image picks the hermes image, defaults to the home, and 
   for (const image of ['charter-job-python', '', 5, null, 'charter-hermes ']) {
     assert.equal(jobFromBody({ home: { sshKeys: [ok], image } }), null, String(image));
   }
-  assert.deepEqual(HOME_IMAGES, ['charter-home', 'charter-hermes']);
+  assert.deepEqual(HOME_IMAGES, ['charter-home', 'charter-hermes', 'charter-rattle-home']);
+});
+
+test('jobFromBody: { rattle: { files, prove? } } is a Rattle job, its files sorted so one crate is one job', () => {
+  const files = { 'src/main.rt': 'fn main() {}', 'proofs/Lib.antt': 'p', 'specs/a/B.antt': 's' };
+  const job = jobFromBody({ rattle: { files } })!;
+  assert.equal(job.image, RATTLE_IMAGE);
+  assert.equal(job.args.PROVE, '1');
+  assert.deepEqual(JSON.parse(job.args.FILES!), files);
+  assert.deepEqual(jobFromBody({ rattle: { files: Object.fromEntries(Object.entries(files).reverse()) } }), job);
+  assert.equal(jobFromBody({ rattle: { files, prove: false } })!.args.PROVE, '0');
+});
+
+test('jobFromBody refuses a Rattle crate with a build file, a path outside its folders, no single root, or too much in it', () => {
+  const root = { 'src/main.rt': 'fn main() {}' };
+  const bad: [string, unknown][] = [
+    ['no files', {}], ['an array', { files: [] }], ['empty', { files: {} }], ['no root', { files: { 'src/lib.rt': '' } }],
+    ['two roots', { files: { ...root, 'src/main.rs': '' } }], ['a build file', { files: { ...root, 'BUILD.bazel': '' } }],
+    ['a build file in src', { files: { ...root, 'src/BUILD.bazel': '' } }], ['a climb', { files: { ...root, 'src/../x.rt': '' } }],
+    ['absolute', { files: { ...root, '/src/x.rt': '' } }], ['a newline', { files: { ...root, 'src/x.rt\n': '' } }],
+    ['names that differ by case', { files: { ...root, 'src/A.rt': '', 'src/a.rt': '' } }],
+    ['a NUL', { files: { 'src/main.rt': 'a\0' } }], ['not text', { files: { 'src/main.rt': 5 } }],
+    ['too many', { files: { ...root, ...Object.fromEntries(Array.from({ length: MAX_RATTLE_FILES }, (_, i) => [`src/f${i}.rt`, ''])) } }],
+    ['too big', { files: { 'src/main.rt': 'x'.repeat(MAX_RATTLE_BYTES) } }],
+    ['prove not a boolean', { files: root, prove: 'no' }], ['an unknown option', { files: root, axioms: ['x'] }],
+  ];
+  for (const [why, rattle] of bad) assert.equal(jobFromBody({ rattle }), null, why);
+  assert.equal(jobFromBody({ rattle: { files: root }, python: { script: 'print(1)' } }), null, 'one job per lease');
+});
+
+test('the largest crate, escaped twice on its way to the host, fits the body a host reads', async () => {
+  // A quote is the worst case: two bytes in FILES, four in the body.
+  const text = '"'.repeat(32_700);
+  const job = jobFromBody({ rattle: { files: { 'src/main.rt': text } } })!;
+  const app = express().use(rawJson).post('/', (req, res) => void res.json(req.body));
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  try {
+    const body = JSON.stringify({ job });
+    assert.ok(body.length > 130_000);
+    const r = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+    assert.deepEqual(await r.json(), { job });
+  } finally {
+    server.close();
+  }
 });

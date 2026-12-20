@@ -1,4 +1,5 @@
 /** Pure helpers for the storefront: labels, links, tick answers, output decoding. No DOM, no wallet. */
+import { parseRattle, type RattleResult } from '../src/rattle-crate.js';
 
 const MIB_PER_GB = 1024;
 
@@ -132,7 +133,12 @@ export interface PythonOutput {
   stderrTruncated: boolean;
 }
 
-export type JobOutput = FetchOutput | PythonOutput;
+export interface RattleOutput {
+  kind: 'rattle';
+  result: RattleResult;
+}
+
+export type JobOutput = FetchOutput | PythonOutput | RattleOutput;
 
 function pythonOutput(o: Record<string, unknown>): PythonOutput {
   const { exitCode, signal, seconds, stdout, stderr } = o;
@@ -160,7 +166,7 @@ function bytesOf(b64: string): Uint8Array {
   return out;
 }
 
-/** Joins the base64 output parts as bytes, then reads result.json: a fetch's pages or a python run. Throws on any other shape. */
+/** Joins the base64 output parts as bytes, then reads result.json: a fetch's pages, a python run or a Rattle result. Throws on any other shape. */
 export function decodeOutput(parts: string[]): JobOutput {
   const chunks = parts.map(bytesOf);
   const all = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
@@ -172,6 +178,11 @@ export function decodeOutput(parts: string[]): JobOutput {
   const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(all)) as unknown;
   if (typeof parsed === 'object' && parsed !== null && (parsed as { kind?: unknown }).kind === 'python') {
     return pythonOutput(parsed as Record<string, unknown>);
+  }
+  if (typeof parsed === 'object' && parsed !== null && (parsed as { kind?: unknown }).kind === 'rattle') {
+    const result = parseRattle(parsed);
+    if (!result) throw new Error('the output has a malformed Rattle result');
+    return { kind: 'rattle', result };
   }
   const pages = (parsed as { pages?: unknown } | null)?.pages;
   if (!Array.isArray(pages)) throw new Error('the output has no pages');
@@ -200,6 +211,8 @@ export interface PublicOffer {
   offerId: string;
   cpu: number;
   memoryMiB: number;
+  /** What a job that is not a home gets, when the host gives it another size. */
+  job?: { cpu: number; memoryMiB: number };
   intervalSeconds: number;
   /** USDC micro-units as a decimal string. */
   tickPrice: string;
@@ -215,6 +228,8 @@ export interface PublicOffer {
   lastLeaseAt?: number;
   /** Set when the host runs homes. `tested`: a paid home on this host has reached running. */
   home?: { diskGiB: number; retentionDays: number; shortRetentionDays?: number; slots: number; tested?: boolean; sleep?: { hoursPerPaidHour: number; places: number } };
+  /** What the host does with Rattle: `prove` takes a Rattle job, `run` runs a compiled program in a home. Absent: neither. */
+  rattle?: Array<'run' | 'prove'>;
   /** Who runs the host: always an independent operator, when the door said. */
   operator?: 'independent';
   /** The host's track record at this door, when the door said. */
@@ -280,13 +295,17 @@ export function parseOffer(o: unknown): PublicOffer | undefined {
     const home = h && pos(h.diskGiB) && pos(h.retentionDays) && pos(h.slots)
       ? { diskGiB: h.diskGiB, retentionDays: h.retentionDays, ...(pos(h.shortRetentionDays) ? { shortRetentionDays: h.shortRetentionDays } : {}), slots: h.slots, ...(typeof h.tested === 'boolean' ? { tested: h.tested } : {}), ...(h.sleep && pos(h.sleep.hoursPerPaidHour) && pos(h.sleep.places) ? { sleep: { hoursPerPaidHour: h.sleep.hoursPerPaidHour, places: h.sleep.places } } : {}) }
       : undefined;
+    const job = x.job && pos(x.job.cpu) && pos(x.job.memoryMiB) ? { cpu: x.job.cpu, memoryMiB: x.job.memoryMiB } : undefined;
+    const rattle = Array.isArray(x.rattle) ? x.rattle.filter((w) => w === 'run' || w === 'prove') : [];
     const record = parseRecord((x as { record?: unknown }).record);
     return {
       offerId, cpu, memoryMiB, intervalSeconds, tickPrice, hiddenHost, hiddenEgress: x.hiddenEgress === true, images,
       ...(expiresAt !== undefined ? { expiresAt } : {}),
       ...(leases !== undefined ? { leases } : {}),
       ...(lastLeaseAt !== undefined ? { lastLeaseAt } : {}),
+      ...(job ? { job } : {}),
       ...(home ? { home } : {}),
+      ...(rattle.length > 0 ? { rattle } : {}),
       ...(x.operator === 'independent' ? { operator: 'independent' as const } : {}),
       ...(record ? { record } : {}),
     };

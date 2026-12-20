@@ -1,0 +1,43 @@
+#!/bin/sh
+# Starts, proves and builds a Rattle crate in a home, with the same driver as Charter's Rattle jobs.
+set -eu
+rattle=${CHARTER_RATTLE_HOME:-/opt/rattle}
+
+usage() {
+  cat >&2 <<USAGE
+usage: rattle-crate new <folder>      a small crate that proves, to start from
+       rattle-crate prove [folder]    prove it and build the program
+       rattle-crate build [folder]    build it without proofs: faster, and Rattle promises nothing about the result
+The program is written to <folder>/target/program. More: $rattle/README.md
+USAGE
+  exit 2
+}
+
+[ $# -ge 1 ] && [ $# -le 2 ] || usage
+case $1 in
+  new)
+    [ $# = 2 ] || usage
+    [ ! -e "$2" ] || { echo "rattle-crate: $2 exists already" >&2; exit 1; }
+    mkdir -p "$2"
+    cp -R "$rattle/example/." "$2/"
+    echo "made $2; next: rattle-crate prove $2"
+    exit 0 ;;
+  prove) mode=prove ;;
+  build) mode=unproved ;;
+  *) usage ;;
+esac
+crate=${2:-.}
+out=$crate/target
+mkdir -p "$out"
+# What an earlier run left must never pass for this one's result.
+rm -f "$out/program" "$out/axioms"
+if ! "$rattle/driver" "$crate" "$mode" "$out"; then
+  rm -f "$out/program" "$out/axioms"
+  echo "rattle-crate: Rattle did not accept this crate, and no program was kept" >&2
+  exit 1
+fi
+if [ "$mode" = prove ]; then
+  echo "Rattle reported every proof checked: $out/program"
+else
+  echo "built without proofs: $out/program"
+fi

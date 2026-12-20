@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { offerToJson } from '../offer.js';
 import { HOURLY } from '../tenant/test-host.js';
 import type { Offer } from '../types.js';
+import { LARGE_MAX_TICK } from './config.js';
 import { fetchHostOffer, listedOffers } from './host-offers.js';
 import { HOSTS_FILE, HostRegistry, hostIdOf } from './hosts.js';
 import { DoorLedger } from './ledger.js';
@@ -22,7 +23,7 @@ const offerAt = (url: string, over: Partial<Offer> = {}): Offer => ({ ...HOURLY,
  * A door with a real registry whose registrations fetch offers from `answers` (by host URL): an Offer, raw
  * text, or an Error to throw. Listed offers come from the registry as in production.
  */
-async function door(answers: Map<string, Offer | string | Error>) {
+async function door(answers: Map<string, Offer | string | Error>, largeHosts?: ReadonlySet<string>) {
   const dir = mkdtempSync(join(tmpdir(), 'hosts-routes-'));
   const clock = { t: 1_800_000_000_000 };
   const registry = new HostRegistry(join(dir, HOSTS_FILE));
@@ -39,6 +40,7 @@ async function door(answers: Map<string, Offer | string | Error>) {
       throw new Error('no host calls here');
     },
     registry,
+    ...(largeHosts ? { largeHosts } : {}),
     hostFetch,
     ledger: new DoorLedger(join(dir, 'ledger.json')),
     x402: 'free-for-tests',
@@ -159,6 +161,21 @@ test('GET /v1/hosts leaves out a dropped host', async () => {
     for (let i = 0; i < 3; i++) d.registry.probeResult(hostIdOf(b), false, d.clock.t + i);
     const hosts = (await d.get('/v1/hosts')) as Array<{ hostId: string; record: Record<string, unknown> }>;
     assert.deepEqual(hosts.map((h) => h.hostId), [hostIdOf(a)]);
+  } finally {
+    d.close();
+  }
+});
+
+test('only a host the operator approved may register above the ordinary tick maximum, and only up to the large one', async () => {
+  const [ok, stranger, greedy] = ['https://big.example', 'https://stranger.example', 'https://greedy.example'];
+  const at = (url: string, tickPrice: bigint): [string, Offer] => [url, offerAt(url, { tickPrice })];
+  const d = await door(new Map([at(ok!, LARGE_MAX_TICK), at(stranger!, MAX_TICK_PRICE + 1n), at(greedy!, LARGE_MAX_TICK + 1n)]), new Set([hostIdOf(ok!), hostIdOf(greedy!)]));
+  try {
+    assert.equal((await d.register(ok)).status, 202);
+    for (const url of [stranger, greedy]) assert.deepEqual(await d.register(url), { status: 400, body: { error: 'bad_offer', reason: 'tick_price' } }, url);
+    d.registry.probeResult(hostIdOf(ok!), true, d.clock.t);
+    d.clock.t += 61_000;
+    assert.equal(((await d.get('/v1/offers')) as { tickPrice: string }[])[0]?.tickPrice, LARGE_MAX_TICK.toString());
   } finally {
     d.close();
   }

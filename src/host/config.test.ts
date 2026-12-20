@@ -188,6 +188,11 @@ test('CHARTER_HOME_ROOT turns root homes on, only under gVisor, and the offer sa
   assert.throws(() => loadConfig({ ...HOME_ENV, CHARTER_RUNTIME: 'runc', CHARTER_HOME_ROOT: '1' }), /CHARTER_HOME_ROOT/);
 });
 
+test('charter-rattle-home alone also needs CHARTER_MAX_HOMES', () => {
+  assert.throws(() => loadConfig({ ...ENV, CHARTER_ALLOW_IMAGES: 'charter-job-python,charter-rattle-home' }), /charter-rattle-home.*CHARTER_MAX_HOMES/);
+  assert.deepEqual(loadConfig({ ...HOME_ENV, CHARTER_ALLOW_IMAGES: 'charter-rattle-home', CHARTER_RATTLE: 'run' }).offer.rattle, ['run']);
+});
+
 test('charter-hermes alone also needs CHARTER_MAX_HOMES', () => {
   assert.throws(() => loadConfig({ ...ENV, CHARTER_ALLOW_IMAGES: 'charter-job-fetch,charter-hermes' }), /CHARTER_MAX_HOMES/);
   const c = loadConfig({ ...HOME_ENV, CHARTER_ALLOW_IMAGES: 'charter-home,charter-hermes' });
@@ -256,4 +261,25 @@ test('CHARTER_HOME_SLEEP_MAX: sleep is off unless set, and the offer says it onl
   assert.deepEqual(on.offer.home!.sleep, { hoursPerPaidHour: 12, places: 4 });
   assert.throws(() => loadConfig({ ...env, CHARTER_HOME_SLEEP_MAX: 'yes' }), /CHARTER_HOME_SLEEP_MAX/);
   assert.equal(loadConfig({ ...ENV, CHARTER_HOME_SLEEP_MAX: '4' }).maxSleepers, 0, 'no homes, no sleep');
+});
+
+test('CHARTER_RATTLE: prove goes with the job image and 16 GiB, run goes with homes, and the offer says so', () => {
+  const prove = { ...ENV, CHARTER_ALLOW_IMAGES: 'charter-job-python,charter-job-rattle', CHARTER_RATTLE: 'prove', CHARTER_MEMORY_MIB: '16384' };
+  assert.deepEqual(loadConfig(prove).offer.rattle, ['prove']);
+  assert.equal('rattle' in loadConfig(ENV).offer, false);
+  assert.deepEqual(loadConfig({ ...prove, CHARTER_MEMORY_MIB: '4096' }).offer.rattle, ['prove']);
+  assert.throws(() => loadConfig({ ...prove, CHARTER_MEMORY_MIB: '4095' }), /4096/);
+  assert.throws(() => loadConfig({ ...prove, CHARTER_JOB_MEMORY_MIB: '2048' }), /CHARTER_JOB_MEMORY_MIB/);
+  assert.throws(() => loadConfig({ ...prove, CHARTER_ALLOW_IMAGES: 'charter-job-python' }), /go together/);
+  assert.throws(() => loadConfig({ ...prove, CHARTER_RATTLE: '' }), /go together/);
+  assert.throws(() => loadConfig({ ...ENV, CHARTER_RATTLE: 'run' }), /CHARTER_MAX_HOMES/);
+  assert.throws(() => loadConfig({ ...ENV, CHARTER_RATTLE: 'verified' }), /run, prove or both/);
+});
+
+test('jobs may get another size than homes, and the offer says so only when it differs', () => {
+  const sized = loadConfig({ ...HOME_ENV, CHARTER_CPU: '8', CHARTER_MEMORY_MIB: '16384', CHARTER_JOB_CPU: '4', CHARTER_JOB_MEMORY_MIB: '4096' }).offer;
+  assert.deepEqual([sized.cpu, sized.memoryMiB, sized.job], [8, 16384, { cpu: 4, memoryMiB: 4096 }]);
+  assert.deepEqual(loadConfig({ ...HOME_ENV, CHARTER_MEMORY_MIB: '2048', CHARTER_JOB_MEMORY_MIB: '1024' }).offer.job, { cpu: 1, memoryMiB: 1024 });
+  assert.equal('job' in loadConfig(HOME_ENV).offer, false);
+  assert.throws(() => loadConfig({ ...HOME_ENV, CHARTER_JOB_CPU: '0' }), /CHARTER_JOB_CPU/);
 });

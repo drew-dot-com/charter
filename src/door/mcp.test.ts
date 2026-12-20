@@ -290,3 +290,25 @@ test('charter_receipt says so when the door signs no receipts', async () => {
     await d.close();
   }
 });
+
+test('charter_lease shows a Rattle job\'s verdict without the program, and charter_how_to_rent shows its body', async () => {
+  const result = { kind: 'rattle', prove: true, status: 'failed', built: false, proved: false, exitCode: 1, signal: null, timedOut: false, seconds: 3, axioms: null, log: 'goal: result = 3', logTruncated: false, program: 'f0VMRg==', programBytes: 4, run: null };
+  const api = host({
+    status: async () => ({ leaseId: LEASE, state: 'done', createdAt: 1_000, paidIntervals: 1, paidThrough: 31_000, outputParts: 1 }) as unknown as Lease,
+    outputPart: async (_id, part) => ({ part, parts: 1, data: Buffer.from(JSON.stringify(result)).toString('base64') }),
+  });
+  const d = await start({}, api);
+  try {
+    const c = await d.client();
+    await d.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] });
+    const shown = textOf(await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } }));
+    assert.match(shown, /Rattle reported: not proved/);
+    assert.match(shown, /goal: result = 3/);
+    assert.ok(!shown.includes('f0VMRg=='));
+    const how = textOf(await c.callTool({ name: 'charter_how_to_rent', arguments: {} }));
+    assert.match(how, /"rattle": \{ "files":/);
+    assert.match(how, /only on an offer whose\s+rattle list has "prove"/);
+  } finally {
+    await d.close();
+  }
+});

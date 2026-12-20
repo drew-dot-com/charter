@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { getAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { DEFAULT_DOOR, formatUsdc, idleWaitMs, runCli, sshLine, type CliDeps } from './cli.js';
@@ -930,4 +930,139 @@ test('publish does not try ssh on a sleeping home', async () => {
   assert.equal(r.code, 1);
   assert.match(r.err, /is asleep; wake it/);
   assert.deepEqual(r.asked, []);
+});
+
+// Rattle jobs.
+
+const CRATE = { 'proofs/Lib.antt': 'pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic\n', 'src/main.rt': 'fn main() {}\n' };
+
+function crateDir(files: Record<string, string> = CRATE): string {
+  const dir = mkdtempSync(join(tmpdir(), 'charter-cli-crate-'));
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  }
+  return dir;
+}
+
+const rattleOffer = (id: string, over: Record<string, unknown> = {}) => offer(id, { images: ['charter-job-python', 'charter-job-rattle'], rattle: ['run', 'prove'], ...over });
+
+const RATTLE_RESULT = {
+  kind: 'rattle', prove: true, status: 'proved', built: true, proved: true, exitCode: 0, signal: null, timedOut: false, seconds: 7.2,
+  axioms: [], log: 'the build said this\n', logTruncated: false, program: 'f0VMRg==', programBytes: 4,
+  run: { exitCode: 3, signal: null, timedOut: false, stdout: 'hello\n', stderr: 'careful\n', stdoutTruncated: false, stderrTruncated: false },
+};
+
+/** A fakeDoor whose lease is done, with `result` as its output, once its first tick is paid. */
+function finishes(door: FakeDoor, result: unknown): FakeDoor {
+  const get = door.client.get;
+  door.client.get = async (path, headers) => {
+    if (path === `/v1/leases/${LEASE}/output/0`) return { status: 200, body: { part: 0, parts: 1, data: Buffer.from(JSON.stringify(result)).toString('base64') } };
+    const a = await get(path, headers);
+    if (path === `/v1/leases/${LEASE}` && door.paid.length > 0) Object.assign(a.body.lease, { state: 'done', outputParts: 1 });
+    return a;
+  };
+  return door;
+}
+
+const nothingOpened = (door: FakeDoor): void => {
+  assert.ok(!door.calls.some((c) => c.startsWith('POST') || c.startsWith('PAY')), door.calls.join('\n'));
+  assert.deepEqual(door.paid, []);
+};
+
+test('rent --rattle sends the crate to the first offer that says it proves, and shows the verdict, then the program\'s output and exit code', async () => {
+  const clock = { t: 1_000_000 };
+  const door = finishes(fakeDoor({
+    clock,
+    // The first lists the image but not the word, the second only runs what others built.
+    offers: [rattleOffer(`${OTHER}:silent`, { rattle: undefined }), rattleOffer(`${OTHER}:run`, { rattle: ['run'] }), rattleOffer(`${HOST}:o1`)],
+  }), RATTLE_RESULT);
+  const dir = crateDir({ ...CRATE, 'BUILD.bazel': 'x' });
+  const r = await cli(['rent', '--rattle', dir, '--max-intervals', '1'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(door.calls.includes(`POST /v1/leases ${JSON.stringify({ offerId: `${HOST}:o1`, rattle: { files: CRATE, prove: true } })}`), door.calls.join('\n'));
+  assert.match(r.err, /left out of the crate: BUILD\.bazel/);
+  const order = ['Rattle reported: proved', 'the build said this', 'hello', 'careful', 'the program exited with code 3'].map((s) => r.out.indexOf(s));
+  assert.ok(order.every((n, i) => n >= 0 && (i === 0 || n > order[i - 1]!)), `${order}\n${r.out}`);
+  assert.ok(!r.out.includes('f0VMRg=='), 'the program\'s bytes are not printed');
+});
+
+test('rent --rattle --unproved asks for a build with no proof, still only on an offer that says it proves', async () => {
+  const clock = { t: 1_000_000 };
+  const door = finishes(fakeDoor({ clock, offers: [rattleOffer(`${OTHER}:run`, { rattle: ['run'] }), rattleOffer(`${HOST}:o1`)] }), { ...RATTLE_RESULT, prove: false, proved: false, status: 'built', axioms: null });
+  const r = await cli(['rent', '--rattle', crateDir(), '--unproved', '--max-intervals', '1'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(door.calls.includes(`POST /v1/leases ${JSON.stringify({ offerId: `${HOST}:o1`, rattle: { files: CRATE, prove: false } })}`));
+  assert.match(r.out, /without a proof, as asked/);
+});
+
+test('a refused proof is a result: exit 0, the verdict and Rattle\'s message, and no terminal codes from the host', async () => {
+  const clock = { t: 1_000_000 };
+  const result = { ...RATTLE_RESULT, status: 'failed', built: false, proved: false, exitCode: 1, axioms: null, program: null, programBytes: null, run: null, log: '\u001b[2Jgoal: result ≡ 3\n' };
+  const door = finishes(fakeDoor({ clock, offers: [rattleOffer(`${HOST}:o1`)] }), result);
+  const r = await cli(['rent', '--rattle', crateDir(), '--max-intervals', '1'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /Rattle reported: not proved/);
+  assert.match(r.out, /goal: result ≡ 3/);
+  assert.match(r.out, /the program was not run/);
+  assert.ok(!r.out.includes('\u001b'));
+  // --json is the result as the host sent it.
+  const again = finishes(fakeDoor({ clock, offers: [rattleOffer(`${HOST}:o1`)] }), result);
+  const j = await cli(['rent', '--rattle', crateDir(), '--max-intervals', '1', '--json'], { CHARTER_KEY_FILE: keyFile() }, again, clock);
+  assert.deepEqual(JSON.parse(j.out).output, result);
+});
+
+test('rent --rattle refuses a bad crate before it looks at a key or the door', async () => {
+  for (const [files, says] of [
+    [{ 'src/lib.rt': '' }, /src\/main\.rt or src\/main\.rs/],
+    [{ ...CRATE, 'src/my-mod.rt': '' }, /src\/my-mod\.rt is not a file a Rattle job takes/],
+    [{ 'src/main.rt': 'x'.repeat(70_000) }, /the most is 65536/],
+  ] as const) {
+    const r = await cli(['rent', '--rattle', crateDir(files), '--max-intervals', '1']);
+    assert.equal(r.code, 1, r.err);
+    assert.match(r.err, says);
+    assert.match(r.err, /nothing was opened or paid/);
+  }
+});
+
+test('rent --rattle with no host that proves says so and spends nothing, named offer or not', async () => {
+  const offers = [offer(`${HOST}:o1`), rattleOffer(`${OTHER}:run`, { rattle: ['run'] })];
+  for (const args of [[], ['--offer', `${OTHER}:run`]]) {
+    const clock = { t: 1_000_000 };
+    const door = fakeDoor({ clock, offers });
+    const r = await cli(['rent', '--rattle', crateDir(), ...args, '--max-intervals', '1'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+    assert.equal(r.code, 1);
+    assert.match(r.err, /Rattle/);
+    assert.match(r.err, /nothing was opened or paid/);
+    nothingOpened(door);
+  }
+});
+
+test('a Rattle host over the cap is refused with its price, and only a cap the renter raised pays it', async () => {
+  const offers = [rattleOffer(`${HOST}:o1`, { tickPrice: '300000' })];
+  const clock = { t: 1_000_000 };
+  const door = fakeDoor({ clock, offers });
+  const r = await cli(['rent', '--rattle', crateDir(), '--max-intervals', '1'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /costs 0\.3 USDC a tick, above CHARTER_MAX_TICK \(0\.02 USDC\)/);
+  nothingOpened(door);
+  const raised = finishes(fakeDoor({ clock, offers }), RATTLE_RESULT);
+  const ok = await cli(['rent', '--rattle', crateDir(), '--max-intervals', '1'], { CHARTER_KEY_FILE: keyFile(), CHARTER_MAX_TICK: '300000' }, raised, clock);
+  assert.equal(ok.code, 0, ok.err);
+  assert.equal(raised.built[0]!.maxTickMicro, 300_000n, 'the client signs up to the renter\'s cap and no more');
+});
+
+test('--unproved goes with --rattle, and a job is one of the four', async () => {
+  for (const args of [['--urls', 'https://e.com', '--unproved'], ['--rattle', 'x', '--urls', 'https://e.com'], []]) {
+    const r = await cli(['rent', ...args, '--max-intervals', '1']);
+    assert.equal(r.code, 2, args.join(' '));
+    assert.match(r.err, /^usage:/m);
+  }
+});
+
+test('offers shows what a host does with Rattle', async () => {
+  const door = fakeDoor({ clock: { t: 0 }, offers: [rattleOffer(`${HOST}:o1`), offer(`${OTHER}:o1`)] });
+  const [first, second] = (await cli(['offers'], {}, door)).out.split('\n');
+  assert.match(first!, /rattle run,prove/);
+  assert.doesNotMatch(second!, /rattle/);
 });

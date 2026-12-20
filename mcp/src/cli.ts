@@ -13,9 +13,12 @@ export const USAGE = `usage:
   charter-mcp wallet                            free: the wallet to fund, its balance, the caps
   charter-mcp run-python <file | -> [--wait N] [--referral <0x address>]
                                                 PAID, one interval: run a Python script, print its output
+  charter-mcp run-rattle <crate folder> [--unproved] [--wait N] [--referral <0x address>]
+                                                PAID, one interval: build, prove and run one Rattle crate, print what
+                                                Rattle reported and the program's output. --unproved skips the proof
   charter-mcp fetch <url> [url ...] [--wait N] [--referral <0x address>]
                                                 PAID, one interval: load up to five pages, print their text
-  charter-mcp rent-home <keys.pub> [--image charter-home | charter-hermes] [--referral <0x address>]
+  charter-mcp rent-home <keys.pub> [--image charter-home | charter-hermes | charter-rattle-home] [--referral <0x address>]
                                                 PAID, one interval: open a Linux home with these SSH public keys
   charter-mcp lease <leaseId>                   free: state, paid time left, SSH address, finished output
   charter-mcp receipt <leaseId>                 free: a finished job's signed receipt (the output's SHA-256), checked
@@ -57,14 +60,18 @@ export interface CliResult {
 
 class UsageError extends Error {}
 
-/** Splits `--name value` flags from the rest. Only the flags named in `known` are accepted. */
-function parse(args: string[], known: string[]): { rest: string[]; flags: Record<string, string> } {
+/** Splits `--name value` flags from the rest. Only the flags named in `known` are accepted, and those in `bare`, which take no value. */
+function parse(args: string[], known: string[], bare: string[] = []): { rest: string[]; flags: Record<string, string> } {
   const rest: string[] = [];
   const flags: Record<string, string> = {};
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a.startsWith('--')) {
       const name = a.slice(2);
+      if (bare.includes(name)) {
+        flags[name] = 'true';
+        continue;
+      }
       const value = args[i + 1];
       if (!known.includes(name) || value === undefined) throw new UsageError(`unknown or incomplete option ${a}`);
       flags[name] = value;
@@ -140,6 +147,13 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
         const referral = referralOf(flags);
         const script = rest[0] === '-' ? await io.readStdin() : io.readFile(rest[0]!);
         return ok(await io.actions().runPython(script, wait, referral));
+      }
+      case 'run-rattle': {
+        const { rest, flags } = parse(args, ['wait', 'referral'], ['unproved']);
+        if (rest.length !== 1) throw new UsageError('run-rattle takes one crate folder, the one with src/ in it');
+        const wait = waitOf(flags);
+        const referral = referralOf(flags);
+        return ok(await io.actions().runRattle({ crateDir: rest[0]!, prove: flags.unproved === undefined }, wait, referral));
       }
       case 'fetch': {
         const { rest, flags } = parse(args, ['wait', 'referral']);

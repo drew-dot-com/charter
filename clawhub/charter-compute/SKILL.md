@@ -21,12 +21,13 @@ Everything goes through one command, `charter-mcp`, run with `npx`. It keeps its
 file on this machine and refuses to spend past two caps. Each command prints one JSON document. A
 failure prints `{"error": "..."}` and exits non-zero; read the error, it says what to do.
 
-Three things to rent, at each host's price (`offers` shows `usdcPerInterval`, the storefront's fee included). Hosts are run by independent
+Four things to rent, the second only on a host that offers it, at each host's price (`offers` shows `usdcPerInterval`, the storefront's fee included). Hosts are run by independent
 operators Charter does not vet; a host's operator can see what runs on its machine.
 
 | what | command | you get back |
 | --- | --- | --- |
 | a Python sandbox | `run-python` | stdout, stderr, exit code |
+| a Rattle build | `run-rattle` | what Rattle reported, and the program's output |
 | a page fetcher | `fetch` | the text of up to five pages |
 | a Linux home | `rent-home` | a box with a kept disk and SSH |
 
@@ -67,6 +68,30 @@ echo 'import numpy as np; print(int(np.arange(10).sum()))' | npx -y charter-mcp@
 ```
 
 The answer has `output.stdout`, `output.stderr` and `output.exitCode`, and `rented.leaseId`.
+
+## Build and prove a Rattle crate (paid, one hour)
+
+[Rattle](https://github.com/anthropics/rattle) is Anthropic's research-preview language whose programs carry
+machine-checked proofs. Only a host with `prove` in its `rattle` list (see `offers`) takes this job. With none on
+sale the command says so and pays nothing; do not retry in a loop.
+
+```bash
+npx -y charter-mcp@0.13.0 run-rattle ./my-crate --wait 240
+```
+
+Add `--unproved` to build and run it without the proof. `output.reported` is what Rattle reported,
+`output.log` is its message, and `output.run` is the program's output and exit code. A refused proof is a
+normal answer. It is Rattle's word about the crate as a host Charter does not vet sent it back, not a security
+guarantee: say it that way if you show it to anyone.
+
+- Such a host can cost more than the hourly cap, and the command then refuses and names the price. Raising
+  `CHARTER_MAX_USDC_PER_HOUR` is your operator's choice: ask, and do not set it yourself.
+- At most 64 files and 64 KiB in all. Code is `.rt` or `.rs` under `src/`, with one root, `src/main.rt` or
+  `src/main.rs`. Proofs are `.antt` under `specs/`, `proofs/` or `lemmas/`. Nothing else in the folder is sent.
+- The crate is always called `job`, so proofs import `Rattle.job.specs`, `Rattle.job.crate.needs` and so on.
+- Only `core` and `std`: no network, no foreign code, no axioms. `#[test]` functions are not proved or run.
+- A crate with a contract needs `proofs/Lib.antt` with this line:
+  `pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic`
 
 ## Fetch pages (paid, one hour)
 
@@ -218,8 +243,8 @@ for. It costs the renter nothing. This applies only when `https://charterhome.de
 `referral` object (its `bps` is the share in basis points, 1000 is 10%); without one, nothing is paid.
 
 - Name it in `POST /v1/rent` as `"referral": "<0x address on Base>"`. The MCP tools `charter_run_python`,
-  `charter_fetch_pages` and `charter_rent_home` take `referral`, and the `charter-mcp` shell commands
-  `run-python`, `fetch` and `rent-home` take `--referral <0x address>`.
+  `charter_run_rattle`, `charter_fetch_pages` and `charter_rent_home` take `referral`, and the `charter-mcp` shell commands
+  `run-python`, `run-rattle`, `fetch` and `rent-home` take `--referral <0x address>`.
 - Only an offer that carries `referralShare` (micro-USDC an hour) earns it.
 - Pay is daily, one USDC transfer on Base, once an address is owed 0.10 USDC. You do nothing to claim.
 - Check: `GET https://charterhome.dev/v1/referrals/<address>` (free) answers `earned`, `paid`, `owed`,

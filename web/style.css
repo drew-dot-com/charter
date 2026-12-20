@@ -156,6 +156,9 @@ textarea, select {
 }
 textarea { min-height: 7rem; tab-size: 4; resize: vertical; }
 select { width: auto; min-height: 40px; font-family: var(--sans); }
+.rattle-box { display: grid; gap: 8px; }
+.rattle-box[hidden] { display: none; }
+.rattle-box > label[for] { font-weight: 600; font-size: 0.9rem; }
 .job-pick { display: inline-flex; justify-self: start; border: 1px solid var(--line-strong); }
 .job-pick label { padding: 6px 12px; font-size: 0.9rem; cursor: pointer; border-right: 1px solid var(--line-strong); }
 .job-pick label:last-child { border-right: 0; }

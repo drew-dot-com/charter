@@ -6,7 +6,9 @@ import { isAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { parseReferral } from './door/referrals.js';
 import { doorClient, type DoorClient } from './fund/door-client.js';
-import { MAX_SCRIPT_BYTES, fetchJob, homeJob, HOME_IMAGES, isHomeImage, isScript, normalizeSshKeys, pythonJob } from './jobs.js';
+import { MAX_SCRIPT_BYTES, fetchJob, homeJob, HOME_IMAGES, isHomeImage, isScript, normalizeSshKeys, pythonJob, RATTLE_IMAGE, rattleJob } from './jobs.js';
+import { parseRattle, runLine, verdictOf, type RattleResult } from './rattle-crate.js';
+import { readCrate, type Crate } from './rattle-dir.js';
 import type { HomeAccess, JobSpec, Lease, Micro } from './types.js';
 import { tickLeadMs } from './lease.js';
 import { asleep, parseSleep, type SleepRequest } from './sleep.js';
@@ -21,7 +23,7 @@ const DEFAULT_MAX_TICK: Micro = 20_000n;
 
 const USAGE = `usage:
   charter offers [--door <url>]
-  charter rent [--offer <hostId>:<id>] (--urls <a,b> | --python <file.py> | --home <keys file> [--image <home image>]) --max-intervals <n> [--referral <address>] [--door <url>] [--json]
+  charter rent [--offer <hostId>:<id>] (--urls <a,b> | --python <file.py> | --rattle <crate folder> [--unproved] | --home <keys file> [--image <home image>]) --max-intervals <n> [--referral <address>] [--door <url>] [--json]
   charter renew --lease <id> [--from <index>] --max-intervals <n> [--door <url>] [--json]
   charter status <leaseId> [--door <url>] [--json]
   charter sleep [<leaseId>] [--wake-in <time> | --wake-at <ISO time>] [--every <time> --awake <time>] [--door <url>] [--json]
@@ -35,7 +37,11 @@ the door is --door, else CHARTER_DOOR_URL, else ${DEFAULT_DOOR}
 rent and renew pay the door over x402 (exact USDC on Base) from the hex key in the file CHARTER_KEY_FILE, at most
   CHARTER_MAX_TICK micro-USDC a tick (default ${DEFAULT_MAX_TICK} = 0.02 USDC); address prints that key's address
 rent without --offer takes the first offer in the door's ranking that runs the job; a home always opens on the host that holds it
---home takes one SSH public key per line, --image picks the home image (charter-home by default, or charter-hermes)
+--rattle builds, proves and runs one Rattle crate: the code in the folder's src/ and the .antt files in its specs/, proofs/
+  and lemmas/ (64 files and 64 KiB at most; a research preview). --unproved builds and runs it without the proof. Only a
+  host whose offer says \`rattle prove\` takes one, and it may cost more than CHARTER_MAX_TICK allows until you raise that
+--home takes one SSH public key per line, --image picks the home image (charter-home by default, charter-hermes,
+  or charter-rattle-home with the Rattle toolchain, on a host whose images list it)
 renew pays an open lease from the host's paid count on (--from, when given, must equal that count, or nothing is paid);
   while the door says an allowance or a grant pays the lease, renew pays nothing and waits, and pays once it no longer does
 sleep stops a home, keeps its disk and port, and makes one paid hour last 12; a time is 30m, 8h or 7d. It wakes once at the
@@ -232,6 +238,22 @@ function leaseProgress(d: CliDeps, json: boolean | undefined): (e: LeaseEvent) =
   };
 }
 
+/** Text a host sent, for a terminal: no control characters but tabs and newlines, so it cannot move the cursor or hide a line. */
+const plain = (s: string): string => s.replace(/\r\n/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
+
+/** A Rattle result as text: what Rattle reported and its message, then the program's output and how it ended. */
+function rattleLines(r: RattleResult, leaseId: string): string[] {
+  const block = (name: string, text: string, cut: boolean): string[] => [`--- ${name}${cut ? ' (first part only)' : ''}`, text === '' ? '(nothing)' : plain(text).replace(/\n$/, '')];
+  const lines = [verdictOf(r), ...block('what the Rattle build printed', r.log, r.logTruncated)];
+  if (r.run && !('error' in r.run)) {
+    lines.push(...block('program stdout', r.run.stdout, r.run.stdoutTruncated));
+    if (r.run.stderr !== '') lines.push(...block('program stderr', r.run.stderr, r.run.stderrTruncated));
+  }
+  lines.push(plain(runLine(r)));
+  if (r.programBytes !== undefined) lines.push(`the program is ${r.programBytes} bytes, base64 in "program" of the job's output: free at GET ${leasePath(leaseId)}/output/0 and on`);
+  return lines;
+}
+
 function printResult(d: CliDeps, r: RunLeaseResult, json: boolean | undefined): number {
   const output = r.output ? decodeOutput(r.output) : undefined;
   if (json) {
@@ -250,7 +272,9 @@ function printResult(d: CliDeps, r: RunLeaseResult, json: boolean | undefined): 
     for (const line of leaseLines(r.lease)) d.out(line);
     d.out(`spent ${formatUsdc(r.spent)} USDC`);
     if (r.error) d.out(`boot error ${r.error}`);
-    if (output !== undefined) d.out(`output\n${typeof output === 'string' ? output : JSON.stringify(output, null, 2)}`);
+    const rattle = parseRattle(output);
+    if (rattle) for (const line of rattleLines(rattle, r.lease.id)) d.out(line);
+    else if (output !== undefined) d.out(`output\n${typeof output === 'string' ? output : JSON.stringify(output, null, 2)}`);
   }
   return r.lease.state === 'closed' ? 1 : 0;
 }
@@ -305,7 +329,9 @@ async function offersCommand(rest: string[], env: Env, d: CliDeps): Promise<numb
         o.offerId,
         `${formatUsdc(BigInt(o.tickPrice))} USDC per ${o.intervalSeconds}s tick`,
         `${o.cpu} cpu ${o.memoryMiB} MiB`,
+        ...(o.job ? [`jobs ${o.job.cpu} cpu ${o.job.memoryMiB} MiB`] : []),
         `images ${o.images.join(',')}`,
+        ...(o.rattle ? [`rattle ${o.rattle.join(',')}`] : []),
         ...(o.home ? [`home ${o.home.diskGiB} GiB, ${o.home.free ?? '?'} of ${o.home.slots} free`] : []),
         o.hiddenHost ? 'hidden host' : 'host not hidden',
         `expires ${new Date(o.expiresAt).toISOString()}`,
@@ -315,10 +341,20 @@ async function offersCommand(rest: string[], env: Env, d: CliDeps): Promise<numb
   return 0;
 }
 
-function jobOf(values: { urls?: string; python?: string; home?: string; image?: string }): JobSpec {
-  if ([values.urls, values.python, values.home].filter((v) => v !== undefined).length !== 1) {
-    throw new UsageError('rent takes exactly one of --urls, --python and --home');
+/** The crate in the folder --rattle names, or an error that says what is wrong with it. Read before the key and the door. */
+function crateOf(dir: string): Crate {
+  try {
+    return readCrate(dir);
+  } catch (e) {
+    throw new Error(`--rattle: ${e instanceof Error ? e.message : String(e)}; nothing was opened or paid`);
   }
+}
+
+function jobOf(values: { urls?: string; python?: string; rattle?: string; unproved?: boolean; home?: string; image?: string }, d: CliDeps): JobSpec {
+  if ([values.urls, values.python, values.rattle, values.home].filter((v) => v !== undefined).length !== 1) {
+    throw new UsageError('rent takes exactly one of --urls, --python, --rattle and --home');
+  }
+  if (values.unproved && values.rattle === undefined) throw new UsageError('--unproved goes with --rattle');
   if (values.image !== undefined && values.home === undefined) throw new UsageError('--image goes with --home');
   if (values.image !== undefined && !isHomeImage(values.image)) throw new UsageError(`--image must be a home image: ${HOME_IMAGES.join(', ')}`);
   if (values.home !== undefined) {
@@ -332,8 +368,16 @@ function jobOf(values: { urls?: string; python?: string; home?: string; image?: 
     if (!isScript(script)) throw new UsageError(`--python must name a non-empty script of at most ${MAX_SCRIPT_BYTES} bytes`);
     return pythonJob(script);
   }
+  if (values.rattle !== undefined) {
+    const { files, skipped } = crateOf(values.rattle);
+    if (skipped.length > 0) d.err(`left out of the crate: ${skipped.join(', ')}`);
+    return rattleJob({ files, prove: !values.unproved });
+  }
   return fetchJob(required(values.urls, '--urls').split(','));
 }
+
+/** Whether an offer runs the job: it lists the image and, for a Rattle job, its host also says it proves. A build with no proof is the same job. */
+const runsJob = (o: DoorOffer, job: JobSpec): boolean => o.images.includes(job.image) && (job.image !== RATTLE_IMAGE || (Array.isArray(o.rattle) && o.rattle.includes('prove')));
 
 /**
  * The offer named, or the first one in the door's order (its ranking) that runs the job and can be used: not over
@@ -344,15 +388,17 @@ function pickOffer(offers: DoorOffer[], job: JobSpec, ref: string | undefined, c
   if (ref !== undefined) {
     const named = offers.find((o) => o.offerId === ref);
     if (!named) throw new Error(`the door lists no offer ${ref}`);
+    if (job.image === RATTLE_IMAGE && !runsJob(named, job)) throw new Error(`offer ${ref} does not take Rattle jobs (its rattle list has no prove); nothing was opened or paid`);
     if (!named.images.includes(job.image)) throw new Error(`offer ${ref} does not list the ${job.image} image`);
     if (named.record?.funding === 'waiting') throw new Error(`offer ${ref} is waiting for the door's funding, so a lease on it cannot be paid; nothing was opened`);
     if (isHomeImage(job.image) && named.home?.free === 0) throw new Error(`offer ${ref} has no free home slot; nothing was opened`);
     return named;
   }
   const usable = offers.filter(
-    (o) => o.images.includes(job.image) && o.record?.funding !== 'waiting' && !(isHomeImage(job.image) && o.home?.free === 0),
+    (o) => runsJob(o, job) && o.record?.funding !== 'waiting' && !(isHomeImage(job.image) && o.home?.free === 0),
   );
   const first = usable.find((o) => BigInt(o.tickPrice) <= cap) ?? usable[0];
+  if (!first && job.image === RATTLE_IMAGE) throw new Error('no host on sale takes Rattle jobs right now (an offer that does says rattle prove); nothing was opened or paid');
   if (!first) throw new Error(`the door lists no offer that runs ${job.image}`);
   return first;
 }
@@ -364,6 +410,8 @@ async function rentCommand(rest: string[], env: Env, d: CliDeps): Promise<number
       offer: { type: 'string' },
       urls: { type: 'string' },
       python: { type: 'string' },
+      rattle: { type: 'string' },
+      unproved: { type: 'boolean' },
       home: { type: 'string' },
       image: { type: 'string' },
       'max-intervals': { type: 'string' },
@@ -377,7 +425,7 @@ async function rentCommand(rest: string[], env: Env, d: CliDeps): Promise<number
   if (referral === 'bad_referral') {
     throw new Error(`--referral ${values.referral} is not a referral address: a 0x address whose capitals match its checksum, and not the zero address; nothing was paid`);
   }
-  const job = jobOf(values);
+  const job = jobOf(values, d);
   const maxIntervals = positiveInt(values['max-intervals'], '--max-intervals');
   const cap = maxTick(env);
   const key = keyFrom(env);

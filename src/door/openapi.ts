@@ -408,7 +408,7 @@ export function openApiDoc(prices: Micro[], max: Micro, usd: (m: Micro) => strin
           summary: 'Open a lease without paying (then pay index 0 on the tick route); POST /v1/rent does both',
           tags: ['Compute'],
           security: [],
-          requestBody: { required: true, content: { 'application/json': { schema: { ...RENT_BODY, required: ['offerId'], oneOf: [{ required: ['python'] }, { required: ['urls'] }, { required: ['home'] }] } } } },
+          requestBody: { required: true, content: { 'application/json': { schema: { ...RENT_BODY, required: ['offerId'], oneOf: [{ required: ['python'] }, { required: ['rattle'] }, { required: ['urls'] }, { required: ['home'] }] } } } },
           responses: {
             '200': json({
               type: 'object',
@@ -420,7 +420,7 @@ export function openApiDoc(prices: Micro[], max: Micro, usd: (m: Micro) => strin
                 referral: { type: 'string', description: 'The address earning a share of this lease, when one is.' },
               },
             }),
-            '400': error('bad_request: no job (exactly one of python, urls, home is required), a bad referral, or the offer does not run that image.'),
+            '400': error('bad_request: no job (exactly one of python, rattle, urls, home is required), a bad referral, or the offer does not run that image.'),
             '404': error('not_found: no listed offer for this offerId.'),
             '409': error('home_host_gone: the host that holds this home\'s disk is not listed.'),
             '429': error('rate_limited'),

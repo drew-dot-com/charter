@@ -66,7 +66,7 @@ Both are free and need no key file; inside a home, leave the lease id out. How i
 `docs/superpowers/specs/2026-12-18-sleeping-homes-design.md`.
 
 **Status: v1, live on Base mainnet since 2026-10-17.** Drew Pierson runs the door and the first host;
-anyone may register another, and the hosts on sale with their records are at `/v1/offers`. Four job images:
+anyone may register another, and the hosts on sale with their records are at `/v1/offers`. Five job images:
 `charter-job-python` runs the renter's own Python script (up to 8 KiB, NumPy included) with no
 network at all and returns its stdout, stderr and exit code; `charter-job-fetch` fetches up to five
 pages in a headless browser and returns a screenshot and the text of each; `charter-home` is a box
@@ -74,7 +74,8 @@ the renter lives in: a disk kept between leases, plain SSH in at the host's publ
 address (`ssh -p <port> tenant@<host>`), network out only through the host's Anyone client on a host set
 up as `deploy/host/` does, and `charter-x402` in it to pay the rent from a Base wallet by plain x402
 (`jobs/home/x402-rent.mjs`); `charter-hermes` is the same home with Hermes Agent and the `charter` CLI
-preinstalled and a default boot that runs them (the boot pays the box's own rent). Why the python job is
+preinstalled and a default boot that runs them (the boot pays the box's own rent); `charter-job-rattle`, only on a
+host whose offer has `prove` in its `rattle` list, builds, proves and runs one Rattle crate ([below](#a-rattle-job)). Why the python job is
 safe enough for a home host: `docs/superpowers/specs/2026-10-17-python-job-design.md`. The home's design:
 `docs/superpowers/specs/2026-11-04-home-image-design.md`.
 
@@ -143,6 +144,37 @@ address, which needs USDC on Base and no ETH. `rent` and `renew` pay the door `e
 `CHARTER_MAX_TICK` micro-USDC a tick (default 20000, 0.02 USDC). `CHARTER_DOOR_URL` (or `--door`)
 names another door. Without `--offer`, `rent` takes the first offer in the door's ranking that runs the
 job.
+
+### A Rattle job
+
+[Rattle](https://github.com/anthropics/rattle) is Anthropic's research-preview language whose programs carry
+machine-checked proofs. A Rattle job builds one crate, has Rattle check its proofs, runs the program once and hands
+back what Rattle reported. Charter is not affiliated with Anthropic, and the report is Rattle's word as an independent
+host sent it: not a security guarantee.
+
+```sh
+charter offers                                                  # a host that takes the job says: rattle prove
+charter rent --rattle examples/rattle-two --max-intervals 1     # --unproved builds and runs it without the proof
+npx -y charter-mcp run-rattle examples/rattle-two               # the same from charter-mcp, later than 0.13.0
+```
+
+- Only a host whose offer has `prove` in `rattle` takes one, proved or not. With none on sale the command says so and
+  pays nothing. Such a host can cost far more an hour than others: `charter` refuses a price over `CHARTER_MAX_TICK`
+  and names it. Raise the cap for that one command (`CHARTER_MAX_TICK=<tickPrice> charter rent --rattle ...`), not
+  for good, or it covers your other jobs too.
+- At most 64 files and 64 KiB in all as JSON. Code is `.rt` or `.rs` under `src/`, with exactly one root, `src/main.rt`
+  or `src/main.rs`; proofs are `.antt` under `specs/`, `proofs/` or `lemmas/`. Anything else in the folder is left out
+  and named, and a crate the job would refuse is refused before any payment.
+- The crate is always called `job`, so proofs import `Rattle.job.specs`, `Rattle.job.crate.needs` and so on.
+- Only `core` and `std` are available, with no network, no foreign code and no axioms. `#[test]` functions are not
+  proved or run.
+- A crate with a contract needs a `proofs/Lib.antt` with its default tactic line:
+  `pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic`.
+- A refused proof is a normal result: the command prints Rattle's message and exits 0. `--json` has the whole result,
+  the x86-64 Linux program included.
+
+Over HTTP the body is `{ "rattle": { "files": { "src/main.rt": "..." }, "prove": true } }`. The example:
+[examples/rattle-two](examples/rattle-two/).
 
 ### A home
 
@@ -223,7 +255,7 @@ runs one whole lease as one command.
 ### Referrals
 
 A rent request can name a referral: `POST /v1/rent` (or `POST /v1/leases`) takes `"referral": "<0x address on Base>"`
-(the `charter-mcp` tools `charter_run_python`, `charter_fetch_pages` and `charter_rent_home` take `referral` too, and `charter rent` and the charter-mcp shell commands `run-python`, `fetch` and `rent-home` take `--referral <0x address>`). That address earns a share of every hour the renter pays for. It
+(the `charter-mcp` tools `charter_run_python`, `charter_run_rattle`, `charter_fetch_pages` and `charter_rent_home` take `referral` too, and `charter rent` and the charter-mcp shell commands `run-python`, `run-rattle`, `fetch` and `rent-home` take `--referral <0x address>`). That address earns a share of every hour the renter pays for. It
 costs the renter nothing: the price is the same with or without it.
 
 - **Who earns.** The rate is in `GET /v1/door` as `referral.bps` (1000 is 10%), and it is absent when the door

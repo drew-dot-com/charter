@@ -98,12 +98,12 @@ const done = (stdout: string) => ({
   [`/v1/leases/${ID}/output/0`]: { part: 0, parts: 1, data: Buffer.from(JSON.stringify({ kind: 'python', exitCode: 0, stdout, stderr: '' })).toString('base64') },
 });
 
-test('the server lists its sixteen tools, and every paid one says PAID first', async () => {
+test('the server lists its seventeen tools, and every paid one says PAID first', async () => {
   const { client } = await connect(options(), door({}).fetchFn);
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map((t) => t.name).sort(), ['charter_allowance_link', 'charter_allowance_status', 'charter_allowance_stop', 'charter_extend', 'charter_fetch_pages', 'charter_grant_pitch', 'charter_grant_status', 'charter_lease', 'charter_offers', 'charter_receipt', 'charter_referral_status', 'charter_rent_home', 'charter_run_python', 'charter_sleep', 'charter_wake', 'charter_wallet']);
+  assert.deepEqual(tools.map((t) => t.name).sort(), ['charter_allowance_link', 'charter_allowance_status', 'charter_allowance_stop', 'charter_extend', 'charter_fetch_pages', 'charter_grant_pitch', 'charter_grant_status', 'charter_lease', 'charter_offers', 'charter_receipt', 'charter_referral_status', 'charter_rent_home', 'charter_run_python', 'charter_run_rattle', 'charter_sleep', 'charter_wake', 'charter_wallet']);
   for (const t of tools) {
-    const paid = ['charter_extend', 'charter_fetch_pages', 'charter_rent_home', 'charter_run_python'].includes(t.name);
+    const paid = ['charter_extend', 'charter_fetch_pages', 'charter_rent_home', 'charter_run_python', 'charter_run_rattle'].includes(t.name);
     assert.equal(t.description!.startsWith('PAID.'), paid, t.name);
     assert.equal(t.description!.startsWith('Free.'), !paid, t.name);
     assert.equal(t.annotations?.readOnlyHint, ['charter_grant_pitch', 'charter_allowance_link', 'charter_allowance_stop', 'charter_sleep', 'charter_wake'].includes(t.name) ? false : !paid, t.name);
@@ -748,4 +748,107 @@ test('a body read error in pay() wraps as PayError and releases spend when nothi
   assert.equal(r2.isError, true);
   assert.match(r2.text, /socket reset while reading body.*A signed payment had left, so it is counted against the day/s);
   assert.equal(fileSpendBook(signed.spendFile, signed.maxDay).spent(today()), 7000n);
+});
+
+// Rattle jobs.
+
+const RATTLE_OFFER = { ...OFFER, offerId: 'host:rattle', images: ['charter-job-python', 'charter-job-rattle'], rattle: ['prove'] };
+const CRATE = { 'src/main.rt': 'fn main() {}\n', 'proofs/Lib.antt': 'pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic\n' };
+const RATTLE_RESULT = {
+  kind: 'rattle', prove: true, status: 'proved', built: true, proved: true, exitCode: 0, signal: null, timedOut: false, seconds: 7.2,
+  axioms: [], log: 'the build said this', logTruncated: false, program: 'f0VMRg==', programBytes: 4,
+  run: { exitCode: 0, signal: null, timedOut: false, stdout: 'hello\n', stderr: '', stdoutTruncated: false, stderrTruncated: false },
+};
+const finished = (result: unknown) => ({
+  [`/v1/leases/${ID}`]: { lease: { state: 'done', paidIntervals: 1, paidThrough: 1, outputParts: 1 }, stopped: false },
+  [`/v1/leases/${ID}/output/0`]: { part: 0, parts: 1, data: Buffer.from(JSON.stringify(result)).toString('base64') },
+});
+
+/** `fetchFn`, keeping the body of each POST. */
+function bodies(fetchFn: typeof fetch) {
+  const sent: any[] = [];
+  const f = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const req = new Request(input, init);
+    if (req.method === 'POST') sent.push(JSON.parse(await req.clone().text()));
+    return fetchFn(req);
+  }) as typeof fetch;
+  return { f, sent };
+}
+
+test('charter_run_rattle pays the first offer that proves and returns what Rattle reported, the same for files sent inline and a folder read here', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'charter-mcp-crate-'));
+  for (const [path, text] of Object.entries({ ...CRATE, 'BUILD.bazel': 'x' })) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  }
+  for (const args of [{ files: CRATE }, { crateDir: dir }]) {
+    const d = door({ '/v1/offers': [OFFER, { ...RATTLE_OFFER, offerId: 'host:run', rattle: ['run'] }, RATTLE_OFFER], ...finished(RATTLE_RESULT) });
+    const { f, sent } = bodies(d.fetchFn);
+    const r = await (await connect(options(), f)).call('charter_run_rattle', { ...args, waitSeconds: 10 });
+    assert.equal(r.isError, false, r.text);
+    const out = JSON.parse(r.text);
+    assert.equal(out.output.reported, 'Rattle reported: proved');
+    assert.equal(out.output.run.stdout, 'hello\n');
+    assert.equal(out.output.ended, 'the program exited with code 0');
+    assert.ok(!r.text.includes('f0VMRg=='), 'the program is not repeated');
+    assert.equal(sent.at(-1).offerId, 'host:rattle');
+    assert.deepEqual(sent.at(-1).rattle, { files: CRATE, prove: true });
+    assert.equal(d.seen.signed.length, 1);
+    if ('crateDir' in args) assert.deepEqual(out.leftOut, ['BUILD.bazel']);
+  }
+});
+
+test('charter_run_rattle: a refused proof is an answer and not an error, and prove: false asks for a plain build', async () => {
+  const failed = { ...RATTLE_RESULT, status: 'failed', built: false, proved: false, exitCode: 1, axioms: null, program: null, programBytes: null, run: null, log: 'goal: result = 3' };
+  const d = door({ '/v1/offers': [RATTLE_OFFER], ...finished(failed) });
+  const { f, sent } = bodies(d.fetchFn);
+  const { call } = await connect(options(), f);
+  const r = await call('charter_run_rattle', { files: CRATE, prove: false, waitSeconds: 10 });
+  assert.equal(r.isError, false, r.text);
+  assert.equal(sent.at(-1).rattle.prove, false);
+  const out = JSON.parse(r.text).output;
+  assert.match(out.reported, /not proved/);
+  assert.equal(out.log, 'goal: result = 3');
+  // The free read of the lease later says the same.
+  assert.deepEqual(JSON.parse((await call('charter_lease', { leaseId: ID })).text).output, out);
+});
+
+test('charter_run_rattle refuses a bad crate, and says when no host proves, with nothing signed', async () => {
+  const o = options();
+  const d = door({ '/v1/offers': [OFFER, { ...RATTLE_OFFER, rattle: ['run'] }] });
+  const { call } = await connect(o, d.fetchFn);
+  for (const [args, says] of [
+    [{}, /crateDir or files/],
+    [{ files: CRATE, crateDir: '/x' }, /crateDir or files/],
+    [{ files: { ...CRATE, 'BUILD.bazel': '' } }, /BUILD\.bazel is not a file/],
+    [{ crateDir: join(tmpdir(), 'no-such-crate') }, /no folder/],
+    [{ files: CRATE }, /no machine on sale.*Rattle/s],
+  ] as const) {
+    const r = await call('charter_run_rattle', { ...args });
+    assert.equal(r.isError, true, r.text);
+    assert.match(r.text, says);
+    assert.match(r.text, /nothing was paid/i);
+  }
+  assert.deepEqual(d.seen.signed, []);
+  assert.equal(fileSpendBook(o.spendFile, o.maxDay).spent(today()), 0n);
+});
+
+test('charter_run_rattle never pays a host over the hourly cap: the answer names the price and the cap to raise', async () => {
+  const d = door({ '/v1/offers': [{ ...RATTLE_OFFER, tickPrice: '300000' }] }, { ask: '300000' });
+  const r = await (await connect(options(), d.fetchFn)).call('charter_run_rattle', { files: CRATE });
+  assert.equal(r.isError, true);
+  assert.match(r.text, /0\.3 USDC.*CHARTER_MAX_USDC_PER_HOUR/s);
+  assert.deepEqual(d.seen.signed, []);
+});
+
+test('charter_offers shows what a host does with Rattle, and charter_rent_home takes the Rattle home image', async () => {
+  const home = { ...OFFER, offerId: 'host:rhome', images: ['charter-rattle-home'], rattle: ['run'] };
+  const d = door({ '/v1/offers': [OFFER, home] });
+  const { f, sent } = bodies(d.fetchFn);
+  const { call } = await connect(options(), f);
+  assert.deepEqual(JSON.parse((await call('charter_offers')).text).offers.map((x: any) => x.rattle), [undefined, ['run']]);
+  const r = await call('charter_rent_home', { image: 'charter-rattle-home', sshKeys: ['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL6GHRl6kuACvtyvt4Dact1/vOFOty0ZmRPBMUeSCR2k test@charter'] });
+  assert.equal(r.isError, false, r.text);
+  assert.equal(sent.at(-1).home.image, 'charter-rattle-home');
+  assert.equal(sent.at(-1).offerId, 'host:rhome');
 });

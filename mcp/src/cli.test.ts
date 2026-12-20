@@ -19,6 +19,7 @@ function io(files: Record<string, string> = {}, stdin = '') {
     offers: rec('offers'),
     wallet: rec('wallet'),
     runPython: rec('runPython'),
+    runRattle: rec('runRattle'),
     fetchPages: rec('fetchPages'),
     rentHome: rec('rentHome'),
     lease: rec('lease'),
@@ -206,10 +207,10 @@ test('a failure in an action is one JSON error and exit 1', async () => {
 
 test('the usage text marks every paid command and has no em dash', () => {
   for (const line of USAGE.split('\n')) {
-    const paid = /charter-mcp (run-python|fetch|rent-home|extend) /.test(line);
+    const paid = /charter-mcp (run-python|run-rattle|fetch|rent-home|extend) /.test(line);
     if (paid) assert.match(line + USAGE, /PAID/);
   }
-  assert.equal((USAGE.match(/PAID/g) ?? []).length, 4);
+  assert.equal((USAGE.match(/PAID/g) ?? []).length, 5);
   assert.ok(!USAGE.includes(String.fromCharCode(0x2014)));
 });
 
@@ -284,4 +285,20 @@ test('publish says why when the address was not seen serving the files', async (
     ).note as string;
   assert.match(await run(HOME.http), /port 8080/);
   assert.match(await run({ ...HOME.http, static: true }), /in a minute/);
+});
+
+test('run-rattle takes one crate folder, --unproved, --wait and --referral', async () => {
+  const t = io();
+  const ref = `0x${'1'.repeat(40)}`;
+  for (const argv of [['./c'], ['./c', '--unproved'], ['--unproved', './c', '--wait', '200', '--referral', ref]]) {
+    const r = await cli(['run-rattle', ...argv], t.i);
+    assert.equal(r.code, 0, r.out);
+  }
+  assert.deepEqual(t.calls, [
+    ['runRattle', { crateDir: './c', prove: true }, undefined, undefined],
+    ['runRattle', { crateDir: './c', prove: false }, undefined, undefined],
+    ['runRattle', { crateDir: './c', prove: false }, 200, ref],
+  ]);
+  for (const argv of [[], ['./a', './b'], ['./a', '--prove']]) assert.equal((await cli(['run-rattle', ...argv], t.i)).code, 2, argv.join(' '));
+  assert.equal((await cli(['run-python', 'x.py', '--unproved'], t.i)).code, 2, 'a flag of run-rattle only');
 });

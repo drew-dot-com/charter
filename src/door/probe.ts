@@ -3,6 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { pythonJob } from '../jobs.js';
 import { HostError, type HostApi } from '../tenant/host-api.js';
 import type { Micro, Offer } from '../types.js';
+import { LARGE_MAX_TICK } from './config.js';
 import { CapitalCapError, DepositPendingError, type DepositFor } from './host-http.js';
 import type { HostRegistry } from './hosts.js';
 
@@ -90,6 +91,8 @@ export function startProbes(d: {
   /** What the door has put into the host's channels and not withdrawn (as for capitalAllocator). */
   locked: (hostId: string) => bigint;
   probeMaxTick: Micro;
+  /** Hosts probed up to LARGE_MAX_TICK instead (CHARTER_LARGE_HOSTS). */
+  largeHosts?: ReadonlySet<string>;
   perDay: number;
   now: () => number;
   log: (msg: string) => void;
@@ -125,7 +128,7 @@ export function startProbes(d: {
     }
     d.registry.setOffer(hostId, offer, d.now());
     try {
-      const res = await probeHost(d.apiOf(offer), offer, { nonce: randomBytes(16).toString('hex'), probeMaxTick: d.probeMaxTick, now: d.now, sleep });
+      const res = await probeHost(d.apiOf(offer), offer, { nonce: randomBytes(16).toString('hex'), probeMaxTick: d.largeHosts?.has(hostId) ? LARGE_MAX_TICK : d.probeMaxTick, now: d.now, sleep });
       if (!res.passed && res.reason === 'busy' && r.state !== 'probing') {
         d.log(`probe ${r.url}: host busy, tried again next round`);
         return;

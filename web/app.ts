@@ -1,3 +1,4 @@
+import { crateProblem, runLine, verdictOf, type RattleResult } from '../src/rattle-crate.js';
 import { asleep } from '../src/sleep.js';
 import type { Lease } from '../src/types.js';
 import { ago, clock, decodeOutput, duration, formatUsdc, homeKeptDays, landingLink, offerFreshness, parseOffer, perHourNote, recordLabel, shortHex, sizeLabel, type JobOutput, type PublicOffer, type PythonOutput } from './format.js';
@@ -6,7 +7,7 @@ import { leaseSettled, nextTickAt, pollMs } from './schedule.js';
 import { applyStatus, clearHalt, newTickState, runTick, shouldTick, type TickState } from './ticker.js';
 import { CHOOSE_WALLET, NO_WALLET, announcedWalletsKey, chooseWallet, discoverWallets, onWalletChange, requestAccounts } from './providers.js';
 import { BASE_CHAIN_ID_HEX, type Eip1193 } from './wallet.js';
-import { channelSummary, readChannels, type ChannelSummary } from './channel.js';
+import { channelSummary, depositFor, DEPOSIT_TICKS, readChannels, type ChannelSummary } from './channel.js';
 import { newTimeline, noteOutput, observe, type Timeline } from './timeline.js';
 import { claudeCodeLink, parseSshKeys, sshLine } from './keys.js';
 
@@ -21,8 +22,14 @@ const FETCH_IMAGE = 'charter-job-fetch';
 const PYTHON_IMAGE = 'charter-job-python';
 const HOME_IMAGE = 'charter-home';
 const HERMES_IMAGE = 'charter-hermes';
-/** Both home images are a home: SSH in, no output to fetch. */
-const isHomeImage = (image: string | undefined): boolean => image === HOME_IMAGE || image === HERMES_IMAGE;
+const RATTLE_HOME_IMAGE = 'charter-rattle-home';
+/** The home images and what the rent form calls each, the default first. Every one is a home: SSH in, no output to fetch. */
+const HOME_CHOICES: ReadonlyArray<readonly [string, string]> = [
+  [HOME_IMAGE, 'charter-home: a bare box'],
+  [HERMES_IMAGE, 'charter-hermes: Hermes Agent preinstalled'],
+  [RATTLE_HOME_IMAGE, 'charter-rattle-home: the Rattle toolchain preinstalled'],
+];
+const isHomeImage = (image: string | undefined): boolean => HOME_CHOICES.some(([i]) => i === image);
 /** An empty machine list is read again this often. */
 const EMPTY_RETRY_MS = 30_000;
 
@@ -40,7 +47,21 @@ a = rng.random((1500, 1500))
 print("largest eigenvalue", round(float(np.max(np.abs(np.linalg.eigvals(a)))), 3))
 print(f"took {time.time() - t:.1f} s on this machine")
 `;
-const MAX_OUTPUT_PARTS = 100;
+
+/** What the Rattle boxes start with: examples/rattle-two, a contract and the one line that has its proof tried. */
+const EXAMPLE_RATTLE = `fn two() -> u8
+    ensures { result ≡ 2 }
+{
+    2
+}
+
+fn main() {
+    two();
+}
+`;
+const EXAMPLE_RATTLE_PROOF = 'pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic\n';
+/** The most the door serves of one lease. A Rattle job's output carries its program, so it can be near this. */
+const MAX_OUTPUT_PARTS = 171;
 
 const STATE_LABEL: Record<Lease['state'], string> = {
   booting: 'Starting',
@@ -276,12 +297,19 @@ function stopHome(): void {
   homeTimer = undefined;
 }
 
+/** Said only while a listed host takes Rattle jobs: loadOffers shows it. */
+const rattleNote = el('p', 'note', 'A host below also takes Rattle jobs: send one crate of Anthropic\'s research-preview language with proofs, and get back what Rattle reported about it, the program and its output. ', link('How it works', '/agents#rattle', false));
+
+const takesRattle = (o: PublicOffer): boolean => o.rattle?.includes('prove') === true;
+
 async function showHome(token: number): Promise<void> {
   const list = el('ul', 'rows');
   const recent = el('div');
+  rattleNote.hidden = true;
   mount(
     el('h1', undefined, 'Machines for rent'),
     el('p', 'lede', 'A container on a host\'s machine, paid in USDC on Base by the hour while it runs, at the price each host sets. Run your own Python script on it, or have it fetch pages and send back a screenshot and the text of each.'),
+    rattleNote,
     el('p', 'note', 'Hosts are run by independent operators. Charter does not vet them, and an operator can see what runs on its machine. Each host shows its record at this door.'),
     list,
     el('p', 'note', 'No account. Your wallet signs once to put a deposit of 20 hours at the machine\'s price into an x402 channel on Base. Each interval after that is a voucher this page signs silently, and what you do not use comes back about two hours after the lease goes quiet.'),
@@ -309,6 +337,7 @@ async function loadOffers(list: HTMLUListElement, token: number): Promise<void> 
     return;
   }
   if (token !== route) return;
+  rattleNote.hidden = !offers.some(takesRattle);
   if (offers.length === 0) {
     list.replaceChildren(
       el('li', 'empty', 'No machines are listed right now. A host is listed once it passes the door\'s probe, and this page looks again every 30 seconds.'),
@@ -319,7 +348,7 @@ async function loadOffers(list: HTMLUListElement, token: number): Promise<void> 
   list.replaceChildren(...offers.map((o) => offerRow(o, Date.now())));
 }
 
-const JOB_NAME: Record<string, string> = { [PYTHON_IMAGE]: 'Python · NumPy', [FETCH_IMAGE]: 'Fetch pages', [HOME_IMAGE]: 'Home · SSH', [HERMES_IMAGE]: 'Hermes home · SSH' };
+const JOB_NAME: Record<string, string> = { [PYTHON_IMAGE]: 'Python · NumPy', [FETCH_IMAGE]: 'Fetch pages', [HOME_IMAGE]: 'Home · SSH', [HERMES_IMAGE]: 'Hermes home · SSH', [RATTLE_HOME_IMAGE]: 'Rattle home · SSH' };
 
 function offerRow(o: PublicOffer, now: number): HTMLElement {
   const row = el('li', 'card');
@@ -327,6 +356,8 @@ function offerRow(o: PublicOffer, now: number): HTMLElement {
   if (o.hiddenHost) chips.append(chip('hidden host'));
   if (o.hiddenEgress) chips.append(chip('hidden egress'));
   for (const i of o.images) if (JOB_NAME[i]) chips.append(chip(JOB_NAME[i]!));
+  if (takesRattle(o)) chips.append(chip('Rattle · build and prove'));
+  if (o.job) chips.append(chip(`jobs get ${sizeLabel(o.job.cpu, o.job.memoryMiB)}`));
   if (o.home && o.home.tested === false) chips.append(chip('home untested'));
   if (o.home?.sleep) chips.append(chip('homes can sleep'));
   if (o.record?.new) chips.append(chip('new host'));
@@ -420,7 +451,7 @@ const OPEN_FAILURES: Record<number, string> = {
   503: 'The door has reached its limit for now. Try again later.',
 };
 
-type JobMode = 'python' | 'fetch' | 'home';
+type JobMode = 'python' | 'rattle' | 'fetch' | 'home';
 
 /** A script the python job will take: non-blank, at most 8 KiB of UTF-8. */
 function checkScript(text: string): string | undefined {
@@ -434,10 +465,12 @@ function rentForm(o: PublicOffer, close: () => void): HTMLElement {
   // An offer that does not say which images it runs is a v1 host: fetch only.
   const modes: JobMode[] = [];
   if (o.images.includes(PYTHON_IMAGE)) modes.push('python');
+  if (takesRattle(o)) modes.push('rattle');
   if (o.images.includes(FETCH_IMAGE) || o.images.length === 0) modes.push('fetch');
-  if (o.images.includes(HOME_IMAGE) || o.images.includes(HERMES_IMAGE)) modes.push('home');
+  const homeChoices = HOME_CHOICES.filter(([image]) => o.images.includes(image));
+  if (homeChoices.length > 0) modes.push('home');
   let mode: JobMode = modes[0] ?? 'fetch';
-  const drafts: Record<JobMode, string> = { python: EXAMPLE_SCRIPT, fetch: '', home: '' };
+  const drafts: Record<JobMode, string> = { python: EXAMPLE_SCRIPT, rattle: EXAMPLE_RATTLE, fetch: '', home: '' };
 
   const key = o.offerId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 24);
   const area = el('textarea');
@@ -448,15 +481,36 @@ function rentForm(o: PublicOffer, close: () => void): HTMLElement {
   const homeNotes = el('div', undefined,
     el('p', 'note', 'The same keys open the same disk later. Anyone with your public keys can open your home and hold it, though not enter it.'),
     el('p', 'note', 'The host\'s operator can read your disk. Keep secrets elsewhere or encrypt them.'));
+  // A Rattle crate here is its root file and one proof file; a bigger crate goes through a command line or the API.
+  const proof = el('textarea');
+  proof.id = `proof-${key}`;
+  proof.spellcheck = false;
+  proof.rows = 4;
+  proof.value = EXAMPLE_RATTLE_PROOF;
+  const proofLabel = el('label', undefined, 'proofs/Lib.antt: the proofs. A crate with a contract needs the line below.');
+  proofLabel.htmlFor = proof.id;
+  const prove = el('input');
+  prove.type = 'checkbox';
+  prove.checked = true;
+  const rattleBox = el('div', 'rattle-box',
+    proofLabel,
+    proof,
+    el('label', undefined, prove, ' Check the proofs'),
+    el('p', 'note', `Rattle is a research preview, and what comes back is its report as this host sends it. The crate is always called job. This host's price makes the deposit ${formatUsdc(depositFor(BigInt(o.tickPrice), 0n))} (${DEPOSIT_TICKS} intervals); what you do not use comes back. `, link('Rules, limits and bigger crates', '/agents#rattle', false)));
   const show = (m: JobMode) => {
     drafts[mode] = area.value;
     mode = m;
     area.value = drafts[m];
     homeNotes.hidden = m !== 'home';
+    rattleBox.hidden = m !== 'rattle';
     if (m === 'python') {
       label.textContent = 'Python script to run. Up to 8 KiB, NumPy included, no network. Its output comes back when it finishes.';
       area.placeholder = 'print("hello")';
       area.rows = 14;
+    } else if (m === 'rattle') {
+      label.textContent = 'src/main.rt: one Rattle program. core and std only, no network.';
+      area.placeholder = 'fn main() {}';
+      area.rows = 11;
     } else if (m === 'home') {
       label.textContent = 'SSH public keys that may log in, up to 8, one per line. The same keys reach the same disk on a later lease.';
       area.placeholder = 'ssh-ed25519 AAAA… you@host';
@@ -470,17 +524,17 @@ function rentForm(o: PublicOffer, close: () => void): HTMLElement {
   area.value = drafts[mode];
   show(mode);
 
-  // Two home images on offer: the choice rides in the open body; one: nothing to choose.
+  // Two or more home images on offer: the choice rides in the open body; one: nothing to choose.
   let imageSelect: HTMLSelectElement | null = null;
-  if (o.images.includes(HOME_IMAGE) && o.images.includes(HERMES_IMAGE)) {
+  if (homeChoices.length > 1) {
     imageSelect = el('select');
     imageSelect.id = `home-image-${key}`;
-    for (const [value, text] of [[HOME_IMAGE, 'charter-home: a bare box'], [HERMES_IMAGE, 'charter-hermes: Hermes Agent preinstalled']] as const) {
+    for (const [value, text] of homeChoices) {
       const opt = el('option', undefined, text);
       opt.value = value;
       imageSelect.append(opt);
     }
-    imageSelect.value = HOME_IMAGE;
+    imageSelect.value = homeChoices[0]![0];
   }
   const imagePick = imageSelect ? el('label', undefined, 'Image ', imageSelect) : null;
   const showImage = () => {
@@ -504,7 +558,7 @@ function rentForm(o: PublicOffer, close: () => void): HTMLElement {
         show(m);
         showImage();
       });
-      choose.append(el('label', undefined, r, m === 'python' ? 'Run Python' : m === 'home' ? 'A home (SSH keys)' : 'Fetch pages'));
+      choose.append(el('label', undefined, r, m === 'python' ? 'Run Python' : m === 'rattle' ? 'Prove Rattle' : m === 'home' ? 'A home (SSH keys)' : 'Fetch pages'));
     }
   }
 
@@ -518,22 +572,29 @@ function rentForm(o: PublicOffer, close: () => void): HTMLElement {
     close();
   }, true);
   let picker = dev ? null : walletPicker();
-  form.append(...(choose ? [choose] : []), label, area, ...(imagePick ? [imagePick] : []), homeNotes, ...(picker ? [picker] : []), status, el('div', 'actions', start, cancel));
+  form.append(...(choose ? [choose] : []), label, area, rattleBox, ...(imagePick ? [imagePick] : []), homeNotes, ...(picker ? [picker] : []), status, el('div', 'actions', start, cancel));
   form.addEventListener('submit', (ev) => {
     ev.preventDefault();
     void (async () => {
-      let job: { urls: string[] } | { python: { script: string } } | { home: { sshKeys: string[]; image?: string } };
+      let job: { urls: string[] } | { python: { script: string } } | { rattle: { files: Record<string, string>; prove: boolean } } | { home: { sshKeys: string[]; image?: string } };
       if (mode === 'home') {
         const sshKeys = parseSshKeys(area.value);
         if (typeof sshKeys === 'string') {
           status.textContent = sshKeys;
           return;
         }
-        // A hermes-only offer has no select, and the door refuses a home with no image as charter-home.
-        const image = imageSelect
-          ? (imageSelect.value !== HOME_IMAGE ? imageSelect.value : undefined)
-          : (o.images.includes(HOME_IMAGE) ? undefined : HERMES_IMAGE);
-        job = { home: image ? { sshKeys, image } : { sshKeys } };
+        // An offer with one home image has no select, and the door takes a home with no image as charter-home.
+        const image = imageSelect?.value ?? homeChoices[0]![0];
+        job = { home: image !== HOME_IMAGE ? { sshKeys, image } : { sshKeys } };
+      } else if (mode === 'rattle') {
+        const files: Record<string, string> = { 'src/main.rt': area.value };
+        if (proof.value.trim() !== '') files['proofs/Lib.antt'] = proof.value;
+        const bad = area.value.trim() === '' ? 'Write a program to build.' : crateProblem(files);
+        if (bad) {
+          status.textContent = bad;
+          return;
+        }
+        job = { rattle: { files, prove: prove.checked } };
       } else if (mode === 'python') {
         const bad = checkScript(area.value);
         if (bad) {
@@ -974,6 +1035,7 @@ function render(p: LeasePage): void {
     if (o.state === 'error') return [el('h2', undefined, 'Result'), el('div', 'msg bad', o.error)];
     if (o.state !== 'done' || !o.value) return [];
     if (o.value.kind === 'python') return [el('h2', undefined, 'Result'), pythonResult(o.value)];
+    if (o.value.kind === 'rattle') return [el('h2', undefined, 'Result'), rattleResult(o.value.result)];
     const pages = o.value.pages;
     return [
       el('h2', undefined, 'Result'),
@@ -988,6 +1050,23 @@ function step0(p: LeasePage): void {
   step(p);
 }
 
+const stream = (name: string, text: string, cut: boolean): HTMLElement[] => [
+  el('div', 'stream', cut ? `${name} (first part only)` : name),
+  el('pre', undefined, text),
+];
+
+/** What Rattle reported and its message, then the program's output and how it ended. */
+function rattleResult(r: RattleResult): HTMLElement {
+  const box = el('div', 'panel', el('div', 'head', el('span', undefined, verdictOf(r)), el('span', 'mono', `${r.seconds.toFixed(1)} s to build`)));
+  box.append(...stream('what the Rattle build printed', r.log === '' ? '(nothing printed)' : r.log, r.logTruncated));
+  box.append(el('div', 'stream', runLine(r)));
+  if (r.run && !('error' in r.run)) {
+    box.append(...stream('stdout', r.run.stdout === '' ? '(nothing printed)' : r.run.stdout, r.run.stdoutTruncated));
+    if (r.run.stderr !== '') box.append(...stream('stderr', r.run.stderr, r.run.stderrTruncated));
+  }
+  return box;
+}
+
 function pythonResult(r: PythonOutput): HTMLElement {
   const how = r.timedOut
     ? `Stopped at the ${Math.round(r.seconds)} s limit`
@@ -997,10 +1076,6 @@ function pythonResult(r: PythonOutput): HTMLElement {
         ? `The script exited with code ${r.exitCode}`
         : `The script was stopped (${r.signal ?? 'signal'})`;
   const box = el('div', 'panel', el('div', 'head', el('span', undefined, how), el('span', 'mono', `${r.seconds.toFixed(1)} s on the machine`)));
-  const stream = (name: string, text: string, cut: boolean) => [
-    el('div', 'stream', cut ? `${name} (first part only)` : name),
-    el('pre', undefined, text),
-  ];
   box.append(...stream('stdout', r.stdout === '' ? '(nothing printed)' : r.stdout, r.stdoutTruncated));
   if (r.stderr !== '') box.append(...stream('stderr', r.stderr, r.stderrTruncated));
   return box;

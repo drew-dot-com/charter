@@ -477,6 +477,8 @@ plain SSH in at the host's public address (`access.ssh`; an onion is optional). 
 
 **The Hermes image.** `charter-hermes` is `charter-home` plus Hermes Agent 0.22.7, the `charter` CLI and a default boot (design: `docs/superpowers/specs/2026-11-05-hermes-in-a-box-design.md`). Build order, in the VM: `docker build -t charter-home jobs/home` first, then from the repo root after `npm run build`: `docker build -f jobs/hermes/Dockerfile -t charter-hermes .`. Add `charter-hermes` to `CHARTER_ALLOW_IMAGES`. It is one moving tag, and the Hermes version is pinned in the Dockerfile (`HERMES_VERSION`, with the tarball's SHA-256). A rebuild reaches a running box only at its next re-create, never in place. Size: 1.94 GB on toon2 on the trixie base (842 MB shared `charter-home`; it was 1.73 GB on the 709 MB bookworm base), with Hermes app 186 MB, venv 360 MB, Python 92 MB, charter 136 MB. Memory in a live box: gateway 348 MB, payer 153 MB, renew 140 MB of the 1 GiB. The one home slot is Edison's while Edison lives there; a second home needs a grown VM or a second host.
 
+**The Rattle image.** `charter-rattle-home` is `charter-home` plus Rattle's compiler, its proved library, and `rattle-crate` (`new`, `prove`, `build`). All of it is in `/opt/rattle`, read-only and from the image, so a root home's 40 GiB disk starts with 0.5 GiB used as any other does, and the 3.2 GB toolchain is never copied. Its licence and notices are in `/opt/rattle/root`. On the Rattle host an open took 6.4 s and SSH answered 0.4 s after the first payment (2026-12-20).
+
 **The base, and `charter-x402`.** Since the 2026-11-16 build `charter-home` is Debian trixie (glibc 2.41, Python 3.13, OpenSSH 10), 842 MB; it was bookworm (glibc 2.36), on which a binary built on a current distribution does not start (`GLIBC_2.39 not found`, OpenHuman's aarch64 release). `--build-arg BASE=debian:bookworm-slim` builds the old box. A disk outlives the image, so what a tenant built against the old base can break at its next re-create: a venv made with Debian's `python3` (3.11 then, 3.13 now) must be made again; a `uv` Python, Node modules and static binaries are untouched. The image also carries `charter-x402` (`/opt/x402`, 93 MB; source `jobs/home/x402-rent.mjs`): a tenant with only a Base wallet opens and renews through the door with it, `exact` only. The sshd now answers the SFTP subsystem, so a plain `scp` works; before, only `scp -O` did.
 
 **A home paid through the door (TOON era).** Each tick a tenant pays the door by x402, the door pays the host 7000 out of its own Solana channel: about 0.17 USDC a day for one home. On 2026-11-16 that channel had 1.82 USDC of headroom, so one x402 home brings "Charter door headroom low" (under 0.30) in about 9 days, and a second halves that. The door earns the same amount on Base meanwhile; the outbound side still has to be rotated by hand (docs/demo.md, "Channel rotation"), with the door stopped. Rotate before a long-lived tenant arrives, not when the alert fires.
@@ -1154,6 +1156,106 @@ starts its box again (the renter gains time, no disk is lost).
 **Bounties.** For a home that has slept, the weekly bounty counts the hours whose payment settled in the week, from
 `tick-txs.jsonl`. That file has `exact` payments only, so hours paid from a browser's payment channel are not counted
 for such a home: check a claim like that by hand.
+
+## The Rattle host
+
+`charter-rattle-hel1`, 2.30.148.119: 12 shared CPUs, 24 GB of memory, 40 GB of swap, 451 GB of disk, Ubuntu 24.04. Log in
+as root with `~/.ssh/charter_host`. **It is set up and not listed.** Host id
+`fe0ace0d617c679f204fe40292b385112f55deb12fc8cd48966ef3be8c3ea03a`, URL `https://2-30-148-119.sslip.io`, offer
+`rattle-1`, claim authorizer `0xDAB4C6302940FCfe31b0c6F0Ee19179a4c41B1F9`, paid to the same address as hel1.
+
+**Why it cannot list itself by accident.** A host registers the moment it starts. Its unit is installed but disabled, and
+its env names a door that does not exist (`https://door-not-set.invalid`), so even a start by hand registers nowhere.
+
+**What is on it.** `install-host.sh` and `install-home.sh` as on hel1, without job DNS: no fetch job runs here, and the
+Python and Rattle jobs have no network. The checkout is `/home/charter/src/charter`. The compiler is in `/srv/rattle`: it
+took 3 h 41 min to build, so never delete it. To rebuild the images, as root in the checkout:
+
+```
+deploy/rattle/build-image.sh /srv/rattle
+docker build --network host -t charter-home jobs/home
+docker build --network host -t charter-rattle-home jobs/rattle-home
+CHARTER_HOME_IMAGE=charter-rattle-home deploy/rattle/check.sh run /srv/rattle/src/rattle/bazel-bin/tests/programs/cat/cat
+deploy/rattle/check.sh prove
+```
+
+**SSH and open ports.** Password login is off (`/etc/ssh/sshd_config.d/00-charter.conf`). Only 22, 80 and 443 listen on the
+public address, and 22000-22099 when a home runs. A Hetzner Cloud Firewall is optional. If one is added, inbound, from any
+IPv4 and IPv6 address: TCP 22, TCP 80, TCP 443, TCP 22000-22099, ICMP. Outbound: no rules, which allows everything.
+
+### Capacity: one home and one job, or two jobs
+
+A home gets `CHARTER_MEMORY_MIB` and `CHARTER_CPU` (16384, 8), every job `CHARTER_JOB_MEMORY_MIB` and `CHARTER_JOB_CPU`
+(4096, 4), and the offer says both. With `CHARTER_MAX_LEASES=2` and `CHARTER_MAX_HOMES=1` the most that can be held is
+20 GiB of the server's 22.9, so nothing counts on swap. Measured there on 2026-12-20, under gVisor, through the real CLI,
+door and host code with a fake payment service:
+
+- Beside a home holding 14.9 GiB with 8 busy processes, Rattle took 7.7 s to build and prove `examples/rattle-two`. No swap
+  was used, and the home kept running.
+- 19 of Rattle's own test programs and one `.rs` crate proved at 4 GiB and 4 CPUs. At 16 GiB the highest peak in any run
+  was 1.9 GiB.
+- A job that fills its 4 GiB, in memory or under `/tmp`, is stopped by its own wrapper and the result says so. The home
+  beside it is not touched.
+
+What two leases mean:
+
+- One home at a time. While it is rented, one job runs beside it and a second one answers `busy`.
+- Two jobs at once leave no slot for a home, though `home.free` then still says 1: it counts homes only.
+- An open that nobody pays holds a slot for 90 seconds. Opens are free, so a stranger can keep the server busy; the door's
+  limits on opens an hour are what bounds it.
+- Sleep stays off (`CHARTER_HOME_SLEEP_MAX=0`): a home due to wake would wait for whoever holds the slot.
+- Disks are 40 GiB. A new home is refused before the kept disks of closed ones could fill the server.
+
+### Price
+
+**Not decided: the 300000 in its env is a proposal.** The server costs about 101.59 USD a month before VAT, 0.139 an hour.
+If one lease runs at a time, rented hours must cover all the others. A job
+beside a home pays its own hour on top:
+
+| Price an hour | Rented hours a day to break even |
+|---|---|
+| 0.20 | 16.7 |
+| 0.30 | 11.1 |
+| 0.40, the most the door allows | 8.4 |
+
+A 10 second proof pays for a whole hour. The door's daily probe pays one hour too, from the door's wallet to our own address.
+
+### Going live
+
+The door goes first. A door without `CHARTER_LARGE_HOSTS` refuses this host's price, and one without this branch does not
+know its images.
+
+1. Drew sets the price and says go. The Rattle branches are merged.
+2. The door, on the box. In `door.env`:
+   `CHARTER_LARGE_HOSTS=fe0ace0d617c679f204fe40292b385112f55deb12fc8cd48966ef3be8c3ea03a`. Leave `CHARTER_HOST_DEPOSIT` unset
+   or at least 400000; `CHARTER_PROBE_CAPITAL_CAP` needs 500000 free, and the door's wallet that much USDC. Deploy with
+   `docker compose -f /opt/charter/deploy/door/docker-compose.yml up -d --build charter-door`, then check that hel1 is still
+   in `GET /v1/offers`.
+3. The server: put the merged commit in `/home/charter/src/charter`. As `charter`: `npm ci && npm run build && npm install -g
+   --prefix ~/.local .`. As root: the image commands above, both checks included.
+4. In `/home/charter/.config/charter/env`: set `CHARTER_TICK_PRICE`, and `CHARTER_DOOR_URL=https://charterhome.dev`. Read it back
+   with `set -a; . ~/.config/charter/env; set +a; charter-host offer --print`.
+5. As `charter`, with `XDG_RUNTIME_DIR=/run/user/$(id -u)`: `systemctl --user enable --now charter-host`. **This registers it.** The
+   door probes within 10 minutes and pays one hour at the price. `GET https://charterhome.dev/v1/hosts` must say `listed`. If
+   it says `probing`, read the door's log for the reason.
+6. First paid check, from Drew's own test wallet: a Rattle job with a true claim (`proved`), the same crate with a false one
+   (`failed`), then a home with `image: charter-rattle-home` in which `rattle-crate prove` passes. Three hours at the price.
+   Wait for `x402 settled` in the host's log and see the USDC at the pay address before telling anyone.
+7. Add the host to the checks: `charter-home-watch.timer` with an `ops.env` as on hel1.
+
+At this price one lost answer is enough to hide the host: one refused hour is over `CHARTER_HOST_DAILY_LOSS` (0.05). It comes
+back when its next probe passes. Raising that limit raises it for every host, so leave it.
+
+### Taking it down
+
+1. Out of the offers at once: remove `CHARTER_LARGE_HOSTS` from `door.env` and recreate `charter-door`. Its price is then
+   over the ordinary maximum, so nobody can open on it, while a lease that is running keeps its price and is still paid.
+2. When `leases.json` on the server has nothing running, as `charter`: `systemctl --user disable --now charter-host`, and set
+   `CHARTER_DOOR_URL` back to `https://door-not-set.invalid`.
+3. Stopping the host first is worse: the door shows its last offer for up to 10 minutes, and a renter's home cannot be paid for.
+4. Do not use `charter-door hosts drop` unless it is for good: a dropped host cannot register again under that URL.
+
+Rolling the door back to a build without Rattle has the same effect as step 1. Nothing on hel1 changes in either direction.
 
 ## Still open for Drew
 
