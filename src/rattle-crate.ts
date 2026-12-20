@@ -97,11 +97,11 @@ export function parseRattle(v: unknown): RattleResult | undefined {
     prove: r.prove === true,
     built: r.built === true,
     proved: r.proved === true,
-    seconds: typeof r.seconds === 'number' && Number.isFinite(r.seconds) ? r.seconds : 0,
+    seconds: typeof r.seconds === 'number' && Number.isFinite(r.seconds) && r.seconds >= 0 ? r.seconds : 0,
     log: r.log,
     logTruncated: r.logTruncated === true,
     axioms: Array.isArray(r.axioms) ? r.axioms.filter((a): a is string => typeof a === 'string') : undefined,
-    programBytes: typeof r.programBytes === 'number' ? r.programBytes : undefined,
+    programBytes: Number.isInteger(r.programBytes) && (r.programBytes as number) >= 0 ? (r.programBytes as number) : undefined,
     ...(run ? { run } : {}),
   };
 }
