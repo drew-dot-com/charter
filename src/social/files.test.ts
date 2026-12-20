@@ -60,3 +60,14 @@ test('rules.json banned adds to the defaults and never removes them', () => {
   assert.ok(more.includes('moon'));
   assert.equal(more.filter((w) => w === 'token').length, 1);
 });
+
+test('an optin handle that is not an X handle is dropped, the name kept', () => {
+  const d = tmp();
+  writeFileSync(join(d, 'optins.json'), JSON.stringify({
+    renters: { '0xaaa': { name: 'Ada', handle: 'bad-handle' }, '0xbbb': { name: 'Bob', handle: '@Bob_1' } },
+    hosts: { hel1: { name: 'Hel', handle: 'toolonghandle12345' } },
+  }));
+  const f = loadConfigFiles(d);
+  assert.deepEqual(f.optins.renters, { '0xaaa': { name: 'Ada' }, '0xbbb': { name: 'Bob', handle: 'Bob_1' } });
+  assert.deepEqual(f.optins.hosts, { hel1: { name: 'Hel' } });
+});
