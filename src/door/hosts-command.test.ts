@@ -38,7 +38,7 @@ test('hosts drop on a registry that does not read as one drops nothing and says 
   for (const raw of ['{torn', 'null', '{}', '[]', '{"hosts":"x"}', '{"hosts":[null]}']) {
     writeFileSync(file, raw);
     const lines: string[] = [];
-    assert.equal(hostsCommand(['drop', 'ab'.repeat(32)], { CHARTER_DATA_DIR: dir }, () => 1, (m) => lines.push(m), 1, raw);
+    assert.equal(hostsCommand(['drop', 'ab'.repeat(32)], { CHARTER_DATA_DIR: dir }, () => 1, (m) => lines.push(m)), 1, raw);
     assert.match(lines.join('\n'), raw === '{"hosts":[null]}' ? /no host/ : /does not read as a registry/, raw);
     assert.equal(readFileSync(file, 'utf8'), raw);
   }
