@@ -64,6 +64,14 @@ expect '^miss h-na no address (3 in a row)' "$out"
 echo "{\"lease\":{\"id\":\"L-na\",\"homeId\":\"h-na\",\"job\":{\"image\":\"charter-home\"},\"access\":{\"ssh\":{\"host\":\"127.0.0.1\",\"port\":$OKP,\"user\":\"u\"}}}}" > "$T/www/v1/leases/L-na"
 DATA_DIR="$T/d2" STATE_DIR="$T/s2" run --alert >/dev/null
 [ "$(cat "$T/s2/home-ssh-h-na.state")" = ok ] && grep -q RECOVERED "$T/s2/alerts.log" && echo "PASS recovered once it has an address" || { echo "FAIL no recovery"; fail=1; }
+# a mistyped --alert is a usage error, not a plain check that never alerts; a mistyped HOME_SSH_MISSES falls back to 3
+out=$(run --alret 2>&1); rc=$?
+[ "$rc" = 2 ] && grep -q '^usage:' <<<"$out" && echo "PASS a mistyped --alert is a usage error" || { echo "FAIL mistyped --alert ran (rc=$rc): $out"; fail=1; }
+mkdir -p "$T/d4" "$T/s4"
+echo "[{\"leaseId\":\"L-knob\",\"createdAt\":$now,\"offer\":$off,\"offerId\":\"o\",\"stopped\":false,\"ticksPaidToHost\":5}]" > "$T/d4/door-ledger.json"
+echo '{"lease":{"id":"L-knob","homeId":"h-knob","job":{"image":"charter-home"}}}' > "$T/www/v1/leases/L-knob"
+for i in 1 2 3; do out=$(HOME_SSH_MISSES=abc DATA_DIR="$T/d4" STATE_DIR="$T/s4" run --alert); done
+[ "$(cat "$T/s4/home-ssh-h-knob.state" 2>/dev/null)" = fail ] && echo "PASS a mistyped HOME_SSH_MISSES still alerts after 3 misses" || { echo "FAIL mistyped HOME_SSH_MISSES never alerted: $out"; fail=1; }
 # sleep: a home asleep is no miss however long, one whose wake failed is, one that slept outlives its awake hours, and
 # a lease that closed drops its alert at once and is not asked about again
 mkdir -p "$T/d3" "$T/s3"
