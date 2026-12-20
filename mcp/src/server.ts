@@ -251,7 +251,7 @@ async function body(res: Response): Promise<any> {
     } finally {
       reader.releaseLock();
     }
-    text = Buffer.concat(chunks, total).toString('utf8');
+    text = new TextDecoder().decode(Buffer.concat(chunks, total));
   }
   try {
     return JSON.parse(text);

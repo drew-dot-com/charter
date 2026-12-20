@@ -772,3 +772,10 @@ test('a door answer declaring a length past the body cap is refused before it is
   await assert.rejects(actions.offers(), new RegExp(`over ${MAX_DOOR_BODY_BYTES} bytes`));
   assert.equal(pulled, 0, 'the declared length alone refused it');
 });
+
+test('a BOM-prefixed door answer parses as it did through res.text()', async () => {
+  const bytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(JSON.stringify([OFFER]))]);
+  const fetchFn = (async () => new Response(bytes, { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  const { actions } = build(options(), () => {}, fetchFn);
+  assert.ok(JSON.stringify(await actions.offers()).includes('host:one'));
+});
