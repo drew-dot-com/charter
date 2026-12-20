@@ -43,8 +43,10 @@ function add(t: Timeline, at: number, text: string, href?: string): void {
 /** Feeds one status read. `tickPrice` (micro-USDC, decimal string) prices the intervals when known. */
 export function observe(t: Timeline, lease: Lease, now: number, tickPrice?: string): void {
   const prev = t.seen;
-  // Behind what was seen: nothing new.
-  if (prev && (RANK[lease.state] < RANK[prev.state] || lease.paidIntervals < prev.paidIntervals)) return;
+  // Behind what was seen: nothing new. A final status is never behind, though: a tick whose
+  // payment did not settle is taken back (undoTick), so a lease the page saw at one more
+  // interval can close with fewer, and that close and its landing are still news.
+  if (prev && (RANK[lease.state] < RANK[prev.state] || (RANK[lease.state] < 3 && lease.paidIntervals < prev.paidIntervals))) return;
 
   if (!prev) {
     if (lease.paidIntervals > 0 || lease.state === 'done') {
