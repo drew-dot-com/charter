@@ -27,8 +27,12 @@ export function readCrate(dir: string): Crate {
   const files: Record<string, string> = {};
   const skipped: string[] = [];
   let total = 0;
+  let seen = 0;
   const walk = (path: string): void => {
     for (const name of readdirSync(join(dir, path)).sort()) {
+      // A crate is at most 64 files six folders deep; a folder holding far more than that (a vendor tree
+      // under src/) is not walked whole or named entry by entry in what was left out.
+      if (++seen > 4096) throw new Error(`${dir} holds over 4096 entries: name the crate's own folder`);
       if (name.startsWith('.')) continue;
       const rel = path ? `${path}/${name}` : name;
       if (!path && !FOLDERS.includes(name)) {
@@ -38,7 +42,10 @@ export function readCrate(dir: string): Crate {
       const at = join(dir, rel);
       const s = lstatSync(at);
       if (s.isSymbolicLink()) throw new Error(`${rel} is a symlink, which is not followed: put the file itself in the crate`);
-      if (s.isDirectory()) walk(rel);
+      if (s.isDirectory()) {
+        if (rel.split('/').length > 7) throw new Error(`${rel} is over six folders deep, which is deeper than a Rattle crate goes`);
+        walk(rel);
+      }
       else if (!path || !s.isFile() || !CODE.test(name)) skipped.push(rel);
       else {
         total += s.size;
