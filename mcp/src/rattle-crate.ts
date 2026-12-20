@@ -136,13 +136,16 @@ export function rattleView(v: unknown, maxText: number): Record<string, unknown>
   const r = parseRattle(v);
   if (!r) return undefined;
   const { log, programBytes, run, axioms, ...rest } = r;
+  // jobs/rattle/run.py names a program over its cap in programBytes but sends none, so the raw parts hold no base64 either.
+  const rawProgram = (v as Record<string, unknown>).program;
+  const sent = typeof rawProgram === 'string' && (rawProgram.length > 0 || programBytes === 0);
   return {
     reported: verdictOf(r),
     kind: 'rattle',
     ...rest,
     axioms: axioms ?? null,
     log: ends(log, maxText),
-    program: programBytes === undefined ? 'none' : `${programBytes} bytes, x86-64 Linux (not returned here; it is base64 in the raw output parts)`,
+    program: programBytes === undefined ? 'none' : sent ? `${programBytes} bytes, x86-64 Linux (not returned here; it is base64 in the raw output parts)` : `${programBytes} bytes, x86-64 Linux (not returned: the host sent no program, so it is not in the raw output parts either)`,
     ended: runLine(r),
     run: run === undefined ? null : 'error' in run ? { error: ends(run.error, maxText) } : { ...run, stdout: ends(run.stdout, maxText), stderr: ends(run.stderr, maxText) },
   };
