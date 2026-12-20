@@ -43,7 +43,11 @@ export function nextTickAt(lease: Lease, now: number, intervalSeconds?: number):
  * would poll the door for as long as the tab stays open.
  */
 export function leaseSettled(lease: Lease | undefined, outputState: 'idle' | 'loading' | 'done' | 'error'): boolean {
-  if (!lease || (lease.state !== 'done' && lease.state !== 'closed') || !lease.landing) return false;
+  if (!lease || (lease.state !== 'done' && lease.state !== 'closed')) return false;
+  // Only a lease that paid can have vouchers land. One that closed unpaid (boot_failed,
+  // busy, a first tick that never came) has no landing coming, so waiting for one would
+  // poll the door for as long as the tab stays open.
+  if (!lease.landing && lease.paidIntervals > 0) return false;
   if (outputState === 'done' || outputState === 'error') return true;
   return outputState === 'idle' && (lease.state === 'closed' || HOME_IMAGES.includes(lease.job.image));
 }
