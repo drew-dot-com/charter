@@ -129,6 +129,9 @@ export class PayoutLog {
     const o = l as Record<string, unknown>;
     if (typeof o.id !== 'string' || typeof o.at !== 'number') return;
     if (o.state === 'intent') {
+      // `at` must be a time the day cap and the operator list can read back: 1e999 parses to Infinity and a
+      // stamp outside the Date range makes utcDay/toISOString throw on every later read of the log.
+      if (!Number.isSafeInteger(o.at) || o.at < 0 || o.at > 8_640_000_000_000_000) return;
       if (typeof o.to !== 'string' || typeof o.amount !== 'string' || !/^\d+$/.test(o.amount)) return;
       if (this.payouts.has(o.id)) return;
       this.payouts.set(o.id, { id: o.id, to: o.to.toLowerCase(), amount: BigInt(o.amount), at: o.at, state: 'intent' });
