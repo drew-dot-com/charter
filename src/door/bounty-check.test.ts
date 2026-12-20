@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { HOURLY } from '../tenant/test-host.js';
 import { BOUNTY_CLAIMS_FILE, BountyStore } from './bounties.js';
-import { bountyCheckCommand, checkNetworkWeek, NETWORK_TARGETS } from './bounty-check.js';
+import { bountyCheckCommand, checkNetworkWeek, liveCheckDeps, NETWORK_TARGETS } from './bounty-check.js';
 import { DoorLedger, LEDGER_FILE, snapshotOffer } from './ledger.js';
 import { buildReceipt, leaseRefOf, signReceipt, type ReceiptSigner } from './receipts.js';
 
@@ -129,4 +129,31 @@ test('bounties check: a home that has slept shows the hours settled in the perio
   const c = s.store.add('network-week', { payoutWallet: ME, leaseId: LEASE, url: URL_ }, 't', s.period);
   await s.run(c.claimId, async () => '{}');
   assert.match(s.out.join('\n'), /: 150 paid hours/);
+});
+
+test('the live signer read stops an endless door answer at the cap instead of buffering it whole', async () => {
+  const real = globalThis.fetch;
+  try {
+    const flag: { cancelled?: boolean } = {};
+    globalThis.fetch = (async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.enqueue(new TextEncoder().encode(' '.repeat(16 * 1024)));
+          },
+          cancel() {
+            flag.cancelled = true;
+          },
+        }),
+      )) as typeof fetch;
+    await assert.rejects(liveCheckDeps.signer(), /past the receipt-signer cap/);
+    assert.equal(flag.cancelled, true, 'the reader is cancelled once the cap is crossed');
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ receiptSigner: ME }), { headers: { 'content-length': String(64 * 1024 * 1024) } })) as typeof fetch;
+    await assert.rejects(liveCheckDeps.signer(), /past the receipt-signer cap/, 'a declared length over the cap is refused before reading');
+    globalThis.fetch = (async () => new Response(JSON.stringify({ receiptSigner: ME }))) as typeof fetch;
+    assert.equal(await liveCheckDeps.signer(), ME);
+  } finally {
+    globalThis.fetch = real;
+  }
 });
