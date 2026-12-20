@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { addSecrets, bootState, LOW_ETH_WEI, parseArgs, readResolutions, readStops, resolveRefundCommand, runOnce, statusReport, stopCommand } from './main.js';
+import { addSecrets, bootState, LOW_ETH_WEI, parseArgs, readResolutions, readStops, resolveRefundCommand, runOnce, statusReport, stopCommand, updateHealth } from './main.js';
 import { emptyState, loadState, saveState, type AllowEntry } from './state.js';
 import type { BillerDeps } from './biller.js';
 
@@ -220,4 +220,13 @@ test('parseArgs and status', () => {
   assert.equal(r.entries[0].refundInFlight.micro, '5');
   assert.equal(r.healthAt, T0);
   assert.equal(existsSync(join(d, 'state.json')), true);
+});
+
+test('health clamps a future-dated problem to now, so it drops an hour after the clock is corrected', () => {
+  const d = dir();
+  updateHealth(d, [{ key: 'door', msg: 'a' }], T0 + 24 * 60 * 60_000, {});
+  updateHealth(d, [], T0, {});
+  assert.deepEqual(health(d).problems, [{ key: 'door', msg: 'a', at: T0 }]);
+  updateHealth(d, [], T0 + 60 * 60_000 + 1, {});
+  assert.deepEqual(health(d).problems, []);
 });
