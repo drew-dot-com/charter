@@ -546,6 +546,22 @@ test('long text cut at the cap drops a lone low surrogate at the cap', async () 
   }
 });
 
+test('short text under the cap is handed back well-formed, with no cut note', async () => {
+  // A lone surrogate anywhere in short output (a JSON escape can carry one) must not be
+  // handed back ill-formed just because no cut was needed; a whole pair passes through.
+  for (const [text, kept] of [
+    ['a\udc00b', 'a\ufffdb'],
+    ['a\ud800b', 'a\ufffdb'],
+    ['a\u{1f600}b', 'a\u{1f600}b'],
+  ] as const) {
+    const whole = Buffer.from(JSON.stringify({ pages: [{ url: 'https://a.example', text }] }));
+    const d = fake({ [`/v1/leases/${ID}/output/0`]: { status: 200, body: { part: 0, parts: 1, data: whole.toString('base64') } } });
+    const out = (await output(d, ID, 1)) as { pages: any[] };
+    assert.equal(out.pages[0].text, kept);
+    assert.equal(out.pages[0].text.isWellFormed(), true);
+  }
+});
+
 test('an output the host may store whole, past 3 MiB, is read in every part the door serves', async () => {
   // The host keeps result.json up to 8 MiB in 48 KiB parts, and the door serves up to 171 of them.
   const PART = 48 * 1024;
