@@ -297,7 +297,9 @@ export async function rent(d: Deps, job: Job, referral?: string | null): Promise
 const iso = (ms: unknown): string => (typeof ms === 'number' && Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 19) + 'Z' : 'unknown');
 const cut = (s: unknown): string => {
   const t = typeof s === 'string' ? s : '';
-  if (t.length <= MAX_TEXT) return t;
+  // Short text too: a lone surrogate under the cap (a JSON escape can carry one) is handed
+  // back well-formed, with no cut note; well-formed text passes through unchanged.
+  if (t.length <= MAX_TEXT) return t.toWellFormed();
   // Never inside a surrogate pair: an astral character straddling the cap is dropped whole, and counted.
   // Lone low surrogates at the cap (reachable through JSON escapes) are dropped the same way, so the
   // kept text stays well-formed; a low surrogate completing a pair inside the cap is kept.
