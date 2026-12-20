@@ -220,9 +220,9 @@ export function publicRecurring(claims: BountyClaim[], b: RecurringBounty, start
   const claimBy = (p: Period): number => p.periodStart + lengthMs(b) + graceMs(b);
   const current = now < start ? undefined : periodAt(b, start, Math.floor((now - start) / lengthMs(b)));
   const claiming = claimPeriod(b, start, now);
-  const places = Math.max(current ? placesLeft(current) : 0, claiming ? placesLeft(claiming) : 0);
+  const places = claiming ? placesLeft(claiming) : 0;
   const status = !current ? 'not_open' : !claiming || room(paid) === 0 ? 'closed' : places > 0 ? 'open' : 'full';
-  const slotsLeft = status === 'closed' ? 0 : placesLeft(current ?? periodAt(b, start, 0));
+  const slotsLeft = status === 'closed' ? 0 : placesLeft(claiming ?? current ?? periodAt(b, start, 0));
   return {
     id: b.id,
     title: b.title,
@@ -243,7 +243,7 @@ export function publicRecurring(claims: BountyClaim[], b: RecurringBounty, start
       minPaidHours: r.minPaidHours,
       claimGraceHours: r.claimGraceHours,
     },
-    period: current && status !== 'closed' ? { number: current.period, opensAt: current.periodStart, endsAt: current.periodStart + lengthMs(b), claimBy: claimBy(current), placesLeft: slotsLeft } : null,
+    period: current && status !== 'closed' ? { number: current.period, opensAt: current.periodStart, endsAt: current.periodStart + lengthMs(b), claimBy: claimBy(current), placesLeft: placesLeft(current) } : null,
     claimsCountFor: claiming && status !== 'closed' ? { number: claiming.period, placesLeft: placesLeft(claiming), claimBy: claimBy(claiming) } : null,
     nextPeriodOpensAt: nextPeriodOpensAt(claims, b, start, now),
     payoutTxs: paid.flatMap((c) => (c.payoutTx ? [c.payoutTx] : [])),
