@@ -38,6 +38,8 @@ export function readCrate(dir: string): Crate {
       const at = join(dir, rel);
       const s = lstatSync(at);
       if (s.isSymbolicLink()) throw new Error(`${rel} is a symlink, which is not followed: put the file itself in the crate`);
+      // A folder or other non-file under a code name is not dropped either: the build would fail without it.
+      if (path && CODE.test(name) && !s.isFile()) throw new Error(`${rel} is not a regular file, so it cannot be sent: put the file itself in the crate`);
       if (s.isDirectory()) walk(rel);
       else if (!path || !s.isFile() || !CODE.test(name)) skipped.push(rel);
       else {
