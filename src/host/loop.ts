@@ -400,7 +400,14 @@ export async function reconcile(deps: LoopDeps): Promise<void> {
       deps.log?.(`reconcile: lease ${l.id} left as it is, docker unavailable: ${e.message}`);
       continue;
     }
-    if (alive) continue;
+    if (alive) {
+      // Tick 0 writes `running` before the start and `startedAt` after it, so a host that died
+      // between the two leaves a running lease whose container is up but whose start was never
+      // stamped. Stamp it here: `windowTick` watches and tends only a stamped lease, so without
+      // this the job's exit is never watched and the home's address is never filled.
+      if (l.state === 'running' && l.startedAt === undefined) deps.store.put({ ...l, startedAt: deps.now() });
+      continue;
+    }
     const now = deps.now();
     if (isHome(l) && l.state === 'running') {
       await restartHome(deps, l, now);
@@ -436,7 +443,9 @@ async function restartHome(deps: LoopDeps, l: Lease, now: number): Promise<void>
     deps.log?.(`home lease ${l.id}: restart failed: ${String(e)}`);
     return closeAndStop(deps, l, 'host_restart', now);
   }
-  deps.store.put(onHomeRestarted(l));
+  // The container is up again, so a start that was never stamped (see reconcile) is stamped now;
+  // a home that had one keeps it, as the lease's start is still tick 0.
+  deps.store.put({ ...onHomeRestarted(l), startedAt: l.startedAt ?? now });
   const homeId = l.homeId;
   if (homeId && (await tryHome(deps, `publish ${homeId}`, () => deps.runner.publishHome(homeId)))) {
     (deps.published ??= new Set()).add(homeId);
