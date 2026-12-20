@@ -24,7 +24,10 @@ export interface BountyRow {
 
 const STATUS: Record<BountyRow['status'], string> = { open: 'Open', taken: 'Taken', closed: 'Closed', not_open: 'Not open yet', full: 'Full for now' };
 
-const utc = (ms: number): string => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+// A timestamp no Date can hold (NaN, or finite past the Date range) is no date: rendering it
+// would throw and take the whole bounties list with it, as on the grants and residents pages.
+const isDateMs = (ms: unknown): ms is number => typeof ms === 'number' && Number.isFinite(ms) && Math.abs(ms) <= 8_640_000_000_000_000;
+const utc = (ms: number): string => (isDateMs(ms) ? new Date(ms).toISOString().slice(0, 16).replace('T', ' ') : '');
 const places = (n: number): string => `${esc(n)} place${n === 1 ? '' : 's'} left`;
 
 /** The period, the places, the next opening and the limits of a recurring bounty. */
@@ -34,7 +37,7 @@ function renderPeriod(b: BountyRow, r: NonNullable<BountyRow['recurring']>): str
   const lines = [
     p ? `Period ${esc(p.number)} of ${esc(r.maxPeriods)}: ${utc(p.opensAt)} to ${utc(p.endsAt)} UTC. ${esc(p.placesLeft)} of ${esc(r.takersPerPeriod)} places left.` : '',
     p && c && c.number !== p.number ? `Claims sent now count for period ${esc(c.number)} (${places(c.placesLeft)}), until ${utc(c.claimBy)} UTC.` : '',
-    typeof b.nextPeriodOpensAt === 'number' ? `${p ? 'Next' : 'First'} period opens ${utc(b.nextPeriodOpensAt)} UTC.` : '',
+    isDateMs(b.nextPeriodOpensAt) ? `${p ? 'Next' : 'First'} period opens ${utc(b.nextPeriodOpensAt)} UTC.` : '',
     `A wallet is paid once a period, for a home it kept paid: ${esc(r.minPaidHours)} paid hours in the ${esc(r.periodDays)} days. A place is held by a claim, not by starting the work. At most ${esc(r.capUsdc)} USDC in all, ${esc(r.paidUsdc)} paid so far.`,
   ];
   return lines.filter((l) => l !== '').map((l) => `<p>${l}</p>`).join('');
@@ -58,7 +61,7 @@ if (typeof document !== 'undefined') {
       .then((r) => (r.status === 404 ? null : r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((d: { bounties: BountyRow[]; closesAt: number } | null) => {
         if (!d || !Array.isArray(d.bounties)) return '<p>No bounties are open right now.</p>';
-        const closes = Number.isFinite(d.closesAt) ? `<p>The bounties paid once close ${esc(new Date(d.closesAt).toISOString().slice(0, 10))}.</p>` : '';
+        const closes = isDateMs(d.closesAt) ? `<p>The bounties paid once close ${esc(new Date(d.closesAt).toISOString().slice(0, 10))}.</p>` : '';
         return closes + d.bounties.map(renderBounty).join('');
       })
       .then((html) => {
