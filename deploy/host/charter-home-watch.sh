@@ -79,6 +79,12 @@ PAGE="$(printf '%s' "${HOME_WATCH_PAGE:-}" | tr ',' ' ')"
 ONION_GRACE="${HOME_ONION_GRACE_MINUTES:-15}"
 ONION_RESTART="${HOME_ONION_RESTART:-0}"
 ONION_MISSES="${HOME_ONION_MISSES:-3}"
+# A mistyped knob must not silence the watch: [ "$left" -lt abc ] errors and reads as
+# "not late", and a non-numeric grace skips every reach probe. Not a plain count: default.
+[[ "$WARN" =~ ^[0-9]+$ ]] || WARN=20
+[[ "$RETENTION_DAYS" =~ ^[0-9]+$ ]] || RETENTION_DAYS=7
+[[ "$ONION_GRACE" =~ ^[0-9]+$ ]] || ONION_GRACE=15
+[[ "$ONION_MISSES" =~ ^[0-9]+$ ]] || ONION_MISSES=3
 mkdir -p "$CHARTER_OPS_STATE"
 ALERT="${CHARTER_ALERT:-$here/charter-alert.sh}"
 [ -x "$ALERT" ] || ALERT=/usr/local/bin/charter-alert.sh
