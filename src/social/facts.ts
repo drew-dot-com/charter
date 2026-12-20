@@ -169,11 +169,47 @@ export function buildFactSheet(input: { event?: SocialEvent; src: Sources; offer
   return { facts, txLinks, mentionable };
 }
 
+/** The most of an offers answer read: the door's whole offer list, never megabytes. */
+const MAX_OFFERS_BYTES = 4 * 1024 * 1024;
+
+/** `res`'s text up to `cap` bytes, read a chunk at a time instead of buffered whole; `over` past the cap, reader cancelled. */
+async function answerText(res: Response, cap: number): Promise<{ text: string; over: boolean }> {
+  const declared = Number(res.headers.get('content-length'));
+  const encoding = res.headers.get('content-encoding');
+  if ((!encoding || encoding === 'identity') && Number.isFinite(declared) && declared > cap) {
+    await res.body?.cancel().catch(() => undefined);
+    return { text: '', over: true };
+  }
+  if (!res.body) return { text: '', over: false };
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (size + value.length > cap) {
+      const keep = value.subarray(0, cap - size);
+      if (keep.length) chunks.push(keep);
+      await reader.cancel().catch(() => undefined);
+      return { text: new TextDecoder().decode(Buffer.concat(chunks)), over: true };
+    }
+    size += value.length;
+    chunks.push(value);
+  }
+  // TextDecoder strips a leading BOM, as res.json() did; Buffer.toString keeps it.
+  return { text: new TextDecoder().decode(Buffer.concat(chunks)), over: false };
+}
+
 /** The offers the door lists, from the free GET route only. */
 export async function fetchOffers(doorUrl: string, fetchFn: typeof fetch = fetch): Promise<OfferLite[]> {
-  const res = await fetchFn(`${doorUrl.replace(/\/+$/, '')}/v1/offers`);
-  if (!res.ok) throw new Error(`GET /v1/offers answered ${res.status}`);
-  const body = (await res.json()) as unknown;
+  const res = await fetchFn(`${doorUrl.replace(/\/+$/, '')}/v1/offers`, { signal: AbortSignal.timeout(20_000) });
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new Error(`GET /v1/offers answered ${res.status}`);
+  }
+  const answer = await answerText(res, MAX_OFFERS_BYTES);
+  if (answer.over) throw new Error('/v1/offers answer is too large');
+  const body = JSON.parse(answer.text) as unknown;
   if (!Array.isArray(body)) throw new Error('/v1/offers is not a list');
   const out: OfferLite[] = [];
   for (const o of body as Record<string, unknown>[]) {

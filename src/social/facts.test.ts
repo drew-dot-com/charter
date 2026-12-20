@@ -215,6 +215,26 @@ test('fetchOffers maps the live shape', async () => {
   assert.deepEqual(out, [{ offerId: 'o1', tickPrice: '7000', intervalSeconds: 3600, images: ['charter-home'], home: { diskGiB: 10, slots: 2, free: 1, root: false } }]);
 });
 
+test('fetchOffers stops an endless answer at the cap instead of buffering it whole', async () => {
+  const flag: { cancelled?: boolean } = {};
+  const endless = (async () =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.enqueue(new TextEncoder().encode(' '.repeat(16 * 1024)));
+        },
+        cancel() {
+          flag.cancelled = true;
+        },
+      }),
+    )) as unknown as typeof fetch;
+  await assert.rejects(fetchOffers('https://door.example', endless), /too large/);
+  assert.equal(flag.cancelled, true, 'the reader is cancelled once the cap is crossed');
+  const declared = (async () =>
+    new Response(JSON.stringify([]), { headers: { 'content-length': String(64 * 1024 * 1024) } })) as unknown as typeof fetch;
+  await assert.rejects(fetchOffers('https://door.example', declared), /too large/, 'a declared length over the cap is refused before reading');
+});
+
 test('fetchOffers throws on a non-ok response', async () => {
   const fetchFn = (async () => new Response('no', { status: 500 })) as unknown as typeof fetch;
   await assert.rejects(fetchOffers('https://door.example', fetchFn));
