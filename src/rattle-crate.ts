@@ -92,6 +92,8 @@ export function parseRattle(v: unknown): RattleResult | undefined {
   const status = STATUSES.find((s) => s === r.status);
   if (r.kind !== 'rattle' || status === undefined || typeof r.log !== 'string') return undefined;
   const run = parseRun(r.run);
+  // The axioms are what a proof assumed: a list that is not a list of names is not read as a shorter one.
+  if (r.axioms !== null && r.axioms !== undefined && !(Array.isArray(r.axioms) && r.axioms.every((a) => typeof a === 'string'))) return undefined;
   return {
     status,
     prove: r.prove === true,
