@@ -151,6 +151,9 @@ test('the live signer read stops an endless door answer at the cap instead of bu
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ receiptSigner: ME }), { headers: { 'content-length': String(64 * 1024 * 1024) } })) as typeof fetch;
     await assert.rejects(liveCheckDeps.signer(), /past the receipt-signer cap/, 'a declared length over the cap is refused before reading');
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ receiptSigner: ME }), { headers: { 'content-length': String(64 * 1024 * 1024), 'content-encoding': 'Identity' } })) as typeof fetch;
+    await assert.rejects(liveCheckDeps.signer(), /past the receipt-signer cap/, 'a respelled Identity encoding still refuses a declared length over the cap before reading');
     globalThis.fetch = (async () => new Response(JSON.stringify({ receiptSigner: ME }))) as typeof fetch;
     assert.equal(await liveCheckDeps.signer(), ME);
   } finally {

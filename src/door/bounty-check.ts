@@ -84,7 +84,7 @@ const MAX_DOOR_BYTES = 64 * 1024;
 /** `res`'s text up to `cap` bytes, read a chunk at a time instead of buffered whole; `over` past the cap, reader cancelled. */
 async function answerText(res: Response, cap: number): Promise<{ text: string; over: boolean }> {
   const declared = Number(res.headers.get('content-length'));
-  const encoding = res.headers.get('content-encoding');
+  const encoding = res.headers.get('content-encoding')?.toLowerCase();
   if ((!encoding || encoding === 'identity') && Number.isFinite(declared) && declared > cap) {
     await res.body?.cancel().catch(() => undefined);
     return { text: '', over: true };
