@@ -93,6 +93,22 @@ probe() { # probe <host> <port>
   case "$banner" in SSH-*) return 0 ;; *) return 1 ;; esac
 }
 
+# A cache line learn() could have written. An empty or torn one (a crash between the
+# truncating `echo >` and the write, a full disk) is not: trusting it would skip the
+# lease on every later run, since the file's mere existence stops learn() running again.
+valid_cache() { # valid_cache <file>
+  local kind hid host port extra
+  read -r kind hid host port extra < "$1" || [ -n "${kind:-}" ] || return 1
+  [ -z "${extra:-}" ] || return 1
+  case "$kind" in
+    nothome) [ -z "${hid:-}" ] && [ -z "${host:-}" ] && [ -z "${port:-}" ] ;;
+    onion|over) [ -n "${hid:-}" ] && [ -z "${host:-}" ] && [ -z "${port:-}" ] ;;
+    home)
+      [ -n "${hid:-}" ] && [ -n "${host:-}" ] && [[ "${port:-}" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$port))" -ge 1 ] && [ "$((10#$port))" -le 65535 ] ;;
+    *) return 1 ;;
+  esac
+}
+
 declare -A seen=()
 NOADDR_ID=""
 miss() { # miss <leaseId> <homeId> <label for the line> <what is wrong, for the alert>
@@ -106,6 +122,7 @@ miss() { # miss <leaseId> <homeId> <label for the line> <what is wrong, for the 
 for id in $live; do
   seen[$id]=1
   cache="$STATE/home-ssh-$id.cache"
+  if [ -r "$cache" ] && ! valid_cache "$cache"; then rm -f "$cache"; fi
   if [ ! -r "$cache" ]; then
     learn "$id"; rc=$?
     if [ "$rc" = 2 ]; then
@@ -114,6 +131,9 @@ for id in $live; do
     elif [ "$rc" != 0 ]; then
       echo "skip $id: could not read or classify the lease from the door"; continue
     fi
+  fi
+  if ! valid_cache "$cache"; then
+    echo "skip $id: the door's answer did not make a usable cache line"; continue
   fi
   read -r kind hid host port < "$cache"
   case "$kind" in
