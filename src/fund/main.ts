@@ -79,7 +79,9 @@ export function updateHealth(dir: string, fresh: { key: string; msg: string }[],
     const old: unknown = JSON.parse(readFileSync(file, 'utf8'));
     if (isObj(old) && Array.isArray(old.problems)) {
       for (const p of old.problems) {
-        if (isObj(p) && typeof p.key === 'string' && typeof p.msg === 'string' && typeof p.at === 'number' && now - p.at <= PROBLEM_MS) byKey.set(p.key, { key: p.key, msg: p.msg, at: p.at });
+        // A stamp in the future (the clock was ahead when it was written, then corrected) is
+        // clamped to now: kept for the usual hour, not until the clock catches up with it.
+        if (isObj(p) && typeof p.key === 'string' && typeof p.msg === 'string' && typeof p.at === 'number' && now - p.at <= PROBLEM_MS) byKey.set(p.key, { key: p.key, msg: p.msg, at: Math.min(p.at, now) });
       }
     }
   } catch {
