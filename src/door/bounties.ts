@@ -199,6 +199,8 @@ export class BountyStore {
   private readonly claims = new Map<string, BountyClaim>();
   /** Bytes of the file read so far. The `bounties` command writes from another process; a longer file is read again. */
   private readBytes = 0;
+  /** Size, mtime and inode at the last load, so a same-size replacement is not skipped as unchanged. */
+  private readStamp = '';
 
   constructor(private readonly file: string, private readonly now: () => number, private readonly lookup: (id: string) => Bounty | undefined = bountyById) {
     this.load();
@@ -206,9 +208,12 @@ export class BountyStore {
 
   private load(): void {
     if (!existsSync(this.file)) return;
-    const size = statSync(this.file).size;
-    if (size === this.readBytes) return;
-    const text = readFileSync(this.file, 'utf8');
+    const st = statSync(this.file);
+    if (!st.isFile()) return;
+    const stamp = `${st.size}:${st.mtimeMs}:${st.ino}`;
+    if (st.size === this.readBytes && stamp === this.readStamp) return;
+    const buf = readFileSync(this.file);
+    const text = buf.toString('utf8');
     this.claims.clear();
     for (const line of text.split('\n')) {
       if (!line.trim()) continue;
@@ -217,26 +222,49 @@ export class BountyStore {
         if (typeof c !== 'object' || c === null || typeof c.claimId !== 'string') continue;
         this.claims.set(c.claimId, c); // the log appends; the last line for an id is its state
       } catch {
-        // a torn line: skip it
+        // A torn prefix with the next record glued onto it (the other process appended before this
+        // load could end the torn line): salvage the record itself instead of losing it.
+        const at = line.lastIndexOf('{"claimId"');
+        if (at > 0) {
+          try {
+            const c = JSON.parse(line.slice(at)) as BountyClaim;
+            if (typeof c === 'object' && c !== null && typeof c.claimId === 'string') this.claims.set(c.claimId, c);
+          } catch {
+            // a torn line: skip it
+          }
+        }
       }
     }
     // A crash mid-write leaves a last line with no newline: end it, so the next record gets a line of its own.
-    if (text.length > 0 && !text.endsWith('\n')) appendFileSync(this.file, '\n');
-    this.readBytes = statSync(this.file).size;
+    const torn = text.length > 0 && !text.endsWith('\n');
+    if (torn) appendFileSync(this.file, '\n');
+    // Count only the bytes actually read (plus that newline), never a fresh stat: a record the other
+    // process appended while this load ran is then not counted as read, so the next load sees the
+    // size differ and reads it instead of skipping it forever.
+    this.readBytes = buf.length + (torn ? 1 : 0);
+    const after = statSync(this.file);
+    this.readStamp = after.size === this.readBytes ? `${after.size}:${after.mtimeMs}:${after.ino}` : '';
   }
 
   private append(c: BountyClaim): void {
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
-    appendFileSync(this.file, JSON.stringify(c) + '\n', { mode: 0o600 });
-    this.readBytes = statSync(this.file).size;
+    const line = JSON.stringify(c) + '\n';
+    appendFileSync(this.file, line, { mode: 0o600 });
+    // Advance only by the bytes written here, for the same reason: a record the other process
+    // appended after the load that preceded this append stays uncounted and is read next time.
+    // Invariant: readBytes is bytes this process has consumed, and every caller loads before it
+    // appends; reached without a load it would undercount and the next load would re-read (the
+    // safe direction), never skip.
+    this.readBytes += Buffer.byteLength(line);
   }
 
   add(bountyId: BountyId, c: NewClaim, token: string, terms?: ClaimTerms): BountyClaim {
     this.load();
     const t = this.now();
     const claim: BountyClaim = { claimId: randomBytes(16).toString('hex'), bountyId, state: 'pending', ...c, ...terms, tokenHash: sha256(token), createdAt: t, updatedAt: t };
-    this.claims.set(claim.claimId, claim);
+    // Append first: if the write throws, no phantom claim stays visible in this process.
     this.append(claim);
+    this.claims.set(claim.claimId, claim);
     return { ...claim };
   }
 
@@ -317,8 +345,8 @@ export class BountyStore {
 
   private set(c: BountyClaim): BountyClaim {
     const next = { ...c, updatedAt: this.now() };
-    this.claims.set(next.claimId, next);
     this.append(next);
+    this.claims.set(next.claimId, next);
     return { ...next };
   }
 }
