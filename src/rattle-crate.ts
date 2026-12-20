@@ -127,6 +127,7 @@ export function runLine(r: RattleResult): string {
 /** Both ends of a long text: a build says what broke first at the top, and the goal it could not close at the bottom. */
 function ends(s: string, max: number): string {
   if (s.length <= max) return s;
+  if (max < 2) return `[cut: ${s.length} characters]`;
   const half = Math.floor(max / 2);
   return `${s.slice(0, half)}\n[cut: ${s.length - 2 * half} characters]\n${s.slice(-half)}`;
 }
@@ -140,7 +141,8 @@ export function rattleView(v: unknown, maxText: number): Record<string, unknown>
     reported: verdictOf(r),
     kind: 'rattle',
     ...rest,
-    axioms: axioms ?? null,
+    // The axiom list is host-sent text like the log, so it gets the same budget, not a pass around it.
+    axioms: axioms === undefined ? null : axioms.length === 0 ? [] : ends(axioms.join('\n'), maxText).split('\n'),
     log: ends(log, maxText),
     program: programBytes === undefined ? 'none' : `${programBytes} bytes, x86-64 Linux (not returned here; it is base64 in the raw output parts)`,
     ended: runLine(r),
