@@ -83,7 +83,10 @@ async function answerText(res: Response, cap: number): Promise<{ text: string; o
 export async function homeFree(door: string, fetcher: typeof fetch = fetch): Promise<boolean> {
   try {
     const res = await fetcher(`${door}/v1/offers`, { signal: AbortSignal.timeout(20_000) });
-    if (!res.ok) return false;
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      return false;
+    }
     const answer = await answerText(res, MAX_OFFERS_BYTES);
     if (answer.over) return false;
     const offers: unknown = JSON.parse(answer.text);

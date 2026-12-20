@@ -43,4 +43,19 @@ test('homeFree stops an endless offers answer at the cap instead of buffering it
   const declared = (async () =>
     new Response(JSON.stringify([{ home: { free: 2 } }]), { headers: { 'content-length': String(64 * 1024 * 1024) } })) as unknown as typeof fetch;
   assert.equal(await homeFree('d', declared), false, 'a declared length over the cap is refused before reading');
+  const flag2: { cancelled?: boolean } = {};
+  const nonOk = (async () =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.enqueue(new TextEncoder().encode(' '.repeat(16 * 1024)));
+        },
+        cancel() {
+          flag2.cancelled = true;
+        },
+      }),
+      { status: 500 },
+    )) as unknown as typeof fetch;
+  assert.equal(await homeFree('d', nonOk), false);
+  assert.equal(flag2.cancelled, true, 'a non-ok body is cancelled at once, not left to the timeout');
 });
