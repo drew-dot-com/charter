@@ -22,8 +22,19 @@ export function hostsCommand(args: string[], env: NodeJS.ProcessEnv, now: () => 
     out(`no host registry at ${file}: nothing to drop (is CHARTER_DATA_DIR the door's data dir?)`);
     return 1;
   }
-  // Read, never written here: the running door owns the file.
-  const known = (JSON.parse(readFileSync(file, 'utf8')) as { hosts: Array<{ hostId: string }> }).hosts.some((h) => h.hostId === hostId);
+  // Read, never written here: the running door owns the file. A registry that does not read as one
+  // (torn, or the wrong shape) drops nothing and says so, instead of throwing at the operator.
+  let hosts: unknown;
+  try {
+    hosts = (JSON.parse(readFileSync(file, 'utf8')) as { hosts?: unknown } | null)?.hosts;
+  } catch {
+    hosts = undefined;
+  }
+  if (!Array.isArray(hosts)) {
+    out(`the host registry at ${file} does not read as a registry: nothing dropped`);
+    return 1;
+  }
+  const known = hosts.some((h) => typeof h === 'object' && h !== null && (h as { hostId?: unknown }).hostId === hostId);
   if (!known) {
     out(`no host ${hostId} in ${file}`);
     return 1;
