@@ -92,7 +92,9 @@ function doorOf(req: express.Request): Door {
 const errorOf = (r: Answer): string => (typeof r.body?.error === 'string' ? r.body.error.slice(0, 60) : `status ${r.status}`);
 const cut = (s: unknown): string => {
   const t = typeof s === 'string' ? s : s === undefined || s === null ? '' : String(s);
-  if (t.length <= MAX_TEXT) return t;
+  // Short text too: a lone surrogate under the cap (a JSON escape can carry one) is handed
+  // back well-formed, with no cut note; well-formed text passes through unchanged.
+  if (t.length <= MAX_TEXT) return t.toWellFormed();
   // Never inside a surrogate pair: an astral character straddling the cap is dropped whole, and counted.
   // Lone low surrogates at the cap (reachable through JSON escapes) are dropped the same way, so the
   // kept text stays well-formed; a low surrogate completing a pair inside the cap is kept.
