@@ -132,7 +132,13 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
     }
     searched = true;
     const posts = [...r.posts].sort((a, b) => (idNum(a.id) < idNum(b.id) ? -1 : 1));
-    const newest = r.newestId ?? posts[posts.length - 1]?.id;
+    // The page's newest id ends the cursor below, so it must be an id advance() would take, and never
+    // behind a post just handled: a malformed or regressed newest_id would otherwise be stored as the
+    // cursor, and the next search would be refused for it (or re-read posts already settled).
+    const newest = [r.newestId, posts[posts.length - 1]?.id]
+      .filter((id): id is string => id !== undefined && /^\d+$/.test(id))
+      .sort((a, b) => (idNum(a) < idNum(b) ? -1 : idNum(a) > idNum(b) ? 1 : 0))
+      .at(-1);
     deps.state.update((s) => {
       s.spendUsdToday += costOf('read', { count: r.posts.length });
       s.leads.readsToday += r.posts.length;
