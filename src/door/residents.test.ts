@@ -64,6 +64,21 @@ test('homeFacts adds paid hours over every lease of the home and takes the earli
   assert.deepEqual(homeFacts(ls, 'C'), { residentSince: 0, paidHours: 0 });
 });
 
+test('homeFacts counts a tick as its interval, not an hour, in both directions', () => {
+  const at = (intervalSeconds: number, ticksPaidByRenter: number) =>
+    lease({ homeId: 'A', createdAt: 1, ticksPaidByRenter, offer: { intervalSeconds } as DoorLease['offer'] });
+  assert.equal(homeFacts([at(1800, 24)], 'A').paidHours, 12);
+  assert.equal(homeFacts([at(60, 24)], 'A').paidHours, 0);
+  assert.equal(homeFacts([at(86400, 1)], 'A').paidHours, 24);
+  assert.equal(homeFacts([at(3600, 24)], 'A').paidHours, 24);
+  // Part-hours from different leases add up before flooring.
+  assert.equal(homeFacts([at(1800, 1), at(1800, 1)], 'A').paidHours, 1);
+  // A stored snapshot with a bad interval or tick count contributes nothing, and does not poison the rest.
+  for (const bad of [at(0, 24), at(-3600, 24), at(Number.NaN, 24), at(Number.POSITIVE_INFINITY, 24), at(3600, -1), at(3600, Number.NaN)]) {
+    assert.equal(homeFacts([bad, at(3600, 2)], 'A').paidHours, 2);
+  }
+});
+
 test('leaseLive keeps a lease that paid ahead until its paid time runs out, plus one interval and ten minutes', () => {
   const H = 3_600_000;
   const M = 60_000;
@@ -150,13 +165,40 @@ test('put lower-cases the wallet and a second put of the same home replaces it',
 test('countTick adds an hour only when the payer is the listed wallet, in any case', () => {
   const s = new ResidentStore();
   s.put(listing());
-  s.countTick('lease-1', '0xother');
-  s.countTick('lease-1', undefined);
-  s.countTick('nope', PAY);
+  s.countTick('lease-1', '0xother', 3600);
+  s.countTick('lease-1', undefined, 3600);
+  s.countTick('nope', PAY, 3600);
   assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 0);
-  s.countTick('lease-1', PAY);
-  s.countTick('lease-1', PAY.toUpperCase().replace('0X', '0x'));
+  s.countTick('lease-1', PAY, 3600);
+  s.countTick('lease-1', PAY.toUpperCase().replace('0X', '0x'), 3600);
   assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 2);
+});
+
+test('countTick counts a tick as its interval, accumulating part-hours, and refuses a bad interval', () => {
+  const s = new ResidentStore();
+  s.put(listing());
+  for (let i = 0; i < 24; i++) s.countTick('lease-1', PAY, 1800);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 12);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidSeconds, 24 * 1800);
+  // A part-hour is kept, not rounded away or up.
+  s.countTick('lease-1', PAY, 1800);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 12);
+  s.countTick('lease-1', PAY, 1800);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 13);
+  for (const bad of [0, -3600, Number.NaN, Number.POSITIVE_INFINITY]) {
+    s.countTick('lease-1', PAY, bad);
+  }
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 13);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidSeconds, 26 * 1800);
+});
+
+test('countTick keeps the stored hours of a listing written before selfPaidSeconds as the base', () => {
+  const s = new ResidentStore();
+  s.put(listing({ selfPaidHours: 5 }));
+  s.countTick('lease-1', PAY, 1800);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 5);
+  s.countTick('lease-1', PAY, 1800);
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 6);
 });
 
 test('cardFailed keeps the first failure time, and cardOk clears it', () => {
@@ -178,7 +220,7 @@ test('a store with a file gives back its listings and counters to a second insta
   const file = join(mkdtempSync(join(tmpdir(), 'residents-')), 'sub', 'residents.json');
   const a = new ResidentStore(file);
   a.put(listing());
-  a.countTick('lease-1', PAY);
+  a.countTick('lease-1', PAY, 3600);
   a.cardFailed('a'.repeat(16), 9);
   const b = new ResidentStore(file);
   assert.equal(b.get('a'.repeat(16))?.selfPaidHours, 1);
