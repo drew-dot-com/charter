@@ -217,6 +217,14 @@ test('homeKeptDays: the short hold under 24 paid hours on a host that has one, t
   assert.equal(homeKeptDays(undefined, 1), 7);
 });
 
+test('parseOffer drops a zero tick price and a short hold longer than the long hold', () => {
+  const base = { offerId: 'a:b', cpu: 1, memoryMiB: 1024, intervalSeconds: 3600, tickPrice: '7000', hiddenHost: true, images: ['charter-home'] };
+  assert.equal(parseOffer({ ...base, tickPrice: '0' }), undefined, 'only ticks are paid, and a tick is never free (src/offer.ts parsePrice)');
+  const home = { diskGiB: 2, retentionDays: 7, shortRetentionDays: 30, slots: 1 };
+  assert.equal(parseOffer({ ...base, home })?.home?.shortRetentionDays, undefined, 'a short hold past the long hold would promise days the host does not keep');
+  assert.equal(homeKeptDays(parseOffer({ ...base, home }), 1), 7);
+});
+
 test('parseOffer keeps a well-formed home and drops a malformed one', () => {
   const base = { offerId: 'a:b', cpu: 1, memoryMiB: 1024, intervalSeconds: 3600, tickPrice: '7000', hiddenHost: true, images: ['charter-home'] };
   assert.deepEqual(parseOffer({ ...base, home: { diskGiB: 2, retentionDays: 7, slots: 1 } })?.home, { diskGiB: 2, retentionDays: 7, slots: 1 });
