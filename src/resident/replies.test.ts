@@ -616,6 +616,29 @@ test('halt announces a halt the store set itself but never told', async () => {
   assert.equal(store.get().haltedAt, NOW - 1000);
 });
 
+test('a halt whose Telegram send fails stays unannounced and is told on the next halt call', async () => {
+  const { deps, store, kill, tg } = setup();
+  let fail = true;
+  const send = tg.send.bind(tg);
+  tg.send = async (text: string) => {
+    if (fail) throw new Error('telegram sendMessage: HTTP 429');
+    return send(text);
+  };
+  await halt(deps, 'two replies removed');
+  // The halt itself still stands; only the announcement is owed.
+  assert.equal(store.get().haltedAt, NOW);
+  assert.equal(kill.get().paused, true);
+  assert.equal(store.get().haltAnnounced, false);
+  assert.equal(tg.sent.length, 0);
+  fail = false;
+  await halt(deps, 'two replies removed');
+  assert.equal(tg.sent.filter((m) => m.startsWith('resident halted')).length, 1);
+  assert.equal(store.get().haltAnnounced, true);
+  assert.equal(store.get().haltedAt, NOW, 'the first halt time is kept');
+  await halt(deps, 'again');
+  assert.equal(tg.sent.filter((m) => m.startsWith('resident halted')).length, 1, 'told once, as before');
+});
+
 test('a success after two failures resets the streak', async () => {
   let ok = false;
   const { deps, store } = setup({ verify: () => ok });

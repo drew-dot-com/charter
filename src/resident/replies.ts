@@ -149,8 +149,10 @@ export async function halt(deps: ResidentDeps, reason: string): Promise<void> {
       if (s.haltedAt === undefined) {
         s.haltedAt = now;
         s.haltReason = reason;
+        s.haltAnnounced = false;
       }
-      s.haltAnnounced = true;
+      // haltAnnounced is set only once the send below lands: stamping it here
+      // would lose the announcement for good when that send fails.
     });
   } catch {
     // best effort: the pause below still stops every send
@@ -169,7 +171,19 @@ export async function halt(deps: ResidentDeps, reason: string): Promise<void> {
   } catch {
     // best effort: haltPauseSeen stays false, so the next tick pauses again
   }
-  if (announce) await tell(deps.tg, scrub(`resident halted: ${reason}. Nothing is sent until /resume.`));
+  if (announce) {
+    try {
+      await deps.tg.send(scrub(`resident halted: ${reason}. Nothing is sent until /resume.`));
+      try {
+        deps.store.update((s) => void (s.haltAnnounced = true));
+      } catch {
+        // best effort: unannounced on disk, so a later halt tells Drew again
+      }
+    } catch {
+      // The halt and the pause above already stand; left unannounced, the
+      // next halt call retries the announcement instead of losing it.
+    }
+  }
 }
 
 /**

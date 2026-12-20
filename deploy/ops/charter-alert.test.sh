@@ -86,5 +86,20 @@ NTFY_URL="$url" a m ok T fine; check_state "failed recovery send keeps state fai
 NTFY_URL="$url" a m ok T fine; check_state "retry after the channel recovers flips state to ok" m ok
 [ "$(grep -c ' RECOVERED ' "$T/alerts.log")" = 2 ] && echo "  pass: recovery logged once it is delivered" || { echo "  FAIL: RECOVERED count $(grep -c ' RECOVERED ' "$T/alerts.log")"; fails=$((fails + 1)); }
 
+# --- Half-configured Telegram: a named but unusable channel is a failed send,
+# --- not log-only mode, so the alert stays unstamped and retries.
+TELEGRAM_CHAT_ID=42 a h fail T down; check_stamp "chat id without a token file leaves .alerted unset" h missing
+grep -q 'telegram send FAILED' "$T/alerts.log" && echo "  pass: half-configured telegram logs a failed send" || { echo "  FAIL: no telegram failure logged"; fails=$((fails + 1)); }
+a h fail T down; check_stamp "retry with no channel configured stamps .alerted (log-only control)" h present
+: > "$T/empty-token"
+TELEGRAM_BOT_TOKEN_FILE="$T/empty-token" TELEGRAM_CHAT_ID=42 a i fail T down; check_stamp "empty token file leaves .alerted unset" i missing
+TELEGRAM_BOT_TOKEN_FILE="$T/no-such-token" TELEGRAM_CHAT_ID=42 a i fail T down; check_stamp "missing token file leaves .alerted unset" i missing
+a i fail T down; check_stamp "retry after fixing the config stamps .alerted" i present
+
+# --- Event mode: the exit status is the delivery verdict for callers that
+# --- hold state back until delivery (charter-usage-check).
+if TELEGRAM_CHAT_ID=42 a usage event T detail; then echo "  FAIL: event with a half-configured channel exited 0"; fails=$((fails + 1)); else echo "  pass: event with a half-configured channel exits non-zero"; fi
+if a usage event T detail; then echo "  pass: event with no channel configured exits 0 (log-only control)"; else echo "  FAIL: log-only event exited non-zero"; fails=$((fails + 1)); fi
+
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED: $fails"; exit 1; fi

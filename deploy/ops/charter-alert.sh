@@ -20,7 +20,11 @@
 #   TELEGRAM_BOT_TOKEN_FILE + TELEGRAM_CHAT_ID   a Telegram DM through the bot
 #   NTFY_URL                                     an ntfy topic, like the box's other alerts
 # Set either or both. With neither set the state still changes and the alert is
-# only logged. Every send and state change is appended to $CHARTER_OPS_STATE/alerts.log.
+# only logged. Naming half a Telegram channel (one setting without the other, or
+# a token file that is missing, not a regular file, unreadable or empty) is a
+# configured channel that failed, not log-only mode: the alert stays unstamped
+# and the next check retries. Every send and state change is appended to
+# $CHARTER_OPS_STATE/alerts.log.
 set -uo pipefail
 export PATH="/usr/local/bin:/usr/bin:/bin"
 
@@ -52,11 +56,14 @@ send() { # send <text>; returns 0 when a channel delivered it, or when no channe
   # is configured (log-only mode: nothing to retry); 1 when every configured
   # channel failed, so the caller can leave its stamp unset and retry next check.
   local text="$1" sent=0 configured=0
-  if [ -n "${TELEGRAM_BOT_TOKEN_FILE:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ] && [ -r "$TELEGRAM_BOT_TOKEN_FILE" ]; then
+  if [ -n "${TELEGRAM_BOT_TOKEN_FILE:-}" ] || [ -n "${TELEGRAM_CHAT_ID:-}" ]; then
     configured=1
-    local token
-    token="$(tr -d '[:space:]' < "$TELEGRAM_BOT_TOKEN_FILE")"
-    if curl -fsS -m 20 -o /dev/null --data-urlencode "chat_id=$TELEGRAM_CHAT_ID" --data-urlencode "text=$text" \
+    local token=""
+    if [ -n "${TELEGRAM_BOT_TOKEN_FILE:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ] \
+        && [ -f "$TELEGRAM_BOT_TOKEN_FILE" ] && [ -r "$TELEGRAM_BOT_TOKEN_FILE" ]; then
+      token="$(tr -d '[:space:]' < "$TELEGRAM_BOT_TOKEN_FILE")"
+    fi
+    if [ -n "$token" ] && curl -fsS -m 20 -o /dev/null --data-urlencode "chat_id=$TELEGRAM_CHAT_ID" --data-urlencode "text=$text" \
         "https://api.telegram.org/bot$token/sendMessage"; then sent=1; log "sent telegram"; else log "telegram send FAILED"; fi
   fi
   if [ -n "${NTFY_URL:-}" ]; then
@@ -71,7 +78,9 @@ if [ "$new" = event ]; then
   log "EVENT: $title | $detail"
   send "$title${detail:+
 $detail}"
-  exit 0
+  # The exit status is the delivery verdict, so a caller holding state back
+  # until delivery (charter-usage-check) can retry on the next run.
+  exit $?
 fi
 
 stamp="$STATE/$key.state"
