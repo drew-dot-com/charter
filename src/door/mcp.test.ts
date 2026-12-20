@@ -245,6 +245,33 @@ test('charter_lease output cut at the cap keeps a lone high surrogate inside the
   }
 });
 
+test('charter_lease short output under the cap is handed back well-formed, with no cut note', async () => {
+  const done: Lease = { leaseId: LEASE, state: 'done', createdAt: 1_000, paidIntervals: 1, paidThrough: 31_000, outputParts: 1 } as Lease;
+  // A lone surrogate anywhere in short output (a JSON escape can carry one) must not be
+  // handed back ill-formed just because no cut was needed; a whole pair passes through.
+  for (const [stdout, kept] of [
+    ['a\udc00b', 'a\ufffdb'],
+    ['a\ud800b', 'a\ufffdb'],
+    ['a\u{1f600}b', 'a\u{1f600}b'],
+  ] as const) {
+    const api = host({
+      status: async () => done,
+      outputPart: async (_id, part) => ({ part, parts: 1, data: Buffer.from(JSON.stringify({ stdout, stderr: '', exitCode: 0 })).toString('base64') }),
+    });
+    const d = await start({}, api);
+    try {
+      const c = await d.client();
+      const r = await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } });
+      assert.equal(isError(r), false, textOf(r));
+      const body = JSON.parse(textOf(r));
+      assert.equal(body.output.stdout, kept);
+      assert.equal(body.output.stdout.isWellFormed(), true);
+    } finally {
+      await d.close();
+    }
+  }
+});
+
 test('charter_grant_pitch and charter_grant_status go through the grant routes', async () => {
   const d = await start();
   try {
