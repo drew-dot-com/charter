@@ -34,6 +34,8 @@ test('crateProblem says what is wrong with a crate, and nothing of a good one', 
     [/src\/a-b\.rt is not a file/, { ...ROOT, 'src/a-b.rt': '' }],
     [/differ only by case/, { ...ROOT, 'src/A.rt': '', 'src/a.rt': '' }],
     [/NUL/, { 'src/main.rt': 'a\0' }],
+    [/lone surrogate/, { 'src/main.rt': 'a\ud800' }],
+    [/lone surrogate/, { 'src/main.rt': 'a\udc00' }],
     [/is not text/, { 'src/main.rt': 5 }],
     [new RegExp(`${MAX_RATTLE_FILES + 1} files; the most is ${MAX_RATTLE_FILES}`), { ...ROOT, ...Object.fromEntries(Array.from({ length: MAX_RATTLE_FILES }, (_, i) => [`src/f${i}.rt`, ''])) }],
     [new RegExp(`the most is ${MAX_RATTLE_BYTES}`), { 'src/main.rt': 'x'.repeat(MAX_RATTLE_BYTES) }],
@@ -42,6 +44,8 @@ test('crateProblem says what is wrong with a crate, and nothing of a good one', 
     [/has no files/, null],
   ];
   for (const [says, files] of cases) assert.match(crateProblem(files) ?? 'no problem', says);
+  // A whole pair is ordinary text and is taken.
+  assert.equal(crateProblem({ 'src/main.rt': '\u{1f600}' }), undefined);
 });
 
 test('a path in a problem is shown as plain text, cut short', () => {
