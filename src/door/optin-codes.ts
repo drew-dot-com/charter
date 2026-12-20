@@ -15,17 +15,23 @@ export type OptinKind = 'lease' | 'grant';
 /** An X handle without its '@': 1 to 15 letters, digits or underscores. */
 export const X_HANDLE = /^[A-Za-z0-9_]{1,15}$/;
 
-/** A handle setting as typed (a leading '@' is dropped), or undefined when unset. Throws for anything else. */
+/** A handle setting as typed (a leading '@' is dropped), or undefined when unset. Throws for anything else,
+ *  an '@'-only spelling included: only empty or whitespace input is unset. */
 export function parseXHandle(v: string | undefined, name: string): string | undefined {
-  const s = v?.trim().replace(/^@+/, '');
-  if (!s) return undefined;
+  const raw = v?.trim();
+  if (!raw) return undefined;
+  const s = raw.replace(/^@+/, '');
   if (!X_HANDLE.test(s)) throw new Error(`${name} must be an X handle: 1 to 15 letters, digits or underscores`);
   return s;
 }
 
-/** The key codes are derived from: an HMAC of the door's payer key, so there is no second secret to keep. */
+/** The key codes are derived from: an HMAC of the door's payer key, so there is no second secret to keep. The payer
+ *  key must be exactly 32 bytes of hex (an uppercase `0X` prefix names the same key); anything else throws rather
+ *  than deriving from whatever prefix of it happens to parse as hex. */
 export function optinKey(payerKey: string): Buffer {
-  return createHmac('sha256', Buffer.from(payerKey.replace(/^0x/, ''), 'hex')).update('charter social opt-in v1').digest();
+  const hex = payerKey.trim().replace(/^0x/i, '');
+  if (!/^[0-9a-fA-F]{64}$/.test(hex)) throw new Error('payer key must be 32 bytes of hex');
+  return createHmac('sha256', Buffer.from(hex, 'hex')).update('charter social opt-in v1').digest();
 }
 
 /** The subject's code: the prefix and 32 hex characters (128 bits). The same on every call. */

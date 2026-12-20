@@ -69,4 +69,21 @@ test('a handle setting drops a leading @, and refuses anything that is not a han
   assert.equal(parseXHandle('@charterhomedev', 'X'), 'charterhomedev');
   assert.throws(() => parseXHandle('not a handle', 'X'), /X must be an X handle/);
   assert.throws(() => parseXHandle('a'.repeat(16), 'X'), /X must be an X handle/);
+  // An '@'-only spelling is a typed value, not an unset one.
+  assert.throws(() => parseXHandle('@', 'X'), /X must be an X handle/);
+  assert.throws(() => parseXHandle('@@@', 'X'), /X must be an X handle/);
+  assert.throws(() => parseXHandle(' @@@ ', 'X'), /X must be an X handle/);
+});
+
+test('optinKey reads an uppercase 0X as the same key, and refuses a malformed one', () => {
+  const hex = '11'.repeat(32);
+  // Controls: the plain, prefixed, uppercase-prefix and padded spellings of one key derive one key.
+  assert.deepEqual(optinKey('0X' + hex), optinKey('0x' + hex));
+  assert.deepEqual(optinKey(hex), optinKey('0x' + hex));
+  assert.deepEqual(optinKey('  0x' + hex + '\n'), optinKey('0x' + hex));
+  assert.deepEqual(optinKey('0x' + 'AB'.repeat(32)), optinKey('0x' + 'ab'.repeat(32)));
+  // Anything that is not exactly 32 bytes of hex throws instead of deriving from a parsed prefix.
+  for (const bad of ['', '  ', '0x', '0X', '0x' + '11'.repeat(31), '0x' + '11'.repeat(33), '0x' + 'zz'.repeat(32), '0x' + '11'.repeat(31) + 'zz', hex.slice(0, 63), 'not a key']) {
+    assert.throws(() => optinKey(bad), /payer key must be 32 bytes of hex/, JSON.stringify(bad));
+  }
 });

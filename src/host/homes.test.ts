@@ -271,6 +271,16 @@ test('homeIdOfWebName: reads the home id back from a Host header, whatever its c
   assert.equal(homeIdOfWebName('H0123456789ABCDEF.Homes.Example.Net:443', 'homes.example.net'), '0123456789abcdef');
 });
 
+test('homeIdOfWebName: one trailing dot is the same name, two are no name', () => {
+  assert.equal(homeIdOfWebName('h0123456789abcdef.homes.example.net.', 'homes.example.net'), '0123456789abcdef');
+  assert.equal(homeIdOfWebName('h0123456789abcdef.homes.example.net.:443', 'homes.example.net'), '0123456789abcdef');
+  assert.equal(homeIdOfWebName('H0123456789ABCDEF.Homes.Example.Net.', 'homes.example.net'), '0123456789abcdef');
+  assert.equal(homeIdOfWebName('h0123456789abcdef.homes.example.net..', 'homes.example.net'), undefined);
+  assert.equal(homeIdOfWebName('h0123456789abcdef.homes.example.net..:443', 'homes.example.net'), undefined);
+  // Control: the trailing dot does not rescue a name under another domain.
+  assert.equal(homeIdOfWebName('h0123456789abcdef.example.net.', 'homes.example.net'), undefined);
+});
+
 test('homeIdOfWebName: any other name is no home', () => {
   for (const host of [
     undefined,

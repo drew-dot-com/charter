@@ -219,6 +219,26 @@ test('proofReused compares a tx, an address without its query, and a report with
   assert.equal(proofReused(live, { report: 'three' }), false);
 });
 
+test('proofReused reads a respelled address as the file the home already served', () => {
+  const live = [
+    { claimId: 'a', state: 'paid', url: 'https://h1.x.test/log.json' },
+    { claimId: 'b', state: 'paid', url: 'https://h1.x.test/week/index.html' },
+    { claimId: 'c', state: 'paid', url: 'https://h1.x.test/index.html' },
+  ] as BountyClaim[];
+  // The site decodes each path name, so these spellings serve the very file already used.
+  assert.equal(proofReused(live, { url: 'https://h1.x.test/%6cog.json' }), true);
+  assert.equal(proofReused(live, { url: 'https://h1.x.test/log%2ejson' }), true);
+  assert.equal(proofReused(live, { url: 'https://h1.x.test/%6cog%2ejson?week=2' }), true);
+  // A folder address serves its index.html, the root included.
+  assert.equal(proofReused(live, { url: 'https://h1.x.test/week/' }), true);
+  assert.equal(proofReused(live, { url: 'https://h1.x.test/' }), true);
+  // Controls: a genuinely new file, the same spelling on another home, and a name that does not decode.
+  assert.equal(proofReused(live, { url: 'https://h1.x.test/week-2.json' }), false);
+  assert.equal(proofReused(live, { url: 'https://h2.x.test/%6cog.json' }), false);
+  assert.equal(proofReused(live, { url: 'https://h1.x.test/%zz.json' }), false);
+  assert.equal(proofReused(live, { url: 'https://h1.x.test/week' }), false);
+});
+
 test('claim records from before recurring bounties load and keep their rules', () => {
   const { s, file, add } = store();
   const old = (id: string, wallet: number, state = 'pending') =>
