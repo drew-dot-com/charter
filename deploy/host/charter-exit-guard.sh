@@ -43,7 +43,8 @@
 # when Google answers again. An unknown --act run clears the count too: the blocked runs either
 # side of it were not observed in a row, so they must not add up to the alert. It sends no alert
 # of its own: if the fail alert has already fired, an unknown run leaves it standing (only an ok
-# run recovers it), it just restarts the count. Without --act it probes, prints one line and
+# run recovers it), it just restarts the count, and a reset that clears a count is one line
+# in exit-guard.log. Without --act it probes, prints one line and
 # changes nothing.
 #
 # Config: $CHARTER_OPS_ENV (default ~/.config/charter/ops.env), the keys charter-alert.sh reads,
@@ -84,8 +85,8 @@ act=0
 
 ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 note() { echo "$(ts) $*" >> "$ST/exit-guard.log"; }
-clear_runs() { # clear the blocked count; say so if the state dir refuses, or the streak silently survives
-  rm -f "$ST/exit-guard.runs" || echo "exit-guard: could not clear $ST/exit-guard.runs; the blocked count may survive"
+clear_runs() { # clear the blocked count; say so on stderr if the state dir refuses, or the streak silently survives
+  rm -f "$ST/exit-guard.runs" || { echo "exit-guard: could not clear $ST/exit-guard.runs; the blocked count may survive" >&2; return 1; }
 }
 say() { # say ok|fail <title> <detail>
   echo "$1 anon-exit $2: $3"
@@ -143,7 +144,11 @@ case "$verdict" in
     [ "$act" = 1 ] && clear_runs
     say ok "Google answers through charter-anon" "$got from $URL with a bogus key" ;;
   unknown)
-    [ "$act" = 1 ] && clear_runs
+    if [ "$act" = 1 ]; then
+      had_runs=0; [ -e "$ST/exit-guard.runs" ] && had_runs=1
+      # Log the reset, like a reload, so a streak that restarted can be explained from the log.
+      if clear_runs && [ "$had_runs" = 1 ]; then note "unknown ($got), cleared the blocked run count"; fi
+    fi
     echo "unknown anon-exit: $got from $URL; not a Google block" ;;
   blocked)
     if [ "$act" = 0 ]; then echo "blocked anon-exit: Google's error page ($got) through charter-anon; without --act nothing is done"; exit 0; fi
