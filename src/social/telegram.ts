@@ -1,6 +1,37 @@
 import type { StateStore } from './state.js';
 import { XError, type XClient } from './x.js';
 
+/** The most of a Telegram answer read: a batch of updates or one sent message, never megabytes. */
+const MAX_ANSWER_BYTES = 4 * 1024 * 1024;
+
+/** `res`'s text up to `cap` bytes, read a chunk at a time instead of buffered whole; `over` past the cap, reader cancelled. */
+async function answerText(res: Response, cap: number): Promise<{ text: string; over: boolean }> {
+  const declared = Number(res.headers.get('content-length'));
+  const encoding = res.headers.get('content-encoding');
+  if ((!encoding || encoding === 'identity') && Number.isFinite(declared) && declared > cap) {
+    await res.body?.cancel().catch(() => undefined);
+    return { text: '', over: true };
+  }
+  if (!res.body) return { text: '', over: false };
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (size + value.length > cap) {
+      const keep = value.subarray(0, cap - size);
+      if (keep.length) chunks.push(keep);
+      await reader.cancel().catch(() => undefined);
+      return { text: new TextDecoder().decode(Buffer.concat(chunks)), over: true };
+    }
+    size += value.length;
+    chunks.push(value);
+  }
+  // TextDecoder strips a leading BOM, as res.json() did; Buffer.toString keeps it.
+  return { text: new TextDecoder().decode(Buffer.concat(chunks)), over: false };
+}
+
 export const COMMAND_MAX_AGE_MS = 10 * 60_000;
 export const HEARTBEAT_MAX_AGE_MS = 15 * 60_000;
 
@@ -17,16 +48,21 @@ export function telegramClient(token: string, chatId: string, fetchFn: typeof fe
   if (!token) throw new Error('telegram: token is required');
   if (!chatId) throw new Error('telegram: chatId is required');
   const base = `https://api.telegram.org/bot${token}`;
-  async function call(method: string, init?: RequestInit, query = ''): Promise<unknown> {
+  async function call(method: string, init?: RequestInit, query = '', timeoutMs = 20_000): Promise<unknown> {
     let res: Response;
     try {
-      res = await fetchFn(`${base}/${method}${query}`, init);
+      res = await fetchFn(`${base}/${method}${query}`, { ...init, signal: AbortSignal.timeout(timeoutMs) });
     } catch {
       throw new Error(`telegram ${method}: request failed`);
     }
-    if (!res.ok) throw new Error(`telegram ${method}: HTTP ${res.status}`);
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`telegram ${method}: HTTP ${res.status}`);
+    }
     try {
-      return await res.json();
+      const answer = await answerText(res, MAX_ANSWER_BYTES);
+      if (answer.over) throw new Error('over the cap');
+      return JSON.parse(answer.text) as unknown;
     } catch {
       throw new Error(`telegram ${method}: bad response`);
     }
@@ -41,7 +77,7 @@ export function telegramClient(token: string, chatId: string, fetchFn: typeof fe
     async updates(offset, timeoutS = 30) {
       const q = new URLSearchParams({ timeout: String(timeoutS) });
       if (offset !== undefined) q.set('offset', String(offset));
-      const body = (await call('getUpdates', undefined, `?${q}`)) as { ok?: boolean; result?: unknown };
+      const body = (await call('getUpdates', undefined, `?${q}`, (timeoutS + 15) * 1000)) as { ok?: boolean; result?: unknown };
       if (!body || body.ok !== true || !Array.isArray(body.result)) throw new Error('telegram getUpdates: not ok');
       const out: TgUpdate[] = [];
       for (const u of body.result as Array<Record<string, any>>) {
