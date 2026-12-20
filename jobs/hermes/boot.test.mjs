@@ -142,6 +142,22 @@ describe('boot-default', { concurrency: true }, () => {
     assert.doesNotMatch(log(), /OVERLAP/);
   });
 
+  test('boot-default: an empty payer key file is made again, not kept', async (t) => {
+    const { home, charterDir, boot, out } = await setup(t, { STUB_GATEWAY_S: '60' });
+    mkdirSync(join(home, '.hermes'), { recursive: true });
+    writeFileSync(join(home, '.hermes', '.env'), 'X=1\n');
+    mkdirSync(charterDir, { recursive: true });
+    // A first write cut short (a crash, a full disk) leaves this behind; it holds no key.
+    writeFileSync(join(charterDir, 'payer.key'), '');
+    boot();
+    await sleep(2500);
+    const key = join(charterDir, 'payer.key');
+    assert.match(readFileSync(key, 'utf8'), /^[0-9a-f]{64}\n?$/);
+    assert.equal(statSync(key).mode & 0o777, 0o400);
+    assert.match(out(), /boot: made a payer key/);
+    assert.match(out(), /boot: payer address 0xabc/);
+  });
+
   test('boot-default: a second run while the first is alive exits, and a stopped boot can start again', async (t) => {
     const { home, boot, lock, log, out } = await setup(t);
     mkdirSync(join(home, '.hermes'), { recursive: true });
