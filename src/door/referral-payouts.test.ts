@@ -364,6 +364,23 @@ test('PayoutLog: a torn last line does not swallow the next line', () => {
   );
 });
 
+test('PayoutLog: an intent whose at is not a readable time is skipped, not kept to throw on every read', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'payouts-'));
+  const f = join(dir, PAYOUTS_FILE);
+  writeFileSync(
+    f,
+    '{"state":"intent","id":"inf","to":"' + A + '","amount":"5","at":1e999}\n' +
+      '{"state":"intent","id":"past","to":"' + A + '","amount":"5","at":-8640000000000001}\n' +
+      '{"state":"intent","id":"frac","to":"' + A + '","amount":"5","at":1.5}\n' +
+      '{"state":"intent","id":"huge","to":"' + A + '","amount":"5","at":9007199254740991}\n',
+  );
+  const log = new PayoutLog(f);
+  assert.deepEqual(log.open(), []);
+  assert.equal(log.intendedOn('2026-11-25'), 0n);
+  const id = log.intent(A, 7n, DAY1);
+  assert.deepEqual(new PayoutLog(f).open().map((p) => p.id), [id]);
+});
+
 test('holdOpenIntents holds an address the store has never seen', async () => {
   const r = rig();
   const id = r.d.log.intent(A, 200_000n, DAY1);
