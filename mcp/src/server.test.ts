@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { BASE, BASE_USDC, CapError, MAX_PARTS } from './core.js';
-import { build, fileSpendBook, loadKey, optionsFromEnv, type Options } from './server.js';
+import { build, fileSpendBook, loadKey, MAX_DOOR_BODY_BYTES, optionsFromEnv, type Options } from './server.js';
 
 const ID = 'c'.repeat(32);
 const DOOR = 'https://door.test';
@@ -730,11 +730,10 @@ test('a day of a home at 0.012 an hour fits the default day cap', () => {
 });
 
 test('a body read error in pay() wraps as PayError and releases spend when nothing was signed', async () => {
-  const brokenBody = () => {
-    const res = new Response('', { status: 500 });
-    res.text = () => Promise.reject(new Error('socket reset while reading body'));
-    return res;
-  };
+  const brokenBody = () => new Response(
+    new ReadableStream({ pull: (c) => c.error(new Error('socket reset while reading body')) }),
+    { status: 500 },
+  );
   const unsigned = options();
   const d1 = door({ '/v1/offers': [OFFER] }, { post: brokenBody });
   const r1 = await (await connect(unsigned, d1.fetchFn)).call('charter_run_python', { script: 'x' });
@@ -748,4 +747,28 @@ test('a body read error in pay() wraps as PayError and releases spend when nothi
   assert.equal(r2.isError, true);
   assert.match(r2.text, /socket reset while reading body.*A signed payment had left, so it is counted against the day/s);
   assert.equal(fileSpendBook(signed.spendFile, signed.maxDay).spent(today()), 7000n);
+});
+
+test('a door answer past the body cap is cancelled at the cap, not buffered whole', async () => {
+  let pulled = 0;
+  let cancelled = false;
+  const chunk = new Uint8Array(1024 * 1024).fill(0x61);
+  const fetchFn = (async () => new Response(new ReadableStream({
+    pull(c) { pulled += chunk.byteLength; c.enqueue(chunk); },
+    cancel() { cancelled = true; },
+  }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  const { actions } = build(options(), () => {}, fetchFn);
+  await assert.rejects(actions.offers(), new RegExp(`over ${MAX_DOOR_BODY_BYTES} bytes`));
+  assert.equal(cancelled, true, 'the reader was cancelled once the cap was crossed');
+  assert.ok(pulled <= MAX_DOOR_BODY_BYTES + chunk.byteLength, `pulled ${pulled}, at most one chunk past the cap`);
+});
+
+test('a door answer declaring a length past the body cap is refused before it is read', async () => {
+  let pulled = 0;
+  const fetchFn = (async () => new Response(new ReadableStream({
+    pull(c) { pulled += 1; c.enqueue(new Uint8Array([0x61])); },
+  }), { status: 200, headers: { 'content-length': String(MAX_DOOR_BODY_BYTES + 1) } })) as typeof fetch;
+  const { actions } = build(options(), () => {}, fetchFn);
+  await assert.rejects(actions.offers(), new RegExp(`over ${MAX_DOOR_BODY_BYTES} bytes`));
+  assert.equal(pulled, 0, 'the declared length alone refused it');
 });

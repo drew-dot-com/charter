@@ -213,8 +213,46 @@ export function fileSpendBook(file: string, maxDay: bigint): SpendBook {
   };
 }
 
+/**
+ * The most of a door answer this server reads. The largest answer it asks for is one output part
+ * (48 KiB, base64 in JSON) or the offers list; 16 MiB is far past either, and a door (or a middlebox
+ * in front of it) answering without end is stopped at the cap instead of buffered whole in memory.
+ */
+export const MAX_DOOR_BODY_BYTES = 16 * 1024 * 1024;
+
 async function body(res: Response): Promise<any> {
-  const text = await res.text();
+  const tooLarge = () => new Error(`the door's answer is over ${MAX_DOOR_BODY_BYTES} bytes; not read further`);
+  // A declared identity length over the cap is refused before a byte is read; a compressed or
+  // undeclared body is counted as it streams and cancelled the moment it crosses the cap.
+  const declared = res.headers.get('content-encoding') === null ? res.headers.get('content-length')?.trim() : undefined;
+  if (declared !== undefined && /^\d+$/.test(declared) && Number(declared) > MAX_DOOR_BODY_BYTES) {
+    await res.body?.cancel().catch(() => undefined);
+    throw tooLarge();
+  }
+  let text: string;
+  if (res.body === null) {
+    text = await res.text();
+    if (Buffer.byteLength(text, 'utf8') > MAX_DOOR_BODY_BYTES) throw tooLarge();
+  } else {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > MAX_DOOR_BODY_BYTES) {
+          await reader.cancel().catch(() => undefined);
+          throw tooLarge();
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    text = Buffer.concat(chunks, total).toString('utf8');
+  }
   try {
     return JSON.parse(text);
   } catch {
