@@ -28,6 +28,11 @@ case $1 in
 esac
 crate=${2:-.}
 out=$crate/target
+# A target that is a symlink would have the rm and the driver write outside the crate.
+if [ -L "$out" ]; then
+  echo "rattle-crate: $out is a symlink: put the folder itself there" >&2
+  exit 1
+fi
 mkdir -p "$out"
 # What an earlier run left must never pass for this one's result.
 rm -f "$out/program" "$out/axioms"
