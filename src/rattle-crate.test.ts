@@ -150,3 +150,10 @@ test('rattleView leaves the program out, leads with the verdict, and keeps both 
   assert.equal((v.run as { stdout: string }).stdout, 'hi\n');
   assert.equal(rattleView({ kind: 'python' }, 100), undefined);
 });
+
+test('parseRattle reads no negative or fractional seconds or program size from the host', () => {
+  assert.equal(parsed({ seconds: 0 }).seconds, 0);
+  for (const bad of [-3, Number.NaN, Number.POSITIVE_INFINITY, '7']) assert.equal(parsed({ seconds: bad }).seconds, 0, String(bad));
+  assert.equal(parsed({ programBytes: 0 }).programBytes, 0);
+  for (const bad of [-5, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '4']) assert.equal(parsed({ programBytes: bad }).programBytes, undefined, String(bad));
+});
