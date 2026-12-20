@@ -291,3 +291,24 @@ test('a repeat that Moltbook answers with the earlier item is an error, not a mi
   const { fn } = fake([{ status: 200, body: { success: true, already_existed: true, post: { id: 'p1', verification_status: 'pending' } } }]);
   await assert.rejects(new MoltbookClient('k', fn).createPost('agents', 'T', 'B'), (e: unknown) => e instanceof MoltbookError && e.status === 409 && /already exists as p1/.test(e.message));
 });
+
+test('an answer past 8 MiB is stopped, not buffered whole', async () => {
+  let cancelled = false;
+  const chunk = new TextEncoder().encode(' '.repeat(64 * 1024));
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      controller.enqueue(chunk);
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const fn = (async () => new Response(body, { headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch;
+  await assert.rejects(new MoltbookClient('k', fn).home(), (e: unknown) => e instanceof MoltbookError && /not JSON/.test(e.message));
+  assert.equal(cancelled, true, 'the reader is cancelled once the cap is crossed');
+  const declared = (async () =>
+    new Response('{}', { headers: { 'content-type': 'application/json', 'content-length': String(16 * 1024 * 1024) } })) as unknown as typeof fetch;
+  await assert.rejects(new MoltbookClient('k', declared).home(), MoltbookError, 'a declared length over the cap is refused before reading');
+  const bom = fake([{ raw: '\uFEFF{}' }]);
+  await new MoltbookClient('k', bom.fn).home(); // a BOM-prefixed answer parses, as it did via res.text()
+});

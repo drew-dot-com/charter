@@ -1,6 +1,38 @@
 export const MOLTBOOK_API = 'https://www.moltbook.com/api/v1';
 const MOLTBOOK_HOST = 'www.moltbook.com';
 const MAX_PAGES = 10;
+/** The most of a Moltbook answer read: a page of 100 comments or posts is well under this. */
+const MAX_ANSWER_BYTES = 8 * 1024 * 1024;
+
+/** `res`'s text, read a chunk at a time and refused past MAX_ANSWER_BYTES instead of buffered whole; null past the cap. */
+async function answerText(res: Response): Promise<string | null> {
+  const declared = Number(res.headers.get('content-length'));
+  const encoding = res.headers.get('content-encoding');
+  if ((!encoding || encoding === 'identity') && Number.isFinite(declared) && declared > MAX_ANSWER_BYTES) {
+    await res.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > MAX_ANSWER_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return '';
+  }
+  // TextDecoder strips a leading BOM, as res.text() did; Buffer.toString keeps it.
+  return new TextDecoder().decode(Buffer.concat(chunks));
+}
 
 export interface MbComment {
   id: string;
@@ -156,9 +188,9 @@ export class MoltbookClient {
     } catch {
       throw new MoltbookError(0, `${method} ${path} failed: network error`);
     }
-    const text = await res.text().catch(() => '');
+    const text = await answerText(res);
     let parsed: unknown;
-    let jsonOk = true;
+    let jsonOk = text !== null;
     try {
       parsed = text ? JSON.parse(text) : {};
     } catch {
