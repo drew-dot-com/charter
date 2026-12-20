@@ -100,5 +100,11 @@ new; mkdir -p "$FAKE/iptables" "$FAKE/state"; echo "$B" > "$FAKE/state/bridge"
 printf '%s\n' "$WANT_DU" | head -n 2 > "$FAKE/iptables/DOCKER-USER"; printf '%s\n' "$WANT_IN" | head -n 7 > "$FAKE/iptables/INPUT"
 run --early; echo "  after early:"; sed 's/^/    /' "$FAKE/iptables/INPUT"
 run; is iptables/DOCKER-USER "$WANT_DU" "full restores order"; is iptables/INPUT "$WANT_IN" "INPUT order restored"
+echo "== a mistyped --early is refused, not run as the full mode"
+new; bash "$script" --erly >/dev/null 2>&1; rc=$?
+if [ "$rc" = 2 ]; then echo "  pass: --erly exits 2"; else echo "  FAIL: --erly exited $rc"; fails=$((fails+1)); fi
+if [ -e "$FAKE/iptables" ]; then echo "  FAIL: --erly touched iptables"; fails=$((fails+1)); else echo "  pass: --erly touched nothing"; fi
+bash "$script" --early extra >/dev/null 2>&1; rc=$?
+if [ "$rc" = 2 ]; then echo "  pass: --early with an extra argument exits 2"; else echo "  FAIL: --early extra exited $rc"; fails=$((fails+1)); fi
 echo
 if [ "$fails" = 0 ]; then echo ok; else echo "FAILED: $fails"; exit 1; fi
