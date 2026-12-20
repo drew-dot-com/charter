@@ -69,6 +69,13 @@ RELOAD_MINUTES="${EXIT_GUARD_RELOAD_MINUTES:-30}"
 ALERT_RUNS="${EXIT_GUARD_ALERT_RUNS:-3}"
 CONFIRM="${EXIT_GUARD_CONFIRM_SECONDS:-3}"
 SETTLE="${EXIT_GUARD_SETTLE_SECONDS:-10}"
+# A mistyped knob falls back to its default: RELOAD_MINUTES=abc reads as 0 in the
+# rate-limit arithmetic (a reload every run), ALERT_RUNS=abc makes the -ge test
+# error into "never alert", and a non-count CONFIRM/SETTLE makes sleep fail.
+case "$RELOAD_MINUTES" in ''|*[!0-9]*) RELOAD_MINUTES=30 ;; esac
+case "$ALERT_RUNS" in ''|*[!0-9]*) ALERT_RUNS=3 ;; esac
+case "$CONFIRM" in ''|*[!0-9]*) CONFIRM=3 ;; esac
+case "$SETTLE" in ''|*[!0-9]*) SETTLE=10 ;; esac
 ST="$CHARTER_OPS_STATE"
 mkdir -p "$ST"
 ALERT="${CHARTER_ALERT:-$here/charter-alert.sh}"
