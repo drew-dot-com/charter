@@ -168,3 +168,31 @@ test('doorWatch and hostRegistrar time out a door that accepts but never finishe
   assert.ok(regLogs.some((m) => m.includes(`register with ${doorUrl} failed:`)));
   r.stop();
 });
+
+test('hostRegistrar logs the door\'s named refusal reason, and only that shape', async () => {
+  const logs: string[] = [];
+  const answers = [
+    () => Response.json({ error: 'bad_offer', reason: 'openPrice must be a positive amount' }, { status: 400 }),
+    () => Response.json({ error: 'bad_url', reason: 'no\n\u0007such host' + 'x'.repeat(300) }, { status: 400 }),
+    () => new Response('<html>proxy error</html>', { status: 502 }),
+    () => Response.json({ error: 42, reason: null }, { status: 400 }),
+  ];
+  const r = hostRegistrar({
+    doorUrl: DOOR_URL,
+    hostUrl: 'https://host.example',
+    log: (m) => logs.push(m),
+    fetch: (async () => answers.shift()!()) as typeof fetch,
+    schedule: () => () => undefined,
+  });
+  for (let i = 0; i < 4; i++) assert.equal(await r.register(), false);
+  r.stop();
+  assert.equal(
+    logs[0],
+    `register with ${DOOR_URL} answered 400 (bad_offer: openPrice must be a positive amount); trying again in 60 s`,
+  );
+  assert.ok(logs[1]!.startsWith(`register with ${DOOR_URL} answered 400 (bad_url: no  such host`), logs[1]);
+  assert.ok(!/[\u0000-\u001f\u007f]/.test(logs[1]!), 'control characters are stripped from the reason');
+  assert.ok(logs[1]!.length < 260, `the reason is truncated: ${logs[1]!.length} chars`);
+  assert.equal(logs[2], `register with ${DOOR_URL} answered 502; trying again in 60 s`, 'a body that is not the refusal shape logs as before');
+  assert.equal(logs[3], `register with ${DOOR_URL} answered 400; trying again in 60 s`, 'non-string fields log as before');
+});
