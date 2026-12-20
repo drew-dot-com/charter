@@ -22,7 +22,7 @@ export interface PublishItem {
   replyTo?: string;
   /** Reply only: the author's X user id, for the per-author cap. */
   author?: string;
-  /** Reply only: X conversation_id, reserved for good before the X call. */
+  /** Reply only: X conversation_id, reserved before the live X call and kept unless X definitely refuses (4xx). */
   conversationId?: string;
 }
 
@@ -79,8 +79,11 @@ export function countAttempt(state: StateStore, key: string): number {
 /**
  * The one function that may call X's write endpoint. Every check reads the state file fresh, inside one atomic update,
  * in this order: paused, heartbeat (at most 15 minutes old), a key that already used its attempts, the caps for its
- * kind (a summary is exempt from the event cap), the day's spend cap. A reply then reserves its conversation and bumps
- * the reply counters before the X call; those stay reserved whatever X answers. Only `dryRun === false` posts live.
+ * kind (a summary is exempt from the event cap), the day's spend cap. Only `dryRun === false` posts live, and only a
+ * live call reserves anything: a dry run takes no spend, event or reply counter and no conversation, so previewing
+ * never spends the day's caps. A live reply reserves its conversation and bumps the reply counters before the X call;
+ * those stay reserved when the outcome is unknown (5xx, network), and are given back when X definitely refuses the
+ * request (4xx: no post was created), so a later attempt may still reply.
  * A failed X call (XError or any other throw) counts one attempt under `item.key`; at MAX_ATTEMPTS Drew is told and the
  * key is done: later calls with it return 'failed' without calling X. Telegram sends are best effort.
  */
@@ -132,13 +135,15 @@ export async function publish(deps: PublishDeps, item: PublishItem): Promise<Pub
         }
         return;
       }
-      // Reserve. Spend is taken now (so a concurrent publish sees it) and given back if the call fails.
-      if (live) s.spendUsdToday += cost;
-      if (item.kind === 'event') s.postsToday += 1;
-      if (isReply) {
-        s.repliedConversations.push(item.conversationId!);
-        s.repliesToday += 1;
-        s.authorRepliesToday[item.author!] = (s.authorRepliesToday[item.author!] ?? 0) + 1;
+      // Reserve, live only. Spend is taken now (so a concurrent publish sees it) and given back if the call fails.
+      if (live) {
+        s.spendUsdToday += cost;
+        if (item.kind === 'event') s.postsToday += 1;
+        if (isReply) {
+          s.repliedConversations.push(item.conversationId!);
+          s.repliesToday += 1;
+          s.authorRepliesToday[item.author!] = (s.authorRepliesToday[item.author!] ?? 0) + 1;
+        }
       }
     });
   } catch (e) {
@@ -167,10 +172,20 @@ export async function publish(deps: PublishDeps, item: PublishItem): Promise<Pub
       state.update((s) => {
         tries = (s.attempts[item.key] ?? 0) + 1;
         s.attempts[item.key] = tries;
-        // Undo the reservation on the same UTC day; a reply's conversation and counters stay taken.
+        // Undo the reservation on the same UTC day. A reply's conversation and counters stay taken when the
+        // outcome is unknown (the post may exist); a definite 4xx refusal created no post, so they are given back.
         if (s.day === day) {
           s.spendUsdToday = Math.max(0, s.spendUsdToday - cost);
           if (item.kind === 'event') s.postsToday = Math.max(0, s.postsToday - 1);
+        }
+        if (isReply && e instanceof XError && e.status >= 400 && e.status < 500) {
+          const at = s.repliedConversations.indexOf(item.conversationId!);
+          if (at >= 0) s.repliedConversations.splice(at, 1);
+          if (s.day === day) {
+            s.repliesToday = Math.max(0, s.repliesToday - 1);
+            const author = item.author!;
+            s.authorRepliesToday[author] = Math.max(0, (s.authorRepliesToday[author] ?? 0) - 1);
+          }
         }
         s.log.push({ at: now, kind: 'error', text: `${item.key}: ${status}: ${msg(e)}` });
       });

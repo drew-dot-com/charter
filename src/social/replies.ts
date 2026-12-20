@@ -241,5 +241,16 @@ export async function handleMention(deps: LoopDeps, m: Mention): Promise<'replie
     conversationId: m.conversationId,
   });
   if (result === 'posted' || result === 'dry_run') return 'replied';
+  // X definitely refused the reply (4xx): publish counted the attempt and gave the conversation back, so the
+  // mention is read again next tick until MAX_ATTEMPTS, like a transient model failure. An unknown outcome
+  // (5xx, network) keeps the reservation and is skipped for good, as before.
+  if (result === 'failed') {
+    const s = deps.state.get();
+    const tries = s.attempts[key] ?? 0;
+    if (tries > 0 && tries < MAX_ATTEMPTS && !s.repliedConversations.includes(m.conversationId)) {
+      log(deps, { at: now, kind: 'error', text: `mention ${m.id}: try ${tries} of ${MAX_ATTEMPTS}: publish: failed` });
+      return 'retry';
+    }
+  }
   return skip('skipped', `publish: ${result}`);
 }

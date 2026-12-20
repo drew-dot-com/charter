@@ -169,9 +169,25 @@ test('DRY_RUN never calls x.post', async () => {
   assert.ok(tg.sent.some((m) => m.startsWith('would post: Two leases are running.')));
   assert.ok(tg.sent.some((m) => m.startsWith('would reply: A home is 0.007 USDC an hour.')));
   const s = state.get();
-  assert.equal(s.postsToday, 1, 'a dry-run post counts as done');
-  assert.equal(s.repliesToday, 1);
+  assert.equal(s.postsToday, 0, 'a dry-run post reserves no event counter');
+  assert.equal(s.repliesToday, 0, 'a dry-run reply reserves no reply counter');
+  assert.deepEqual(s.authorRepliesToday, {});
+  assert.deepEqual(s.repliedConversations, [], 'a dry-run reply does not burn its conversation');
   assert.equal(s.spendUsdToday, 0);
+});
+
+test('dry-run previews do not spend the caps a later live post needs', async () => {
+  const dry = setup({ dryRun: true });
+  for (let i = 1; i <= MAX_EVENT_POSTS_DAY; i++) assert.equal(await publish(dry.deps, event(`e${i}`)), 'dry_run');
+  assert.equal(await publish(dry.deps, reply(1)), 'dry_run');
+  // Going live on the same state: the previewed conversation and the day's event cap are still there.
+  const live = { ...dry.deps, cfg: { dryRun: false, spendCapUsdDay: 2 } };
+  assert.equal(await publish(live, event('e5')), 'posted');
+  assert.equal(await publish(live, reply(1)), 'posted');
+  const s = dry.state.get();
+  assert.equal(s.postsToday, 1);
+  assert.equal(s.repliesToday, 1);
+  assert.deepEqual(s.repliedConversations, ['c1']);
 });
 
 test('only dryRun === false posts live', async () => {
@@ -196,6 +212,26 @@ test('a reply reserves its conversation and counters before the X call, and keep
   assert.deepEqual(s.repliedConversations, ['c1']);
   assert.equal(s.repliesToday, 1);
   assert.equal(s.spendUsdToday, 0, 'a failed call is not spend');
+});
+
+test('a reply X definitely refuses (429) gives its conversation and counters back, then posts', async () => {
+  let refuse = true;
+  const { deps, x, state } = setup({
+    fail: () => (refuse ? new XError('X POST /2/tweets failed with 429', 429) : undefined),
+  });
+  assert.equal(await publish(deps, reply(1)), 'failed');
+  let s = state.get();
+  assert.deepEqual(s.repliedConversations, [], 'no post was created, so the conversation is not burned');
+  assert.equal(s.repliesToday, 0);
+  assert.equal(s.authorRepliesToday.a1, 0);
+  assert.equal(s.attempts['reply:m1'], 1, 'the failed attempt still counts');
+  assert.equal(s.spendUsdToday, 0);
+  refuse = false;
+  assert.equal(await publish(deps, reply(1)), 'posted');
+  s = state.get();
+  assert.deepEqual(s.repliedConversations, ['c1']);
+  assert.equal(s.repliesToday, 1, 'counted once, for the reply that landed');
+  assert.equal(x.posts.length, 1);
 });
 
 test('a reply into a reserved conversation, a 21st reply and a third reply to one author are refused', async () => {

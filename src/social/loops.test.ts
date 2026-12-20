@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { StateStore, type SocialState } from './state.js';
-import type { Mention } from './x.js';
+import { XError, type Mention } from './x.js';
 import { handleCommand, type Telegram } from './telegram.js';
 import { GeminiCapError, type Model } from './model.js';
 import type { SocialConfig } from './config.js';
@@ -62,13 +62,18 @@ function fakeX() {
   const posts: { text: string; replyTo?: string }[] = [];
   const reads: (string | undefined)[] = [];
   let next: { mentions: Mention[]; newestId?: string } = { mentions: [] };
+  let postFail: Error | undefined;
   return {
     posts,
     reads,
     setMentions(m: { mentions: Mention[]; newestId?: string }) {
       next = m;
     },
+    setPostFail(e: Error | undefined) {
+      postFail = e;
+    },
     async post(text: string, replyTo?: string) {
+      if (postFail) throw postFail;
       posts.push({ text, replyTo });
       return String(1900000000000000000n + BigInt(posts.length));
     },
@@ -373,6 +378,61 @@ test('a paused mentionTick reads nothing and keeps the since id', async () => {
   await mentionTick(t.deps);
   assert.deepEqual(t.x.reads, []);
   assert.equal(t.state.get().mentionSinceId, '100');
+});
+
+test('a reply X refuses with 429 keeps the cursor and posts on the next tick, counted once', async () => {
+  const t = setup({});
+  t.state.update((s) => {
+    s.mentionsInitialized = true;
+    s.mentionSinceId = '100';
+  });
+  t.x.setMentions({ mentions: [mention('200')], newestId: '200' });
+  t.x.setPostFail(new XError('X POST /2/tweets failed with 429', 429));
+  await mentionTick(t.deps);
+  let s = t.state.get();
+  assert.equal(t.x.posts.length, 0);
+  assert.equal(s.mentionSinceId, '100', 'the refused mention is read again next tick');
+  assert.deepEqual(s.repliedConversations, [], 'the conversation was given back');
+  assert.equal(s.repliesToday, 0);
+  assert.equal(s.attempts['reply:200'], 1);
+  t.x.setPostFail(undefined);
+  await mentionTick(t.deps);
+  s = t.state.get();
+  assert.deepEqual(t.x.posts.map((p) => p.replyTo), ['200']);
+  assert.equal(s.mentionSinceId, '200');
+  assert.deepEqual(s.repliedConversations, ['c200']);
+  assert.equal(s.repliesToday, 1, 'counted once, for the reply that landed');
+});
+
+test('a mentionTick reserves a full page before reading, so the read cannot pass the spend cap', async () => {
+  const t = setup({});
+  t.state.update((s) => {
+    s.mentionsInitialized = true;
+    s.mentionSinceId = '100';
+    s.spendUsdToday = 1.79;
+  });
+  t.x.setMentions({ mentions: [mention('200')], newestId: '200' });
+  await mentionTick(t.deps);
+  assert.deepEqual(t.x.reads, [], '1.79 + a full 100-mention page (0.50) passes the 2 cap: no read');
+  assert.equal(t.state.get().spendUsdToday, 1.79);
+  assert.equal(t.state.get().mentionSinceId, '100');
+  assert.equal(t.state.get().capAlerted, false, 'skipping the read does not shut the day while a post still fits');
+});
+
+test('a full mentions page at exactly the cap is read and lands on the cap, never past it', async () => {
+  const t = setup({});
+  t.state.update((s) => {
+    s.mentionsInitialized = true;
+    s.mentionSinceId = '100';
+    s.spendUsdToday = 1.5;
+  });
+  const page = Array.from({ length: 100 }, (_, i) => mention(String(200 + i)));
+  t.x.setMentions({ mentions: page, newestId: '299' });
+  await mentionTick(t.deps);
+  assert.deepEqual(t.x.reads, ['100']);
+  assert.ok(Math.abs(t.state.get().spendUsdToday - 2) < 1e-9, '1.50 + 100 reads at 0.005 lands exactly on the cap');
+  assert.equal(t.x.posts.length, 0, 'nothing posts once the cap is reached');
+  assert.equal(t.state.get().mentionSinceId, '100', 'the cursor waits for the next UTC day');
 });
 
 test('a mentionTick at the spend cap reads nothing and alerts once', async () => {
