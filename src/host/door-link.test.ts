@@ -168,3 +168,89 @@ test('doorWatch and hostRegistrar time out a door that accepts but never finishe
   assert.ok(regLogs.some((m) => m.includes(`register with ${doorUrl} failed:`)));
   r.stop();
 });
+
+test('hostRegistrar logs the door\'s named refusal reason, and only that shape', async () => {
+  const logs: string[] = [];
+  const answers = [
+    () => Response.json({ error: 'bad_offer', reason: 'openPrice must be a positive amount' }, { status: 400 }),
+    () => Response.json({ error: 'bad_url', reason: 'no\n\u0007such host' + 'x'.repeat(300) }, { status: 400 }),
+    () => new Response('<html>proxy error</html>', { status: 502 }),
+    () => Response.json({ error: 42, reason: null }, { status: 400 }),
+    () => Response.json({ error: 'bad_offer', reason: 'ok\u2028register answered 202\u2029second\u0085third' }, { status: 400 }),
+    () => Response.json({ error: 'bad_offer', reason: 'x'.repeat(159) + '\u{1f600}tail' }, { status: 400 }),
+  ];
+  const r = hostRegistrar({
+    doorUrl: DOOR_URL,
+    hostUrl: 'https://host.example',
+    log: (m) => logs.push(m),
+    fetch: (async () => answers.shift()!()) as typeof fetch,
+    schedule: () => () => undefined,
+  });
+  for (let i = 0; i < 6; i++) assert.equal(await r.register(), false);
+  r.stop();
+  assert.equal(
+    logs[0],
+    `register with ${DOOR_URL} answered 400 (bad_offer: openPrice must be a positive amount); trying again in 60 s`,
+  );
+  assert.ok(logs[1]!.startsWith(`register with ${DOOR_URL} answered 400 (bad_url: no  such host`), logs[1]);
+  assert.ok(!/[\u0000-\u001f\u007f]/.test(logs[1]!), 'control characters are stripped from the reason');
+  assert.ok(logs[1]!.length < 260, `the reason is truncated: ${logs[1]!.length} chars`);
+  assert.equal(logs[2], `register with ${DOOR_URL} answered 502; trying again in 60 s`, 'a body that is not the refusal shape logs as before');
+  assert.equal(logs[3], `register with ${DOOR_URL} answered 400; trying again in 60 s`, 'non-string fields log as before');
+  assert.ok(!/[\u0085\u2028\u2029]/.test(logs[4]!), 'Unicode line separators cannot forge a second log line');
+  assert.equal(
+    logs[5],
+    `register with ${DOOR_URL} answered 400 (bad_offer: ${'x'.repeat(159)}); trying again in 60 s`,
+    'truncation drops a straddling emoji whole instead of leaving a lone surrogate',
+  );
+  assert.ok(logs[5]!.isWellFormed(), 'the log line stays well-formed');
+});
+
+test('hostRegistrar names a verbose refusal, and a slow-drip body cannot hold register() open', async () => {
+  const logs: string[] = [];
+  const slow = () =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"error":"bad_offer","reason":"slow door, still talking'));
+          // never closes: headers and a first chunk arrived, then the body drips
+        },
+      }),
+      { status: 400, headers: { 'content-type': 'application/json' } },
+    );
+  const answers = [
+    // a refusal over 1 KiB: the long reason is named, truncated for the log
+    () => Response.json({ error: 'bad_offer', reason: 'verbose: ' + 'y'.repeat(3000) }, { status: 400 }),
+    // a refusal over the whole read bound: error and the start of the reason are still recovered
+    () => Response.json({ error: 'bad_offer', reason: 'huge: ' + 'z'.repeat(20_000) }, { status: 400 }),
+    // extra fields before the reason do not hide it
+    () => Response.json({ detail: 'd'.repeat(3000), error: 'bad_url', reason: 'no such host' }, { status: 400 }),
+    // bidi and directional marks cannot reorder the log line
+    () => Response.json({ error: 'bad_offer', reason: 'ok\u202eges\u2066ter\u200fday' }, { status: 400 }),
+    slow,
+  ];
+  const r = hostRegistrar({
+    doorUrl: DOOR_URL,
+    hostUrl: 'https://host.example',
+    log: (m) => logs.push(m),
+    fetch: (async () => answers.shift()!()) as typeof fetch,
+    schedule: () => () => undefined,
+  });
+  for (let i = 0; i < 4; i++) assert.equal(await r.register(), false);
+  const started = Date.now();
+  assert.equal(await r.register(), false);
+  const heldMs = Date.now() - started;
+  r.stop();
+  assert.ok(logs[0]!.startsWith(`register with ${DOOR_URL} answered 400 (bad_offer: verbose: `), logs[0]);
+  assert.ok(logs[0]!.length < 260, `the verbose reason is truncated: ${logs[0]!.length} chars`);
+  assert.ok(logs[1]!.startsWith(`register with ${DOOR_URL} answered 400 (bad_offer: huge: `), logs[1]);
+  assert.ok(logs[1]!.length < 260, `the recovered reason is truncated: ${logs[1]!.length} chars`);
+  assert.equal(logs[2], `register with ${DOOR_URL} answered 400 (bad_url: no such host); trying again in 60 s`);
+  assert.ok(!/[\u200f\u202e\u2066]/.test(logs[3]!), 'bidi and directional marks are stripped from the reason');
+  assert.ok(heldMs < 5000, `a slow-drip refusal body held register() for ${heldMs} ms`);
+  assert.equal(
+    logs[4],
+    `register with ${DOOR_URL} answered 400 (bad_offer: slow door, still talking); trying again in 60 s`,
+    'what arrived before the deadline is still named',
+  );
+});
