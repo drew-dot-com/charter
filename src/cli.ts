@@ -238,8 +238,8 @@ function leaseProgress(d: CliDeps, json: boolean | undefined): (e: LeaseEvent) =
   };
 }
 
-/** Text a host sent, for a terminal: no control characters but tabs and newlines, so it cannot move the cursor or hide a line. */
-const plain = (s: string): string => s.replace(/\r\n/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
+/** Text a host sent, for a terminal: no control or bidi-override characters but tabs and newlines, so it cannot move the cursor, reorder or hide a line. */
+const plain = (s: string): string => s.replace(/\r\n/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '');
 
 /** A Rattle result as text: what Rattle reported and its message, then the program's output and how it ended. */
 function rattleLines(r: RattleResult, leaseId: string): string[] {
