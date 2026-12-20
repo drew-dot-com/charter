@@ -121,7 +121,7 @@ test('renew stops after a paid tick whose answer names no paid time, instead of 
 });
 
 test('the payment policy signs only exact USDC on Base to the door payee, at or under the cap', () => {
-  const ok = { scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAYEE, amount: '7000' };
+  const ok = { scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAYEE, amount: '7000', maxTimeoutSeconds: 300, extra: { name: 'USD Coin', version: '2' } };
   const policy = onlyDoorExact(PAYEE.toLowerCase(), 10000n);
   const kept = policy(2, [
     { ...ok, scheme: 'batch-settlement' },
@@ -131,8 +131,18 @@ test('the payment policy signs only exact USDC on Base to the door payee, at or 
     { ...ok, network: 'eip155:1' },
     { ...ok, asset: '0x0000000000000000000000000000000000000001' },
     { ...ok, amount: '7e3' },
+    { ...ok, amount: '0' },
+    { ...ok, maxTimeoutSeconds: 301 },
+    { ...ok, maxTimeoutSeconds: 315360000 },
+    { ...ok, maxTimeoutSeconds: '300' },
+    { ...ok, maxTimeoutSeconds: 0 },
+    { ...ok, maxTimeoutSeconds: undefined },
+    { ...ok, extra: { assetTransferMethod: 'permit2' } },
   ]);
   assert.deepEqual(kept, [ok]);
+  // Positive controls: the shortest timeout, and EIP-3009 named or unnamed.
+  for (const good of [{ ...ok, maxTimeoutSeconds: 1 }, { ...ok, extra: { assetTransferMethod: 'eip3009' } }, { ...ok, extra: undefined }])
+    assert.deepEqual(policy(2, [good]), [good]);
 });
 
 // ---- receipt and pin ----
@@ -278,7 +288,7 @@ test('pin and receipt check the lease before any money moves', async () => {
 test('the default hour cap is 0.02 USDC: 20000 is signed, 20001 is not', () => {
   assert.equal(DEFAULT_MAX_TICK, 20000n);
   const policy = onlyDoorExact(PAYEE.toLowerCase(), DEFAULT_MAX_TICK);
-  const req = (amount) => ({ scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAYEE, amount });
+  const req = (amount) => ({ scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAYEE, amount, maxTimeoutSeconds: 300 });
   assert.equal(policy(2, [req('20000')]).length, 1);
   assert.equal(policy(2, [req('20001')]).length, 0);
 });

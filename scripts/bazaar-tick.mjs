@@ -13,7 +13,8 @@
 // probes the lease DRY_RUN_LEASE names (any lease the door has seen; default: the first batch
 // lease from 2026-10-20, whose tick index is past so the probe is refused before any payment
 // when the index is wrong, and challenged with a 402 when it is right).
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { privateKeyToAccount } from 'viem/accounts';
 import { ExactEvmScheme } from '@x402/evm/exact/client';
 import { decodePaymentResponseHeader, wrapFetchWithPaymentFromConfig } from '@x402/fetch';
@@ -58,120 +59,184 @@ async function listed(payTo) {
   return mine.length ? `LISTED: ${mine.map((i) => i.resource).join(', ')}` : `not listed: the catalog has ${pagination?.total ?? items.length} entries for payee ${payTo}, none from this door`;
 }
 
-const door = await json(await fetch(`${DOOR}/v1/door`));
-log(`door pays to ${door.payTo} on ${door.network}`);
-const offer = await pickOffer();
+export const BASE = 'eip155:8453';
+export const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 
-const job = { offerId: offer.offerId, python: { script: `print("charter bazaar ${viaRent ? 'rent' : 'tick'}")\n` } };
-
-if (dryRun && viaRent) {
-  const res = await fetch(`${DOOR}/v1/rent`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(job) });
-  log(`probe POST /v1/rent (python job) -> ${res.status}`);
-  const header = res.headers.get('payment-required');
-  if (res.status === 402 && header) {
-    const required = b64json(header);
-    log(`accepts ${required.accepts.map((a) => `${a.scheme} ${a.amount} to ${a.payTo} on ${a.network}`).join('; ')}`);
-    log(`bazaar declaration ${required.extensions?.bazaar ? 'present' : 'MISSING'}`);
-  } else {
-    log('no 402 to inspect:', JSON.stringify(await json(res)));
-  }
-  log(await listed(door.payTo));
-  log('dry run over, nothing paid');
-  process.exit(0);
+/**
+ * The payment policy: of what a 402 offers, only `exact` in USDC on Base, to the door's own payee, at
+ * above zero and no more than `maxTick`, on the door's own terms: a `maxTimeoutSeconds` of 1 to 300
+ * (the longest the door's seller asks, so the signed authorization cannot be settled years later) and
+ * EIP-3009, never Permit2. Nothing left means nothing is signed.
+ */
+export function onlyDoorExact(payTo, maxTick) {
+  return (_version, reqs) =>
+    reqs.filter((r) => {
+      const method = r.extra && typeof r.extra === 'object' ? r.extra.assetTransferMethod : undefined;
+      const amount = /^\d+$/.test(String(r.amount)) ? BigInt(String(r.amount)) : 0n;
+      return (
+        r.scheme === 'exact' &&
+        r.network === BASE &&
+        String(r.asset).toLowerCase() === BASE_USDC.toLowerCase() &&
+        String(r.payTo).toLowerCase() === String(payTo).toLowerCase() &&
+        amount > 0n &&
+        amount <= maxTick &&
+        (method === undefined || method === 'eip3009') &&
+        typeof r.maxTimeoutSeconds === 'number' &&
+        Number.isSafeInteger(r.maxTimeoutSeconds) &&
+        r.maxTimeoutSeconds > 0 &&
+        r.maxTimeoutSeconds <= 300
+      );
+    });
 }
 
-if (dryRun) {
-  const lease = process.env.DRY_RUN_LEASE ?? '811904795c4b68fcfd8a9020dfc03e50';
-  const res = await fetch(`${DOOR}/v1/leases/${lease}/ticks`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ index: 1 }) });
-  log(`probe POST /v1/leases/${lease.slice(0, 8)}…/ticks {index: 1} -> ${res.status}`);
-  const header = res.headers.get('payment-required');
-  if (res.status === 402 && header) {
-    const required = b64json(header);
-    log(`accepts ${required.accepts.map((a) => `${a.scheme} ${a.amount} on ${a.network}`).join('; ')} (this lease's own price snapshot, not the live offer above)`);
-    log(`bazaar declaration ${required.extensions?.bazaar ? 'present' : 'MISSING'}; description: ${required.resource?.description ?? ''}`);
-    log('an exact-only client would pick:', required.accepts.find((a) => a.scheme === 'exact') ? 'exact (one authorization, no deposit)' : 'nothing');
-  } else {
-    log('no 402 to inspect:', JSON.stringify(await json(res)));
-  }
-  log(await listed(door.payTo));
-  log('dry run over, nothing paid');
-  process.exit(0);
+/**
+ * What this run may sign, read off the door's and the offer's answers before any key is read: the
+ * door's payee on Base, and the offer's tick price as the cap. Null when either does not check out,
+ * so the caller refuses and signs nothing instead of signing whatever a 402 asks.
+ */
+export function checkedTerms(door, offer) {
+  if (!door || door.network !== BASE || !ADDRESS.test(String(door.payTo ?? ''))) return null;
+  const raw = offer?.tickPrice;
+  const cap =
+    typeof raw === 'string' && /^\d+$/.test(raw) ? BigInt(raw)
+    : typeof raw === 'number' && Number.isSafeInteger(raw) ? BigInt(raw)
+    : 0n;
+  return cap > 0n ? { payTo: door.payTo, cap } : null;
 }
 
-const keyFile = process.env.BAZAAR_KEY_FILE;
-if (!keyFile) {
-  console.error('BAZAAR_KEY_FILE is not set (or pass --dry-run)');
-  process.exit(2);
-}
-if (!existsSync(keyFile)) {
-  console.error(`${keyFile} does not exist. Make one with: node deploy/door/new-claim-key.mjs ${keyFile} (prints the address to fund with USDC on Base)`);
-  process.exit(2);
-}
-const account = privateKeyToAccount(readFileSync(keyFile, 'utf8').trim());
-log(`paying from ${account.address}; this spends one tick, ${offer.tickPrice} micro-USDC, and nothing more`);
-
-// Exact only: one EIP-3009 authorization for the tick, no channel deposit to refund later.
-const paidFetch = wrapFetchWithPaymentFromConfig(fetch, { schemes: [{ network: 'eip155:8453', client: new ExactEvmScheme(account) }] });
-
-let id;
-if (viaRent) {
-  // One paid call: the door opens the lease and pays tick 0; a non-2xx never settles.
-  const rent = await paidFetch(`${DOOR}/v1/rent`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(job) });
-  const body = await json(rent);
-  if (rent.status !== 200) {
-    console.error(`rent refused ${rent.status}:`, JSON.stringify(body), '(a non-2xx never settles; nothing was charged)');
-    // An x402 v2 refusal carries its reason in a header, not the body.
-    for (const h of ['payment-required', 'payment-response']) {
-      const v = rent.headers.get(h);
-      if (!v) continue;
-      try {
-        const d = JSON.parse(Buffer.from(v, 'base64').toString());
-        console.error(`${h}:`, JSON.stringify({ error: d.error, errorReason: d.errorReason, errorMessage: d.errorMessage, success: d.success }));
-      } catch {
-        console.error(`${h}: (not base64 JSON)`);
-      }
-    }
+async function main() {
+  const door = await json(await fetch(`${DOOR}/v1/door`));
+  log(`door pays to ${door.payTo} on ${door.network}`);
+  const offer = await pickOffer();
+  const terms = checkedTerms(door, offer);
+  if (!terms) {
+    console.error('the door or offer answer does not check out (payee, network or tick price): nothing signed');
     process.exit(1);
   }
-  id = body.leaseId;
-  const receipt = rent.headers.get('payment-response');
+
+  const job = { offerId: offer.offerId, python: { script: `print("charter bazaar ${viaRent ? 'rent' : 'tick'}")\n` } };
+
+  if (dryRun && viaRent) {
+    const res = await fetch(`${DOOR}/v1/rent`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(job) });
+    log(`probe POST /v1/rent (python job) -> ${res.status}`);
+    const header = res.headers.get('payment-required');
+    if (res.status === 402 && header) {
+      const required = b64json(header);
+      log(`accepts ${required.accepts.map((a) => `${a.scheme} ${a.amount} to ${a.payTo} on ${a.network}`).join('; ')}`);
+      log(`bazaar declaration ${required.extensions?.bazaar ? 'present' : 'MISSING'}`);
+    } else {
+      log('no 402 to inspect:', JSON.stringify(await json(res)));
+    }
+    log(await listed(door.payTo));
+    log('dry run over, nothing paid');
+    process.exit(0);
+  }
+
+  if (dryRun) {
+    const lease = process.env.DRY_RUN_LEASE ?? '811904795c4b68fcfd8a9020dfc03e50';
+    const res = await fetch(`${DOOR}/v1/leases/${lease}/ticks`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ index: 1 }) });
+    log(`probe POST /v1/leases/${lease.slice(0, 8)}…/ticks {index: 1} -> ${res.status}`);
+    const header = res.headers.get('payment-required');
+    if (res.status === 402 && header) {
+      const required = b64json(header);
+      log(`accepts ${required.accepts.map((a) => `${a.scheme} ${a.amount} on ${a.network}`).join('; ')} (this lease's own price snapshot, not the live offer above)`);
+      log(`bazaar declaration ${required.extensions?.bazaar ? 'present' : 'MISSING'}; description: ${required.resource?.description ?? ''}`);
+      log('an exact-only client would pick:', required.accepts.find((a) => a.scheme === 'exact') ? 'exact (one authorization, no deposit)' : 'nothing');
+    } else {
+      log('no 402 to inspect:', JSON.stringify(await json(res)));
+    }
+    log(await listed(door.payTo));
+    log('dry run over, nothing paid');
+    process.exit(0);
+  }
+
+  const keyFile = process.env.BAZAAR_KEY_FILE;
+  if (!keyFile) {
+    console.error('BAZAAR_KEY_FILE is not set (or pass --dry-run)');
+    process.exit(2);
+  }
+  if (!existsSync(keyFile)) {
+    console.error(`${keyFile} does not exist. Make one with: node deploy/door/new-claim-key.mjs ${keyFile} (prints the address to fund with USDC on Base)`);
+    process.exit(2);
+  }
+  const account = privateKeyToAccount(readFileSync(keyFile, 'utf8').trim());
+  log(`paying from ${account.address}; this spends one tick, ${offer.tickPrice} micro-USDC, and nothing more`);
+
+  // Exact only: one EIP-3009 authorization for the tick, no channel deposit to refund later.
+  const paidFetch = wrapFetchWithPaymentFromConfig(fetch, {
+    schemes: [{ network: BASE, client: new ExactEvmScheme(account) }],
+    policies: [onlyDoorExact(terms.payTo, terms.cap)],
+  });
+
+  let id;
+  if (viaRent) {
+    // One paid call: the door opens the lease and pays tick 0; a non-2xx never settles.
+    const rent = await paidFetch(`${DOOR}/v1/rent`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(job) });
+    const body = await json(rent);
+    if (rent.status !== 200) {
+      console.error(`rent refused ${rent.status}:`, JSON.stringify(body), '(a non-2xx never settles; nothing was charged)');
+      // An x402 v2 refusal carries its reason in a header, not the body.
+      for (const h of ['payment-required', 'payment-response']) {
+        const v = rent.headers.get(h);
+        if (!v) continue;
+        try {
+          const d = JSON.parse(Buffer.from(v, 'base64').toString());
+          console.error(`${h}:`, JSON.stringify({ error: d.error, errorReason: d.errorReason, errorMessage: d.errorMessage, success: d.success }));
+        } catch {
+          console.error(`${h}: (not base64 JSON)`);
+        }
+      }
+      process.exit(1);
+    }
+    id = body.leaseId;
+    const receipt = rent.headers.get('payment-response');
+    const settled = receipt ? decodePaymentResponseHeader(receipt) : undefined;
+    log(`rented lease ${id}: paidIntervals ${body.paidIntervals}; settle tx ${settled?.transaction ?? '(no receipt header)'} on ${settled?.network ?? '?'}`);
+    if (settled?.transaction) log(`https://basescan.org/tx/${settled.transaction}`);
+  } else {
+  const opened = await json(await fetch(`${DOOR}/v1/leases`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(job) }));
+  if (!opened.leaseId || opened.state !== 'awaiting_first_tick') {
+    console.error('open refused, nothing paid:', JSON.stringify(opened));
+    process.exit(1);
+  }
+  id = opened.leaseId;
+  log(`lease ${id} opened (free); paying tick 0 within the host's grace`);
+
+  const tick = await paidFetch(`${DOOR}/v1/leases/${id}/ticks`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ index: 0 }) });
+  const body = await json(tick);
+  if (tick.status !== 200) {
+    console.error(`tick refused ${tick.status}:`, JSON.stringify(body), '(a non-2xx never settles; nothing was charged)');
+    process.exit(1);
+  }
+  const receipt = tick.headers.get('payment-response');
   const settled = receipt ? decodePaymentResponseHeader(receipt) : undefined;
-  log(`rented lease ${id}: paidIntervals ${body.paidIntervals}; settle tx ${settled?.transaction ?? '(no receipt header)'} on ${settled?.network ?? '?'}`);
+  log(`tick 0 paid: paidIntervals ${body.paidIntervals}; settle tx ${settled?.transaction ?? '(no receipt header)'} on ${settled?.network ?? '?'}`);
   if (settled?.transaction) log(`https://basescan.org/tx/${settled.transaction}`);
-} else {
-const opened = await json(await fetch(`${DOOR}/v1/leases`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(job) }));
-if (!opened.leaseId || opened.state !== 'awaiting_first_tick') {
-  console.error('open refused, nothing paid:', JSON.stringify(opened));
-  process.exit(1);
-}
-id = opened.leaseId;
-log(`lease ${id} opened (free); paying tick 0 within the host's grace`);
+  }
 
-const tick = await paidFetch(`${DOOR}/v1/leases/${id}/ticks`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ index: 0 }) });
-const body = await json(tick);
-if (tick.status !== 200) {
-  console.error(`tick refused ${tick.status}:`, JSON.stringify(body), '(a non-2xx never settles; nothing was charged)');
-  process.exit(1);
-}
-const receipt = tick.headers.get('payment-response');
-const settled = receipt ? decodePaymentResponseHeader(receipt) : undefined;
-log(`tick 0 paid: paidIntervals ${body.paidIntervals}; settle tx ${settled?.transaction ?? '(no receipt header)'} on ${settled?.network ?? '?'}`);
-if (settled?.transaction) log(`https://basescan.org/tx/${settled.transaction}`);
+  // The script finishes inside its one interval. No second tick, ever: maxIntervals is 1.
+  let lease;
+  for (let i = 0; i < 24; i++) {
+    await sleep(5000);
+    lease = (await json(await fetch(`${DOOR}/v1/leases/${id}`))).lease;
+    if (lease?.state === 'done' || lease?.state === 'closed') break;
+  }
+  log(`lease ${lease?.state ?? 'unknown'}${lease?.closedReason ? ` (${lease.closedReason})` : ''}, ${lease?.outputParts ?? 0} output part(s)`);
+  if (lease?.outputParts) {
+    // A part is an envelope {part, parts, data}: data is the job's JSON, base64.
+    const part = await json(await fetch(`${DOOR}/v1/leases/${id}/output/0`));
+    const out = typeof part.data === 'string' ? b64json(part.data) : part;
+    log(`job exit ${out.exitCode ?? '?'}, stdout: ${JSON.stringify(out.stdout ?? out)}`);
+  }
+  log(await listed(door.payTo));
+  log('done; a catalog that lists from settled payments may take a while to show the entry: rerun with --dry-run to check');
 }
 
-// The script finishes inside its one interval. No second tick, ever: maxIntervals is 1.
-let lease;
-for (let i = 0; i < 24; i++) {
-  await sleep(5000);
-  lease = (await json(await fetch(`${DOOR}/v1/leases/${id}`))).lease;
-  if (lease?.state === 'done' || lease?.state === 'closed') break;
+// Only when run, not when a test imports it.
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((e) => {
+    console.error(String(e?.message ?? e));
+    process.exit(1);
+  });
 }
-log(`lease ${lease?.state ?? 'unknown'}${lease?.closedReason ? ` (${lease.closedReason})` : ''}, ${lease?.outputParts ?? 0} output part(s)`);
-if (lease?.outputParts) {
-  // A part is an envelope {part, parts, data}: data is the job's JSON, base64.
-  const part = await json(await fetch(`${DOOR}/v1/leases/${id}/output/0`));
-  const out = typeof part.data === 'string' ? b64json(part.data) : part;
-  log(`job exit ${out.exitCode ?? '?'}, stdout: ${JSON.stringify(out.stdout ?? out)}`);
-}
-log(await listed(door.payTo));
-log('done; a catalog that lists from settled payments may take a while to show the entry: rerun with --dry-run to check');

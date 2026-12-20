@@ -23,7 +23,7 @@ function fake(door: { payTo?: string; network?: string } = {}, extra?: (url: str
 const mk = (f: typeof fetch, over: Record<string, unknown> = {}) =>
   doorClient({ doorUrl: 'https://door.test/', key: KEY, fundToken: 'tok', maxTickMicro: 10000n, fetch: f, ...over } as never);
 
-const req = (o: Record<string, unknown> = {}) => ({ scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAYTO, amount: '7000', ...o });
+const req = (o: Record<string, unknown> = {}) => ({ scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAYTO, amount: '7000', maxTimeoutSeconds: 300, extra: { name: 'USD Coin', version: '2' }, ...o });
 const policy = onlyDoorExact(PAYTO, 10000n);
 const kept = (o: Record<string, unknown>) => (policy(2, [req(o)] as never) as unknown[]).length;
 
@@ -55,6 +55,20 @@ test('the policy drops batch, other payees, other networks, other assets and a p
   assert.equal(kept({ amount: '10001' }), 0, 'cap');
   assert.equal(kept({ amount: '1e3' }), 0, 'not decimal');
   assert.equal(kept({ amount: '-5' }), 0, 'negative');
+  assert.equal(kept({ amount: '0' }), 0, 'zero');
+});
+
+test('the policy bounds the terms it signs: a timeout past 300 or a Permit2 transfer is dropped', () => {
+  assert.equal(kept({ maxTimeoutSeconds: 1 }), 1, 'shortest timeout kept');
+  assert.equal(kept({ maxTimeoutSeconds: 300 }), 1, 'the door seller timeout kept');
+  assert.equal(kept({ extra: { assetTransferMethod: 'eip3009' } }), 1, 'eip3009 kept');
+  assert.equal(kept({ extra: undefined }), 1, 'no method named kept');
+  assert.equal(kept({ maxTimeoutSeconds: 301 }), 0, 'past the door seller timeout');
+  assert.equal(kept({ maxTimeoutSeconds: 315360000 }), 0, 'ten years');
+  assert.equal(kept({ maxTimeoutSeconds: '300' }), 0, 'timeout not a number');
+  assert.equal(kept({ maxTimeoutSeconds: 0 }), 0, 'zero timeout');
+  assert.equal(kept({ maxTimeoutSeconds: undefined }), 0, 'no timeout named');
+  assert.equal(kept({ extra: { assetTransferMethod: 'permit2' } }), 0, 'permit2');
 });
 
 test('get() reads without a bearer, never follows redirects, parses JSON or null', async () => {

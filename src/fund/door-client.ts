@@ -25,20 +25,41 @@ export interface DoorClient {
   payTo: string;
 }
 
-interface Requirement { scheme?: string; network?: string; asset?: string; payTo?: string; amount?: string }
+interface Requirement {
+  scheme?: string;
+  network?: string;
+  asset?: string;
+  payTo?: string;
+  amount?: string;
+  maxTimeoutSeconds?: unknown;
+  extra?: { assetTransferMethod?: unknown } | null;
+}
 
-/** Of what a 402 offers, only `exact` USDC on Base, to `payTo`, at a decimal amount no more than `maxTick`. */
+/**
+ * Of what a 402 offers, only `exact` USDC on Base, to `payTo`, at a decimal amount above zero and no
+ * more than `maxTick`, on the door's own terms: a `maxTimeoutSeconds` of 1 to 300 (the longest the
+ * door's seller asks, so the signed authorization cannot be settled years later) and EIP-3009, never
+ * Permit2. Nothing left means nothing is signed.
+ */
 export function onlyDoorExact(payTo: string, maxTick: bigint) {
   return (_version: number, reqs: Requirement[]) =>
-    reqs.filter(
-      (r) =>
+    reqs.filter((r) => {
+      const method = r.extra && typeof r.extra === 'object' ? r.extra.assetTransferMethod : undefined;
+      const amount = /^\d+$/.test(String(r.amount)) ? BigInt(String(r.amount)) : 0n;
+      return (
         r.scheme === 'exact' &&
         r.network === BASE &&
         String(r.asset).toLowerCase() === BASE_USDC.toLowerCase() &&
         String(r.payTo).toLowerCase() === String(payTo).toLowerCase() &&
-        /^\d+$/.test(String(r.amount)) &&
-        BigInt(String(r.amount)) <= maxTick,
-    );
+        amount > 0n &&
+        amount <= maxTick &&
+        (method === undefined || method === 'eip3009') &&
+        typeof r.maxTimeoutSeconds === 'number' &&
+        Number.isSafeInteger(r.maxTimeoutSeconds) &&
+        r.maxTimeoutSeconds > 0 &&
+        r.maxTimeoutSeconds <= 300
+      );
+    });
 }
 
 /** The amount of the requirement a payment header signed for, or undefined when it names none. */
