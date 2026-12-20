@@ -42,8 +42,13 @@ if [ ! -r "$LEDGER" ]; then echo "skip: no ledger at $LEDGER"; exit 0; fi
 if [ -z "$DOOR" ]; then echo "skip: CHARTER_DOOR_URL is not set"; exit 0; fi
 
 now_ms=$(( $(date +%s) * 1000 ))
+# A row that is not a lease record (no offer, a torn field) is skipped on its own: letting jq
+# error on it would report the whole ledger as unparseable and probe no home at all.
 live=$(jq -r --argjson now "$now_ms" '
-  .[] | select((.stopped // false) == false)
+  .[] | select(type == "object")
+      | select((.leaseId | type) == "string" and (.createdAt | type) == "number"
+               and (.ticksPaidToHost | type) == "number" and ((.offer.intervalSeconds? // null) | type) == "number")
+      | select((.stopped // false) == false)
       | select((.createdAt + (.ticksPaidToHost * .offer.intervalSeconds * 1000 * (if .slept then 12 else 1 end))) > $now)
       | .leaseId' "$LEDGER" 2>/dev/null)
 if [ $? -ne 0 ]; then echo "skip: $LEDGER does not parse"; exit 0; fi
