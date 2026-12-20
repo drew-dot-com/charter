@@ -94,7 +94,7 @@ rows=$(jq -r --slurpfile homes "$DATA/homes.json" '
   | group_by(.homeId)[] | max_by(.createdAt)
   | [ .homeId, .id, .state, (.closedReason // "-"), ((.paidThrough // 0) / 1000 | floor), (.paidIntervals // 0), (.job.image // "-"),
       (($kept[.homeId].lastClosedAt // 0) / 1000 | floor), ((.startedAt // .createdAt // 0) / 1000 | floor),
-      (.access.ssh.host // "-"), (.access.ssh.port // 0),
+      (.access.ssh.host // "-"), (.access.ssh.port // 22),
       (if .sleep != null and .sleep.phase != "awake" then "asleep" else "-" end) ] | @tsv' "$DATA/leases.json") || { echo "home-watch: leases.json did not parse"; exit 1; }
 
 utc() { date -u -d "@$1" +%Y-%m-%dT%H:%MZ; }
@@ -137,6 +137,9 @@ reach_check() {
     port=22
   fi
   [ -n "$host" ] || { echo "skip reach $short: no address yet"; return; }
+  # A lease whose access names a host but no port is probed on SSH's own port,
+  # as charter-home-ssh-check.sh does, not on port 0, which answers nothing.
+  [ "$port" = 0 ] && port=22
   case "$host" in *.anyone|*.onion) kind=onion where="$host" ;; *) kind=ssh where="$host:$port" ;; esac
   key="$kind-$home" mf="$CHARTER_OPS_STATE/$kind-$home.misses"
   [ $(( (now - started) / 60 )) -ge "$ONION_GRACE" ] || { echo "skip $kind $short: started under $ONION_GRACE min ago"; return; }
