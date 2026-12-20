@@ -66,6 +66,10 @@ test('readCrate refuses a folder that would not build as sent, and says why', ()
   symlinkSync(join(outside, 'secret.rt'), join(linked, 'src/secret.rt'));
   const linkedFolder = crate(ROOT);
   symlinkSync(outside, join(linkedFolder, 'specs'));
+  const dirCode = crate(ROOT);
+  mkdirSync(join(dirCode, 'src/helper.rt'));
+  const dirProof = crate(ROOT);
+  mkdirSync(join(dirProof, 'proofs/Lib.antt'), { recursive: true });
   const cases: [RegExp, string][] = [
     [/no folder/, join(outside, 'missing')],
     [/is not a folder/, join(outside, 'secret.rt')],
@@ -75,6 +79,8 @@ test('readCrate refuses a folder that would not build as sent, and says why', ()
     [/proofs\/x\.rt is not a file/, crate({ ...ROOT, 'proofs/x.rt': '' })],
     [/src\/secret\.rt is a symlink/, linked],
     [/specs is a symlink/, linkedFolder],
+    [/src\/helper\.rt is not a regular file/, dirCode],
+    [/proofs\/Lib\.antt is not a regular file/, dirProof],
     [/not UTF-8/, crate({ 'src/main.rt': Buffer.from([0xff, 0xfe]) })],
     [/the most is/, crate({ 'src/main.rt': 'x'.repeat(MAX_RATTLE_BYTES + 1) })],
   ];
