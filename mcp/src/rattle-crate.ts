@@ -143,7 +143,7 @@ export function rattleView(v: unknown, maxText: number): Record<string, unknown>
     axioms: axioms ?? null,
     log: ends(log, maxText),
     program: programBytes === undefined ? 'none' : `${programBytes} bytes, x86-64 Linux (not returned here; it is base64 in the raw output parts)`,
-    ended: runLine(r),
-    run: run === undefined ? null : 'error' in run ? { error: ends(run.error, maxText) } : { ...run, stdout: ends(run.stdout, maxText), stderr: ends(run.stderr, maxText) },
+    ended: ends(runLine(r), maxText),
+    run: run === undefined ? null : 'error' in run ? { error: ends(run.error, maxText) } : { ...run, signal: run.signal === null ? null : ends(run.signal, maxText), stdout: ends(run.stdout, maxText), stderr: ends(run.stderr, maxText) },
   };
 }
