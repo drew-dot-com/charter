@@ -150,3 +150,14 @@ test('rattleView leaves the program out, leads with the verdict, and keeps both 
   assert.equal((v.run as { stdout: string }).stdout, 'hi\n');
   assert.equal(rattleView({ kind: 'python' }, 100), undefined);
 });
+
+test('rattleView cuts a long signal and a long start error to the same budget as the log', () => {
+  const signal = `SIG${'X'.repeat(5000)}`;
+  const v = rattleView({ ...RESULT, run: { ...RESULT.run, exitCode: null, signal } }, 100)!;
+  assert.ok((v.run as { signal: string }).signal.length < 200);
+  assert.match((v.run as { signal: string }).signal, /\[cut: \d+ characters\]/);
+  assert.ok(String(v.ended).length < 200);
+  const e = rattleView({ ...RESULT, run: { error: 'E'.repeat(5000) } }, 100)!;
+  assert.ok(String(e.ended).length < 200);
+  assert.match(String(e.ended), /could not be started/);
+});
