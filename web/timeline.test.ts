@@ -55,3 +55,13 @@ test('a stale status never adds an event: the lease only moves forward', () => {
   observe(s, { ...base, state: 'awaiting_first_tick' }, 3_000);
   assert.equal(s.events.length, 1);
 });
+
+test('a lease that closes with fewer intervals than the page saw still tells its close and landing', () => {
+  const s = newTimeline();
+  // The page read the lease while a tick was recorded; its payment then did not settle, so
+  // the host took that interval back and the lease later closed one interval short.
+  observe(s, { ...base, state: 'running', paidIntervals: 2, paidThrough: 61_000 }, 1_000);
+  observe(s, { ...base, state: 'closed', paidIntervals: 1, closedReason: 'missed_tick', landing: { chain: 'base', tx: '0x' + 'ab'.repeat(32), shared: false } }, 70_000);
+  assert.deepEqual(texts(s).slice(1), ['Lease closed: a payment was missed.', "The host's vouchers landed on chain."]);
+  assert.equal(s.seen?.state, 'closed');
+});
