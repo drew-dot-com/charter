@@ -183,3 +183,32 @@ test('pay() reports the exact amount it signed on a 2xx answer, and none on a re
   const { f: free } = fake({}, (u) => (u.endsWith('/v1/free') ? json(200, {}) : undefined));
   assert.equal((await (await mk(free)).pay('/v1/free', {})).paid, undefined, 'nothing asked, nothing paid');
 });
+
+test('a door answer past 16 MiB is stopped instead of buffered whole, status kept and body null', async () => {
+  let cancelled = false;
+  const chunk = new TextEncoder().encode(' '.repeat(1024 * 1024));
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      controller.enqueue(chunk);
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const { f } = fake({}, (u) => (u.endsWith('/v1/big') ? new Response(body) : undefined));
+  const c = await mk(f);
+  const a = await c.get('/v1/big');
+  assert.equal(a.status, 200);
+  assert.equal(a.body, null, 'an over-cap answer parses as no body, like an unparseable one');
+  assert.equal(cancelled, true, 'the reader is cancelled once the cap is crossed');
+  const { f: f2 } = fake({}, (u) =>
+    u.endsWith('/v1/big') ? json(200, { ok: true }, { 'content-length': String(64 * 1024 * 1024) }) : undefined,
+  );
+  assert.equal((await (await mk(f2)).get('/v1/big')).body, null, 'a declared length over the cap is refused before reading');
+  const { f: f3 } = fake({}, (u) =>
+    u.endsWith('/v1/big')
+      ? json(200, { ok: true }, { 'content-length': String(64 * 1024 * 1024), 'content-encoding': 'Identity' })
+      : undefined,
+  );
+  assert.equal((await (await mk(f3)).get('/v1/big')).body, null, 'a respelled Identity encoding is refused before reading too');
+});
