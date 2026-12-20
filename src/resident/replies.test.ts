@@ -603,6 +603,22 @@ test('halt tells Drew once and keeps the first halt time', async () => {
   assert.equal(kill.get().paused, true);
 });
 
+test('a halt whose Telegram send fails stays unannounced and is told on the next halt', async () => {
+  const { deps, store, kill, tg } = setup();
+  const send = tg.send.bind(tg);
+  tg.send = async () => {
+    throw new Error('telegram 503');
+  };
+  await halt(deps, 'two replies removed');
+  assert.equal(kill.get().paused, true, 'the halt itself still takes effect');
+  assert.equal(store.get().haltAnnounced, false, 'a failed send is not marked announced');
+  assert.equal(tg.sent.filter((m) => m.startsWith('resident halted')).length, 0);
+  tg.send = send;
+  await halt(deps, 'two replies removed');
+  assert.equal(tg.sent.filter((m) => m.startsWith('resident halted')).length, 1, 'the next tick retries the announcement');
+  assert.equal(store.get().haltAnnounced, true);
+});
+
 test('halt announces a halt the store set itself but never told', async () => {
   const { deps, store, tg } = setup();
   store.update((s) => {

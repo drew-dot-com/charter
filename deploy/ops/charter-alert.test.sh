@@ -86,5 +86,23 @@ NTFY_URL="$url" a m ok T fine; check_state "failed recovery send keeps state fai
 NTFY_URL="$url" a m ok T fine; check_state "retry after the channel recovers flips state to ok" m ok
 [ "$(grep -c ' RECOVERED ' "$T/alerts.log")" = 2 ] && echo "  pass: recovery logged once it is delivered" || { echo "  FAIL: RECOVERED count $(grep -c ' RECOVERED ' "$T/alerts.log")"; fails=$((fails + 1)); }
 
+# Half-configured Telegram (#674): either setting alone names a channel, and an unusable
+# one is a failed send, not log-only mode — no .alerted stamp, so the next check retries.
+TELEGRAM_CHAT_ID=42 a h fail T down; check_stamp "chat id without a token file leaves .alerted unset" h missing
+TELEGRAM_BOT_TOKEN_FILE="$T/no-such-token" TELEGRAM_CHAT_ID=42 a p fail T down; check_stamp "a missing token file leaves .alerted unset" p missing
+: > "$T/empty-token"
+TELEGRAM_BOT_TOKEN_FILE="$T/empty-token" TELEGRAM_CHAT_ID=42 a q fail T down; check_stamp "an empty token file leaves .alerted unset" q missing
+if grep -q 'telegram send FAILED' "$T/alerts.log"; then echo "  pass: the unusable channel is logged as a failed send";
+else echo "  FAIL: no telegram send FAILED in the log"; fails=$((fails + 1)); fi
+
+# Event mode reports delivery in its exit status (#639): a caller recording events as
+# seen must be able to tell a delivered event from one no channel took.
+TELEGRAM_CHAT_ID=42 a ev event T boom
+if [ "$?" != 0 ]; then echo "  pass: event with an unusable channel exits non-zero";
+else echo "  FAIL: event with an unusable channel exited 0"; fails=$((fails + 1)); fi
+a ev event T boom
+if [ "$?" = 0 ]; then echo "  pass: event with no channel configured stays log-only, exit 0";
+else echo "  FAIL: log-only event exited non-zero"; fails=$((fails + 1)); fi
+
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED: $fails"; exit 1; fi

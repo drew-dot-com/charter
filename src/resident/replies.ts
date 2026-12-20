@@ -150,7 +150,9 @@ export async function halt(deps: ResidentDeps, reason: string): Promise<void> {
         s.haltedAt = now;
         s.haltReason = reason;
       }
-      s.haltAnnounced = true;
+      // Not announced yet: the flag is set only once the Telegram send below lands, so a failed
+      // send leaves the halt unannounced and the next tick tells Drew then (#734).
+      s.haltAnnounced = false;
     });
   } catch {
     // best effort: the pause below still stops every send
@@ -169,7 +171,18 @@ export async function halt(deps: ResidentDeps, reason: string): Promise<void> {
   } catch {
     // best effort: haltPauseSeen stays false, so the next tick pauses again
   }
-  if (announce) await tell(deps.tg, scrub(`resident halted: ${reason}. Nothing is sent until /resume.`));
+  if (announce) {
+    try {
+      await deps.tg.send(scrub(`resident halted: ${reason}. Nothing is sent until /resume.`));
+      try {
+        deps.store.update((s) => void (s.haltAnnounced = true));
+      } catch {
+        // best effort: left false, the next tick announces again
+      }
+    } catch {
+      // The send failed: haltAnnounced stays false, so the next tick retries the announcement.
+    }
+  }
 }
 
 /**
