@@ -95,7 +95,9 @@ const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
  * future), the spend cap (already alerted today, or a day's spend that cannot cover the next call's dearest
  * cost: a post with a link by default, a full mentions page before that read), or the day's
  * Gemini calls used up. Both caps hold until the UTC day ends. Alerts: the kill switch once an hour (as `publish`
- * does), each cap once a day. `publish` re-checks its part before any X write.
+ * does), each cap once a day. A dry run is still refused by a cap already reached, but it never sets `capAlerted`
+ * (or sends its alert): that flag shuts the rest of the day, and a preview spends nothing. `publish` re-checks its
+ * part before any X write.
  */
 export async function blocked(deps: LoopDeps, now: number, reserveUsd: number = WORST_POST_COST): Promise<Block | undefined> {
   let block: Block | undefined;
@@ -117,7 +119,8 @@ export async function blocked(deps: LoopDeps, now: number, reserveUsd: number = 
       // A dearer-than-post reserve (the mentions page) that alone does not fit only skips that read:
       // it must not alert the day's cap shut while a post still fits under it.
       if (!s.capAlerted && s.spendUsdToday + WORST_POST_COST <= cap) return;
-      if (!s.capAlerted) {
+      // Live only, as in `publish`: a dry-run tick past the cap must not alert the day shut for live work.
+      if (deps.cfg.dryRun === false && !s.capAlerted) {
         s.capAlerted = true;
         alert = `spend cap reached: ${s.spendUsdToday.toFixed(3)} of ${cap} USD spent today, and the next X call can cost ${reserveUsd}. Posts and replies stop until the UTC day ends.`;
       }

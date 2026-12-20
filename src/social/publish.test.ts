@@ -190,6 +190,27 @@ test('dry-run previews do not spend the caps a later live post needs', async () 
   assert.deepEqual(s.repliedConversations, ['c1']);
 });
 
+test('a dry-run preview past the spend cap does not alert the day shut for a cheaper live post', async () => {
+  const dry = setup({ dryRun: true });
+  dry.state.update((s) => void (s.spendUsdToday = 1.9));
+  // A URL post costs 0.20: 1.90 + 0.20 passes the 2 cap, so the preview is refused...
+  assert.equal(await publish(dry.deps, event('e1', 'Receipt: https://basescan.org/tx/0xabc')), 'spend_cap');
+  let s = dry.state.get();
+  assert.equal(s.capAlerted, false, 'a preview sets no capAlerted: that flag shuts the rest of the day in blocked()');
+  assert.equal(s.spendUsdToday, 1.9);
+  assert.equal(dry.tg.sent.filter((m) => /spend cap/i.test(m)).length, 0, 'and sends no spend-cap alert');
+  // ...but going live, a plain 0.015 post still fits (1.915 <= 2) and posts.
+  const live = { ...dry.deps, cfg: { dryRun: false, spendCapUsdDay: 2 } };
+  assert.equal(await publish(live, event('e2')), 'posted');
+  s = dry.state.get();
+  assert.ok(Math.abs(s.spendUsdToday - 1.915) < 1e-9);
+  assert.equal(s.capAlerted, false);
+  // A live post past the cap still alerts the day shut, exactly once.
+  assert.equal(await publish(live, event('e3', 'Receipt: https://basescan.org/tx/0xabc')), 'spend_cap');
+  assert.equal(dry.state.get().capAlerted, true);
+  assert.equal(dry.tg.sent.filter((m) => /spend cap/i.test(m)).length, 1);
+});
+
 test('only dryRun === false posts live', async () => {
   const { deps, x } = setup();
   const loose = { ...deps, cfg: { ...deps.cfg, dryRun: undefined as unknown as boolean } };

@@ -126,7 +126,7 @@ const cfg: SocialConfig = {
 
 const files = (): ConfigFiles => ({ factsMd: '', rules: { banned: [...DEFAULT_BANNED] }, optins: { renters: {}, grants: {}, hosts: {} }, blocklist: new Set() });
 
-function setup(o: { model?: Model; leases?: unknown[]; grants?: unknown[]; hosts?: unknown[]; files?: () => ConfigFiles; floors?: SocialConfig['floors'] } = {}) {
+function setup(o: { model?: Model; leases?: unknown[]; grants?: unknown[]; hosts?: unknown[]; files?: () => ConfigFiles; floors?: SocialConfig['floors']; dryRun?: boolean } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'social-loops-data-'));
   writeData(dataDir, { leases: o.leases ?? [], grants: o.grants, hosts: o.hosts });
   const clock = { now: NOW };
@@ -138,7 +138,7 @@ function setup(o: { model?: Model; leases?: unknown[]; grants?: unknown[]; hosts
     state,
     x,
     tg,
-    cfg: o.floors ? { ...cfg, floors: o.floors } : cfg,
+    cfg: { ...cfg, ...(o.floors ? { floors: o.floors } : {}), ...(o.dryRun !== undefined ? { dryRun: o.dryRun } : {}) },
     now: () => clock.now,
     files: o.files ?? files,
     model,
@@ -534,6 +534,27 @@ test('spend 1.9 of 2 with a post that carries a link: no Gemini call over 3 tick
   assert.equal(t.x.posts.length, 0);
   assert.ok(!t.state.get().seen.includes('returned:L1'));
   assert.equal(t.tg.sent.filter((m) => m.startsWith('spend cap reached')).length, 1);
+});
+
+test('a dry-run tick past the spend cap does not alert the day shut; the live tick still does', async () => {
+  const t = setup({ leases: [lease()], dryRun: true });
+  await eventTick(t.deps);
+  t.write({ leases: [lease({ ticksPaidByRenter: 2 })] });
+  // 1.90 + the dearest post (0.20) passes the 2 cap, so blocked() refuses the tick either way.
+  t.state.update((s) => void (s.spendUsdToday = 1.9));
+  await eventTick(t.deps);
+  assert.equal(t.model.prompts.length, 0);
+  assert.equal(t.x.posts.length, 0);
+  assert.ok(!t.state.get().seen.includes('returned:L1'));
+  assert.equal(t.state.get().capAlerted, false, 'a preview spends nothing, so it must not shut the rest of the day');
+  assert.equal(t.tg.sent.filter((m) => m.startsWith('spend cap reached')).length, 0, 'and sends no spend-cap alert');
+  // Going live on the same state: the cap now alerts shut, exactly once.
+  const live = { ...t.deps, cfg: { ...t.deps.cfg, dryRun: false } };
+  await eventTick(live);
+  await eventTick(live);
+  assert.equal(t.state.get().capAlerted, true);
+  assert.equal(t.tg.sent.filter((m) => m.startsWith('spend cap reached')).length, 1);
+  assert.equal(t.model.prompts.length, 0);
 });
 
 test('once the spend cap has alerted, both loops stay stopped until the next UTC day', async () => {

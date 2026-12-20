@@ -80,8 +80,8 @@ export function countAttempt(state: StateStore, key: string): number {
  * The one function that may call X's write endpoint. Every check reads the state file fresh, inside one atomic update,
  * in this order: paused, heartbeat (at most 15 minutes old), a key that already used its attempts, the caps for its
  * kind (a summary is exempt from the event cap), the day's spend cap. Only `dryRun === false` posts live, and only a
- * live call reserves anything: a dry run takes no spend, event or reply counter and no conversation, so previewing
- * never spends the day's caps. A live reply reserves its conversation and bumps the reply counters before the X call;
+ * live call reserves anything: a dry run takes no spend, event or reply counter and no conversation, and does not
+ * set `capAlerted` (which would shut the rest of the day in `blocked`), so previewing never spends the day's caps. A live reply reserves its conversation and bumps the reply counters before the X call;
  * those stay reserved when the outcome is unknown (5xx, network), and are given back when X definitely refuses the
  * request (4xx: no post was created), so a later attempt may still reply.
  * A failed X call (XError or any other throw) counts one attempt under `item.key`; at MAX_ATTEMPTS Drew is told and the
@@ -129,7 +129,9 @@ export async function publish(deps: PublishDeps, item: PublishItem): Promise<Pub
       }
       if (!(s.spendUsdToday + cost <= cfg.spendCapUsdDay)) {
         verdict = 'spend_cap';
-        if (!s.capAlerted) {
+        // Live only: `capAlerted` shuts the rest of the day in `blocked`, so a preview past the cap must not
+        // set it (or alert) when a cheaper live post still fits.
+        if (live && !s.capAlerted) {
           s.capAlerted = true;
           alert = `spend cap reached: ${s.spendUsdToday.toFixed(3)} of ${cfg.spendCapUsdDay} USD spent today. Posts and replies stop until the UTC day ends.`;
         }
