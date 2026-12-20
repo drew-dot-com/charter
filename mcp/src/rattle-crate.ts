@@ -14,6 +14,8 @@ export const MAX_RATTLE_BYTES = 64 * 1024;
  */
 const RATTLE_PATH = /^(?:src\/(?:[A-Za-z0-9_]+\/){0,6}[A-Za-z0-9_]+\.(?:rt|rs)|(?:specs|proofs|lemmas)\/(?:[A-Za-z0-9_]+\/){0,6}[A-Za-z0-9_]+\.antt)$/;
 const ROOTS = ['src/main.rt', 'src/main.rs'];
+/** Half of a surrogate pair on its own: JSON can carry one, but no UTF-8 file can hold it. */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 const bytes = (s: string): number => new TextEncoder().encode(s).length;
 /** A path as it may be shown: plain characters, cut short. */
@@ -30,6 +32,7 @@ export function crateProblem(files: unknown): string | undefined {
     }
     if (typeof text !== 'string') return `${path} is not text`;
     if (text.includes('\0')) return `${path} has a NUL in it`;
+    if (LONE_SURROGATE.test(text)) return `${path} is not UTF-8 text: it has a lone surrogate in it`;
   }
   // A disk that ignores case would fold two such names into one file.
   if (new Set(entries.map(([p]) => p.toLowerCase())).size !== entries.length) return 'two files have names that differ only by case';
