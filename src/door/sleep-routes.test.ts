@@ -174,6 +174,9 @@ test('a host answer that is not this lease is refused, and an unreachable host i
   try {
     const id = await d.rent(1);
     assert.deepEqual(await d.req('POST', `/v1/leases/${id}/sleep`, {}), { status: 502, body: { error: 'bad_host_answer' } });
+    // This lease, but a state no lease can be in: not cached as the lease's status either.
+    answer = async () => ({ id, state: 'banana' }) as unknown as Lease;
+    assert.deepEqual(await d.req('POST', `/v1/leases/${id}/sleep`, {}), { status: 502, body: { error: 'bad_host_answer' } });
     answer = async () => { throw new Error('connect 10.0.0.1'); };
     assert.deepEqual(await d.req('POST', `/v1/leases/${id}/sleep`, {}), { status: 502, body: { error: 'host_unreachable' } });
     answer = async () => { throw new HostError(409, '<b>odd</b>'); };
