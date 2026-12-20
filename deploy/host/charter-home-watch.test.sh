@@ -122,5 +122,11 @@ if printf '%s\n' "$a" | grep -qE 'iiii9999|llll2222|^lapsed-kkkk'; then echo "  
 : > "$T/alerts"; out=$(run3)
 if printf '%s\n' "$(cat "$T/alerts")" | grep -q '^left-'; then echo "  FAIL: the note was sent twice"; fails=$((fails + 1)); else echo "  pass: the note is sent once"; fi
 
+echo "== part 4: mistyped knobs fall back to their defaults"
+: > "$T/alerts"
+out=$(CHARTER_OPS_ENV=/nonexistent CHARTER_DATA_DIR="$D" CHARTER_OPS_STATE="$T/state3" CHARTER_ALERT="$T/fakealert" HOME_ONION_RESTART=0 HOME_ONION_PROBE="$T/up" HOME_WATCH_PAGE="hhhh8888,jjjj0000jjjj0000" HOME_LAPSE_WARN_MINUTES=abc HOME_ONION_GRACE_MINUTES=abc HOME_ONION_MISSES=abc HOME_RETENTION_DAYS=abc bash "$watch" --alert); echo "$out"
+a=$(cat "$T/alerts" 2>/dev/null); echo "-- alerts:"; echo "$a"
+want "$a" '^home-hhhh8888hhhh8888 fail Charter home hhhh8888 lapses in' "mistyped warn minutes still warns on the default"
+
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED: $fails"; exit 1; fi
