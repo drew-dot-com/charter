@@ -18,7 +18,15 @@ gw=172.19.0.1
 # IPv6, which has no subnet to match on.
 state=${CHARTER_HOME_NET_STATE:-/var/lib/charter-home-net}
 early=0
-[ "${1:-}" = --early ] && early=1
+# A mistyped --early (--erly in the fw service) must not run the full mode before
+# docker: it would wait on docker and never lay the early rules, leaving homes
+# unfirewalled in the gap this mode exists to close. Refuse anything else.
+case "${1:-}" in
+  '') ;;
+  --early) early=1 ;;
+  *) echo "usage: charter-home-net.sh [--early]" >&2; exit 2 ;;
+esac
+[ $# -le 1 ] || { echo "usage: charter-home-net.sh [--early]" >&2; exit 2; }
 
 # canon <cmd> <chain> <rule>...: each rule as `<cmd> -S <chain>` would print it, in
 # a scratch chain nothing jumps to (so no packet ever sees it), removed after.
