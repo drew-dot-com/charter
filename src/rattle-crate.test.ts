@@ -150,3 +150,9 @@ test('rattleView leaves the program out, leads with the verdict, and keeps both 
   assert.equal((v.run as { stdout: string }).stdout, 'hi\n');
   assert.equal(rattleView({ kind: 'python' }, 100), undefined);
 });
+
+test('parseRattle refuses an axiom list that is not a list of names, instead of reading a shorter one', () => {
+  assert.deepEqual(parsed({ axioms: ['a', 'b'] }).axioms, ['a', 'b']);
+  assert.equal(parsed({ axioms: null }).axioms, undefined);
+  for (const bad of ['ax1', 5, ['a', 42], [null], [{}]]) assert.equal(parseRattle({ ...RESULT, axioms: bad }), undefined, JSON.stringify(bad));
+});
