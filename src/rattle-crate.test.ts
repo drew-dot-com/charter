@@ -73,6 +73,8 @@ test('readCrate refuses a folder that would not build as sent, and says why', ()
     // A code file under a name the job refuses is said, not dropped: the build would fail without it, after payment.
     [/src\/my-mod\.rt is not a file/, crate({ ...ROOT, 'src/my-mod.rt': '' })],
     [/proofs\/x\.rt is not a file/, crate({ ...ROOT, 'proofs/x.rt': '' })],
+    [/src\/helper\.RT is not a file/, crate({ ...ROOT, 'src/helper.RT': '' })],
+    [/proofs\/Lib\.ANTT is not a file/, crate({ ...ROOT, 'proofs/Lib.ANTT': '' })],
     [/src\/secret\.rt is a symlink/, linked],
     [/specs is a symlink/, linkedFolder],
     [/not UTF-8/, crate({ 'src/main.rt': Buffer.from([0xff, 0xfe]) })],
