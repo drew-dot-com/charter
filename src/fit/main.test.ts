@@ -10,7 +10,7 @@ test('priceMicro reads x402 dollars', () => {
 });
 
 test('homeFree needs two free homes on some offer, and is false on any failure', async () => {
-  const f = (body: unknown, ok = true) => (async () => ({ ok, json: async () => body })) as unknown as typeof fetch;
+  const f = (body: unknown, ok = true) => (async () => new Response(JSON.stringify(body), { status: ok ? 200 : 500 })) as unknown as typeof fetch;
   assert.equal(await homeFree('d', f([{ home: { free: 2 } }])), true);
   assert.equal(await homeFree('d', f([{ home: { free: 1 } }, {}])), false);
   assert.equal(await homeFree('d', f([{ home: { slots: 6 } }])), false);
@@ -23,4 +23,24 @@ test('exec feeds stdin, returns the exit code, and kills at the timeout', async 
   assert.deepEqual(await exec('sh', ['-c', 'cat; exit 3'], { input: 'hi', timeoutMs: 5000 }), { code: 3, stdout: 'hi', stderr: '' });
   assert.equal((await exec('sleep', ['30'], { timeoutMs: 200 })).code, null);
   assert.equal((await exec('/no/such/program', [], { timeoutMs: 1000 })).code, null);
+});
+
+test('homeFree stops an endless offers answer at the cap instead of buffering it whole', async () => {
+  const flag: { cancelled?: boolean } = {};
+  const endless = (async () =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.enqueue(new TextEncoder().encode(' '.repeat(16 * 1024)));
+        },
+        cancel() {
+          flag.cancelled = true;
+        },
+      }),
+    )) as unknown as typeof fetch;
+  assert.equal(await homeFree('d', endless), false);
+  assert.equal(flag.cancelled, true, 'the reader is cancelled once the cap is crossed');
+  const declared = (async () =>
+    new Response(JSON.stringify([{ home: { free: 2 } }]), { headers: { 'content-length': String(64 * 1024 * 1024) } })) as unknown as typeof fetch;
+  assert.equal(await homeFree('d', declared), false, 'a declared length over the cap is refused before reading');
 });

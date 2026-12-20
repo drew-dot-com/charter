@@ -48,12 +48,45 @@ export function priceMicro(price: string): number {
   return micro;
 }
 
+/** The most of an offers answer read: a list of homes, never megabytes. */
+const MAX_OFFERS_BYTES = 1024 * 1024;
+
+/** `res`'s text up to `cap` bytes, read a chunk at a time instead of buffered whole; `over` past the cap, reader cancelled. */
+async function answerText(res: Response, cap: number): Promise<{ text: string; over: boolean }> {
+  const declared = Number(res.headers.get('content-length'));
+  const encoding = res.headers.get('content-encoding');
+  if ((!encoding || encoding === 'identity') && Number.isFinite(declared) && declared > cap) {
+    await res.body?.cancel().catch(() => undefined);
+    return { text: '', over: true };
+  }
+  if (!res.body) return { text: '', over: false };
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (size + value.length > cap) {
+      const keep = value.subarray(0, cap - size);
+      if (keep.length) chunks.push(keep);
+      await reader.cancel().catch(() => undefined);
+      return { text: new TextDecoder().decode(Buffer.concat(chunks)), over: true };
+    }
+    size += value.length;
+    chunks.push(value);
+  }
+  // TextDecoder strips a leading BOM, as res.json() did; Buffer.toString keeps it.
+  return { text: new TextDecoder().decode(Buffer.concat(chunks)), over: false };
+}
+
 /** True when some home offer has two or more free homes, so a run never takes the last one. */
 export async function homeFree(door: string, fetcher: typeof fetch = fetch): Promise<boolean> {
   try {
     const res = await fetcher(`${door}/v1/offers`, { signal: AbortSignal.timeout(20_000) });
     if (!res.ok) return false;
-    const offers: unknown = await res.json();
+    const answer = await answerText(res, MAX_OFFERS_BYTES);
+    if (answer.over) return false;
+    const offers: unknown = JSON.parse(answer.text);
     if (!Array.isArray(offers)) return false;
     return offers.some((o) => {
       const home = (o as { home?: { free?: unknown } } | null)?.home;
