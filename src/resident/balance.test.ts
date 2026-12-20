@@ -11,7 +11,7 @@ import { ResidentStore } from './store.js';
 
 const DAY1 = Date.UTC(2026, 11, 12, 10);
 const WALLET = '0xf13a3ad8876c742eeb6b02529355fd46e6adec8b';
-const home = (tickPrice: string): OfferLite => ({ offerId: 'o', tickPrice, intervalSeconds: 3600, images: [], home: { diskGiB: 10, slots: 6, free: 3, root: true } });
+const home = (tickPrice: string, intervalSeconds = 3600): OfferLite => ({ offerId: 'o', tickPrice, intervalSeconds, images: [], home: { diskGiB: 10, slots: 6, free: 3, root: true } });
 
 function setup(opts: { wallet?: string; offers?: OfferLite[] | Error; balance?: bigint | Error; tgDown?: boolean } = {}) {
   let now = DAY1;
@@ -67,6 +67,25 @@ test('balanceTick prices the cheapest home offer and ignores jobs', async () => 
   await balanceTick(t.deps);
   assert.equal(t.sent.length, 1);
   assert.match(t.sent[0]!, /71 hours/);
+});
+
+test('balanceTick prices rent per hour, not per tick, when intervals differ', async () => {
+  // 1000 a minute is 60000 an hour, dearer than the 12000-an-hour home; 500000 is 41 hours there.
+  const mixed = setup({ offers: [home('12000'), home('1000', 60)], balance: 500_000n });
+  await balanceTick(mixed.deps);
+  assert.equal(mixed.sent.length, 1);
+  assert.match(mixed.sent[0]!, /41 hours/);
+
+  // A lone minute-tick home at 200 a minute is the same 12000 an hour.
+  const minute = setup({ offers: [home('200', 60)], balance: 500_000n });
+  await balanceTick(minute.deps);
+  assert.equal(minute.sent.length, 1);
+  assert.match(minute.sent[0]!, /41 hours/);
+
+  // Enough for 72 hours at that rate stays silent, and an interval no tick can buy is skipped.
+  const enough = setup({ offers: [home('200', 60), home('1', 0)], balance: 864_000n });
+  await balanceTick(enough.deps);
+  assert.equal(enough.sent.length, 0);
 });
 
 test('balanceTick is silent with enough balance, with no wallet address, and when readUsdc throws', async () => {
