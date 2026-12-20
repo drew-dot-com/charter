@@ -150,3 +150,10 @@ test('rattleView leaves the program out, leads with the verdict, and keeps both 
   assert.equal((v.run as { stdout: string }).stdout, 'hi\n');
   assert.equal(rattleView({ kind: 'python' }, 100), undefined);
 });
+
+test('rattleView cuts a long axiom list to the same budget as the log', () => {
+  const v = rattleView({ ...RESULT, axioms: Array.from({ length: 500 }, () => 'x'.repeat(100)) }, 1000)!;
+  assert.ok(JSON.stringify(v.axioms).length < 1200, JSON.stringify(v.axioms).length);
+  assert.match(JSON.stringify(v.axioms), /\[cut: \d+ characters\]/);
+  assert.equal(rattleView({ ...RESULT, log: 'x'.repeat(50) }, 0)!.log, '[cut: 50 characters]');
+});
