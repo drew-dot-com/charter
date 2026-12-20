@@ -104,6 +104,15 @@ test('health keeps a problem for an hour, then drops it, and a new one replaces 
   updateHealth(d, [], T0 + 40 * 60_000 + 60 * 60_000 + 1);
   h = JSON.parse(readFileSync(join(d, 'health.json'), 'utf8'));
   assert.deepEqual(h.problems, []);
+  // A problem stamped a day ahead (the clock was ahead, then corrected) is clamped to now:
+  // it drops an hour after the correction, not a day later.
+  updateHealth(d, [{ key: 'door', msg: 'c' }], T0 + 24 * 60 * 60_000);
+  updateHealth(d, [], T0);
+  h = JSON.parse(readFileSync(join(d, 'health.json'), 'utf8'));
+  assert.deepEqual(h.problems, [{ key: 'door', msg: 'c', at: T0 }]);
+  updateHealth(d, [], T0 + 60 * 60_000 + 1);
+  h = JSON.parse(readFileSync(join(d, 'health.json'), 'utf8'));
+  assert.deepEqual(h.problems, []);
 });
 
 function fakeDoor(puts: unknown[], offers: unknown = { offers: [{ offerId: 'o1', tickPrice: '7000', intervalSeconds: 3600, home: { slots: 2, free: 1 } }, { offerId: 'o2', tickPrice: '7000', intervalSeconds: 3600, home: { slots: 3, free: 0 } }] }): DoorClient {
