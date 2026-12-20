@@ -13,6 +13,9 @@ export PATH="/usr/local/bin:/usr/bin:/bin"
 HOME_DIR="${CHARTER_FUND_HOME:-/root/charter-fund}"
 FILE="$HOME_DIR/data/health.json"
 STALE_MS="${FUND_STALE_MS:-600000}"
+# A mistyped FUND_STALE_MS falls back to 600000: [ age -gt abc ] errors into "not stale",
+# so a dead process would report ok forever.
+case "$STALE_MS" in ''|*[!0-9]*) STALE_MS=600000 ;; esac
 alert=0; [ "${1:-}" = "--alert" ] && alert=1
 here="$(cd "$(dirname "$0")" && pwd)"
 # One failed cycle is often a door restart (the fund and the biller call the door): alert on the second in a row.
