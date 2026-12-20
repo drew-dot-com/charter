@@ -98,6 +98,21 @@ answers "$H" "$H"; out=$(run); echo "$out"
 want "$out" "^blocked anon-exit: Google's error page \(403 text/html; charset=UTF-8\) through charter-anon; without --act nothing is done" "blocked, said only"
 if [ -e "$T/reloads" ] || [ -e "$T/alerts" ] || [ -n "$(ls "$T/state" 2>/dev/null)" ]; then echo "  FAIL: changed something"; fails=$((fails + 1)); else echo "  pass: nothing changed"; fi
 
+echo "== part 1: an unknown run breaks the blocked streak"
+rm -rf "$T/state" "$T/alerts"; mkdir -p "$T/state"; date +%s > "$T/state/exit-guard.reload.at"
+for n in 1 2; do answers "$H" "$H"; out=$(run --act); echo "$out"; done
+want "$out" '^blocked anon-exit: .* run 2;' "two blocked runs counted"
+answers '000 -'; out=$(run); echo "$out"
+[ "$(cat "$T/state/exit-guard.runs" 2>/dev/null)" = 2 ] && echo "  pass: a read-only unknown run changes nothing" || { echo "  FAIL: read-only unknown cleared the count"; fails=$((fails + 1)); }
+answers '000 -'; out=$(run --act); echo "$out"
+want "$out" '^unknown anon-exit: ' "unknown said"
+[ -e "$T/state/exit-guard.runs" ] && { echo "  FAIL: unknown run kept the blocked count"; fails=$((fails + 1)); } || echo "  pass: unknown run clears the blocked count"
+answers "$H" "$H"; out=$(run --act); echo "$out"
+want "$out" '^blocked anon-exit: .* run 1;' "the next blocked run starts the streak again"
+lacks "$(cat "$T/alerts" 2>/dev/null)" 'fail' "blocked, blocked, unknown, blocked sends no fail"
+for n in 2 3; do answers "$H" "$H"; out=$(run --act); echo "$out"; done
+want "$out" '^fail anon-exit .* in 3 runs in a row' "three consecutive blocked runs still alert"
+
 echo "== part 2: the real probe (curl) against a local stand-in for Google"
 cat > "$T/fake_google.py" <<'PY'
 import sys, http.server

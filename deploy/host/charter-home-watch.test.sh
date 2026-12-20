@@ -122,5 +122,22 @@ if printf '%s\n' "$a" | grep -qE 'iiii9999|llll2222|^lapsed-kkkk'; then echo "  
 : > "$T/alerts"; out=$(run3)
 if printf '%s\n' "$(cat "$T/alerts")" | grep -q '^left-'; then echo "  FAIL: the note was sent twice"; fails=$((fails + 1)); else echo "  pass: the note is sent once"; fi
 
+echo "== part 4: a swept or skipped home's sub-threshold miss count is dropped, a present home's is kept"
+D=$T/data4; mkdir -p "$D" "$T/state4"
+{
+  echo '['
+  lease q1 mmmm3333mmmm3333 "$fresh" '{"ssh":{"host":"203.0.113.7","port":22000,"user":"tenant"}}'; echo ,
+  lease q2 nnnn4444nnnn4444 "$old" '{"ssh":{"host":"203.0.113.7","port":22001,"user":"tenant"}}'
+  echo ']'
+} > "$D/leases.json"
+echo '[{"homeId":"mmmm3333mmmm3333"},{"homeId":"nnnn4444nnnn4444"}]' > "$D/homes.json"
+echo 2 > "$T/state4/ssh-oooo5555oooo5555.misses"; echo 2 > "$T/state4/onion-oooo5555oooo5555.misses"
+echo fail > "$T/state4/ssh-oooo5555oooo5555.state"
+echo 2 > "$T/state4/ssh-nnnn4444nnnn4444.misses"
+echo 2 > "$T/state4/ssh-mmmm3333mmmm3333.misses"
+out=$(CHARTER_OPS_ENV=/nonexistent CHARTER_DATA_DIR="$D" CHARTER_OPS_STATE="$T/state4" CHARTER_ALERT="$T/fakealert" HOME_ONION_RESTART=0 HOME_ONION_PROBE="$T/down" HOME_WATCH_SKIP="nnnn4444" bash "$watch" --alert); echo "$out"
+if [ -e "$T/state4/ssh-oooo5555oooo5555.misses" ] || [ -e "$T/state4/onion-oooo5555oooo5555.misses" ] || [ -e "$T/state4/ssh-oooo5555oooo5555.state" ]; then echo "  FAIL: a swept home's miss count survived"; fails=$((fails + 1)); else echo "  pass: a swept home's miss count and state are dropped"; fi
+[ -e "$T/state4/ssh-nnnn4444nnnn4444.misses" ] && { echo "  FAIL: a skipped home's miss count survived"; fails=$((fails + 1)); } || echo "  pass: a skipped home's miss count is dropped"
+[ "$(cat "$T/state4/ssh-mmmm3333mmmm3333.misses" 2>/dev/null)" = 2 ] && echo "  pass: a present home's miss count is kept" || { echo "  FAIL: a present home's miss count was dropped"; fails=$((fails + 1)); }
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED: $fails"; exit 1; fi

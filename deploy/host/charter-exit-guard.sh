@@ -10,7 +10,10 @@
 #   JSON back (400 "API key not valid", whatever the code)      -> ok: Google answers this exit
 #   Google's HTML error page (403 "Error 403 (Forbidden)!!1",
 #   or a 429 "unusual traffic" page)                             -> blocked: Google refuses the exit
-#   anything else (no answer, a SOCKS error, a timeout)          -> unknown: said, nothing done
+#   anything else (no answer, a SOCKS error, a timeout)          -> unknown: said, and with --act
+#                                                                    the blocked-run count is
+#                                                                    cleared, so "in a row" counts
+#                                                                    only consecutive blocked runs
 #
 # Why: on 2026-12-03 every Gemini call from a hel1 home got Google's HTML 403 page, even with a
 # bogus key, because the exit was 212.232.18.219. Hermes reported it as a rejected sign-in. A
@@ -134,6 +137,8 @@ case "$verdict" in
     [ "$act" = 1 ] && rm -f "$ST/exit-guard.runs"
     say ok "Google answers through charter-anon" "$got from $URL with a bogus key" ;;
   unknown)
+    # Not a blocked run, so it breaks the "in a row" streak the same way an ok run does.
+    [ "$act" = 1 ] && rm -f "$ST/exit-guard.runs"
     echo "unknown anon-exit: $got from $URL; not a Google block, nothing done" ;;
   blocked)
     if [ "$act" = 0 ]; then echo "blocked anon-exit: Google's error page ($got) through charter-anon; without --act nothing is done"; exit 0; fi

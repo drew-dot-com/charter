@@ -85,6 +85,33 @@ lease S-shut closed '' $DEADP
 out=$(DATA_DIR="$T/d3" STATE_DIR="$T/s3" run --alert); expect '^skip h-S-shut: lease S-shut is over' "$out"
 [ ! -e "$T/s3/home-ssh-h-S-shut.state" ] && ! grep -q 'RECOVERED.*S-shut\|S-shut.*RECOVERED' "$T/s3/alerts.log" && echo "PASS a closed lease clears its alert quietly" || { echo "FAIL closed lease"; fail=1; }
 out=$(DATA_DIR="$T/d3" STATE_DIR="$T/s3" run --alert); if grep -q S-shut <<<"$out"; then echo "FAIL a lease that is over was looked at again"; fail=1; else echo "PASS a lease that is over is left alone"; fi
+# a home re-opened under a new lease keeps its alert state: cleanup drops the old lease's cache,
+# not the home's state, and the miss streak reaches the alert threshold
+mkdir -p "$T/d4" "$T/s4"
+echo "[{\"leaseId\":\"L-new\",\"createdAt\":$now,\"offer\":$off,\"offerId\":\"o\",\"stopped\":false,\"ticksPaidToHost\":5}]" > "$T/d4/door-ledger.json"
+echo "home h-re 127.0.0.1 $DEADP" > "$T/s4/home-ssh-L-new.cache"
+echo "home h-re 127.0.0.1 $DEADP" > "$T/s4/home-ssh-L-old.cache"
+echo "home h-gone 127.0.0.1 $DEADP" > "$T/s4/home-ssh-L-gone.cache"
+echo fail > "$T/s4/home-ssh-h-re.state"; echo fail > "$T/s4/home-ssh-h-gone.state"
+out=$(DATA_DIR="$T/d4" STATE_DIR="$T/s4" run --alert); echo "$out"
+expect '^miss h-re .*(1 in a row)' "$out"
+[ "$(cat "$T/s4/home-ssh-h-re.state" 2>/dev/null)" = fail ] && echo "PASS re-opened home keeps its alert state" || { echo "FAIL re-opened home state dropped"; fail=1; }
+[ ! -e "$T/s4/home-ssh-L-old.cache" ] && echo "PASS old lease cache still dropped" || { echo "FAIL old lease cache kept"; fail=1; }
+[ ! -e "$T/s4/home-ssh-h-gone.state" ] && [ ! -e "$T/s4/home-ssh-L-gone.cache" ] && echo "PASS a home with no live lease still drops its state" || { echo "FAIL gone home state kept"; fail=1; }
+for i in 2 3; do out=$(DATA_DIR="$T/d4" STATE_DIR="$T/s4" run --alert); done
+expect '^miss h-re .*(3 in a row)' "$out"
+grep -q 'h-re' "$T/s4/alerts.log" && echo "PASS re-opened home alerts at 3 misses in a row" || { echo "FAIL re-opened home never alerted"; fail=1; }
+# the same when the old lease is found over in the same run as the new lease's miss
+mkdir -p "$T/d5" "$T/s5"
+echo "[{\"leaseId\":\"L-new2\",\"createdAt\":$now,\"offer\":$off,\"offerId\":\"o\",\"stopped\":false,\"ticksPaidToHost\":5},{\"leaseId\":\"L-over\",\"createdAt\":$now,\"offer\":$off,\"offerId\":\"o\",\"stopped\":false,\"ticksPaidToHost\":5}]" > "$T/d5/door-ledger.json"
+echo "home h-re2 127.0.0.1 $DEADP" > "$T/s5/home-ssh-L-new2.cache"
+echo "home h-re2 127.0.0.1 $DEADP" > "$T/s5/home-ssh-L-over.cache"
+echo fail > "$T/s5/home-ssh-h-re2.state"
+lease L-new2 running '' $DEADP; lease L-over closed '' $DEADP
+out=$(DATA_DIR="$T/d5" STATE_DIR="$T/s5" run --alert); echo "$out"
+expect '^miss h-re2 .*(1 in a row)' "$out"
+expect '^skip h-re2: lease L-over is over' "$out"
+[ "$(cat "$T/s5/home-ssh-h-re2.state" 2>/dev/null)" = fail ] && echo "PASS an over lease does not drop its re-opened home's state" || { echo "FAIL over lease dropped re-opened home state"; fail=1; }
 # second run must not GET again: kill the door; cached answers still work
 kill %1 2>/dev/null; sleep 0.5
 out=$(run); expect '(3 in a row)' "$out"; expect '^ok h-ok' "$out"

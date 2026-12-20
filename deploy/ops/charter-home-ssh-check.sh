@@ -93,10 +93,12 @@ probe() { # probe <host> <port>
   case "$banner" in SSH-*) return 0 ;; *) return 1 ;; esac
 }
 
-declare -A seen=()
+declare -A seen=() seen_home=()
+over_homes=""
 NOADDR_ID=""
 miss() { # miss <leaseId> <homeId> <label for the line> <what is wrong, for the alert>
   local id="$1" hid="$2" label="$3" what="$4" missf="$STATE/home-ssh-$1.miss" n
+  [ -n "$hid" ] && seen_home[$hid]=1
   n=$(( $(cat "$missf" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$missf"
   echo "miss $hid $label ($n in a row)"
   if [ "$n" -ge "$MISSES_MAX" ] && [ "$alert" = 1 ]; then
@@ -109,7 +111,7 @@ for id in $live; do
   if [ ! -r "$cache" ]; then
     learn "$id"; rc=$?
     if [ "$rc" = 2 ]; then
-      seen_hid="$NOADDR_ID"; echo "$seen_hid" > "$STATE/home-ssh-$id.hid"
+      seen_hid="$NOADDR_ID"; seen_home[$seen_hid]=1; echo "$seen_hid" > "$STATE/home-ssh-$id.hid"
       miss "$id" "$seen_hid" "no address" "no address has been published for this home yet"; continue
     elif [ "$rc" != 0 ]; then
       echo "skip $id: could not read or classify the lease from the door"; continue
@@ -118,12 +120,13 @@ for id in $live; do
   read -r kind hid host port < "$cache"
   case "$kind" in
     nothome|over) continue ;;
-    onion) echo "skip $hid: onion-only access"; continue ;;
+    onion) [ -n "$hid" ] && seen_home[$hid]=1; echo "skip $hid: onion-only access"; continue ;;
     home) ;;
     *) continue ;;
   esac
   key="home-ssh-$hid"; title="Charter home $hid SSH"
   if probe "$host" "$port"; then
+    [ -n "$hid" ] && seen_home[$hid]=1
     echo "ok $hid $host:$port"
     rm -f "$STATE/home-ssh-$id.miss"
     [ "$alert" = 1 ] && "$here/charter-alert.sh" "$key" ok "$title" "answers SSH at $host:$port"
@@ -131,11 +134,15 @@ for id in $live; do
     said=$(why "$id")
     case "$said" in
       asleep)
+        [ -n "$hid" ] && seen_home[$hid]=1
         echo "skip $hid: asleep"; rm -f "$STATE/home-ssh-$id.miss" ;;
       over)
-        # No recovered alert: nothing came back. A later lease of the same home starts afresh.
+        # No recovered alert: nothing came back. A later lease of the same home starts afresh --
+        # but a home re-opened under another lease this run keeps its alert state, so the state
+        # is dropped after the loop, only if no live lease of the home was seen.
         echo "skip $hid: lease $id is over"; echo "over $hid" > "$cache"
-        rm -f "$STATE/home-ssh-$id.miss" "$STATE/$key.state" "$STATE/$key.state.since" "$STATE/$key.state.alerted" ;;
+        over_homes="$over_homes $hid"
+        rm -f "$STATE/home-ssh-$id.miss" ;;
       wakefailed*)
         miss "$id" "$hid" "$host:$port asleep, wake failed" "the host could not wake it (${said#wakefailed })" ;;
       *) miss "$id" "$hid" "$host:$port" "no SSH banner from $host:$port" ;;
@@ -144,13 +151,20 @@ for id in $live; do
 done
 
 # Drop state of leases no longer live (no recovered alert). A lease leaves .cache, or .hid when it was
-# a home with no address yet.
+# a home with no address yet. The alert state is keyed by home, not by lease: a home re-opened under
+# a new lease keeps it, so it is dropped only when no live lease of that home was seen this run.
+for hid in $over_homes; do
+  [ -n "${seen_home[$hid]:-}" ] && continue
+  rm -f "$STATE/home-ssh-$hid.state" "$STATE/home-ssh-$hid.state.since" "$STATE/home-ssh-$hid.state.alerted"
+done
 for c in "$STATE"/home-ssh-*.cache "$STATE"/home-ssh-*.hid; do
   [ -e "$c" ] || continue
   id="${c##*/home-ssh-}"; id="${id%.*}"
   [ -n "${seen[$id]:-}" ] && continue
-  case "$c" in *.hid) read -r hid < "$c" ;; *) read -r _ hid _ < "$c" ;; esac
-  [ -n "${hid:-}" ] && rm -f "$STATE/home-ssh-$hid.state" "$STATE/home-ssh-$hid.state.since" "$STATE/home-ssh-$hid.state.alerted"
+  hid=""; case "$c" in *.hid) read -r hid < "$c" ;; *) read -r _ hid _ < "$c" ;; esac
+  if [ -n "${hid:-}" ] && [ -z "${seen_home[$hid]:-}" ]; then
+    rm -f "$STATE/home-ssh-$hid.state" "$STATE/home-ssh-$hid.state.since" "$STATE/home-ssh-$hid.state.alerted"
+  fi
   rm -f "$STATE/home-ssh-$id.cache" "$STATE/home-ssh-$id.hid" "$STATE/home-ssh-$id.miss"
 done
 exit 0
