@@ -268,6 +268,7 @@ export function parseOffer(o: unknown): PublicOffer | undefined {
     pos(x.intervalSeconds) &&
     typeof x.tickPrice === 'string' &&
     /^\d+$/.test(x.tickPrice) &&
+    BigInt(x.tickPrice) > 0n &&
     typeof x.hiddenHost === 'boolean'
   ) {
     const { offerId, cpu, memoryMiB, intervalSeconds, tickPrice, hiddenHost } = x;
@@ -278,7 +279,7 @@ export function parseOffer(o: unknown): PublicOffer | undefined {
     const lastLeaseAt = num(x.lastLeaseAt);
     const h = x.home as Partial<NonNullable<PublicOffer['home']>> | undefined;
     const home = h && pos(h.diskGiB) && pos(h.retentionDays) && pos(h.slots)
-      ? { diskGiB: h.diskGiB, retentionDays: h.retentionDays, ...(pos(h.shortRetentionDays) ? { shortRetentionDays: h.shortRetentionDays } : {}), slots: h.slots, ...(typeof h.tested === 'boolean' ? { tested: h.tested } : {}), ...(h.sleep && pos(h.sleep.hoursPerPaidHour) && pos(h.sleep.places) ? { sleep: { hoursPerPaidHour: h.sleep.hoursPerPaidHour, places: h.sleep.places } } : {}) }
+      ? { diskGiB: h.diskGiB, retentionDays: h.retentionDays, ...(pos(h.shortRetentionDays) && h.shortRetentionDays <= h.retentionDays ? { shortRetentionDays: h.shortRetentionDays } : {}), slots: h.slots, ...(typeof h.tested === 'boolean' ? { tested: h.tested } : {}), ...(h.sleep && pos(h.sleep.hoursPerPaidHour) && pos(h.sleep.places) ? { sleep: { hoursPerPaidHour: h.sleep.hoursPerPaidHour, places: h.sleep.places } } : {}) }
       : undefined;
     const record = parseRecord((x as { record?: unknown }).record);
     return {
