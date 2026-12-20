@@ -223,14 +223,18 @@ export class BountyStore {
         this.claims.set(c.claimId, c); // the log appends; the last line for an id is its state
       } catch {
         // A torn prefix with the next record glued onto it (the other process appended before this
-        // load could end the torn line): salvage the record itself instead of losing it.
-        const at = line.lastIndexOf('{"claimId"');
-        if (at > 0) {
+        // load could end the torn line): salvage the record itself instead of losing it. Try every
+        // object start after the torn prefix, so the salvage does not depend on the glued record
+        // serialising claimId first (another writer or version may order its keys differently).
+        for (let at = line.indexOf('{', 1); at > 0; at = line.indexOf('{', at + 1)) {
           try {
             const c = JSON.parse(line.slice(at)) as BountyClaim;
-            if (typeof c === 'object' && c !== null && typeof c.claimId === 'string') this.claims.set(c.claimId, c);
+            if (typeof c === 'object' && c !== null && typeof c.claimId === 'string') {
+              this.claims.set(c.claimId, c);
+              break;
+            }
           } catch {
-            // a torn line: skip it
+            // not the record start: keep looking
           }
         }
       }
