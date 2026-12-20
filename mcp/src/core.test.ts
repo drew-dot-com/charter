@@ -508,6 +508,33 @@ test('fetch output drops the screenshots and long text is cut', async () => {
   assert.equal(d.gets.length, 5);
 });
 
+test('long text cut at the cap never splits a surrogate pair', async () => {
+  // The emoji straddles MAX_TEXT: its high surrogate would be the last kept code unit.
+  const text = 'y'.repeat(MAX_TEXT - 1) + '\u{1f600}' + 'z'.repeat(10);
+  const whole = Buffer.from(JSON.stringify({ pages: [{ url: 'https://a.example', text }] }));
+  const d = fake({ [`/v1/leases/${ID}/output/0`]: { status: 200, body: { part: 0, parts: 1, data: whole.toString('base64') } } });
+  const out = (await output(d, ID, 1)) as { pages: any[] };
+  assert.equal(out.pages[0].text, 'y'.repeat(MAX_TEXT - 1) + '\n[cut: 12 more characters]');
+  assert.equal(out.pages[0].text.isWellFormed(), true);
+});
+
+test('long text cut at the cap drops a lone low surrogate at the cap', async () => {
+  // A lone low surrogate (a JSON escape can carry one) sits exactly at MAX_TEXT.
+  const text = 'y'.repeat(MAX_TEXT - 1) + '\udc00' + 'z'.repeat(10);
+  const whole = Buffer.from(JSON.stringify({ pages: [{ url: 'https://a.example', text }] }));
+  const d = fake({ [`/v1/leases/${ID}/output/0`]: { status: 200, body: { part: 0, parts: 1, data: whole.toString('base64') } } });
+  const out = (await output(d, ID, 1)) as { pages: any[] };
+  assert.equal(out.pages[0].text, 'y'.repeat(MAX_TEXT - 1) + '\n[cut: 11 more characters]');
+  assert.equal(out.pages[0].text.isWellFormed(), true);
+  // Two lone low surrogates at the cap are both dropped, not only the last one.
+  const two = 'y'.repeat(MAX_TEXT - 2) + '\udc00\udc00' + 'z'.repeat(10);
+  const whole2 = Buffer.from(JSON.stringify({ pages: [{ url: 'https://a.example', text: two }] }));
+  const d2 = fake({ [`/v1/leases/${ID}/output/0`]: { status: 200, body: { part: 0, parts: 1, data: whole2.toString('base64') } } });
+  const out2 = (await output(d2, ID, 1)) as { pages: any[] };
+  assert.equal(out2.pages[0].text, 'y'.repeat(MAX_TEXT - 2) + '\n[cut: 12 more characters]');
+  assert.equal(out2.pages[0].text.isWellFormed(), true);
+});
+
 test('an output the host may store whole, past 3 MiB, is read in every part the door serves', async () => {
   // The host keeps result.json up to 8 MiB in 48 KiB parts, and the door serves up to 171 of them.
   const PART = 48 * 1024;
