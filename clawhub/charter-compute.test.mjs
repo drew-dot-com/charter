@@ -35,6 +35,11 @@ const optionsOf = (signature) => signature.replace(/[|[\]]/g, '').split(/\s+/);
 test('the skill pins the exact charter-mcp this repository publishes', () => {
   const pins = new Set([...skill.matchAll(/charter-mcp@([\d.]+)/g)].map((m) => m[1]));
   assert.deepEqual([...pins], [published]);
+  // A bare `npx -y charter-mcp` fetches whatever release is latest, one the skill never named:
+  // every npx invocation the skill shows carries the exact pin, the MCP-server line included.
+  for (const [invocation] of skill.matchAll(/npx -y charter-mcp(?:@[\d.]+)?/g)) {
+    assert.equal(invocation, `npx -y charter-mcp@${published}`);
+  }
 });
 
 test('every command and flag the skill shows is one the command line takes', () => {
