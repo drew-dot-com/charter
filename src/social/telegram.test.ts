@@ -260,6 +260,19 @@ test('telegramClient.send posts the right chat_id and text; empty token or chatI
   assert.throws(() => telegramClient('', '42', f));
 });
 
+test('telegramClient.send splits a message over the 4096 limit instead of losing it whole', async () => {
+  const bodies: string[] = [];
+  const f = (async (_u: string, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body)).text);
+    return new Response('{}');
+  }) as unknown as typeof fetch;
+  await telegramClient('T', '42', f).send('a'.repeat(4096) + 'b'.repeat(10));
+  assert.deepEqual(bodies.map((t) => t.length), [4096, 10]);
+  bodies.length = 0;
+  await telegramClient('T', '42', f).send('a'.repeat(4000) + '\n' + 'b'.repeat(200));
+  assert.deepEqual(bodies.map((t) => t.length), [4000, 200]);
+});
+
 test('a failing state write answers PAUSE FAILED / RESUME FAILED instead of throwing', async () => {
   const state = store();
   state.update = () => {
