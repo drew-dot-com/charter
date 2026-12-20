@@ -771,6 +771,8 @@ test('a door answer declaring a length past the body cap is refused before it is
   const { actions } = build(options(), () => {}, fetchFn);
   await assert.rejects(actions.offers(), new RegExp(`over ${MAX_DOOR_BODY_BYTES} bytes`));
   assert.equal(pulled, 0, 'the declared length alone refused it');
+  const respelled = (async () => new Response('{}', { status: 200, headers: { 'content-encoding': 'Identity', 'content-length': String(MAX_DOOR_BODY_BYTES + 1) } })) as typeof fetch;
+  await assert.rejects(build(options(), () => {}, respelled).actions.offers(), new RegExp(`over ${MAX_DOOR_BODY_BYTES} bytes`), 'a respelled Identity encoding still refuses a declared length over the cap before reading');
 });
 
 test('a BOM-prefixed door answer parses as it did through res.text()', async () => {

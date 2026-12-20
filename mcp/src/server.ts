@@ -224,7 +224,8 @@ async function body(res: Response): Promise<any> {
   const tooLarge = () => new Error(`the door's answer is over ${MAX_DOOR_BODY_BYTES} bytes; not read further`);
   // A declared identity length over the cap is refused before a byte is read; a compressed or
   // undeclared body is counted as it streams and cancelled the moment it crosses the cap.
-  const declared = res.headers.get('content-encoding') === null ? res.headers.get('content-length')?.trim() : undefined;
+  const encoding = res.headers.get('content-encoding')?.trim().toLowerCase();
+  const declared = !encoding || encoding === 'identity' ? res.headers.get('content-length')?.trim() : undefined;
   if (declared !== undefined && /^\d+$/.test(declared) && Number(declared) > MAX_DOOR_BODY_BYTES) {
     await res.body?.cancel().catch(() => undefined);
     throw tooLarge();
