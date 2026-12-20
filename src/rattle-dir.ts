@@ -7,7 +7,9 @@ import { join } from 'node:path';
 import { crateProblem, MAX_RATTLE_BYTES } from './rattle-crate.js';
 
 const FOLDERS = ['src', 'specs', 'proofs', 'lemmas'];
-const CODE = /\.(?:rt|rs|antt)$/;
+// Case-insensitive, so a code file under a name the job refuses (helper.RT) is read and refused by crateProblem,
+// not silently left out of the crate that is sent.
+const CODE = /\.(?:rt|rs|antt)$/i;
 
 export interface Crate {
   files: Record<string, string>;
