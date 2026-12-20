@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HOSTS_FILE, HostRegistry } from './hosts.js';
@@ -30,4 +30,16 @@ test('hosts drop refuses bad input and an unknown host, and creates nothing with
   new HostRegistry(join(dir, HOSTS_FILE)).register('https://a.example', 1);
   assert.equal(hostsCommand(['drop', 'ab'.repeat(32)], { CHARTER_DATA_DIR: dir }, () => 1, out), 1);
   assert.match(lines.join('\n'), /no host/);
+});
+
+test('hosts drop on a registry that does not read as one drops nothing and says so, instead of throwing', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hosts-cmd-'));
+  const file = join(dir, HOSTS_FILE);
+  for (const raw of ['{torn', 'null', '{}', '[]', '{"hosts":"x"}', '{"hosts":[null]}']) {
+    writeFileSync(file, raw);
+    const lines: string[] = [];
+    assert.equal(hostsCommand(['drop', 'ab'.repeat(32)], { CHARTER_DATA_DIR: dir }, () => 1, (m) => lines.push(m), 1, raw);
+    assert.match(lines.join('\n'), raw === '{"hosts":[null]}' ? /no host/ : /does not read as a registry/, raw);
+    assert.equal(readFileSync(file, 'utf8'), raw);
+  }
 });
