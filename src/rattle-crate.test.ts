@@ -150,3 +150,11 @@ test('rattleView leaves the program out, leads with the verdict, and keeps both 
   assert.equal((v.run as { stdout: string }).stdout, 'hi\n');
   assert.equal(rattleView({ kind: 'python' }, 100), undefined);
 });
+
+test('readCrate does not walk a folder far past a crate: over 4096 entries, or over six folders deep', () => {
+  const many = crate(ROOT);
+  for (let i = 0; i < 4097; i++) writeFileSync(join(many, 'src', `n${i}.txt`), 'x');
+  assert.throws(() => readCrate(many), /over 4096 entries/);
+  const deep = crate({ ...ROOT, 'src/a/b/c/d/e/f/g/notes.txt': 'x' });
+  assert.throws(() => readCrate(deep), /over six folders deep/);
+});
