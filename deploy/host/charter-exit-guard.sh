@@ -137,8 +137,15 @@ case "$verdict" in
     echo "unknown anon-exit: $got from $URL; not a Google block, nothing done" ;;
   blocked)
     if [ "$act" = 0 ]; then echo "blocked anon-exit: Google's error page ($got) through charter-anon; without --act nothing is done"; exit 0; fi
-    runs=$(( $(cat "$ST/exit-guard.runs" 2>/dev/null || echo 0) + 1 ))
+    # A torn or hand-edited state file must not kill the guard (arithmetic on a word
+    # is fatal under set -u) or, with a future stamp, hold off reloads for years:
+    # anything that is not a plain count of seconds reads as no state at all.
+    runs_raw=$(cat "$ST/exit-guard.runs" 2>/dev/null || echo 0)
+    case "$runs_raw" in ''|*[!0-9]*) runs_raw=0 ;; esac
+    runs=$(( runs_raw + 1 ))
     now=$(date +%s); last=$(cat "$ST/exit-guard.reload.at" 2>/dev/null || echo 0)
+    case "$last" in ''|*[!0-9]*) last=0 ;; esac
+    [ "$last" -gt "$now" ] && last=0
     if [ $(( now - last )) -ge $(( RELOAD_MINUTES * 60 )) ]; then
       if why=$(reload); then
         echo "$now" > "$ST/exit-guard.reload.at"
