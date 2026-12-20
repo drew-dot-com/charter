@@ -85,6 +85,17 @@ lease S-shut closed '' $DEADP
 out=$(DATA_DIR="$T/d3" STATE_DIR="$T/s3" run --alert); expect '^skip h-S-shut: lease S-shut is over' "$out"
 [ ! -e "$T/s3/home-ssh-h-S-shut.state" ] && ! grep -q 'RECOVERED.*S-shut\|S-shut.*RECOVERED' "$T/s3/alerts.log" && echo "PASS a closed lease clears its alert quietly" || { echo "FAIL closed lease"; fail=1; }
 out=$(DATA_DIR="$T/d3" STATE_DIR="$T/s3" run --alert); if grep -q S-shut <<<"$out"; then echo "FAIL a lease that is over was looked at again"; fail=1; else echo "PASS a lease that is over is left alone"; fi
+# a torn cache (empty, or cut short) is learned again, not trusted forever: its mere
+# existence used to stop learn() running, so the lease was never checked again
+mkdir -p "$T/d4" "$T/s4"
+echo "[{\"leaseId\":\"L-torn\",\"createdAt\":$now,\"offer\":$off,\"offerId\":\"o\",\"stopped\":false,\"ticksPaidToHost\":5}]" > "$T/d4/door-ledger.json"
+echo "{\"lease\":{\"id\":\"L-torn\",\"homeId\":\"h-torn\",\"job\":{\"image\":\"charter-home\"},\"access\":{\"ssh\":{\"host\":\"127.0.0.1\",\"port\":$OKP,\"user\":\"u\"}}}}" > "$T/www/v1/leases/L-torn"
+: > "$T/s4/home-ssh-L-torn.cache"
+out=$(DATA_DIR="$T/d4" STATE_DIR="$T/s4" run); expect '^ok h-torn 127.0.0.1:'"$OKP" "$out"
+[ "$(cat "$T/s4/home-ssh-L-torn.cache")" = "home h-torn 127.0.0.1 $OKP" ] && echo "PASS empty cache relearned" || { echo "FAIL empty cache not relearned"; fail=1; }
+echo "home h-torn" > "$T/s4/home-ssh-L-torn.cache"
+out=$(DATA_DIR="$T/d4" STATE_DIR="$T/s4" run); expect '^ok h-torn 127.0.0.1:'"$OKP" "$out"
+[ "$(cat "$T/s4/home-ssh-L-torn.cache")" = "home h-torn 127.0.0.1 $OKP" ] && echo "PASS torn cache relearned" || { echo "FAIL torn cache not relearned"; fail=1; }
 # second run must not GET again: kill the door; cached answers still work
 kill %1 2>/dev/null; sleep 0.5
 out=$(run); expect '(3 in a row)' "$out"; expect '^ok h-ok' "$out"
