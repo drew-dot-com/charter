@@ -46,6 +46,9 @@ function read(dir: string, name: string): string | undefined {
 
 const bare = (h: string): string => h.trim().replace(/^@+/, '');
 
+/** An X handle without its '@': 1 to 15 letters, digits or underscores (the same shape self-optins are held to). */
+const X_HANDLE = /^[A-Za-z0-9_]{1,15}$/;
+
 function optinMap(raw: unknown): Record<string, Optin> {
   const out: Record<string, Optin> = {};
   if (!raw || typeof raw !== 'object') return out;
@@ -54,7 +57,9 @@ function optinMap(raw: unknown): Record<string, Optin> {
     const { name, handle } = v as { name?: unknown; handle?: unknown };
     if (typeof name !== 'string' || !name.trim()) continue;
     const o: Optin = { name: name.trim() };
-    if (typeof handle === 'string' && bare(handle)) o.handle = bare(handle);
+    // A handle that is not an X handle (a hyphen, a space, too long) is dropped, not kept: it would
+    // land in the fact sheet's mentionable list, where no post can ever mention it as written.
+    if (typeof handle === 'string' && X_HANDLE.test(bare(handle))) o.handle = bare(handle);
     out[k.trim().toLowerCase()] = o;
   }
   return out;
