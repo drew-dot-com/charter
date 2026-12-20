@@ -197,7 +197,12 @@ const sha256 = (s: string): string => createHash('sha256').update(s).digest('hex
 
 export class BountyStore {
   private readonly claims = new Map<string, BountyClaim>();
-  /** Bytes of the file read so far. The `bounties` command writes from another process; a longer file is read again. */
+  /**
+   * Bytes of the file this process has read, plus the bytes of its own appends. The `bounties` command
+   * writes from another process: its record leaves the file longer than this count, so the next read
+   * reloads and sees it. Counting the file's size after a read or an append instead would count a record
+   * the other process appended in between as read, and it would stay invisible until the size changed again.
+   */
   private readBytes = 0;
 
   constructor(private readonly file: string, private readonly now: () => number, private readonly lookup: (id: string) => Bounty | undefined = bountyById) {
@@ -221,14 +226,16 @@ export class BountyStore {
       }
     }
     // A crash mid-write leaves a last line with no newline: end it, so the next record gets a line of its own.
-    if (text.length > 0 && !text.endsWith('\n')) appendFileSync(this.file, '\n');
-    this.readBytes = statSync(this.file).size;
+    const torn = text.length > 0 && !text.endsWith('\n');
+    if (torn) appendFileSync(this.file, '\n');
+    this.readBytes = Buffer.byteLength(text, 'utf8') + (torn ? 1 : 0);
   }
 
   private append(c: BountyClaim): void {
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
-    appendFileSync(this.file, JSON.stringify(c) + '\n', { mode: 0o600 });
-    this.readBytes = statSync(this.file).size;
+    const line = JSON.stringify(c) + '\n';
+    appendFileSync(this.file, line, { mode: 0o600 });
+    this.readBytes += Buffer.byteLength(line, 'utf8');
   }
 
   add(bountyId: BountyId, c: NewClaim, token: string, terms?: ClaimTerms): BountyClaim {

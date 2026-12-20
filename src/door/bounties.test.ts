@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BOUNTIES, BountyStore, bountiesCommand, bountyById, bountyStatus, publicBounty, slotsOf, validateClaim } from './bounties.js';
@@ -66,4 +66,29 @@ test('rent-cold pays 4 different wallets, then is taken; a wallet is paid once',
   assert.equal(bountyStatus(s, b, 0, 10), 'taken');
   assert.deepEqual(publicBounty(s, b, 0, 10).payoutTxs, [1, 2, 3, 4].map(tx));
   assert.throws(() => s.markPaid(claims[4]!.claimId, tx(5)), /already paid to claim/);
+});
+
+test('a record the other process appends while add() runs is seen on the next read, not counted as read', () => {
+  const file = join(dir(), 'bounty-claims.jsonl');
+  let armed = false;
+  // add() loads, then asks the clock, then appends: the hook lands the other process's paid record for
+  // the first claim exactly in that window, as the `bounties paid` command would from its own process.
+  const s = new BountyStore(file, () => {
+    if (armed) {
+      armed = false;
+      const first = JSON.parse(readFileSync(file, 'utf8').trim().split('\n')[0]!);
+      appendFileSync(file, JSON.stringify({ ...first, state: 'paid', payoutTx: '0x' + 'ab'.repeat(32) }) + '\n');
+    }
+    return 5;
+  });
+  const a = s.add('paid-inference', { payoutWallet: PAYOUT, leaseId: LEASE, txHash: TX }, 'tok');
+  armed = true;
+  const b = s.add('paid-inference', { payoutWallet: '0x' + '88'.repeat(20), leaseId: 'b'.repeat(32), txHash: TX }, 'tok2');
+  assert.equal(s.get(a.claimId)!.state, 'paid');
+  assert.equal(s.get(b.claimId)!.state, 'pending');
+  assert.deepEqual(s.all().map((c) => c.state), ['paid', 'pending']);
+  // And a plain append by the other process between reads is still picked up, as before.
+  const other = new BountyStore(file, () => 9);
+  other.reject(b.claimId, 'taken');
+  assert.equal(s.get(b.claimId)!.state, 'rejected');
 });

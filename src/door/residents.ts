@@ -206,7 +206,10 @@ export function homeWebOrigin(url: string, homeId: string): string | undefined {
  * stopped lease still goes. Otherwise its card is fetched: a card that parses with `payTo` equal to the listed wallet counts
  * as seen; anything else starts (or continues) a run of failures, and the listing goes once that run is
  * CARD_GRACE_MS old. A first-ever failed check never removes: the 24 hours start at that failure. One
- * listing's error never stops the pass.
+ * listing's error never stops the pass. A home that relisted during the pass (a new lease, wallet, web
+ * origin or listing time under the same home id) is skipped, before its turn and again after its card
+ * fetch: the snapshot must not judge, stamp or remove the listing that replaced it. The next pass judges
+ * the listing as it now stands.
  */
 export async function checkResidents(d: {
   store: ResidentStore;
@@ -217,8 +220,12 @@ export async function checkResidents(d: {
   log?: (m: string) => void;
   skipLiveness?: boolean;
 }): Promise<void> {
-  for (const l of d.store.all()) {
+  const sameListing = (a: ResidentListing, b: ResidentListing): boolean =>
+    a.leaseId === b.leaseId && a.wallet === b.wallet && a.web === b.web && a.listedAt === b.listedAt;
+  for (const snap of d.store.all()) {
     try {
+      const l = d.store.get(snap.homeId);
+      if (!l || !sameListing(l, snap)) continue;
       const now = d.now();
       const lease = d.lease(l.leaseId);
       if (!lease || lease.stopped || (!d.skipLiveness && !leaseLive(lease, now)) || d.webOff(l.homeId) || homeWebOrigin(l.web, l.homeId) !== l.web) {
@@ -232,6 +239,8 @@ export async function checkResidents(d: {
       } catch {
         ok = false;
       }
+      const cur = d.store.get(l.homeId);
+      if (!cur || !sameListing(cur, l)) continue;
       if (ok) {
         d.store.cardOk(l.homeId, now);
         continue;
@@ -243,7 +252,7 @@ export async function checkResidents(d: {
         d.log?.(`resident ${l.homeId} unlisted: its card failed for 24 hours`);
       }
     } catch (e) {
-      d.log?.(`resident ${l.homeId} check failed: ${e instanceof Error ? e.message : String(e)}`);
+      d.log?.(`resident ${snap.homeId} check failed: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 }

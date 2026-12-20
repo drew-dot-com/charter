@@ -311,6 +311,47 @@ test('one lease lookup that throws does not stop the others', async () => {
   assert.equal(logs.length, 1);
 });
 
+test('checkResidents does not judge, stamp or remove a listing that relisted during the pass', async () => {
+  const store = new ResidentStore();
+  store.put(entry(1));
+  store.put(entry(2, { cardFailingSince: NOW - 25 * HOUR }));
+  // Home 2 relists on a new lease while home 1's card is being fetched, so the pass reaches it holding
+  // the old snapshot, whose lease is gone. Home 1 relists on a new lease during its own card fetch,
+  // which then fails: neither the removal nor the failure stamp may land on the new listings.
+  const leases: Record<string, DoorLease> = { 'lease-1': liveLease('lease-1'), 'lease-1-new': liveLease('lease-1-new'), 'lease-2-new': liveLease('lease-2-new') };
+  const fetched: string[] = [];
+  const p = pass(store, {
+    leases,
+    fetchCard: async (u) => {
+      fetched.push(u);
+      if (u.startsWith(entry(1).web)) {
+        store.put(entry(2, { leaseId: 'lease-2-new', listedAt: NOW }));
+        store.put(entry(1, { leaseId: 'lease-1-new', listedAt: NOW }));
+        throw new Error('down');
+      }
+      return card({ payTo: WALLET });
+    },
+  });
+  await p.run();
+  assert.equal(store.get(entry(1).homeId)!.leaseId, 'lease-1-new');
+  assert.equal(store.get(entry(1).homeId)!.cardFailingSince, undefined);
+  assert.equal(store.get(entry(1).homeId)!.cardSeenAt, undefined);
+  assert.equal(store.get(entry(2).homeId)!.leaseId, 'lease-2-new');
+  assert.equal(store.get(entry(2).homeId)!.cardFailingSince, undefined);
+  assert.deepEqual(fetched, [entry(1).web + CARD_PATH]);
+  // The next pass judges the listings as they now stand: both cards answer and are stamped seen.
+  await pass(store, { leases }).run();
+  assert.equal(store.get(entry(1).homeId)!.cardSeenAt, NOW);
+  assert.equal(store.get(entry(2).homeId)!.cardSeenAt, NOW);
+});
+
+test('checkResidents still removes a listing that did not relist when its card fails past the grace', async () => {
+  const store = new ResidentStore();
+  store.put(entry(1, { cardFailingSince: NOW - 25 * HOUR }));
+  await pass(store, { fetchCard: async () => { throw new Error('down'); } }).run();
+  assert.equal(store.get(entry(1).homeId), undefined);
+});
+
 test('doorFetchCard refuses a non-https url, another path, a query and a hash before any network call', async () => {
   const f = doorFetchCard();
   for (const u of [

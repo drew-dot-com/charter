@@ -195,6 +195,58 @@ test('startProbes probes due hosts at once: a pass lists, a bad offer fails, a c
   }
 });
 
+test('startProbes skips a host dropped while its offer was being fetched: no offer, no lease, nothing counted', async () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'probe-')), 'hosts.json');
+  const reg = new HostRegistry(file);
+  const good = (reg.register('https://good.example', 1) as { hostId: string }).hostId;
+  const gone = (reg.register('https://gone.example', 2) as { hostId: string }).hostId;
+  const badGone = (reg.register('https://badgone.example', 3) as { hostId: string }).hostId;
+  const opens: string[] = [];
+  const logs: string[] = [];
+  const stop = startProbes({
+    registry: reg,
+    perDay: 10,
+    now: () => 5_000_000,
+    log: (m) => logs.push(m),
+    sleep: async () => undefined,
+    depositFor: () => 100_000n,
+    locked: () => 0n,
+    probeMaxTick: DEFAULT_PROBE_MAX_TICK,
+    fetchOffer: async (url) => {
+      // The operator drops both hosts while their offers are in flight; one's offer is bad besides.
+      if (url.includes('gone')) HostRegistry.drop(file, url.includes('bad') ? badGone : gone, 5_000_000);
+      return url.includes('bad') ? 'bad_offer' : { ...OFFER, id: url };
+    },
+    apiOf: (o) => {
+      const f = fakeHost();
+      const open = f.api.open;
+      f.api.open = async (job) => {
+        opens.push(o.id);
+        const n = /b"([0-9a-f]+)"/.exec(job.args.SCRIPT!)![1]!;
+        const r = await open(job);
+        f.api.outputPart = async (_id, part) => ({ part, parts: 1, data: Buffer.from(createHash('sha256').update(n).digest('hex')).toString('base64') });
+        return r;
+      };
+      return f.api;
+    },
+  });
+  try {
+    await until(() => reg.get(good)!.state === 'listed' && logs.filter((l) => l.includes('dropped while')).length === 2);
+    // Control: the host that stayed registered was probed and listed as before.
+    assert.deepEqual(opens, ['https://good.example']);
+    for (const id of [gone, badGone]) {
+      const r = reg.get(id)!;
+      assert.equal(r.state, 'dropped');
+      assert.equal(r.offer, undefined);
+      assert.equal(r.probes.lastAt, undefined);
+      assert.equal(r.probes.failed, 0);
+    }
+    assert.equal(reg.firstProbesToday(5_000_000), 1);
+  } finally {
+    stop();
+  }
+});
+
 /** A host that passes any probe (or prints a wrong digest); its tick 0 locks 0.10 for it, as the door's onDeposit would. */
 function honestHost(locked: Map<string, bigint>, hostId: string, opens: string[], pass = true): HostApi {
   let nonce = '';

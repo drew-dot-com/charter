@@ -72,8 +72,9 @@ export async function probeHost(
 
 /**
  * Probes due hosts (HostRegistry.dueProbes) now and every PROBE_ROUND_MS, one after another, so each sees the
- * capital the one before it locked. A round skips a host with nothing `locked` that `depositFor` answers
- * 'over_cap' for, before anything else: no first probe counted, no lease opened, nothing recorded. A host whose
+ * capital the one before it locked. The host is re-read after its offer fetch: one dropped while the fetch
+ * was in flight is skipped, with no offer recorded, no lease opened and nothing counted. A round skips a
+ * host with nothing `locked` that `depositFor` answers 'over_cap' for, before anything else: no first probe counted, no lease opened, nothing recorded. A host whose
  * channel already holds funds needs no deposit and is never skipped for capital. Otherwise it fetches the host's offer afresh
  * (a bad one fails the probe), then runs probeHost and records the result. A probe the door's capital still
  * refuses mid-way is logged and records nothing. A listed or hidden host that answers the open `busy` (full with
@@ -107,16 +108,24 @@ export function startProbes(d: {
       d.log(`probe ${r.url}: waits for door capital`);
       return;
     }
-    // Counted once the probe has a result or reached the host's money.
-    const countFirst = (): void => {
-      if (r.state === 'probing') d.registry.countFirstProbe(d.now());
-    };
     let offer: Offer | 'bad_offer';
     try {
       offer = await d.fetchOffer(r.url);
     } catch {
       offer = 'bad_offer';
     }
+    // The fetch awaited, so the record read above may be stale: a host dropped meanwhile (the operator's
+    // drop lands on the registry's next read) must not have its offer recorded, a lease opened or a result
+    // counted. The state decisions below read the fresh record for the same reason.
+    const cur = d.registry.get(hostId);
+    if (!cur || cur.state === 'dropped') {
+      d.log(`probe ${r.url}: dropped while its offer was fetched, skipped`);
+      return;
+    }
+    // Counted once the probe has a result or reached the host's money.
+    const countFirst = (): void => {
+      if (cur.state === 'probing') d.registry.countFirstProbe(d.now());
+    };
     if (offer === 'bad_offer') {
       countFirst();
       d.registry.probeResult(hostId, false, d.now());
@@ -126,7 +135,7 @@ export function startProbes(d: {
     d.registry.setOffer(hostId, offer, d.now());
     try {
       const res = await probeHost(d.apiOf(offer), offer, { nonce: randomBytes(16).toString('hex'), probeMaxTick: d.probeMaxTick, now: d.now, sleep });
-      if (!res.passed && res.reason === 'busy' && r.state !== 'probing') {
+      if (!res.passed && res.reason === 'busy' && cur.state !== 'probing') {
         d.log(`probe ${r.url}: host busy, tried again next round`);
         return;
       }
