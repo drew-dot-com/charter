@@ -4,7 +4,8 @@
 #   bash charter-exit-guard.test.sh
 # Part 1 fakes the probe (EXIT_GUARD_PROBE, answers taken in order from a list), the reload
 # (EXIT_GUARD_RELOAD) and charter-alert.sh, and walks: ok, a block a reload clears, blocks held
-# by the rate limit until the third run alerts, an unknown run breaking the count, recovery,
+# by the rate limit until the third run alerts, an unknown run breaking the count (logged),
+# alternating blocked/unknown never alerting, a clear that fails warning on stderr, recovery,
 # a one-off block, no answer, a JSON 403,
 # a reload that does not clear it, a reload that fails, and a run without --act.
 # Part 2 runs the real probe (curl, no SOCKS) against a local server that answers like Google
@@ -79,6 +80,23 @@ want "$out" '^unknown anon-exit: ' "unknown, said only"
 [ "$(cat "$T/state/exit-guard.runs")" = 1 ] && echo "  pass: read-only unknown kept the count" || { echo "  FAIL: read-only unknown changed the count"; fails=$((fails + 1)); }
 answers "$H" "$H"; out=$(run --act); echo "$out"
 want "$out" "^blocked anon-exit: .* run 2;" "so the next block is run 2"
+echo "== part 1: alternating blocked and unknown never reaches the alert"
+alerts_before=$(count "$T/alerts")
+for n in 1 2 3; do
+  answers '000 -'; out=$(run --act); echo "$out"
+  want "$out" '^unknown anon-exit: ' "alternating unknown $n"
+  answers "$H" "$H"; out=$(run --act); echo "$out"
+  want "$out" "^blocked anon-exit: .* run 1;" "alternating block $n starts again at run 1"
+done
+[ "$(count "$T/alerts")" = "$alerts_before" ] && echo "  pass: alternating blocked/unknown sent no alert" || { echo "  FAIL: alternating sent an alert"; fails=$((fails + 1)); }
+want "$(cat "$T/state/exit-guard.log")" 'unknown \(000 -\), cleared the blocked run count' "the unknown reset is logged"
+echo "== part 1: a clear that fails warns on stderr, keeping the verdict line on stdout"
+rm -f "$T/state/exit-guard.runs"; mkdir "$T/state/exit-guard.runs"
+answers '000 -'; out=$(run --act 2>"$T/stderr"); echo "$out"
+want "$out" '^unknown anon-exit: 000 - from ' "the verdict is still the stdout line"
+lacks "$out" 'could not clear' "the clear warning is not on stdout"
+want "$(cat "$T/stderr")" 'could not clear .*exit-guard\.runs; the blocked count may survive' "the clear warning is on stderr"
+rmdir "$T/state/exit-guard.runs"; echo 1 > "$T/state/exit-guard.runs"
 echo "== part 1: Google answers again"
 answers "$J"; out=$(run --act); echo "$out"
 want "$out" '^ok anon-exit ' "ok again"
