@@ -24,7 +24,12 @@ export interface BountyRow {
 
 const STATUS: Record<BountyRow['status'], string> = { open: 'Open', taken: 'Taken', closed: 'Closed', not_open: 'Not open yet', full: 'Full for now' };
 
-const utc = (ms: number): string => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+// A stamp outside the Date range (or not a number at all) must not take the whole list down with a
+// RangeError: that row reads 'unknown date' and the rest still render.
+const utc = (ms: number): string => {
+  const d = new Date(ms);
+  return Number.isNaN(d.getTime()) ? 'unknown date' : d.toISOString().slice(0, 16).replace('T', ' ');
+};
 const places = (n: number): string => `${esc(n)} place${n === 1 ? '' : 's'} left`;
 
 /** The period, the places, the next opening and the limits of a recurring bounty. */
@@ -58,7 +63,7 @@ if (typeof document !== 'undefined') {
       .then((r) => (r.status === 404 ? null : r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((d: { bounties: BountyRow[]; closesAt: number } | null) => {
         if (!d || !Array.isArray(d.bounties)) return '<p>No bounties are open right now.</p>';
-        const closes = Number.isFinite(d.closesAt) ? `<p>The bounties paid once close ${esc(new Date(d.closesAt).toISOString().slice(0, 10))}.</p>` : '';
+        const closes = Number.isFinite(d.closesAt) && !Number.isNaN(new Date(d.closesAt).getTime()) ? `<p>The bounties paid once close ${esc(new Date(d.closesAt).toISOString().slice(0, 10))}.</p>` : '';
         return closes + d.bounties.map(renderBounty).join('');
       })
       .then((html) => {
