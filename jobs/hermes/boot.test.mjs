@@ -303,6 +303,13 @@ describe('boot-default', { concurrency: true }, () => {
     assert.ok(log().match(/hermes gateway run/g).length >= 2, 'the new boot runs its own gateway');
     assert.doesNotMatch(log(), /OVERLAP/, 'one gateway at a time');
   });
+  test('boot-default: a mistyped sleep knob falls back to its default instead of spinning the renew loop', async (t) => {
+    const { boot, log, out } = await setup(t, { CHARTER_BOOT_RENEW_SLEEP_S: 'abc', CHARTER_BOOT_GATEWAY_SLEEP_S: '0', CHARTER_BOOT_ENV_POLL_S: '-5' });
+    boot();
+    await sleep(2500);
+    assert.equal(log().match(/charter renew/g)?.length, 1, 'one renew try, then the default 300 s wait');
+    assert.match(out(), /boot: waiting for/, 'still waiting for .env, not busy-looping past it');
+  });
   test('boot-default: a boot waiting out its 30 s gateway restart stops at once on TERM, leaving nothing behind', async (t) => {
     const { home, lock, boot, out } = await setup(t, { CHARTER_BOOT_GATEWAY_SLEEP_S: '30' });
     mkdirSync(join(home, '.hermes'), { recursive: true });
