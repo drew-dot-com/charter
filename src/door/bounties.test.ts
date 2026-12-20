@@ -117,4 +117,10 @@ test('a record glued onto a torn line is salvaged, and a same-size replacement i
   const future = new Date(Date.now() + 60_000);
   utimesSync(file, future, future);
   assert.equal(glued.get(a.claimId)!.payoutWallet, '0x' + '88'.repeat(20));
+  // The glued record need not serialise claimId first: another writer's key order salvages too.
+  const parsed = JSON.parse(line) as Record<string, unknown>;
+  const reordered = JSON.stringify({ state: parsed.state, updatedAt: parsed.updatedAt, claimId: parsed.claimId, ...parsed });
+  writeFileSync(file, '{"claimId":"torn-prefix","bountyId":"rent' + reordered + '\n');
+  const salvaged = new BountyStore(file, () => 3);
+  assert.equal(salvaged.get(a.claimId)!.state, 'pending');
 });
