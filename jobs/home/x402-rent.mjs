@@ -399,13 +399,20 @@ export async function main(argv, env) {
       console.log(JSON.stringify({ status: st.status, ...st.body }));
       return 1;
     }
-    const { lease, offer } = st.body;
+    const { lease, offer } = st.body ?? {};
+    if (!lease || typeof lease !== 'object') {
+      console.log(JSON.stringify({ status: st.status, ...(st.body ?? {}) }));
+      return 1;
+    }
+    // The paid time is the host's word relayed by the door: one no Date can hold reads as none,
+    // as paidThroughOf already treats it on the tick paths, instead of throwing RangeError here.
+    const through = paidThroughOf(lease.paidThrough);
     console.log(JSON.stringify({
       state: lease.state,
       ...(lease.closedReason ? { closedReason: lease.closedReason } : {}),
       paidIntervals: lease.paidIntervals,
-      paidThrough: lease.paidThrough ? utc(lease.paidThrough) : null,
-      minutesLeft: lease.paidThrough ? Math.round((lease.paidThrough - Date.now()) / 60_000) : null,
+      paidThrough: through ? utc(through) : null,
+      minutesLeft: through ? Math.round((through - Date.now()) / 60_000) : null,
       access: lease.access ?? null,
       tickPrice: offer?.tickPrice,
     }, null, 2));
