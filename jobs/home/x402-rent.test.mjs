@@ -422,3 +422,19 @@ test('main unlist: a refusal prints it and exits 1', async () => {
   assert.equal(r.code, 1);
   assert.deepEqual(r.err, ['unlist refused 404: not_listed']);
 });
+
+test('main status: a paidThrough no Date can hold reads as none, instead of throwing', async () => {
+  for (const paidThrough of [1e20, 'x', -5]) {
+    const r = await runMain(['status', '--lease', LEASE], 200, { lease: { state: 'running', paidIntervals: 2, paidThrough }, offer: { tickPrice: '7000' } });
+    assert.equal(r.code, 0, String(paidThrough));
+    const out = JSON.parse(r.out[0]);
+    assert.equal(out.paidThrough, null, String(paidThrough));
+    assert.equal(out.minutesLeft, null, String(paidThrough));
+  }
+});
+
+test('main status: a 200 with no lease object answers 1, instead of throwing', async () => {
+  const r = await runMain(['status', '--lease', LEASE], 200, { error: 'no_lease_here' });
+  assert.equal(r.code, 1);
+  assert.deepEqual(JSON.parse(r.out[0]), { status: 200, error: 'no_lease_here' });
+});
