@@ -147,4 +147,7 @@ test('an endless X answer is stopped at the cap instead of buffered whole, and a
   const declared = (async () =>
     new Response(JSON.stringify({ data: { id: '1' } }), { headers: { 'content-length': String(64 * 1024 * 1024) } })) as unknown as typeof fetch;
   await assert.rejects(new XClient(keys, declared).post('hi'), (e: unknown) => e instanceof XError && e.status === 502);
+  const respelled = (async () =>
+    new Response(JSON.stringify({ data: { id: '1' } }), { headers: { 'content-length': String(64 * 1024 * 1024), 'content-encoding': 'Identity' } })) as unknown as typeof fetch;
+  await assert.rejects(new XClient(keys, respelled).post('hi'), (e: unknown) => e instanceof XError && e.status === 502);
 });

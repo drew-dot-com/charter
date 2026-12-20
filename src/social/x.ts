@@ -82,7 +82,7 @@ const MAX_ERROR_BYTES = 64 * 1024;
 async function answerText(res: Response, cap: number): Promise<{ text: string; over: boolean }> {
   const declared = Number(res.headers.get('content-length'));
   const encoding = res.headers.get('content-encoding');
-  if ((!encoding || encoding === 'identity') && Number.isFinite(declared) && declared > cap) {
+  if ((!encoding || encoding.toLowerCase() === 'identity') && Number.isFinite(declared) && declared > cap) {
     await res.body?.cancel().catch(() => undefined);
     return { text: '', over: true };
   }
