@@ -69,3 +69,9 @@ test('leaseSettled: a done home has no output to load; a done job settles once i
   assert.equal(leaseSettled(lease({ state: 'running', paidIntervals: 3, landing }), 'done'), false);
   assert.equal(leaseSettled(undefined, 'idle'), false);
 });
+
+test('leaseSettled: a lease that closed unpaid has no landing coming, so it settles without one', () => {
+  assert.equal(leaseSettled(lease({ state: 'closed', closedReason: 'boot_failed', paidIntervals: 0 }), 'idle'), true);
+  assert.equal(leaseSettled(lease({ state: 'closed', closedReason: 'missed_tick', paidIntervals: 0 }), 'idle'), true);
+  assert.equal(leaseSettled(lease({ state: 'closed', closedReason: 'missed_tick', paidIntervals: 1 }), 'idle'), false, 'a paid lease may still land');
+});
