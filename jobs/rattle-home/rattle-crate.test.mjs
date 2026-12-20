@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,4 +50,16 @@ test('a refused crate leaves no program, not even an earlier one or a half-made 
 test('anything else is the usage, exit 2', () => {
   const b = box('exit 0');
   for (const args of [[], ['new'], ['verify', 'x'], ['prove', 'a', 'b']]) assert.equal(b.run(...args).status, 2, args.join(' '));
+});
+
+test('a target that is a symlink is refused, and nothing outside the crate is removed or written', () => {
+  const b = box('echo built > "$3/program"');
+  b.run('new', 'hello');
+  mkdirSync(join(b.root, 'elsewhere'));
+  writeFileSync(join(b.root, 'elsewhere/program'), 'keep\n');
+  symlinkSync(join(b.root, 'elsewhere'), join(b.root, 'hello/target'));
+  const r = b.run('prove', 'hello');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /target is a symlink/);
+  assert.equal(readFileSync(join(b.root, 'elsewhere/program'), 'utf8'), 'keep\n');
 });
