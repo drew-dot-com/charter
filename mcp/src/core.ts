@@ -297,7 +297,25 @@ export async function rent(d: Deps, job: Job, referral?: string | null): Promise
 const iso = (ms: unknown): string => (typeof ms === 'number' && Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 19) + 'Z' : 'unknown');
 const cut = (s: unknown): string => {
   const t = typeof s === 'string' ? s : '';
-  return t.length > MAX_TEXT ? `${t.slice(0, MAX_TEXT)}\n[cut: ${t.length - MAX_TEXT} more characters]` : t;
+  // Short text too: a lone surrogate under the cap (a JSON escape can carry one) is handed
+  // back well-formed, with no cut note; well-formed text passes through unchanged.
+  if (t.length <= MAX_TEXT) return t.toWellFormed();
+  // Never inside a surrogate pair: an astral character straddling the cap is dropped whole, and counted.
+  // Lone low surrogates at the cap (reachable through JSON escapes) are dropped the same way, so the
+  // kept text stays well-formed; a low surrogate completing a pair inside the cap is kept.
+  let end = MAX_TEXT;
+  const code = t.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end--;
+  while (end > 0) {
+    const last = t.charCodeAt(end - 1);
+    const before = end > 1 ? t.charCodeAt(end - 2) : 0;
+    if (!(last >= 0xdc00 && last <= 0xdfff && !(before >= 0xd800 && before <= 0xdbff))) break;
+    end--;
+  }
+  // A lone surrogate just inside the cap (a high at end - 2, a high before a kept pair) is not
+  // trimmed by the checks above, so the kept prefix is made well-formed whole; its length, and so
+  // the cut count, does not change.
+  return `${t.slice(0, end).toWellFormed()}\n[cut: ${t.length - end} more characters]`;
 };
 
 export interface LeaseView {
