@@ -115,8 +115,14 @@ gateway_sleep=${CHARTER_BOOT_GATEWAY_SLEEP_S:-30}
 env_poll=${CHARTER_BOOT_ENV_POLL_S:-10}
 
 # The box's own wallet, made on its own disk; it leaves only if the tenant copies it out.
-if [ ! -f "$CHARTER_KEY_FILE" ]; then
-  (umask 277; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$CHARTER_KEY_FILE")
+# An empty file holds no key (a crash or a full disk cut the first write short): make one
+# again instead of keeping it, or no address is ever read and renew can never pay. Written
+# aside and renamed in, so a cut-short write leaves no empty key file behind. A non-empty
+# file is the tenant's, however it reads, and is never overwritten.
+if [ ! -s "$CHARTER_KEY_FILE" ]; then
+  key_tmp="$CHARTER_KEY_FILE.tmp.$$"
+  (umask 277; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$key_tmp")
+  mv "$key_tmp" "$CHARTER_KEY_FILE"
   echo "boot: made a payer key at $CHARTER_KEY_FILE"
 fi
 
