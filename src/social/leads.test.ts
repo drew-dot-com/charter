@@ -405,3 +405,11 @@ test('leads.json: defaults, bounds, and a bad file throws', () => {
     assert.throws(() => loadConfigFiles(d), /leads\.json/);
   }
 });
+
+test('a malformed or regressed newest_id never becomes the cursor', async () => {
+  for (const newestId of ['not-a-number', '50']) {
+    const t = setup({ results: { 'host my agent': { posts: [post()], newestId } } });
+    await leadsTick(t.deps);
+    assert.equal(t.state.get().leads.cursors['host my agent'], '100', newestId);
+  }
+});
