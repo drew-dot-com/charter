@@ -998,7 +998,7 @@ test('rent --rattle --unproved asks for a build with no proof, still only on an 
 
 test('a refused proof is a result: exit 0, the verdict and Rattle\'s message, and no terminal codes from the host', async () => {
   const clock = { t: 1_000_000 };
-  const result = { ...RATTLE_RESULT, status: 'failed', built: false, proved: false, exitCode: 1, axioms: null, program: null, programBytes: null, run: null, log: '\u001b[2Jgoal: result ≡ 3\n' };
+  const result = { ...RATTLE_RESULT, status: 'failed', built: false, proved: false, exitCode: 1, axioms: null, program: null, programBytes: null, run: null, log: '\u001b[2Jgoal: \u202e3 ≡ result\u202c\n' };
   const door = finishes(fakeDoor({ clock, offers: [rattleOffer(`${HOST}:o1`)] }), result);
   const r = await cli(['rent', '--rattle', crateDir(), '--max-intervals', '1'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
   assert.equal(r.code, 0, r.err);
@@ -1006,6 +1006,7 @@ test('a refused proof is a result: exit 0, the verdict and Rattle\'s message, an
   assert.match(r.out, /goal: result ≡ 3/);
   assert.match(r.out, /the program was not run/);
   assert.ok(!r.out.includes('\u001b'));
+  assert.ok(!/[\u202a-\u202e\u2066-\u2069]/.test(r.out), 'no bidi overrides from the host');
   // --json is the result as the host sent it.
   const again = finishes(fakeDoor({ clock, offers: [rattleOffer(`${HOST}:o1`)] }), result);
   const j = await cli(['rent', '--rattle', crateDir(), '--max-intervals', '1', '--json'], { CHARTER_KEY_FILE: keyFile() }, again, clock);
