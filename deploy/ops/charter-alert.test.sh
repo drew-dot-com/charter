@@ -18,6 +18,8 @@ FAIL_AFTER=2 a k fail T two;  check "second fail in a row: alert" 1 0
 FAIL_AFTER=2 a k fail T three; check "a later fail is silent" 1 0
 FAIL_AFTER=2 a k ok T fine;   check "ok after the alert: recovery" 1 1
 a j fail T now;               check "FAIL_AFTER unset: the first fail alerts" 2 1
+FAIL_AFTER=abc a j2 fail T now; check "a mistyped FAIL_AFTER falls back to 1: the first fail alerts" 3 1
+REALERT_MINUTES=abc a j2 fail T again; check "a mistyped REALERT_MINUTES falls back: a later fail is silent, not a crash" 3 1
 
 # --- Delivery failure: a failed send must not stamp the alert as delivered. ---
 # A fake ntfy endpoint on localhost: it answers 500 while the request count is
