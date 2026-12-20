@@ -52,3 +52,9 @@ test('in the grace the page says which period a claim counts for, and a last per
   assert.equal(h.includes('Next period'), false);
   assert.match(h, /Full for now/);
 });
+
+test('a recurring bounty with a stamp outside the Date range still renders, as unknown date', () => {
+  const h = renderBounty({ ...repeating, nextPeriodOpensAt: 8.64e15 + 1, period: { ...repeating.period, opensAt: Number.NaN } });
+  assert.match(h, /unknown date/);
+  assert.match(h, /Rent &lt;from&gt; cold/);
+});
