@@ -52,3 +52,10 @@ test('in the grace the page says which period a claim counts for, and a last per
   assert.equal(h.includes('Next period'), false);
   assert.match(h, /Full for now/);
 });
+
+test('a period timestamp no Date can hold renders no date instead of throwing the list away', () => {
+  const h = renderBounty({ ...repeating, nextPeriodOpensAt: Number.NaN, period: { ...repeating.period, opensAt: 1e20, endsAt: Number.POSITIVE_INFINITY } });
+  assert.match(h, /Period 1 of 4: {2}to {2}UTC/);
+  assert.equal(h.includes('Next period opens'), false);
+  assert.match(h, /144 paid hours/);
+});
