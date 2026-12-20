@@ -33,6 +33,9 @@ DATA="${CHARTER_DOOR_DATA:-/root/charter-door/data}"
 DOOR="${CHARTER_DOOR_URL:-}"
 STATE="${CHARTER_OPS_STATE:-/var/lib/charter-ops}"
 MISSES_MAX="${HOME_SSH_MISSES:-3}"
+# A mistyped threshold must not silence the alert: [ "$n" -ge abc ] is false at any count, and 0
+# alerts on the first miss. Anything but a plain positive count falls back to 3.
+case "$MISSES_MAX" in ''|*[!0-9]*|0) MISSES_MAX=3 ;; esac
 alert=0; [ "${1:-}" = "--alert" ] && alert=1
 here="$(cd "$(dirname "$0")" && pwd)"
 LEDGER="$DATA/door-ledger.json"
