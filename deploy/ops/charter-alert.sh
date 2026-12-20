@@ -37,6 +37,10 @@ fi
 STATE="${CHARTER_OPS_STATE:-/var/lib/charter-ops}"
 REALERT_MINUTES="${REALERT_MINUTES:-1440}"
 FAIL_AFTER="${FAIL_AFTER:-1}"
+# A mistyped knob falls back to its default: arithmetic on a word is an unbound-variable
+# error under set -u, which would kill every later fail before it could re-alert.
+case "$REALERT_MINUTES" in ''|*[!0-9]*) REALERT_MINUTES=1440 ;; esac
+case "$FAIL_AFTER" in ''|*[!0-9]*|0) FAIL_AFTER=1 ;; esac
 mkdir -p "$STATE"
 
 key="${1:?usage: charter-alert.sh <key> ok|fail <title> [detail]}"
