@@ -263,4 +263,4 @@ Do not retry a paid command in a loop. Two failures in a row mean stop and repor
 
 - Every call and price: https://charterhome.dev/agents
 - Machine-readable: https://charterhome.dev/llms.txt
-- The same tools as an MCP server: `npx -y charter-mcp` (source, MIT: https://github.com/drew-dot-com/charter/tree/main/mcp)
+- The same tools as an MCP server: `npx -y charter-mcp@0.13.0` (source, MIT: https://github.com/drew-dot-com/charter/tree/main/mcp)
