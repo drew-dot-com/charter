@@ -57,6 +57,13 @@ test('parseSite: over the size cap or the file cap the whole site is too big', (
   assert.equal(parseSite(archive(many)), 'too_big');
 });
 
+test('parseSite: hidden files do not count toward the caps, since they are never served', () => {
+  const big = Buffer.alloc(SITE_MAX_BYTES + 1);
+  assert.deepEqual(files(parseSite(archive({ '.env': big, 'index.html': 'hi' }))), { 'index.html': 'hi' });
+  const manyHidden = Object.fromEntries(Array.from({ length: SITE_MAX_FILES + 1 }, (_, i) => [`.git/f${i}`, '']));
+  assert.deepEqual(files(parseSite(archive({ ...manyHidden, 'index.html': 'hi' }))), { 'index.html': 'hi' });
+});
+
 test('parseSite: a cut or damaged archive throws, so it is never served as a whole site', () => {
   const tar = archive({ a: 'x'.repeat(2000) });
   assert.throws(() => parseSite(tar.subarray(0, 1024)));
