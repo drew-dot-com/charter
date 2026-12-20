@@ -14,14 +14,30 @@ export interface CampaignRow { t: string; what: 'visit' | 'rent' | 'grant' }
  * one who comes back another day, or from another address, is not matched.
  */
 export function campaignSink(next: RequestSink, write: (r: CampaignRow) => void): RequestSink {
-  let day = '';
-  let seen = new Set<string>();
+  // Seen codes per UTC day, for the newest day seen and the one before it: an entry can finish (or the
+  // clock can step) across midnight, so a late entry from yesterday must not wipe today's codes, lose
+  // its own rent, or count its visit twice. Older days are dropped, and an entry older than the window
+  // is not attributed at all rather than counted again.
+  const seenByDay = new Map<string, Set<string>>();
+  let newestDay = '';
   return (e: RequestEntry) => {
     next(e);
     const d = e.t.slice(0, 10);
-    if (d !== day) {
-      day = d;
+    const dayBefore = (day: string): string => {
+      const ms = Date.parse(day);
+      return Number.isFinite(ms) ? new Date(ms - 86_400_000).toISOString().slice(0, 10) : day;
+    };
+    if (d > newestDay) {
+      newestDay = d;
+      const keepFrom = dayBefore(d);
+      for (const day of seenByDay.keys()) if (day < keepFrom) seenByDay.delete(day);
+    } else if (newestDay && d < dayBefore(newestDay)) {
+      return;
+    }
+    let seen = seenByDay.get(d);
+    if (!seen) {
       seen = new Set();
+      seenByDay.set(d, seen);
     }
     if (e.p === CAMPAIGN_PATH && e.m === 'GET') {
       if (e.v !== undefined) {
