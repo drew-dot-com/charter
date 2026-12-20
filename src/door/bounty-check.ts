@@ -78,6 +78,37 @@ export async function checkNetworkWeek(doc: unknown, ctx: { periodStart: number;
   return { ok: good.size >= NETWORK_GOOD_DAYS, goodDays: good.size, problems };
 }
 
+/** The most of a door answer read for its receipt signer: one address, never megabytes. */
+const MAX_DOOR_BYTES = 64 * 1024;
+
+/** `res`'s text up to `cap` bytes, read a chunk at a time instead of buffered whole; `over` past the cap, reader cancelled. */
+async function answerText(res: Response, cap: number): Promise<{ text: string; over: boolean }> {
+  const declared = Number(res.headers.get('content-length'));
+  const encoding = res.headers.get('content-encoding');
+  if ((!encoding || encoding === 'identity') && Number.isFinite(declared) && declared > cap) {
+    await res.body?.cancel().catch(() => undefined);
+    return { text: '', over: true };
+  }
+  if (!res.body) return { text: '', over: false };
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (size + value.length > cap) {
+      const keep = value.subarray(0, cap - size);
+      if (keep.length) chunks.push(keep);
+      await reader.cancel().catch(() => undefined);
+      return { text: new TextDecoder().decode(Buffer.concat(chunks)), over: true };
+    }
+    size += value.length;
+    chunks.push(value);
+  }
+  // TextDecoder strips a leading BOM, as res.json() did; Buffer.toString keeps it.
+  return { text: new TextDecoder().decode(Buffer.concat(chunks)), over: false };
+}
+
 export interface CheckDeps {
   fetchText: (url: string) => Promise<string>;
   /** The address the door signs receipts with. */
@@ -91,8 +122,11 @@ export const liveCheckDeps: CheckDeps = {
     return r.text();
   },
   signer: async () => {
-    const r = await fetch('https://charterhome.dev/v1/door');
-    const { receiptSigner } = (await r.json()) as { receiptSigner?: unknown };
+    const r = await fetch('https://charterhome.dev/v1/door', { signal: AbortSignal.timeout(20_000) });
+    if (!r.ok) throw new Error(`the door answered ${r.status} when asked for its receipt signer`);
+    const answer = await answerText(r, MAX_DOOR_BYTES);
+    if (answer.over) throw new Error('the door answered past the receipt-signer cap');
+    const { receiptSigner } = JSON.parse(answer.text) as { receiptSigner?: unknown };
     if (typeof receiptSigner !== 'string') throw new Error('the door names no receipt signer');
     return receiptSigner;
   },
