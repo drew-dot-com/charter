@@ -13,6 +13,7 @@ cat > "$T/data/door-ledger.json" <<J
  {"leaseId":"L-ok","createdAt":$now,"offer":$off,"offerId":"o","stopped":false,"ticksPaidToHost":5},
  {"leaseId":"L-dead","createdAt":$now,"offer":$off,"offerId":"o","stopped":false,"ticksPaidToHost":5},
  {"leaseId":"L-job","createdAt":$now,"offer":$off,"offerId":"o","stopped":false,"ticksPaidToHost":5},
+ {"leaseId":"L-look","createdAt":$now,"offer":$off,"offerId":"o","stopped":false,"ticksPaidToHost":5},
  {"leaseId":"L-stopped","createdAt":$now,"offer":$off,"offerId":"o","stopped":true,"ticksPaidToHost":5},
  {"leaseId":"L-late","createdAt":$now,"offer":$off,"offerId":"o","stopped":false,"ticksPaidToHost":5},
  {"leaseId":"L-null","createdAt":$now,"offer":$off,"offerId":"o","stopped":false,"ticksPaidToHost":5},
@@ -24,6 +25,7 @@ J
 echo "{\"lease\":{\"id\":\"L-ok\",\"homeId\":\"h-ok\",\"job\":{\"image\":\"charter-home\"},\"access\":{\"ssh\":{\"host\":\"127.0.0.1\",\"port\":$OKP,\"user\":\"u\"}}}}" > "$T/www/v1/leases/L-ok"
 echo "{\"lease\":{\"id\":\"L-dead\",\"homeId\":\"h-dead\",\"job\":{\"image\":\"charter-hermes\"},\"access\":{\"ssh\":{\"host\":\"127.0.0.1\",\"port\":$DEADP,\"user\":\"u\"}}}}" > "$T/www/v1/leases/L-dead"
 echo '{"lease":{"id":"L-job","job":{"image":"alpine"}}}' > "$T/www/v1/leases/L-job"
+echo '{"lease":{"id":"L-look","job":{"image":"charter-homepage"}}}' > "$T/www/v1/leases/L-look"
 echo '{"lease":{"id":"L-late","homeId":"h-late","job":{"image":"charter-home"}}}' > "$T/www/v1/leases/L-late"
 echo '{"lease":null}' > "$T/www/v1/leases/L-null"
 echo '{"lease":{"id":"L-nojob"}}' > "$T/www/v1/leases/L-nojob"
@@ -43,6 +45,7 @@ expect '^ok h-ok 127.0.0.1:'"$OKP" "$out"
 expect '^miss h-dead 127.0.0.1:'"$DEADP"' (1 in a row)' "$out"
 if grep -q 'L-stopped\|L-old\|h-job' <<<"$out"; then echo "FAIL stopped/expired/non-home listed"; fail=1; else echo "PASS only live homes listed"; fi
 [ "$(cat "$T/state/home-ssh-L-job.cache")" = nothome ] && echo "PASS non-home cached" || { echo "FAIL non-home not cached"; fail=1; }
+[ "$(cat "$T/state/home-ssh-L-look.cache")" = nothome ] && echo "PASS lookalike image cached as non-home" || { echo "FAIL lookalike image not cached as non-home"; fail=1; }
 [ -e "$T/state/home-ssh-L-nojob.cache" ] && { echo "FAIL no-homeId-no-job lease cached"; fail=1; } || echo "PASS no homeId and no job: not cached"
 expect '^skip L-nojob' "$out"
 [ "$(cat "$T/state/home-ssh-L-any.cache")" = "onion h-any" ] && echo "PASS .anyone host cached as onion" || { echo "FAIL onion cache"; fail=1; }
