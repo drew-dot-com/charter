@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -92,4 +92,58 @@ test('a lock file with a non-positive pid is treated as corrupt rather than live
   const held = takeLock(d, who({ pid: 100, host: 'box', now: () => Date.now(), alive: processAlive }));
   assert.equal(held.mine(), true);
   held.release();
+});
+
+test('a takeover that stalls past a successor refuses and leaves the successor lock untouched', () => {
+  const d = dir();
+  const file = join(d, LOCK_FILE);
+  // A stale lock from another container that stopped beating.
+  writeFileSync(file, JSON.stringify({ pid: 100, host: 'container-a', nonce: 'stale', at: T0 - LOCK_STALE_MS - 1000 }));
+  // This loop judges it stale, then stalls (the log hook): a successor takes over meanwhile.
+  const successor = JSON.stringify({ pid: 200, host: 'container-b', nonce: 'successor', at: T0 });
+  const stall = () => { unlinkSync(file); writeFileSync(file, successor); };
+  assert.throws(
+    () => takeLock(d, who({ pid: 300, host: 'container-c' }), stall),
+    (e: unknown) => e instanceof LockHeld && /pid 200/.test((e as Error).message),
+  );
+  assert.equal(readFileSync(file, 'utf8'), successor, 'the successor lock was restored byte-identical');
+  assert.deepEqual(readdirSync(d), [LOCK_FILE], 'no claim file is left behind');
+});
+
+test('losing the create race after claiming a stale lock throws LockHeld naming the winner, not raw EEXIST', () => {
+  const d = dir();
+  const file = join(d, LOCK_FILE);
+  writeFileSync(file, JSON.stringify({ pid: 100, host: 'container-a', nonce: 'stale', at: T0 - LOCK_STALE_MS - 1000 }));
+  // body() stamps each create attempt via now(): on the retry, a winner creates its lock first.
+  let stamps = 0;
+  const now = () => {
+    stamps++;
+    if (stamps > 1 && !existsSync(file)) {
+      writeFileSync(file, JSON.stringify({ pid: 200, host: 'container-b', nonce: 'winner', at: T0 }));
+    }
+    return T0;
+  };
+  assert.throws(
+    () => takeLock(d, who({ pid: 300, host: 'container-c', now })),
+    (e: unknown) => e instanceof LockHeld && /another biller loop/.test((e as Error).message) && /pid 200/.test((e as Error).message),
+  );
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).nonce, 'winner', 'the winner lock is untouched');
+});
+
+test('a beat that stalls past a takeover does not overwrite the successor lock', () => {
+  const d = dir();
+  const file = join(d, LOCK_FILE);
+  // body() stamps the beat via now(): during that stamp, a successor has already taken over.
+  let armed = false;
+  const successor = JSON.stringify({ pid: 200, host: 'container-b', nonce: 'successor', at: T0 });
+  const now = () => {
+    if (armed) { armed = false; writeFileSync(file, successor); }
+    return T0;
+  };
+  const first = takeLock(d, who({ pid: 100, host: 'container-a', now }));
+  assert.equal(first.beat(), true, 'positive control: an undisturbed beat still lands');
+  armed = true;
+  assert.equal(first.beat(), false, 'the beat learns the lock is no longer ours');
+  assert.equal(readFileSync(file, 'utf8'), successor, 'the successor lock was not overwritten');
+  assert.deepEqual(readdirSync(d), [LOCK_FILE], 'the beat tmp file is cleaned up');
 });

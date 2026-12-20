@@ -8,7 +8,7 @@
 // checked, so the holder rewrites `at` every 30 s and a lock from elsewhere is stale only when `at` is older
 // than 5 minutes.
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 
@@ -86,35 +86,79 @@ function staleWhy(file: string, b: Body | undefined, w: LockWho): string | undef
   return w.now() - b.at > LOCK_STALE_MS ? `its holder on ${b.host} has not beaten for over ${LOCK_STALE_MS / 60_000} minutes` : undefined;
 }
 
+/** The refusal every live-holder path throws, naming the holder on file. */
+function held(file: string, b: Body | undefined): LockHeld {
+  return new LockHeld(
+    `another biller loop holds ${file} (pid ${b?.pid ?? '?'} on ${b?.host ?? '?'}); two loops would book the same pulls twice, so this one does not run. `
+    + `Use the commands (stop, status, resolve-refund), which take no lock. If no loop is running, remove ${file}.`,
+  );
+}
+
 /**
  * Takes the data dir's loop lock, taking over a stale one. Throws LockHeld when a live loop holds it.
  * `log` hears about a takeover.
+ *
+ * One rule for every mutation of the lock file: never act on a judgement made about a file that may
+ * since have been replaced. A stale lock is claimed by renaming it aside and verifying the claimed
+ * file is the very one judged stale (same inode, same bytes); a successor's fresh lock claimed by
+ * mistake is linked back untouched and the takeover refuses. Losing the create race after a claim
+ * likewise refuses with LockHeld naming the winner, never a raw EEXIST.
  */
 export function takeLock(dir: string, w: LockWho = defaultWho(), log: (msg: string) => void = () => {}): HeldLock {
   const file = join(dir, LOCK_FILE);
   const nonce = randomBytes(8).toString('hex');
   const body = (): string => JSON.stringify({ pid: w.pid, host: w.host, nonce, at: w.now() } satisfies Body);
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; ; i++) {
     try {
       writeFileSync(file, body(), { flag: 'wx', mode: 0o600 });
       break;
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST' || i === 1) throw e;
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      if (i >= 3) throw held(file, read(file));
+    }
+    let raw: string | undefined;
+    let ino: number | undefined;
+    try {
+      raw = readFileSync(file, 'utf8');
+      ino = statSync(file).ino;
+    } catch {
+      continue; // gone meanwhile: the wx create decides
     }
     const b = read(file);
     const why = staleWhy(file, b, w);
-    if (why === undefined) {
-      throw new LockHeld(
-        `another biller loop holds ${file} (pid ${b?.pid ?? '?'} on ${b?.host ?? '?'}); two loops would book the same pulls twice, so this one does not run. `
-        + `Use the commands (stop, status, resolve-refund), which take no lock. If no loop is running, remove ${file}.`,
-      );
-    }
+    if (why === undefined) throw held(file, b);
     log(`taking over a stale loop lock (${why})`);
+    // Claim the stale file by rename, then verify it is the file judged stale above. A loop that
+    // stalled between judging and claiming may find a successor's fresh lock at the path instead:
+    // that lock is restored exactly as claimed, never deleted or overwritten.
+    const claim = `${file}.${nonce}.stale`;
     try {
-      unlinkSync(file);
+      renameSync(file, claim);
     } catch {
-      // someone else removed it: the wx create below decides
+      continue; // someone else removed it: the wx create decides
     }
+    let claimedRaw: string | undefined;
+    let claimedIno: number | undefined;
+    try {
+      claimedRaw = readFileSync(claim, 'utf8');
+      claimedIno = statSync(claim).ino;
+    } catch {
+      // unreadable claim: treated as not the file judged stale, restored below
+    }
+    if (claimedRaw === raw && claimedIno === ino) {
+      try { unlinkSync(claim); } catch { /* already gone */ }
+      continue;
+    }
+    // Not the stale file: put the successor's lock back without clobbering anything created since.
+    try {
+      linkSync(claim, file);
+    } catch {
+      // A third loop created a lock in the gap; it holds the dir now.
+      try { unlinkSync(claim); } catch { /* already gone */ }
+      throw held(file, read(file));
+    }
+    try { unlinkSync(claim); } catch { /* already gone */ }
+    throw held(file, read(file));
   }
   const mine = (): boolean => read(file)?.nonce === nonce;
   return {
@@ -123,11 +167,17 @@ export function takeLock(dir: string, w: LockWho = defaultWho(), log: (msg: stri
       if (!mine()) return false;
       const tmp = `${file}.${nonce}.tmp`;
       writeFileSync(tmp, body(), { mode: 0o600 });
+      // Re-verify after writing the tmp: a loop that stalled long enough to be judged stale and
+      // taken over must not rename its tmp over the successor's lock.
+      if (!mine()) {
+        try { unlinkSync(tmp); } catch { /* already gone */ }
+        return false;
+      }
       renameSync(tmp, file);
       return true;
     },
     release: () => {
-      if (existsSync(file) && mine()) unlinkSync(file);
+      if (mine()) { try { unlinkSync(file); } catch { /* gone meanwhile */ } }
     },
   };
 }
