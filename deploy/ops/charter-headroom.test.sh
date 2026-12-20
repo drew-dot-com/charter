@@ -50,5 +50,45 @@ out=$(run); rc=$?
 [ "$rc" = 0 ] && echo "PASS exit 0 without unpaid file" || { echo "FAIL exit $rc without unpaid file"; echo "$out"; fails=1; }
 expect '^ok: unpaid door spend today 0 micro-USDC' "$out"
 
+# 5. A well-formed file for another day counts as 0 for today (control), and a
+# well-formed file for today still reports its figure.
+echo '{"day":"2000-01-01","micro":450000}' > "$T/data/door-ledger.json.unpaid"
+out=$(run); rc=$?
+[ "$rc" = 0 ] && echo "PASS exit 0 on another day's file" || { echo "FAIL exit $rc on another day's file"; echo "$out"; fails=1; }
+expect '^ok: unpaid door spend today 0 micro-USDC' "$out"
+
+# 6. An existing file that does not parse as {day, micro} fails and alerts: the
+# figure is unknown, and unknown is not 0. First leave the alert ok, so the
+# malformed run has an ok to wrongly keep.
+echo "{\"day\":\"$today\",\"micro\":1000}" > "$T/data/door-ledger.json.unpaid"
+out=$(run --alert); rc=$?
+[ "$(cat "$T/state/unpaid.state" 2>/dev/null)" = ok ] && echo "PASS alert state ok before malformed file" || { echo "FAIL alert state not ok before malformed file"; fails=1; }
+for bad in \
+  'not json{{{' \
+  '' \
+  '[]' \
+  "{\"day\":\"$today\"}" \
+  "{\"day\":\"$today\",\"micro\":\"450000\"}" \
+  "{\"day\":\"$today\",\"micro\":-1}" \
+  "{\"day\":\"$today\",\"micro\":1.5}" \
+  '{"day":"today","micro":450000}' \
+  '{"micro":450000}' \
+  "{\"day\":\"$today\",\"micro\":10000000000000000}"
+do
+  printf '%s' "$bad" > "$T/data/door-ledger.json.unpaid"
+  out=$(run --alert); rc=$?
+  [ "$rc" = 1 ] && echo "PASS exit 1 on malformed unpaid file: ${bad:-<empty>}" || { echo "FAIL exit $rc on malformed unpaid file: ${bad:-<empty>}"; echo "$out"; fails=1; }
+  expect '^FAIL: .*does not parse as {day, micro}' "$out"
+  expect_absent '^ok:' "$out"
+done
+[ "$(cat "$T/state/unpaid.state" 2>/dev/null)" = fail ] && echo "PASS malformed unpaid file alerts fail, does not clear to ok" || { echo "FAIL malformed unpaid file left alert state $(cat "$T/state/unpaid.state" 2>/dev/null)"; fails=1; }
+
+# 7. The file parsing again recovers: a small figure today is ok (control).
+echo "{\"day\":\"$today\",\"micro\":1000}" > "$T/data/door-ledger.json.unpaid"
+out=$(run --alert); rc=$?
+[ "$rc" = 0 ] && echo "PASS exit 0 once the unpaid file parses again" || { echo "FAIL exit $rc once the unpaid file parses again"; echo "$out"; fails=1; }
+expect '^ok: unpaid door spend today 1000 micro-USDC' "$out"
+[ "$(cat "$T/state/unpaid.state" 2>/dev/null)" = ok ] && echo "PASS alert state recovers to ok" || { echo "FAIL alert state did not recover to ok"; fails=1; }
+
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED"; exit 1; fi

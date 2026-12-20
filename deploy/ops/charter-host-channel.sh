@@ -21,9 +21,10 @@
 # Fails when headroom < HOST_HEADROOM_MIN (default 300000, about four days of
 # republishes) or the row is missing (the channel closed or was rotated). With
 # --alert that goes through charter-alert.sh under the key hostchannel. A failed
-# read (edge down, token unreadable) prints and exits 1 but does not change the
-# alert state: the door canary already says when the edge is down, and one 5xx
-# should not look like an empty channel.
+# read (edge down, token unreadable, or a 200 answer that is not a channel list
+# of whole micro amounts) prints and exits 1 but does not change the alert
+# state: the door canary already says when the edge is down, and one 5xx or one
+# malformed answer should not look like an empty or closed channel.
 set -uo pipefail
 export PATH="/usr/local/bin:/usr/bin:/bin"
 ENV_FILE="${CHARTER_OPS_ENV:-/etc/charter-ops/env}"
@@ -51,6 +52,20 @@ if [ ! -r "$TOKEN_FILE" ]; then echo "FAIL: cannot read $TOKEN_FILE"; exit 1; fi
 
 rows=$(curl -fsS -m 20 -H "Authorization: Bearer $(tr -d '[:space:]' < "$TOKEN_FILE")" "$URL/channels" 2>&1)
 if [ $? -ne 0 ]; then echo "FAIL: GET $URL/channels: ${rows:0:200}"; exit 1; fi
+# The answer must be a channel list before it can say anything about our
+# channel: a JSON array whose rows carry a string id and whole micro amounts
+# (0 to 1e15, past which no channel figure is real and bash arithmetic would
+# be guessing). Anything else is a failed read, not a closed channel.
+valid=$(printf '%s' "$rows" | jq -r '
+  type == "array" and all(.[];
+    type == "object" and (.id | type == "string") and
+    all(.collateral, .watermark, .landed;
+      type == "number" and . == floor and . >= 0 and . <= 1000000000000000))
+' 2>/dev/null)
+if [ "$valid" != true ]; then
+  echo "FAIL: GET $URL/channels: the answer is not a channel list of whole micro amounts, so the channel state is unknown"
+  exit 1
+fi
 row=$(printf '%s' "$rows" | jq -c --arg c "$CHAN" '[.[] | select(.id == $c)] | first // empty' 2>/dev/null)
 
 if [ -z "$row" ]; then

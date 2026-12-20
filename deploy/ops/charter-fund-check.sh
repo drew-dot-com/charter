@@ -6,7 +6,9 @@
 # The fund process (container charter-fund) writes ${CHARTER_FUND_HOME}/data/health.json every cycle (60 s):
 #   { "at": <epoch ms>, "problems": [ { "key", "msg", "at" } ] }
 # It fails when problems is not empty (a held open-unknown grant keeps reporting until Drew stops it, which is
-# intended) or `at` is older than 10 minutes (the process is down or stuck). With --alert that goes through
+# intended), `at` is older than 10 minutes (the process is down or stuck), or `at` is more than 10 minutes in the
+# future (the clock stepped back after the file was written, so its age says nothing and a dead fund would read
+# fresh until the clock catches up). With --alert that goes through
 # charter-alert.sh under the key fund. Without it, the state is printed and nothing is alerted.
 set -uo pipefail
 export PATH="/usr/local/bin:/usr/bin:/bin"
@@ -27,8 +29,10 @@ if [ ! -r "$FILE" ]; then
   exit 1
 fi
 
-at=$(jq -r '.at // 0' "$FILE" 2>/dev/null)
-n=$(jq -r '.problems | length' "$FILE" 2>/dev/null)
+# at must be a whole epoch-ms number and problems a list: anything else is a
+# health file this check cannot read, which fails below, never a fresh ok.
+at=$(jq -r 'if (.at | type == "number" and . == floor and . >= 0) then .at else empty end' "$FILE" 2>/dev/null)
+n=$(jq -r 'if (.problems | type == "array") then (.problems | length) else empty end' "$FILE" 2>/dev/null)
 if ! [[ "$at" =~ ^[0-9]+$ ]] || ! [[ "$n" =~ ^[0-9]+$ ]]; then
   msg="$FILE does not parse"
   echo "FAIL: $msg"
@@ -38,6 +42,12 @@ fi
 age=$(( $(date +%s) * 1000 - at ))
 list=$(jq -r '[.problems[] | "\(.key): \(.msg)"] | join("; ")' "$FILE" 2>/dev/null)
 
+if [ "$age" -lt $(( -STALE_MS )) ]; then
+  msg="the fund's health stamp is $(( -age / 60000 )) minutes in the future, so its age says nothing: the clock stepped back after the file was written, or the file came from a newer snapshot (docker logs charter-fund)${list:+; problems: $list}"
+  echo "FAIL: $msg"
+  [ "$alert" = 1 ] && "$here/charter-alert.sh" fund fail "$title" "$msg"
+  exit 1
+fi
 if [ "$age" -gt "$STALE_MS" ]; then
   msg="the fund's last cycle was $(( age / 60000 )) minutes ago (docker logs charter-fund)${list:+; problems: $list}"
   echo "FAIL: $msg"
@@ -50,6 +60,6 @@ if [ "$n" -gt 0 ]; then
   [ "$alert" = 1 ] && "$here/charter-alert.sh" fund fail "$title" "$msg"
   exit 1
 fi
-echo "ok: the fund's last cycle was $(( age / 1000 )) s ago, no problems"
+echo "ok: the fund's last cycle was $(( age > 0 ? age / 1000 : 0 )) s ago, no problems"
 [ "$alert" = 1 ] && "$here/charter-alert.sh" fund ok "$title" "no problems"
 exit 0

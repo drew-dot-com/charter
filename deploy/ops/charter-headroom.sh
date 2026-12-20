@@ -16,6 +16,10 @@
 #
 # Fails when unpaid >= UNPAID_MAX (default 400000, of the door's fixed 500000
 # daily cap). With --alert it goes through charter-alert.sh under the unpaid key.
+# An unpaid file that exists but does not parse as {day, micro} also fails and
+# alerts: the figure is unknown then, and unknown is not 0 — it could already
+# be past the cap. Only a missing file (nothing spent yet) and a well-formed
+# file for another day count as 0.
 set -uo pipefail
 export PATH="/usr/local/bin:/usr/bin:/bin"
 ENV_FILE="${CHARTER_OPS_ENV:-/etc/charter-ops/env}"
@@ -36,8 +40,22 @@ rc=0
 
 today=$(date -u +%Y-%m-%d)
 unpaid=0
-if [ -r "$DATA/door-ledger.json.unpaid" ]; then
-  unpaid=$(jq -r --arg d "$today" 'if .day == $d then .micro else "0" end' "$DATA/door-ledger.json.unpaid" 2>/dev/null || echo 0)
+if [ -e "$DATA/door-ledger.json.unpaid" ]; then
+  # micro is bounded at 1e15: past that no figure the door writes (cap 500000)
+  # is real, and bash arithmetic would be guessing at the number.
+  unpaid=$(jq -r --arg d "$today" '
+    if type == "object" and
+       (.day | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")) and
+       (.micro | type == "number" and . == floor and . >= 0 and . <= 1000000000000000)
+    then (if .day == $d then .micro else 0 end)
+    else error end
+  ' "$DATA/door-ledger.json.unpaid" 2>/dev/null)
+  if ! [[ "$unpaid" =~ ^[0-9]+$ ]]; then
+    msg="$DATA/door-ledger.json.unpaid does not parse as {day, micro}, so today's unpaid door spend is unknown and could already be past the cap"
+    echo "FAIL: $msg"
+    [ "$alert" = 1 ] && "$here/charter-alert.sh" unpaid fail "Charter door daily spend high" "$msg. Check the door's ledger write (docs/ops.md); the check counts nothing until the file parses again."
+    exit 1
+  fi
 fi
 unpaid_msg="unpaid door spend today $unpaid micro-USDC of the 500000 cap"
 if [ "$unpaid" -ge "$UNPAID_MAX" ]; then
