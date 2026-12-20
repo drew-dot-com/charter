@@ -37,10 +37,11 @@ lease() { # lease <id> <homeId> <startedAt> [access json]
   lease l4 dddd4444dddd4444 "$fresh" '{"ssh":{"host":"203.0.113.7","port":22001,"user":"tenant"}}'; echo ,
   lease l5 eeee5555eeee5555 "$old"; echo ,
   lease l6 ffff6666ffff6666 "$old" '{"ssh":{"host":"203.0.113.7","port":22002,"user":"tenant"}},"sleep":{"phase":"asleep","hoursPerPaidHour":12}'; echo ,
-  lease l7 abab7777abab7777 "$old" '{"ssh":{"host":"203.0.113.7","port":22003,"user":"tenant"}},"sleep":{"phase":"awake","hoursPerPaidHour":12}'
+  lease l7 abab7777abab7777 "$old" '{"ssh":{"host":"203.0.113.7","port":22003,"user":"tenant"}},"sleep":{"phase":"awake","hoursPerPaidHour":12}'; echo ,
+  lease l8 1212121212121212 "$old" '{"ssh":{"host":"203.0.113.7","user":"tenant"}}'
   echo ']'
 } > "$D/leases.json"
-echo '[{"homeId":"aaaa1111aaaa1111"},{"homeId":"bbbb2222bbbb2222"},{"homeId":"cccc3333cccc3333"},{"homeId":"dddd4444dddd4444"},{"homeId":"eeee5555eeee5555"},{"homeId":"ffff6666ffff6666"},{"homeId":"abab7777abab7777"}]' > "$D/homes.json"
+echo '[{"homeId":"aaaa1111aaaa1111"},{"homeId":"bbbb2222bbbb2222"},{"homeId":"cccc3333cccc3333"},{"homeId":"dddd4444dddd4444"},{"homeId":"eeee5555eeee5555"},{"homeId":"ffff6666ffff6666"},{"homeId":"abab7777abab7777"},{"homeId":"1212121212121212"}]' > "$D/homes.json"
 
 # The fake probes log what they were given.
 printf '#!/bin/sh\necho "$@" >> %s/probed\necho SSH-2.0-OpenSSH_10.0p2\n' "$T" > "$T/up"
@@ -60,6 +61,7 @@ want "$out" '^ok ssh-abab7777abab7777 ' "home awake on a sleep schedule is probe
 if grep -q 22002 "$T/probed"; then echo '  FAIL: the sleeping home was probed'; fails=$((fails + 1)); fi
 want "$(cat "$T/probed")" '^203\.0\.113\.7 22000$' "public probe given host and port"
 want "$(cat "$T/probed")" '^bbbb\.anyone 22$' "onion probe given host and port 22"
+want "$out" '^ok ssh-1212121212121212 Charter home 12121212 SSH: SSH answers at 203\.0\.113\.7:22$' "a host with no port is probed on 22, not 0"
 for n in 1 2; do
   echo "== part 1: probe down #$n"
   out=$(run "$T/down"); echo "$out"
