@@ -133,5 +133,14 @@ out=$(CHARTER_OPS_ENV=/nonexistent CHARTER_OPS_STATE="$T/state3" CHARTER_ALERT="
 want "$out" "^blocked anon-exit: .* run 1; reload failed: pid $victim from $T/anon\.pid is .*, not anon$" "refused a pid that is not anon"
 if kill -0 "$victim" 2>/dev/null; then echo "  pass: the process was not signalled"; { kill "$victim"; wait "$victim"; } 2>/dev/null; else echo "  FAIL: the process is gone"; fails=$((fails + 1)); fi
 
+echo "== part 4: mistyped knobs fall back to their defaults"
+rm -rf "$T/state" "$T/alerts" "$T/reloads"
+mkdir -p "$T/state"; date +%s > "$T/state/exit-guard.reload.at"; echo 2 > "$T/state/exit-guard.runs"
+answers "$H" "$H"
+out=$(EXIT_GUARD_RELOAD_MINUTES=abc EXIT_GUARD_ALERT_RUNS=abc run --act); echo "$out"
+want "$out" "^blocked anon-exit: .* run 3; last reload 0 min ago, the next in 30 min" "mistyped reload minutes keeps the 30 min rate limit"
+want "$out" '^fail anon-exit Google refuses' "mistyped alert runs still alerts on the third run"
+[ "$(count "$T/reloads")" = 0 ] && echo "  pass: no reload inside the rate limit" || { echo "  FAIL: reloaded inside the rate limit"; fails=$((fails + 1)); }
+
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED: $fails"; exit 1; fi
