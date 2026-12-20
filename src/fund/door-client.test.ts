@@ -205,4 +205,10 @@ test('a door answer past 16 MiB is stopped instead of buffered whole, status kep
     u.endsWith('/v1/big') ? json(200, { ok: true }, { 'content-length': String(64 * 1024 * 1024) }) : undefined,
   );
   assert.equal((await (await mk(f2)).get('/v1/big')).body, null, 'a declared length over the cap is refused before reading');
+  const { f: f3 } = fake({}, (u) =>
+    u.endsWith('/v1/big')
+      ? json(200, { ok: true }, { 'content-length': String(64 * 1024 * 1024), 'content-encoding': 'Identity' })
+      : undefined,
+  );
+  assert.equal((await (await mk(f3)).get('/v1/big')).body, null, 'a respelled Identity encoding is refused before reading too');
 });
