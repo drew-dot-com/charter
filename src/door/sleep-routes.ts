@@ -9,6 +9,8 @@ export const SLEEP_CALLS_PER_HOUR = 12;
 const HOUR_MS = 3_600_000;
 /** What a host may refuse a sleep or wake with, passed on as it is. */
 const REFUSALS = new Set(['not_a_home', 'not_running', 'waking', 'sleep_full', 'not_enough_paid']);
+/** The states a lease can be in (LeaseState in src/types.ts): a host answer naming any other is not a lease. */
+const STATES = new Set(['booting', 'awaiting_first_tick', 'running', 'done', 'closed']);
 
 export interface SleepRoutesDeps {
   now: () => number;
@@ -44,7 +46,7 @@ export function mountSleep(app: express.Express, d: SleepRoutesDeps): void {
       const asked = call(d.api(id), id, req, res);
       if (!asked) return;
       const lease = await asked;
-      if (typeof lease !== 'object' || lease === null || lease.id !== id || typeof lease.state !== 'string') return void res.status(502).json({ error: 'bad_host_answer' });
+      if (typeof lease !== 'object' || lease === null || lease.id !== id || !STATES.has(lease.state)) return void res.status(502).json({ error: 'bad_host_answer' });
       d.seen(id, lease);
       res.json({ lease });
     } catch (e) {
