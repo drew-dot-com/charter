@@ -120,3 +120,31 @@ test('search asks recent search for original English posts and maps them like me
   assert.equal(u.searchParams.get('max_results'), '10');
   assert.deepEqual(r, { posts: [{ id: '7', text: 'where do I host my agent', authorId: 'u1', authorHandle: 'ada', conversationId: '7', createdAt: Date.parse('2026-11-26T10:00:00.000Z') }], newestId: '7' });
 });
+
+test('an endless X answer is stopped at the cap instead of buffered whole, and an endless error keeps only its head', async () => {
+  const endless = (flag: { cancelled?: boolean }, status = 200) =>
+    (async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.enqueue(new TextEncoder().encode(' '.repeat(16 * 1024)));
+          },
+          cancel() {
+            flag.cancelled = true;
+          },
+        }),
+        { status },
+      )) as unknown as typeof fetch;
+  const okFlag: { cancelled?: boolean } = {};
+  await assert.rejects(new XClient(keys, endless(okFlag)).post('hi'), (e: unknown) => e instanceof XError && e.status === 502);
+  assert.equal(okFlag.cancelled, true, 'the reader is cancelled once the cap is crossed');
+  const errFlag: { cancelled?: boolean } = {};
+  await assert.rejects(
+    new XClient(keys, endless(errFlag, 500)).post('hi'),
+    (e: unknown) => e instanceof XError && e.status === 500 && e.message.length < 300,
+  );
+  assert.equal(errFlag.cancelled, true, 'an error body is stopped too, not read whole for 200 characters');
+  const declared = (async () =>
+    new Response(JSON.stringify({ data: { id: '1' } }), { headers: { 'content-length': String(64 * 1024 * 1024) } })) as unknown as typeof fetch;
+  await assert.rejects(new XClient(keys, declared).post('hi'), (e: unknown) => e instanceof XError && e.status === 502);
+});
