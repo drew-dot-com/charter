@@ -7,7 +7,7 @@ const MAX_ANSWER_BYTES = 8 * 1024 * 1024;
 /** `res`'s text, read a chunk at a time and refused past MAX_ANSWER_BYTES instead of buffered whole; null past the cap. */
 async function answerText(res: Response): Promise<string | null> {
   const declared = Number(res.headers.get('content-length'));
-  const encoding = res.headers.get('content-encoding');
+  const encoding = res.headers.get('content-encoding')?.trim().toLowerCase();
   if ((!encoding || encoding === 'identity') && Number.isFinite(declared) && declared > MAX_ANSWER_BYTES) {
     await res.body?.cancel().catch(() => undefined);
     return null;
