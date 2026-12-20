@@ -33,6 +33,12 @@ export function crateProblem(files: unknown): string | undefined {
   }
   // A disk that ignores case would fold two such names into one file.
   if (new Set(entries.map(([p]) => p.toLowerCase())).size !== entries.length) return 'two files have names that differ only by case';
+  // The driver hands specs/ and lemmas/ to the theorem step under one name: lemmas/ stands for specs/Lemmas/.
+  // Both spellings of one spec would reach it as two files with that name, and which one it read would be its choice.
+  const specNames = entries.flatMap(([p]) => (p.startsWith('specs/') ? [p.slice(6)] : p.startsWith('lemmas/') ? [`Lemmas/${p.slice(7)}`] : []));
+  if (new Set(specNames.map((n) => n.toLowerCase())).size !== specNames.length) {
+    return 'two spec files have the same name to the build: lemmas/ stands for specs/Lemmas/, so send only one of them';
+  }
   const roots = entries.filter(([p]) => ROOTS.includes(p)).length;
   if (roots === 0) return 'the crate needs one root: src/main.rt or src/main.rs';
   if (roots > 1) return 'the crate may have only one of src/main.rt and src/main.rs';
