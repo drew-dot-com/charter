@@ -29,3 +29,13 @@ test('another visitor, and the same code on another day, are not matched', () =>
   sink(e({ m: 'POST', p: '/v1/rent', s: 201, paid: true, t: '2026-12-17T10:00:00.000Z' }));
   assert.deepEqual(rows.map((r) => r.what), ['visit']);
 });
+
+test('a late entry from yesterday does not wipe today, lose its rent, or recount its visit', () => {
+  const { rows, sink } = rig();
+  sink(e({ p: '/moltbook', s: 302, t: '2026-12-16T23:59:00.000Z' }));
+  sink(e({ p: '/moltbook', s: 302, t: '2026-12-17T00:01:00.000Z', v: 'v2' }));
+  sink(e({ m: 'POST', p: '/v1/rent', s: 201, paid: true, t: '2026-12-16T23:59:30.000Z' }));
+  sink(e({ p: '/moltbook', s: 302, t: '2026-12-16T23:59:40.000Z' }));
+  sink(e({ m: 'POST', p: '/v1/grants', s: 201, t: '2026-12-17T00:02:00.000Z', v: 'v2' }));
+  assert.deepEqual(rows.map((r) => `${r.what}:${r.t.slice(0, 10)}`), ['visit:2026-12-16', 'visit:2026-12-17', 'rent:2026-12-16', 'grant:2026-12-17']);
+});
