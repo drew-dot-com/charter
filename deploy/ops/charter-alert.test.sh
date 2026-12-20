@@ -86,5 +86,26 @@ NTFY_URL="$url" a m ok T fine; check_state "failed recovery send keeps state fai
 NTFY_URL="$url" a m ok T fine; check_state "retry after the channel recovers flips state to ok" m ok
 [ "$(grep -c ' RECOVERED ' "$T/alerts.log")" = 2 ] && echo "  pass: recovery logged once it is delivered" || { echo "  FAIL: RECOVERED count $(grep -c ' RECOVERED ' "$T/alerts.log")"; fails=$((fails + 1)); }
 
+# Half-configured Telegram: either setting alone names a channel, so an unusable
+# one is a failed send (no .alerted stamp, retry next check), never log-only.
+: > "$T/empty.token"; mkdir -p "$T/token.dir"; echo faketoken > "$T/real.token"
+TELEGRAM_CHAT_ID=42 a h1 fail T down; check_stamp "chat id without a token file leaves .alerted unset" h1 missing
+TELEGRAM_BOT_TOKEN_FILE="$T/real.token" a h2 fail T down; check_stamp "token file without a chat id leaves .alerted unset" h2 missing
+TELEGRAM_BOT_TOKEN_FILE="$T/no-such.token" TELEGRAM_CHAT_ID=42 a h3 fail T down; check_stamp "missing token file leaves .alerted unset" h3 missing
+TELEGRAM_BOT_TOKEN_FILE="$T/empty.token" TELEGRAM_CHAT_ID=42 a h4 fail T down; check_stamp "empty token file leaves .alerted unset" h4 missing
+TELEGRAM_BOT_TOKEN_FILE="$T/token.dir" TELEGRAM_CHAT_ID=42 a h5 fail T down; check_stamp "a directory as token file leaves .alerted unset" h5 missing
+[ "$(grep -c 'telegram send FAILED' "$T/alerts.log")" -ge 5 ] && echo "  pass: each unusable channel logs telegram send FAILED" || { echo "  FAIL: unusable channels did not log telegram send FAILED"; fails=$((fails + 1)); }
+# The retry: once the channel is fixed away (no channel at all), the same key stamps.
+a h1 fail T down; check_stamp "the retried fail stamps .alerted once it is delivered" h1 present
+# A half-configured Telegram beside a working ntfy still delivers, and stamps.
+TELEGRAM_CHAT_ID=42 NTFY_URL="$url" a h6 fail T down; check_stamp "a working second channel still stamps .alerted" h6 present
+
+# Event mode: the exit code is the delivery receipt the caller stamps on.
+if TELEGRAM_CHAT_ID=42 a usage event T down; then echo "  FAIL: event with an unusable channel exited 0"; fails=$((fails + 1)); else echo "  pass: event with an unusable channel exits 1"; fi
+echo $(( $(cat "$T/ntfy.count") + 1 )) > "$T/ntfy.fail_n" # fail exactly the next request
+if NTFY_URL="$url" a usage event T down; then echo "  FAIL: event whose send failed exited 0"; fails=$((fails + 1)); else echo "  pass: event whose send failed exits 1"; fi
+if NTFY_URL="$url" a usage event T down; then echo "  pass: a delivered event exits 0"; else echo "  FAIL: a delivered event exited 1"; fails=$((fails + 1)); fi
+if a usage event T down; then echo "  pass: a log-only event exits 0"; else echo "  FAIL: a log-only event exited 1"; fails=$((fails + 1)); fi
+
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED: $fails"; exit 1; fi

@@ -2,7 +2,8 @@
 # charter-alert: one alert on failure, one on recovery, nothing in between.
 #
 #   charter-alert.sh <key> ok|fail <title> [detail]
-#   charter-alert.sh <key> event <title> [detail]   (always sends, keeps no state)
+#   charter-alert.sh <key> event <title> [detail]   (always sends, keeps no state;
+#                                                    exits 1 when no configured channel delivered)
 #
 # <key> names the condition (door, headroom, unpaid). The last state of each key
 # is kept in $CHARTER_OPS_STATE/<key>.state. A fail after an ok (or after no
@@ -20,7 +21,9 @@
 #   TELEGRAM_BOT_TOKEN_FILE + TELEGRAM_CHAT_ID   a Telegram DM through the bot
 #   NTFY_URL                                     an ntfy topic, like the box's other alerts
 # Set either or both. With neither set the state still changes and the alert is
-# only logged. Every send and state change is appended to $CHARTER_OPS_STATE/alerts.log.
+# only logged. Either Telegram setting on its own names a channel: half-set, or a
+# token file missing, unreadable, not a regular file, or empty, is a configured
+# channel that failed, never log-only, so the alert stays unstamped and retries. Every send and state change is appended to $CHARTER_OPS_STATE/alerts.log.
 set -uo pipefail
 export PATH="/usr/local/bin:/usr/bin:/bin"
 
@@ -52,12 +55,17 @@ send() { # send <text>; returns 0 when a channel delivered it, or when no channe
   # is configured (log-only mode: nothing to retry); 1 when every configured
   # channel failed, so the caller can leave its stamp unset and retry next check.
   local text="$1" sent=0 configured=0
-  if [ -n "${TELEGRAM_BOT_TOKEN_FILE:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ] && [ -r "$TELEGRAM_BOT_TOKEN_FILE" ]; then
+  if [ -n "${TELEGRAM_BOT_TOKEN_FILE:-}" ] || [ -n "${TELEGRAM_CHAT_ID:-}" ]; then
     configured=1
-    local token
+    local token=""
+    if [ -n "${TELEGRAM_BOT_TOKEN_FILE:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ] \
+        && [ -f "$TELEGRAM_BOT_TOKEN_FILE" ] && [ -r "$TELEGRAM_BOT_TOKEN_FILE" ] && [ -s "$TELEGRAM_BOT_TOKEN_FILE" ]; then
     token="$(tr -d '[:space:]' < "$TELEGRAM_BOT_TOKEN_FILE")"
     if curl -fsS -m 20 -o /dev/null --data-urlencode "chat_id=$TELEGRAM_CHAT_ID" --data-urlencode "text=$text" \
         "https://api.telegram.org/bot$token/sendMessage"; then sent=1; log "sent telegram"; else log "telegram send FAILED"; fi
+    else
+      log "telegram send FAILED"
+    fi
   fi
   if [ -n "${NTFY_URL:-}" ]; then
     configured=1
@@ -69,9 +77,11 @@ send() { # send <text>; returns 0 when a channel delivered it, or when no channe
 
 if [ "$new" = event ]; then
   log "EVENT: $title | $detail"
+  # The caller stamps its own seen state on this exit code: a failed delivery
+  # must read as a failure, or the event is marked seen and never retried.
   send "$title${detail:+
 $detail}"
-  exit 0
+  exit $?
 fi
 
 stamp="$STATE/$key.state"

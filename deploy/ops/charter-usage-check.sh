@@ -18,7 +18,9 @@
 # the allowance, read from allowances.jsonl: the biller pays every allowance hour, so its own address says
 # nothing about who rents. A biller lease with no such account is left out.
 # Seen ids live in $CHARTER_OPS_STATE/usage-seen.json. The first run records everything already
-# there and sends nothing. Without --alert it prints what it would send and changes no state;
+# there and sends nothing. With --alert the new seen set is committed only after every alert
+# is delivered: a failed send exits 1 and leaves the state untouched, so the next run retries
+# the same events (a duplicate after a partial delivery beats a lost first-renter alert). Without --alert it prints what it would send and changes no state;
 # USAGE_SHOW_ALL=1 with no --alert also prints what a first run would hold back (a dry run of everything).
 set -uo pipefail
 export PATH="/usr/local/bin:/usr/bin:/bin"
@@ -181,16 +183,37 @@ for cid, c in sorted(claims.items(), key=lambda kv: kv[1].get("createdAt", 0)):
 if first and not (os.environ["USAGE_SHOW_ALL"] == "1" and not alert):
     out = []  # the first run only records what is already there
 if alert:
+    # Candidate seen state only: the shell commits it (mv over the state file)
+    # once every alert below is delivered, and drops it when one fails.
     tmp = state_file + ".tmp"
     json.dump({k: sorted(v) for k, v in S.items()}, open(tmp, "w"))
-    os.replace(tmp, state_file)
 open(os.environ["USAGE_OUT"], "w").write("\0".join(out))
 EOF
 
-[ -s "$out" ] || { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) usage: nothing new"; exit 0; }
+commit_seen() { # the candidate state becomes the seen state
+  [ "$alert" = 1 ] && [ -f "$STATE/usage-seen.json.tmp" ] && mv "$STATE/usage-seen.json.tmp" "$STATE/usage-seen.json"
+  return 0
+}
+if [ ! -s "$out" ]; then
+  # Nothing to deliver (a first run recording its baseline, or nothing new):
+  # the candidate state is the seen state.
+  commit_seen
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) usage: nothing new"; exit 0
+fi
+failed=0
 while IFS= read -r -d '' m || [ -n "$m" ]; do
   [ -z "$m" ] && continue
   title="${m%%$'\n'*}"; detail=""; [ "$m" != "$title" ] && detail="${m#*$'\n'}"
-  if [ "$alert" = 1 ]; then "$here/charter-alert.sh" usage event "$title" "$detail"; else printf '%s\n%s\n---\n' "$title" "$detail"; fi
+  if [ "$alert" = 1 ]; then
+    "$here/charter-alert.sh" usage event "$title" "$detail" || failed=1
+  else
+    printf '%s\n%s\n---\n' "$title" "$detail"
+  fi
 done < "$out"
+if [ "$failed" = 1 ]; then
+  rm -f "$STATE/usage-seen.json.tmp"
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) usage: alert delivery failed, seen state left untouched for the next run" >&2
+  exit 1
+fi
+commit_seen
 exit 0

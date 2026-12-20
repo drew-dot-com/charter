@@ -150,7 +150,9 @@ export async function halt(deps: ResidentDeps, reason: string): Promise<void> {
         s.haltedAt = now;
         s.haltReason = reason;
       }
-      s.haltAnnounced = true;
+      // haltAnnounced is set only once the announcement below lands: marking
+      // it here would lose the one message that says the resident halted
+      // whenever the send fails, and no later tick would retry it.
     });
   } catch {
     // best effort: the pause below still stops every send
@@ -169,7 +171,17 @@ export async function halt(deps: ResidentDeps, reason: string): Promise<void> {
   } catch {
     // best effort: haltPauseSeen stays false, so the next tick pauses again
   }
-  if (announce) await tell(deps.tg, scrub(`resident halted: ${reason}. Nothing is sent until /resume.`));
+  if (announce) {
+    try {
+      await deps.tg.send(scrub(`resident halted: ${reason}. Nothing is sent until /resume.`));
+      deps.store.update((s) => {
+        if (s.haltedAt !== undefined) s.haltAnnounced = true;
+      });
+    } catch {
+      // Left unannounced: the tick retries an unannounced halt, so a failed
+      // send is told again instead of never. The halt itself already holds.
+    }
+  }
 }
 
 /**

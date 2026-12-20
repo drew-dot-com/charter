@@ -403,8 +403,15 @@ export async function weeklyTick(deps: LoopDeps): Promise<void> {
   }
 
   if (hour >= REPORT_HOUR && !s.week.reportSent) {
-    await tell(deps.tg, weeklyReport(s, now, week, deps.cfg));
-    deps.state.update((st) => void (st.week.reportSent = true));
+    // Stamp reportSent only once the report lands: tell() swallows a failed
+    // send, so stamping after it would lose the week. A throw leaves the
+    // report unstamped and the next tick retries it the same Monday.
+    try {
+      await deps.tg.send(weeklyReport(s, now, week, deps.cfg));
+      deps.state.update((st) => void (st.week.reportSent = true));
+    } catch {
+      // best effort: retried next tick, still inside the week
+    }
   }
 
   if (hour < SUMMARY_HOUR || s.week.summaryPosted) return;
