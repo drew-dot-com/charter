@@ -73,6 +73,36 @@ export function oauth1Header(
 
 const BASE = 'https://api.x.com';
 
+/** The most of an X answer read: a post, a page of mentions, or an error detail, never megabytes. */
+const MAX_ANSWER_BYTES = 4 * 1024 * 1024;
+
+/** `res`'s text up to `cap` bytes, read a chunk at a time instead of buffered whole; `over` past the cap, reader cancelled. */
+async function answerText(res: Response, cap: number): Promise<{ text: string; over: boolean }> {
+  const declared = Number(res.headers.get('content-length'));
+  const encoding = res.headers.get('content-encoding');
+  if ((!encoding || encoding.toLowerCase() === 'identity') && Number.isFinite(declared) && declared > cap) {
+    await res.body?.cancel().catch(() => undefined);
+    return { text: '', over: true };
+  }
+  if (!res.body) return { text: '', over: false };
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (size + value.length > cap) {
+      const keep = value.subarray(0, cap - size);
+      if (keep.length) chunks.push(keep);
+      await reader.cancel().catch(() => undefined);
+      return { text: new TextDecoder().decode(Buffer.concat(chunks)), over: true };
+    }
+    size += value.length;
+    chunks.push(value);
+  }
+  return { text: new TextDecoder().decode(Buffer.concat(chunks)), over: false };
+}
+
 interface MentionsBody {
   data?: { id: string; text: string; author_id: string; conversation_id: string; created_at: string }[];
   includes?: { users?: { id: string; username: string }[] };
@@ -97,10 +127,12 @@ export class XClient {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     if (!res.ok) {
-      const detail = (await res.text().catch(() => '')).slice(0, 200);
+      const detail = (await answerText(res, MAX_ANSWER_BYTES).catch(() => ({ text: '', over: false }))).text.slice(0, 200);
       throw new XError(`X ${method} ${path} failed with ${res.status}: ${detail}`, res.status);
     }
-    return res.json();
+    const answer = await answerText(res, MAX_ANSWER_BYTES).catch(() => null);
+    if (!answer || answer.over) throw new XError(`X ${method} ${path} answer over the cap`, 502);
+    try { return JSON.parse(answer.text) as unknown; } catch { throw new XError(`X ${method} ${path} bad response`, 502); }
   }
 
   async post(text: string, replyTo?: string): Promise<string> {

@@ -95,6 +95,23 @@ test('a non-2xx answer throws XError with the status and no secrets', async () =
   });
 });
 
+test('an endless X answer is capped and the reader cancelled, on success and error paths', async () => {
+  const endless = (status: number) => {
+    const flag = { cancelled: false };
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) { controller.enqueue(new Uint8Array(64 * 1024).fill(120)); },
+      cancel() { flag.cancelled = true; },
+    });
+    return { flag, fn: (async () => new Response(body, { status })) as unknown as typeof fetch };
+  };
+  const ok = endless(200);
+  await assert.rejects(new XClient(keys, ok.fn).post('hi'), (e: unknown) => e instanceof XError && e.status === 502);
+  assert.equal(ok.flag.cancelled, true, 'the reader is cancelled once the cap is crossed');
+  const err = endless(500);
+  await assert.rejects(new XClient(keys, err.fn).post('hi'), (e: unknown) => e instanceof XError && e.status === 500 && e.message.length < 300);
+  assert.equal(err.flag.cancelled, true, 'the error detail is read from a capped prefix, not buffered whole');
+});
+
 test('costOf counts a URL post at postWithUrl', () => {
   assert.equal(costOf('post', { hasUrl: true }), X_PRICE_USD.postWithUrl);
   assert.equal(costOf('post', {}), X_PRICE_USD.post);
