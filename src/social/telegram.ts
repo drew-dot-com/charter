@@ -33,10 +33,25 @@ export function telegramClient(token: string, chatId: string, fetchFn: typeof fe
   }
   return {
     async send(text) {
-      await call(
-        'sendMessage',
-        { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ chat_id: chatId, text }) },
-      );
+      // Telegram refuses a message over 4096 characters whole, so a long one (a
+      // status dump, a summary) goes in pieces, cut at a line break where one is
+      // near, instead of not arriving at all.
+      let rest = text;
+      for (;;) {
+        let cut = rest.length;
+        if (cut > 4096) {
+          const nl = rest.lastIndexOf('\n', 4096);
+          cut = nl > 2048 ? nl : 4096;
+          const code = rest.charCodeAt(cut - 1);
+          if (code >= 0xd800 && code <= 0xdbff) cut -= 1; // never split a surrogate pair
+        }
+        await call(
+          'sendMessage',
+          { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ chat_id: chatId, text: rest.slice(0, cut) }) },
+        );
+        if (cut >= rest.length) return;
+        rest = rest.slice(rest[cut] === '\n' ? cut + 1 : cut);
+      }
     },
     async updates(offset, timeoutS = 30) {
       const q = new URLSearchParams({ timeout: String(timeoutS) });
