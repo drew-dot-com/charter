@@ -148,5 +148,9 @@ test('rattleView leaves the program out, leads with the verdict, and keeps both 
   assert.match(String(v.log), /last goal$/);
   assert.match(String(v.log), /\[cut: \d+ characters\]/);
   assert.equal((v.run as { stdout: string }).stdout, 'hi\n');
+  const unsent = rattleView({ ...RESULT, program: null, programBytes: 5_242_880 }, 100)!;
+  assert.match(String(unsent.program), /5242880 bytes/);
+  assert.match(String(unsent.program), /not in the raw output parts/);
+  assert.doesNotMatch(String(unsent.program), /base64 in the raw/);
   assert.equal(rattleView({ kind: 'python' }, 100), undefined);
 });
