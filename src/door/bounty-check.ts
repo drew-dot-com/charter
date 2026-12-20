@@ -41,7 +41,9 @@ async function checkDay(entry: unknown, ctx: { periodStart: number; leaseIds: st
     if (line === '') continue;
     const m = LINE.exec(line);
     const at = m ? Date.parse(m[1]!) : NaN;
-    if (!m || !Number.isFinite(at) || !(NETWORK_TARGETS as readonly string[]).includes(m[2]!)) return { problem: `line ${i + 1} is not "<ISO time> <name> <status> <ms>"` };
+    // Date.parse rolls a time that does not exist (31 February, 24:00) into the next day, so the
+    // written time must read back as itself or the line is not the ISO time it claims to be.
+    if (!m || !Number.isFinite(at) || !new Date(at).toISOString().startsWith(m[1]!.slice(0, 19)) || !(NETWORK_TARGETS as readonly string[]).includes(m[2]!)) return { problem: `line ${i + 1} is not "<ISO time> <name> <status> <ms>"` };
     const d = Math.floor((at - ctx.periodStart) / DAY_MS);
     if (day !== undefined && d !== day) return { problem: `line ${i + 1} is from another day` };
     day = d;
