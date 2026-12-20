@@ -92,6 +92,12 @@ answers "$H" "$H"; out=$(RELOAD_CMD="$T/reload-fails" run --act); echo "$out"
 want "$out" '^blocked anon-exit: .* run 2; reload failed: kill: no such process$' "failed reload said"
 [ "$(cat "$T/state/exit-guard.reload.at")" = 0 ] && echo "  pass: a failed reload keeps no time" || { echo "  FAIL: reload time written"; fails=$((fails + 1)); }
 
+echo "== part 1: torn state files do not kill the guard or hold off the reload"
+echo abc > "$T/state/exit-guard.runs"
+echo 9999999999 > "$T/state/exit-guard.reload.at"
+answers "$H" "$H" "$J"; out=$(run --act); echo "$out"
+want "$out" '^reloaded anon-exit: blocked .* reloaded charter-anon, now 400 application/json' "a future reload stamp and a word for a run count read as no state"
+[ "$(count "$T/reloads")" = 3 ] && echo "  pass: third reload" || { echo "  FAIL: reloads $(count "$T/reloads")"; fails=$((fails + 1)); }
 echo "== part 1: without --act"
 rm -rf "$T/state" "$T/alerts" "$T/reloads"
 answers "$H" "$H"; out=$(run); echo "$out"
