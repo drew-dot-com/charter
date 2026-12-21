@@ -180,6 +180,7 @@ test('hostRegistrar logs the door\'s named refusal reason, and only that shape',
     () => Response.json({ error: 'bad_offer', reason: 'y'.repeat(2000) }, { status: 400 }),
     () => new Response('{"detail":{"error":"forged","reason":"nested"},"error":"real_refusal","reason":"' + 'z'.repeat(2000) + '"}', { status: 400 }),
     () => Response.json({ error: 'bad_url', reason: 'a\u200bb\u2060c\ufeffd\u00ade' }, { status: 400 }),
+    () => new Response('{"error":"forged","error":"real","reason":"' + 'q'.repeat(2000) + '"}', { status: 400 }),
   ];
   const r = hostRegistrar({
     doorUrl: DOOR_URL,
@@ -188,7 +189,7 @@ test('hostRegistrar logs the door\'s named refusal reason, and only that shape',
     fetch: (async () => answers.shift()!()) as typeof fetch,
     schedule: () => () => undefined,
   });
-  for (let i = 0; i < 8; i++) assert.equal(await r.register(), false);
+  for (let i = 0; i < 9; i++) assert.equal(await r.register(), false);
   r.stop();
   assert.equal(
     logs[0],
@@ -206,4 +207,6 @@ test('hostRegistrar logs the door\'s named refusal reason, and only that shape',
   assert.ok(!logs[6]!.includes('forged') && !logs[6]!.includes('nested'), 'a nested detail error/reason is never logged as the door refusal');
   assert.ok(!/[\u00ad\u200b\u2060\ufeff]/.test(logs[7]!), 'zero-width and invisible characters are stripped from the reason');
   assert.ok(logs[7]!.includes('(bad_url: a b c d e)'), logs[7]);
+  assert.ok(logs[8]!.startsWith(`register with ${DOOR_URL} answered 400 (real: ${'q'.repeat(160)}`), logs[8]);
+  assert.ok(!logs[8]!.includes('forged'), 'duplicate top-level keys resolve last-wins like JSON.parse');
 });

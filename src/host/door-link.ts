@@ -62,6 +62,14 @@ const REFUSAL_READ_BYTES = 1024;
  * not that shape gives undefined, and the log line stays exactly as it was.
  */
 async function refusalDetail(res: Response): Promise<string | undefined> {
+  try {
+    return await refusalDetailInner(res);
+  } catch {
+    return undefined; // total: a locked body or decode failure logs the status alone
+  }
+}
+
+async function refusalDetailInner(res: Response): Promise<string | undefined> {
   if (!res.body) return undefined;
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -70,8 +78,9 @@ async function refusalDetail(res: Response): Promise<string | undefined> {
     while (read < REFUSAL_READ_BYTES) {
       const { done, value } = await reader.read();
       if (done) break;
-      chunks.push(value.subarray(0, REFUSAL_READ_BYTES - read));
-      read += value.length;
+      const kept = value.subarray(0, REFUSAL_READ_BYTES - read);
+      chunks.push(Uint8Array.from(kept)); // copy: a view would retain the whole chunk
+      read += kept.length;
     }
   } catch {
     return undefined; // the timeout, or a body that broke mid-read: the status alone is logged
@@ -91,6 +100,7 @@ async function refusalDetail(res: Response): Promise<string | undefined> {
     // only accept a key at the top level (depth 1), so a nested
     // detail.error/reason can never be logged as the door's own refusal.
     let depth = 0;
+    let found: unknown;
     for (let i = 0; i < text.length; i++) {
       const ch = text[i]!;
       if (ch === '"') {
@@ -109,7 +119,7 @@ async function refusalDetail(res: Response): Promise<string | undefined> {
           if (key === name && text[k] === ':') {
             let v = k + 1;
             while (v < text.length && /\s/.test(text[v]!)) v++;
-            if (text[v] !== '"') return undefined;
+            if (text[v] !== '"') { found = undefined; i = j; continue; }
             let m = v + 1;
             let raw = '';
             while (m < text.length) {
@@ -118,11 +128,14 @@ async function refusalDetail(res: Response): Promise<string | undefined> {
               raw += text[m]; m++;
             }
             const trimmed = raw.replace(/\\(u[0-9a-fA-F]{0,3})?$/, ''); // a trailing incomplete escape
+            // Last top-level occurrence wins, matching JSON.parse on
+            // duplicate keys; keep scanning instead of returning first.
             try {
-              return JSON.parse(`"${trimmed}"`);
+              found = JSON.parse(`"${trimmed}"`);
             } catch {
-              return trimmed;
+              found = trimmed;
             }
+            i = m; continue;
           }
         }
         i = j;
@@ -131,10 +144,10 @@ async function refusalDetail(res: Response): Promise<string | undefined> {
       if (ch === '{' || ch === '[') depth++;
       else if (ch === '}' || ch === ']') depth--;
     }
-    return undefined;
+    return found;
   };
   const clean = (v: unknown): string =>
-    typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\u2800\ufeff]/g, ' ').trim().slice(0, 160) : '';
+    typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\u2800\ufeff]/g, ' ').trim().slice(0, 160).replace(/[?-?]$/, '') : '';
   const error = clean(field('error'));
   const reason = clean(field('reason'));
   if (error && reason) return `${error}: ${reason}`;
