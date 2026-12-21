@@ -202,4 +202,8 @@ test('hostRegistrar logs the door\'s named refusal reason, and only that shape',
   assert.ok(!/[\u0080-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(logs[4]!), 'C1, separator, directional marks and bidi controls are stripped from the reason');
   assert.ok(logs[5]!.startsWith(`register with ${DOOR_URL} answered 400 (bad_offer: ${'y'.repeat(160)}`), logs[5]);
   assert.ok(logs[5]!.length < 260, `a refusal longer than the bounded read still logs its first 160 reason chars: ${logs[5]!.length} chars`);
+  assert.ok(logs[6]!.startsWith(`register with ${DOOR_URL} answered 400 (real_refusal: ${'z'.repeat(160)}`), logs[6]);
+  assert.ok(!logs[6]!.includes('forged') && !logs[6]!.includes('nested'), 'a nested detail error/reason is never logged as the door refusal');
+  assert.ok(!/[\u00ad\u200b\u2060\ufeff]/.test(logs[7]!), 'zero-width and invisible characters are stripped from the reason');
+  assert.ok(logs[7]!.includes('(bad_url: a b c d e)'), logs[7]);
 });
