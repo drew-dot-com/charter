@@ -177,6 +177,7 @@ test('hostRegistrar logs the door\'s named refusal reason, and only that shape',
     () => new Response('<html>proxy error</html>', { status: 502 }),
     () => Response.json({ error: 42, reason: null }, { status: 400 }),
     () => Response.json({ error: 'bad_url', reason: 'bad\u009b[31mRED\u2028forged\u202ereversed\u200e\u200f\u061c' }, { status: 400 }),
+    () => Response.json({ error: 'bad_offer', reason: 'y'.repeat(2000) }, { status: 400 }),
   ];
   const r = hostRegistrar({
     doorUrl: DOOR_URL,
@@ -185,7 +186,7 @@ test('hostRegistrar logs the door\'s named refusal reason, and only that shape',
     fetch: (async () => answers.shift()!()) as typeof fetch,
     schedule: () => () => undefined,
   });
-  for (let i = 0; i < 5; i++) assert.equal(await r.register(), false);
+  for (let i = 0; i < 6; i++) assert.equal(await r.register(), false);
   r.stop();
   assert.equal(
     logs[0],
@@ -197,4 +198,6 @@ test('hostRegistrar logs the door\'s named refusal reason, and only that shape',
   assert.equal(logs[2], `register with ${DOOR_URL} answered 502; trying again in 60 s`, 'a body that is not the refusal shape logs as before');
   assert.equal(logs[3], `register with ${DOOR_URL} answered 400; trying again in 60 s`, 'non-string fields log as before');
   assert.ok(!/[\u0080-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(logs[4]!), 'C1, separator, directional marks and bidi controls are stripped from the reason');
+  assert.ok(logs[5]!.startsWith(`register with ${DOOR_URL} answered 400 (bad_offer: ${'y'.repeat(160)}`), logs[5]);
+  assert.ok(logs[5]!.length < 260, `a refusal longer than the bounded read still logs its first 160 reason chars: ${logs[5]!.length} chars`);
 });

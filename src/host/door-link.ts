@@ -78,16 +78,28 @@ async function refusalDetail(res: Response): Promise<string | undefined> {
   } finally {
     await reader.cancel().catch(() => undefined);
   }
+  const text = new TextDecoder().decode(Buffer.concat(chunks));
   let body: unknown;
   try {
-    body = JSON.parse(new TextDecoder().decode(Buffer.concat(chunks)));
+    body = JSON.parse(text);
   } catch {
-    return undefined;
+    body = undefined; // the bounded prefix may have cut a long refusal mid-string; extract below
   }
+  const field = (name: string): unknown => {
+    if (body !== undefined) return (body as Record<string, unknown> | null)?.[name];
+    const match = new RegExp(`"${name}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)`).exec(text);
+    if (!match) return undefined;
+    const raw = match[1]!.replace(/\\(u[0-9a-fA-F]{0,3})?$/, ''); // a trailing incomplete escape
+    try {
+      return JSON.parse(`"${raw}"`);
+    } catch {
+      return raw;
+    }
+  };
   const clean = (v: unknown): string =>
     typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, 160) : '';
-  const error = clean((body as { error?: unknown } | null)?.error);
-  const reason = clean((body as { reason?: unknown } | null)?.reason);
+  const error = clean(field('error'));
+  const reason = clean(field('reason'));
   if (error && reason) return `${error}: ${reason}`;
   return error || reason || undefined;
 }
