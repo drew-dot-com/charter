@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdtempSync, readFileSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BOUNTIES, BountyStore, bountiesCommand, bountyById, bountyStatus, publicBounty, slotsOf, validateClaim } from './bounties.js';
@@ -123,4 +123,42 @@ test('a record glued onto a torn line is salvaged, and a same-size replacement i
   writeFileSync(file, '{"claimId":"torn-prefix","bountyId":"rent' + reordered + '\n');
   const salvaged = new BountyStore(file, () => 3);
   assert.equal(salvaged.get(a.claimId)!.state, 'pending');
+});
+
+test('salvage does not accept an inner object with a claimId as the record, but still salvages a genuine glued record', () => {
+  const d = dir();
+  const file = join(d, 'bounty-claims.jsonl');
+  const s = new BountyStore(file, () => 1);
+  const a = s.add('paid-inference', { payoutWallet: PAYOUT, leaseId: LEASE, txHash: TX }, 'tok');
+  const line = readFileSync(file, 'utf8');
+  // A torn line whose nested object carries a string claimId (and even a known state and a
+  // bountyId) is not a complete record: it has no wallet, lease, token hash or timestamps, so
+  // salvage must not invent a claim from it.
+  writeFileSync(file, '{"claimId":"torn-prefix","meta":{"claimId":"inner-fake","bountyId":"paid-inference","state":"paid"}\n');
+  const inner = new BountyStore(file, () => 2);
+  assert.equal(inner.get('inner-fake'), undefined);
+  assert.deepEqual(inner.all(), []);
+  // The genuine record glued onto a torn prefix still salvages: it has the full record shape.
+  writeFileSync(file, '{"claimId":"torn-prefix","bountyId":"rent' + line);
+  const glued = new BountyStore(file, () => 3);
+  assert.equal(glued.get(a.claimId)!.state, 'pending');
+  assert.equal(glued.get(a.claimId)!.payoutWallet, PAYOUT);
+});
+
+test('a non-regular or missing file clears stale claims instead of serving them', () => {
+  const d = dir();
+  const file = join(d, 'bounty-claims.jsonl');
+  const s = new BountyStore(file, () => 1);
+  const a = s.add('paid-inference', { payoutWallet: PAYOUT, leaseId: LEASE, txHash: TX }, 'tok');
+  const line = readFileSync(file, 'utf8');
+  assert.equal(s.get(a.claimId)!.state, 'pending');
+  unlinkSync(file);
+  mkdirSync(file);
+  assert.deepEqual(s.all(), []);
+  assert.equal(s.get(a.claimId), undefined);
+  rmdirSync(file);
+  writeFileSync(file, line);
+  assert.equal(s.get(a.claimId)!.state, 'pending');
+  unlinkSync(file);
+  assert.deepEqual(s.all(), []);
 });
