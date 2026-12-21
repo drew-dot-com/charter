@@ -291,6 +291,9 @@ test('a ledger that vanishes after being read refuses add() instead of recreatin
     assert.throws(() => store.add('rent-cold', { wallet: '0x' + 'b'.repeat(40), url: 'https://example.com/b' }, 'token-b'), /vanished/);
     assert.equal(existsSync(file), false, 'no one-claim ledger is recreated');
     assert.equal(store.get(claim.claimId), undefined, 'stale claims are not served');
+    writeFileSync(file, '');
+    assert.throws(() => store.add('rent-cold', { wallet: '0x' + 'b'.repeat(40), url: 'https://example.com/b' }, 'token-b'), /vanished/, 'an empty file reappearing does not clear the refusal');
+    assert.equal(readFileSync(file, 'utf8'), '', 'the empty recreated file is not turned into a one-claim ledger');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
