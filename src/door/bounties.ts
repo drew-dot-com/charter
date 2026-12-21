@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { DoorLease } from './ledger.js';
 import { isRecurring, proofReused, RECURRING_BOUNTIES, recurringRefusal, type Period, type Recurring, type RecurringId } from './recurring.js';
@@ -195,20 +195,68 @@ export function doorChecks(
 
 const sha256 = (s: string): string => createHash('sha256').update(s).digest('hex');
 
+const CLAIM_STATES: ReadonlySet<string> = new Set(['pending', 'paid', 'rejected']);
+const TOKEN_HASH = /^[0-9a-f]{64}$/;
+
+/**
+ * Whether a salvaged slice has the shape of a record this store writes: every field `add()` always
+ * sets, with a known state and well-formed wallet, lease and token hash. Salvage tries every `{`
+ * after a torn prefix, so without this an inner object that merely carries a string `claimId`
+ * could be accepted as a claim that was never a complete record.
+ */
+function isClaimRecord(c: unknown): c is BountyClaim {
+  if (typeof c !== 'object' || c === null) return false;
+  const r = c as Record<string, unknown>;
+  return (
+    typeof r.claimId === 'string' && r.claimId.length > 0 &&
+    typeof r.bountyId === 'string' && r.bountyId.length > 0 &&
+    typeof r.state === 'string' && CLAIM_STATES.has(r.state) &&
+    typeof r.payoutWallet === 'string' && ADDRESS.test(r.payoutWallet) &&
+    typeof r.leaseId === 'string' && LEASE.test(r.leaseId) &&
+    typeof r.tokenHash === 'string' && TOKEN_HASH.test(r.tokenHash) &&
+    typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) &&
+    typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt)
+  );
+}
+
 export class BountyStore {
   private readonly claims = new Map<string, BountyClaim>();
   /** Bytes of the file read so far. The `bounties` command writes from another process; a longer file is read again. */
   private readBytes = 0;
+  /** Size, mtime and inode at the last load, so a same-size replacement is re-read unless it rewrites in place within one mtime tick. */
+  private readStamp = '';
 
   constructor(private readonly file: string, private readonly now: () => number, private readonly lookup: (id: string) => Bounty | undefined = bountyById) {
     this.load();
   }
 
   private load(): void {
-    if (!existsSync(this.file)) return;
-    const size = statSync(this.file).size;
-    if (size === this.readBytes) return;
-    const text = readFileSync(this.file, 'utf8');
+    let st;
+    try {
+      st = statSync(this.file);
+    } catch (e) {
+      // No file (or it vanished between checks) means no claims: drop any stale map rather than
+      // keep serving it, and reset the accounting so a file that appears later is read in full.
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+        this.claims.clear();
+        this.readBytes = 0;
+        this.readStamp = '';
+        return;
+      }
+      throw e;
+    }
+    // A non-regular path (directory, fifo, device) holds no records either: clear instead of
+    // serving stale claims, for the same reason.
+    if (!st.isFile()) {
+      this.claims.clear();
+      this.readBytes = 0;
+      this.readStamp = '';
+      return;
+    }
+    const stamp = `${st.size}:${st.mtimeMs}:${st.ino}`;
+    if (st.size === this.readBytes && stamp === this.readStamp) return;
+    const buf = readFileSync(this.file);
+    const text = buf.toString('utf8');
     this.claims.clear();
     for (const line of text.split('\n')) {
       if (!line.trim()) continue;
@@ -217,26 +265,56 @@ export class BountyStore {
         if (typeof c !== 'object' || c === null || typeof c.claimId !== 'string') continue;
         this.claims.set(c.claimId, c); // the log appends; the last line for an id is its state
       } catch {
-        // a torn line: skip it
+        // A torn prefix with the next record glued onto it (the other process appended before this
+        // load could end the torn line): salvage the record itself instead of losing it. Try every
+        // object start after the torn prefix, so the salvage does not depend on the glued record
+        // serialising claimId first (another writer or version may order its keys differently).
+        for (let at = line.indexOf('{', 1); at > 0; at = line.indexOf('{', at + 1)) {
+          try {
+            const c: unknown = JSON.parse(line.slice(at));
+            // Shape-check before accepting: an inner object with a string claimId is not a
+            // record. A slice that fails the check is not the record start either, so keep
+            // looking at later object starts instead of giving up on the line.
+            if (isClaimRecord(c)) {
+              this.claims.set(c.claimId, c);
+              break;
+            }
+          } catch {
+            // not the record start: keep looking
+          }
+        }
       }
     }
     // A crash mid-write leaves a last line with no newline: end it, so the next record gets a line of its own.
-    if (text.length > 0 && !text.endsWith('\n')) appendFileSync(this.file, '\n');
-    this.readBytes = statSync(this.file).size;
+    const torn = text.length > 0 && !text.endsWith('\n');
+    if (torn) appendFileSync(this.file, '\n');
+    // Count only the bytes actually read (plus that newline), never a fresh stat: a record the other
+    // process appended while this load ran is then not counted as read, so the next load sees the
+    // size differ and reads it instead of skipping it forever.
+    this.readBytes = buf.length + (torn ? 1 : 0);
+    const after = statSync(this.file);
+    this.readStamp = after.size === this.readBytes ? `${after.size}:${after.mtimeMs}:${after.ino}` : '';
   }
 
   private append(c: BountyClaim): void {
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
-    appendFileSync(this.file, JSON.stringify(c) + '\n', { mode: 0o600 });
-    this.readBytes = statSync(this.file).size;
+    const line = JSON.stringify(c) + '\n';
+    appendFileSync(this.file, line, { mode: 0o600 });
+    // Advance only by the bytes written here, for the same reason: a record the other process
+    // appended after the load that preceded this append stays uncounted and is read next time.
+    // Invariant: readBytes is bytes this process has consumed, and every caller loads before it
+    // appends; reached without a load it would undercount and the next load would re-read (the
+    // safe direction), never skip.
+    this.readBytes += Buffer.byteLength(line);
   }
 
   add(bountyId: BountyId, c: NewClaim, token: string, terms?: ClaimTerms): BountyClaim {
     this.load();
     const t = this.now();
     const claim: BountyClaim = { claimId: randomBytes(16).toString('hex'), bountyId, state: 'pending', ...c, ...terms, tokenHash: sha256(token), createdAt: t, updatedAt: t };
-    this.claims.set(claim.claimId, claim);
+    // Append first: if the write throws, no phantom claim stays visible in this process.
     this.append(claim);
+    this.claims.set(claim.claimId, claim);
     return { ...claim };
   }
 
@@ -317,8 +395,8 @@ export class BountyStore {
 
   private set(c: BountyClaim): BountyClaim {
     const next = { ...c, updatedAt: this.now() };
-    this.claims.set(next.claimId, next);
     this.append(next);
+    this.claims.set(next.claimId, next);
     return { ...next };
   }
 }
