@@ -44,7 +44,9 @@
 # side of it were not observed in a row, so they must not add up to the alert. It sends no alert
 # of its own: if the fail alert has already fired, an unknown run leaves it standing (only an ok
 # run recovers it), it just restarts the count, and a reset that clears a count is one line
-# in exit-guard.log. Without --act it probes, prints one line and
+# in exit-guard.log. A clear that fails even after a truncate fallback exits non-zero and
+# announces no recovery, so a surviving count cannot launder a false streak. Without --act
+# it probes, prints one line and
 # changes nothing.
 #
 # Config: $CHARTER_OPS_ENV (default ~/.config/charter/ops.env), the keys charter-alert.sh reads,
@@ -85,8 +87,12 @@ act=0
 
 ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 note() { echo "$(ts) $*" >> "$ST/exit-guard.log"; }
-clear_runs() { # clear the blocked count; if the state dir refuses, say so on stderr and in the log, or the streak silently survives
-  rm -f "$ST/exit-guard.runs" || { echo "exit-guard: could not clear $ST/exit-guard.runs; the blocked count may survive" >&2; note "could not clear $ST/exit-guard.runs; the blocked count may survive"; return 1; }
+clear_runs() { # clear the blocked count; a read-only state dir refuses the rm, so truncate as a fallback, and if even that refuses say so and fail, or the streak silently survives into a false "in a row" alert
+  rm -f "$ST/exit-guard.runs" 2>/dev/null && return 0
+  : > "$ST/exit-guard.runs" 2>/dev/null && return 0
+  echo "exit-guard: could not clear $ST/exit-guard.runs; the blocked count may survive" >&2
+  note "could not clear $ST/exit-guard.runs; the blocked count may survive"
+  return 1
 }
 say() { # say ok|fail <title> <detail>
   echo "$1 anon-exit $2: $3"
@@ -133,23 +139,33 @@ if [ "$verdict" = blocked ]; then
   sleep "$CONFIRM"
   again=$(probe)
   if [ "$(classify "$again")" != blocked ]; then
-    echo "flake anon-exit: $got, then $again on the same circuit; nothing done"
+    verdict=$(classify "$again")
+    # An unknown confirm still clears the count below, so "nothing done" would be false there.
+    if [ "$verdict" = unknown ] && [ "$act" = 1 ]; then tail="no reload; the blocked count is cleared"; else tail="nothing done"; fi
+    echo "flake anon-exit: $got, then $again on the same circuit; $tail"
     [ "$act" = 1 ] && note "flake: $got, then $again"
-    verdict=$(classify "$again"); got="$again"
+    got="$again"
   fi
 fi
 
 case "$verdict" in
   ok)
-    [ "$act" = 1 ] && clear_runs
+    # No recovery is announced while the count survives: the next single block would
+    # inherit it and fire a false "in a row" alert. Fail instead, so the timer shows it.
+    if [ "$act" = 1 ] && ! clear_runs; then echo "ok anon-exit: $got from $URL with a bogus key, but the blocked count could not be cleared; not announcing recovery"; exit 1; fi
     say ok "Google answers through charter-anon" "$got from $URL with a bogus key" ;;
   unknown)
     if [ "$act" = 1 ]; then
       had_runs=0; runs_now=$(cat "$ST/exit-guard.runs" 2>/dev/null || echo 0)
       runs_trim=$(printf '%s' "$runs_now" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
-      case "$runs_trim" in ''|*[!0]*) case "$runs_trim" in '') ;; *) had_runs=1 ;; esac ;; esac
+      case "$runs_trim" in ''|*[!0[:space:]]*) case "$runs_trim" in '') ;; *) had_runs=1 ;; esac ;; esac
       # Log the reset, like a reload, so a streak that restarted can be explained from the log.
-      if clear_runs && [ "$had_runs" = 1 ]; then note "unknown ($got), cleared the blocked run count"; fi
+      if clear_runs; then
+        [ "$had_runs" = 1 ] && note "unknown ($got), cleared the blocked run count"
+      else
+        echo "unknown anon-exit: $got from $URL; not a Google block, but the blocked count could not be cleared"
+        exit 1
+      fi
     fi
     echo "unknown anon-exit: $got from $URL; not a Google block" ;;
   blocked)
@@ -164,7 +180,7 @@ case "$verdict" in
         if [ "$(classify "$after")" = ok ]; then
           note "blocked ($got), reloaded charter-anon, cleared ($after)"
           echo "reloaded anon-exit: blocked ($got), reloaded charter-anon, now $after"
-          clear_runs
+          clear_runs || { echo "the blocked count could not be cleared; not announcing recovery"; exit 1; }
           say ok "Google answers through charter-anon" "$after after a reload"
           exit 0
         fi
