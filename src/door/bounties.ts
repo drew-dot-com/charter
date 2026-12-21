@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { DoorLease } from './ledger.js';
 import { isRecurring, proofReused, RECURRING_BOUNTIES, recurringRefusal, type Period, type Recurring, type RecurringId } from './recurring.js';
@@ -195,11 +195,35 @@ export function doorChecks(
 
 const sha256 = (s: string): string => createHash('sha256').update(s).digest('hex');
 
+const CLAIM_STATES: ReadonlySet<string> = new Set(['pending', 'paid', 'rejected']);
+const TOKEN_HASH = /^[0-9a-f]{64}$/;
+
+/**
+ * Whether a salvaged slice has the shape of a record this store writes: every field `add()` always
+ * sets, with a known state and well-formed wallet, lease and token hash. Salvage tries every `{`
+ * after a torn prefix, so without this an inner object that merely carries a string `claimId`
+ * could be accepted as a claim that was never a complete record.
+ */
+function isClaimRecord(c: unknown): c is BountyClaim {
+  if (typeof c !== 'object' || c === null) return false;
+  const r = c as Record<string, unknown>;
+  return (
+    typeof r.claimId === 'string' && r.claimId.length > 0 &&
+    typeof r.bountyId === 'string' && r.bountyId.length > 0 &&
+    typeof r.state === 'string' && CLAIM_STATES.has(r.state) &&
+    typeof r.payoutWallet === 'string' && ADDRESS.test(r.payoutWallet) &&
+    typeof r.leaseId === 'string' && LEASE.test(r.leaseId) &&
+    typeof r.tokenHash === 'string' && TOKEN_HASH.test(r.tokenHash) &&
+    typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) &&
+    typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt)
+  );
+}
+
 export class BountyStore {
   private readonly claims = new Map<string, BountyClaim>();
   /** Bytes of the file read so far. The `bounties` command writes from another process; a longer file is read again. */
   private readBytes = 0;
-  /** Size, mtime and inode at the last load, so a same-size replacement is not skipped as unchanged. */
+  /** Size, mtime and inode at the last load, so a same-size replacement is re-read unless it rewrites in place within one mtime tick. */
   private readStamp = '';
 
   constructor(private readonly file: string, private readonly now: () => number, private readonly lookup: (id: string) => Bounty | undefined = bountyById) {
@@ -207,9 +231,28 @@ export class BountyStore {
   }
 
   private load(): void {
-    if (!existsSync(this.file)) return;
-    const st = statSync(this.file);
-    if (!st.isFile()) return;
+    let st;
+    try {
+      st = statSync(this.file);
+    } catch (e) {
+      // No file (or it vanished between checks) means no claims: drop any stale map rather than
+      // keep serving it, and reset the accounting so a file that appears later is read in full.
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+        this.claims.clear();
+        this.readBytes = 0;
+        this.readStamp = '';
+        return;
+      }
+      throw e;
+    }
+    // A non-regular path (directory, fifo, device) holds no records either: clear instead of
+    // serving stale claims, for the same reason.
+    if (!st.isFile()) {
+      this.claims.clear();
+      this.readBytes = 0;
+      this.readStamp = '';
+      return;
+    }
     const stamp = `${st.size}:${st.mtimeMs}:${st.ino}`;
     if (st.size === this.readBytes && stamp === this.readStamp) return;
     const buf = readFileSync(this.file);
@@ -228,8 +271,11 @@ export class BountyStore {
         // serialising claimId first (another writer or version may order its keys differently).
         for (let at = line.indexOf('{', 1); at > 0; at = line.indexOf('{', at + 1)) {
           try {
-            const c = JSON.parse(line.slice(at)) as BountyClaim;
-            if (typeof c === 'object' && c !== null && typeof c.claimId === 'string') {
+            const c: unknown = JSON.parse(line.slice(at));
+            // Shape-check before accepting: an inner object with a string claimId is not a
+            // record. A slice that fails the check is not the record start either, so keep
+            // looking at later object starts instead of giving up on the line.
+            if (isClaimRecord(c)) {
               this.claims.set(c.claimId, c);
               break;
             }
