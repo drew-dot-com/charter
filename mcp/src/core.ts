@@ -748,7 +748,7 @@ const GRANT_ERRORS: Record<string, string> = {
 };
 
 function grantRefusal(r: Answer): Error {
-  const code = typeof r.body?.error === 'string' ? r.body.error.slice(0, 60) : `status ${r.status}`;
+  const code = typeof r.body?.error === 'string' ? wellFormed(r.body.error.slice(0, 60)) : `status ${r.status}`;
   return new Error(`${GRANT_ERRORS[code] ?? 'the door refused the pitch'} (${code}). Pitching is free; nothing was paid.`);
 }
 
@@ -825,7 +825,7 @@ export function allowanceMessage(approveUrl: string): string {
 }
 
 function allowanceRefusal(r: Answer): Error {
-  const code = typeof r.body?.error === 'string' ? r.body.error.slice(0, 60) : `status ${r.status}`;
+  const code = typeof r.body?.error === 'string' ? wellFormed(r.body.error.slice(0, 60)) : `status ${r.status}`;
   if (code === 'no_home') return new Error('this key set has no home yet: open the home and pay its first hour first (charter_rent_home), then ask for the link again (no_home). Nothing was paid.');
   if (code === 'already_live') {
     // The door does not say which allowance: anyone who knows a home's public keys can ask.
@@ -915,7 +915,7 @@ export async function receipt(d: Pick<Deps, 'get'>, leaseId: string): Promise<un
   if (r.status === 429) throw new Error('the door is rate limiting reads of this lease, or the lease has no free read left for a part of its output. Wait a minute and ask again.');
   const b = r.body;
   if (r.status !== 200 || typeof b?.message !== 'string' || typeof b?.signer !== 'string' || typeof b?.signature !== 'string') {
-    const why = typeof b?.error === 'string' ? b.error.slice(0, 60) : `status ${r.status}`;
+    const why = typeof b?.error === 'string' ? wellFormed(b.error.slice(0, 60)) : `status ${r.status}`;
     throw new Error(`the door signed no receipt (${why}). no_output: the job has not finished with output. unpaid: no interval was paid. home_lease: a home has no output; inside the home run charter-x402 receipt <file>.`);
   }
   const info = await d.get('/v1/door');
