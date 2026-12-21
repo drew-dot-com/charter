@@ -178,6 +178,8 @@ test('hostRegistrar logs the door\'s named refusal reason, and only that shape',
     () => Response.json({ error: 42, reason: null }, { status: 400 }),
     () => Response.json({ error: 'bad_url', reason: 'bad\u009b[31mRED\u2028forged\u202ereversed\u200e\u200f\u061c' }, { status: 400 }),
     () => Response.json({ error: 'bad_offer', reason: 'y'.repeat(2000) }, { status: 400 }),
+    () => new Response('{"detail":{"error":"forged","reason":"nested"},"error":"real_refusal","reason":"' + 'z'.repeat(2000) + '"}', { status: 400 }),
+    () => Response.json({ error: 'bad_url', reason: 'a\u200bb\u2060c\ufeffd\u00ade' }, { status: 400 }),
   ];
   const r = hostRegistrar({
     doorUrl: DOOR_URL,
@@ -186,7 +188,7 @@ test('hostRegistrar logs the door\'s named refusal reason, and only that shape',
     fetch: (async () => answers.shift()!()) as typeof fetch,
     schedule: () => () => undefined,
   });
-  for (let i = 0; i < 6; i++) assert.equal(await r.register(), false);
+  for (let i = 0; i < 8; i++) assert.equal(await r.register(), false);
   r.stop();
   assert.equal(
     logs[0],

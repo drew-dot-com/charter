@@ -87,17 +87,54 @@ async function refusalDetail(res: Response): Promise<string | undefined> {
   }
   const field = (name: string): unknown => {
     if (body !== undefined) return (body as Record<string, unknown> | null)?.[name];
-    const match = new RegExp(`"${name}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)`).exec(text);
-    if (!match) return undefined;
-    const raw = match[1]!.replace(/\\(u[0-9a-fA-F]{0,3})?$/, ''); // a trailing incomplete escape
-    try {
-      return JSON.parse(`"${raw}"`);
-    } catch {
-      return raw;
+    // The bounded prefix cut the body mid-string: scan string tokens and
+    // only accept a key at the top level (depth 1), so a nested
+    // detail.error/reason can never be logged as the door's own refusal.
+    let depth = 0;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i]!;
+      if (ch === '"') {
+        let j = i + 1;
+        let rawKey = '';
+        while (j < text.length) {
+          if (text[j] === '\\') { rawKey += text.slice(j, j + 2); j += 2; continue; }
+          if (text[j] === '"') break;
+          rawKey += text[j]; j++;
+        }
+        if (depth === 1) {
+          let k = j + 1;
+          while (k < text.length && /\s/.test(text[k]!)) k++;
+          let key: unknown;
+          try { key = JSON.parse(`"${rawKey}"`); } catch { key = rawKey; }
+          if (key === name && text[k] === ':') {
+            let v = k + 1;
+            while (v < text.length && /\s/.test(text[v]!)) v++;
+            if (text[v] !== '"') return undefined;
+            let m = v + 1;
+            let raw = '';
+            while (m < text.length) {
+              if (text[m] === '\\') { raw += text.slice(m, m + 2); m += 2; continue; }
+              if (text[m] === '"') break;
+              raw += text[m]; m++;
+            }
+            const trimmed = raw.replace(/\\(u[0-9a-fA-F]{0,3})?$/, ''); // a trailing incomplete escape
+            try {
+              return JSON.parse(`"${trimmed}"`);
+            } catch {
+              return trimmed;
+            }
+          }
+        }
+        i = j;
+        continue;
+      }
+      if (ch === '{' || ch === '[') depth++;
+      else if (ch === '}' || ch === ']') depth--;
     }
+    return undefined;
   };
   const clean = (v: unknown): string =>
-    typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, 160) : '';
+    typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\u2800\ufeff]/g, ' ').trim().slice(0, 160) : '';
   const error = clean(field('error'));
   const reason = clean(field('reason'));
   if (error && reason) return `${error}: ${reason}`;
