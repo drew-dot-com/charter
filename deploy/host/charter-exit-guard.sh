@@ -10,7 +10,9 @@
 #   JSON back (400 "API key not valid", whatever the code)      -> ok: Google answers this exit
 #   Google's HTML error page (403 "Error 403 (Forbidden)!!1",
 #   or a 429 "unusual traffic" page)                             -> blocked: Google refuses the exit
-#   anything else (no answer, a SOCKS error, a timeout)          -> unknown: said, nothing done
+#   anything else (no answer, a SOCKS error, a timeout)          -> unknown: said, and with
+#                                                                    --act it breaks the blocked
+#                                                                    run count (see below)
 #
 # Why: on 2026-12-03 every Gemini call from a hel1 home got Google's HTML 403 page, even with a
 # bogus key, because the exit was 212.232.18.219. Hermes reported it as a rejected sign-in. A
@@ -38,7 +40,12 @@
 # With --act it also tells charter-alert.sh, under the key anon-exit: nothing while reloads clear
 # it (each reload is one line in exit-guard.log), one "fail" when the exit has been blocked
 # EXIT_GUARD_ALERT_RUNS runs in a row (default 3, so about 15 minutes at the timer's 5), one "ok"
-# when Google answers again. Without --act it probes, prints one line and changes nothing.
+# when Google answers again. An unknown --act run clears the count too: the blocked runs either
+# side of it were not observed in a row, so they must not add up to the alert. It sends no alert
+# of its own: if the fail alert has already fired, an unknown run leaves it standing (only an ok
+# run recovers it), it just restarts the count, and a reset that clears a count is one line
+# in exit-guard.log. Without --act it probes, prints one line and
+# changes nothing.
 #
 # Config: $CHARTER_OPS_ENV (default ~/.config/charter/ops.env), the keys charter-alert.sh reads,
 # plus EXIT_GUARD_SOCKS (default 127.0.0.1:9152; empty asks directly, for tests), EXIT_GUARD_URL,
@@ -78,6 +85,13 @@ act=0
 
 ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 note() { echo "$(ts) $*" >> "$ST/exit-guard.log"; }
+clear_runs() { # clear the blocked count; if rm refuses, truncate as a fallback (never through a symlink), and if that refuses too say so and fail, or the streak silently survives
+  rm -f "$ST/exit-guard.runs" 2>/dev/null && return 0
+  if [ ! -L "$ST/exit-guard.runs" ] && printf '0\n' > "$ST/exit-guard.runs" 2>/dev/null; then return 0; fi
+  echo "exit-guard: could not clear $ST/exit-guard.runs; the blocked count may survive" >&2
+  note "could not clear $ST/exit-guard.runs; the blocked count may survive"
+  return 1
+}
 say() { # say ok|fail <title> <detail>
   echo "$1 anon-exit $2: $3"
   [ "$act" = 1 ] || return 0
@@ -123,7 +137,15 @@ if [ "$verdict" = blocked ]; then
   sleep "$CONFIRM"
   again=$(probe)
   if [ "$(classify "$again")" != blocked ]; then
-    echo "flake anon-exit: $got, then $again on the same circuit; nothing done"
+    if [ "$(classify "$again")" = unknown ]; then
+      if [ "$act" = 1 ]; then
+        echo "flake anon-exit: $got, then $again on the same circuit; the unknown breaks the blocked count"
+      else
+        echo "flake anon-exit: $got, then $again on the same circuit; nothing done"
+      fi
+    else
+      echo "flake anon-exit: $got, then $again on the same circuit; nothing done"
+    fi
     [ "$act" = 1 ] && note "flake: $got, then $again"
     verdict=$(classify "$again"); got="$again"
   fi
@@ -131,13 +153,33 @@ fi
 
 case "$verdict" in
   ok)
-    [ "$act" = 1 ] && rm -f "$ST/exit-guard.runs"
+    if [ "$act" = 1 ] && ! clear_runs; then
+      echo "ok anon-exit: $got from $URL with a bogus key, but the blocked count could not be cleared; not sending the recovery"
+      exit 1
+    fi
     say ok "Google answers through charter-anon" "$got from $URL with a bogus key" ;;
   unknown)
-    echo "unknown anon-exit: $got from $URL; not a Google block, nothing done" ;;
+    if [ "$act" = 1 ]; then
+      had_runs=0; runs_now=$(cat "$ST/exit-guard.runs" 2>/dev/null || echo 0)
+      runs_trim=$(printf '%s' "$runs_now" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+      case "$runs_trim" in
+        ''|*[!0-9[:space:]]*) case "$runs_trim" in '') ;; *) had_runs=1 ;; esac ;;
+        *[!0[:space:]]*) had_runs=1 ;;
+      esac
+      # Log the reset, like a reload, so a streak that restarted can be explained from the log.
+      if ! clear_runs; then
+        echo "unknown anon-exit: $got from $URL; not a Google block, but the blocked count could not be cleared"
+        exit 1
+      fi
+      if [ "$had_runs" = 1 ]; then note "unknown ($got), cleared the blocked run count"; fi
+    fi
+    echo "unknown anon-exit: $got from $URL; not a Google block" ;;
   blocked)
     if [ "$act" = 0 ]; then echo "blocked anon-exit: Google's error page ($got) through charter-anon; without --act nothing is done"; exit 0; fi
-    runs=$(( $(cat "$ST/exit-guard.runs" 2>/dev/null || echo 0) + 1 ))
+    runs_prev=$(cat "$ST/exit-guard.runs" 2>/dev/null || echo 0)
+    runs_prev=$(printf '%s' "$runs_prev" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//;s/^0*//')
+    case "$runs_prev" in ''|*[!0-9]*|???????*) runs_prev=0 ;; esac
+    runs=$(( runs_prev + 1 ))
     now=$(date +%s); last=$(cat "$ST/exit-guard.reload.at" 2>/dev/null || echo 0)
     if [ $(( now - last )) -ge $(( RELOAD_MINUTES * 60 )) ]; then
       if why=$(reload); then
@@ -147,7 +189,10 @@ case "$verdict" in
         if [ "$(classify "$after")" = ok ]; then
           note "blocked ($got), reloaded charter-anon, cleared ($after)"
           echo "reloaded anon-exit: blocked ($got), reloaded charter-anon, now $after"
-          rm -f "$ST/exit-guard.runs"
+          if ! clear_runs; then
+            echo "ok anon-exit: $after after a reload, but the blocked count could not be cleared; not sending the recovery"
+            exit 1
+          fi
           say ok "Google answers through charter-anon" "$after after a reload"
           exit 0
         fi
