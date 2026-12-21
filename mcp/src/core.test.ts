@@ -593,6 +593,17 @@ test('short text under the cap is handed back well-formed, with no cut note', as
   }
 });
 
+test('a door error cut at 60 code units never splits a surrogate pair', async () => {
+  const d = fake({});
+  d.postAnswer = { status: 400, body: { error: 'y'.repeat(59) + '\u{1f600}' } };
+  await assert.rejects(pitch(d, { name: 'Ada', pitch: 'x', sshKeys: [KEY] }), (e) => {
+    const message = (e as Error).message;
+    assert.equal(isWellFormed(message), true);
+    assert.ok(message.includes('y'.repeat(59) + '\ufffd'), message);
+    return true;
+  });
+});
+
 test('an output the host may store whole, past 3 MiB, is read in every part the door serves', async () => {
   // The host keeps result.json up to 8 MiB in 48 KiB parts, and the door serves up to 171 of them.
   const PART = 48 * 1024;
