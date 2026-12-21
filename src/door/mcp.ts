@@ -92,7 +92,7 @@ function doorOf(req: express.Request): Door {
   };
 }
 
-const errorOf = (r: Answer): string => (typeof r.body?.error === 'string' ? r.body.error.slice(0, 60) : `status ${r.status}`);
+const errorOf = (r: Answer): string => (typeof r.body?.error === 'string' ? wellFormed(r.body.error.slice(0, 60)) : `status ${r.status}`);
 // Mirrors cut() in mcp/src/core.ts: keep the two copies in step (the judge variant in
 // src/fund/judge.ts deliberately differs, and the non-string input rule below differs
 // between the copies on purpose (core: '', door: String(s) except null/undefined)). Lone surrogates become U+FFFD by hand so this
