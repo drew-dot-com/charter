@@ -84,7 +84,7 @@ const MAX_DOOR_BYTES = 64 * 1024;
 /** `res`'s text up to `cap` bytes, read a chunk at a time instead of buffered whole; `over` past the cap, reader cancelled. */
 async function answerText(res: Response, cap: number): Promise<{ text: string; over: boolean }> {
   const declared = Number(res.headers.get('content-length'));
-  const encoding = res.headers.get('content-encoding')?.toLowerCase();
+  const encoding = res.headers.get('content-encoding')?.trim().toLowerCase();
   if ((!encoding || encoding === 'identity') && Number.isFinite(declared) && declared > cap) {
     await res.body?.cancel().catch(() => undefined);
     return { text: '', over: true };
@@ -123,11 +123,19 @@ export const liveCheckDeps: CheckDeps = {
   },
   signer: async () => {
     const r = await fetch('https://charterhome.dev/v1/door', { signal: AbortSignal.timeout(20_000) });
-    if (!r.ok) throw new Error(`the door answered ${r.status} when asked for its receipt signer`);
+    if (!r.ok) {
+      await r.body?.cancel().catch(() => undefined);
+      throw new Error(`the door answered ${r.status} when asked for its receipt signer`);
+    }
     const answer = await answerText(r, MAX_DOOR_BYTES);
     if (answer.over) throw new Error('the door answered past the receipt-signer cap');
-    const { receiptSigner } = JSON.parse(answer.text) as { receiptSigner?: unknown };
-    if (typeof receiptSigner !== 'string') throw new Error('the door names no receipt signer');
+    let receiptSigner: unknown;
+    try {
+      receiptSigner = (JSON.parse(answer.text) as { receiptSigner?: unknown }).receiptSigner;
+    } catch {
+      throw new Error('the door answered with no readable receipt signer');
+    }
+    if (typeof receiptSigner !== 'string' || receiptSigner.trim() === '') throw new Error('the door names no receipt signer');
     return receiptSigner;
   },
 };
