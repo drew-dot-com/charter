@@ -208,8 +208,10 @@ test('host-supplied image names and offer ids never reach a fact', () => {
 
 test('fetchOffers maps the live shape', async () => {
   const live = [{ offerId: 'o1', cpu: 1, memoryMiB: 512, intervalSeconds: 3600, tickPrice: '7000', images: ['charter-home'], hiddenHost: true, hiddenEgress: false, expiresAt: 5, operator: 'x', home: { diskGiB: 10, retentionDays: 7, slots: 2, root: false, free: 1, tested: true } }];
+  // A Rattle host's price is never told as what a home costs.
+  const rattle = { ...live[0], offerId: 'big', tickPrice: '301000', rattle: ['run', 'prove'] };
   let url = '';
-  const fetchFn = (async (u: string) => { url = u; return new Response(JSON.stringify(live), { status: 200 }); }) as unknown as typeof fetch;
+  const fetchFn = (async (u: string) => { url = u; return new Response(JSON.stringify([...live, rattle]), { status: 200 }); }) as unknown as typeof fetch;
   const out = await fetchOffers('https://door.example/', fetchFn);
   assert.equal(url, 'https://door.example/v1/offers');
   assert.deepEqual(out, [{ offerId: 'o1', tickPrice: '7000', intervalSeconds: 3600, images: ['charter-home'], home: { diskGiB: 10, slots: 2, free: 1, root: false } }]);

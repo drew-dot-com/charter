@@ -30,13 +30,13 @@ export const GEMINI_MAX_TOKENS = 8000;
  * no request is made. A blocked prompt, a finish reason other than STOP, an empty answer or unparsable JSON throws.
  * `client` is for tests; by default a client is built on first use.
  */
-export function geminiModel(apiKey: string, allowCall: () => boolean, client?: GeminiLike): Model {
+export function geminiModel(apiKey: string, allowCall: () => boolean, client?: GeminiLike, maxTokens: number = GEMINI_MAX_TOKENS): Model {
   let c = client;
   return {
     async json<T>(model: string, prompt: string, system?: string): Promise<T> {
       if (!allowCall()) throw new GeminiCapError();
       c ??= new GoogleGenAI({ apiKey, apiVersion: GEMINI_API_VERSION, httpOptions: { timeout: GEMINI_TIMEOUT_MS, retryOptions: { attempts: 1 } } }) as unknown as GeminiLike;
-      const config: Record<string, unknown> = { maxOutputTokens: GEMINI_MAX_TOKENS, responseMimeType: 'application/json' };
+      const config: Record<string, unknown> = { maxOutputTokens: maxTokens, responseMimeType: 'application/json' };
       if (system !== undefined) config.systemInstruction = system;
       const res = (await c.models.generateContent({ model, contents: prompt, config })) as {
         promptFeedback?: { blockReason?: string };

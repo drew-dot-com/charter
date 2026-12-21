@@ -1,0 +1,9 @@
+fn two() -> u8
+    ensures { result ≡ 2 }
+{
+    2
+}
+
+fn main() {
+    two();
+}

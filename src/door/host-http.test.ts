@@ -764,6 +764,8 @@ test('web: the door turns a lease\'s web address off and on at its host, signed 
     assert.equal(t.store.get(leaseId)!.job.args.WEB, '0');
     await api.web!(leaseId, true);
     assert.equal('WEB' in t.store.get(leaseId)!.job.args, false);
+    await api.web!(leaseId, 'static');
+    assert.equal(t.store.get(leaseId)!.job.args.WEB, 'static');
     await assert.rejects(api.web!('f'.repeat(32), false), (e: unknown) => e instanceof HostError && e.status === 404);
   } finally {
     t.done();
@@ -844,5 +846,197 @@ test('after a host cuts its tick price, an open lease\'s next tick pays the lowe
   } finally {
     server.closeAllConnections();
     server.close();
+  }
+});
+
+const MISMATCH = 'invalid_batch_settlement_evm_cumulative_amount_mismatch';
+interface SentVoucher { maxClaimableAmount: string; signature: string }
+const voucherOf = (p: { payload: Record<string, unknown> }): SentVoucher => p.payload.voucher as SentVoucher;
+
+/**
+ * A host's payment gate that keeps its own count of what the door owes it. `act(n, v)` says what it does with
+ * the n-th paid request: 'settle' charges it, 'mismatch' answers the corrective 402 claiming `claim()` was
+ * charged under that voucher, 'reset' drops the connection, 'fail' answers 500 with no settlement.
+ */
+function ledgerGate(act: (n: number, v: SentVoucher) => { do: 'settle' | 'reset' | 'fail' } | { do: 'mismatch'; under: SentVoucher }) {
+  const vouchers: SentVoucher[] = [];
+  let charged = 0n;
+  const gate: Gate = async (req, res, next) => {
+    const ask = (error?: string, extra: Record<string, unknown> = {}) => {
+      const accepts = [{ ...ASK, extra: { ...ASK.extra, ...extra } }];
+      res.setHeader('PAYMENT-REQUIRED', encodePaymentRequiredHeader({ x402Version: 2, resource: { url: req.originalUrl }, accepts, ...(error ? { error } : {}) }));
+      res.status(402).json({});
+    };
+    const header = req.get('payment-signature') ?? req.get('x-payment');
+    if (header === undefined) return ask();
+    const v = voucherOf(decodePaymentSignatureHeader(header) as unknown as { payload: Record<string, unknown> });
+    vouchers.push(v);
+    const a = act(vouchers.length, v);
+    if (a.do === 'reset') return void req.socket.destroy();
+    if (a.do === 'fail') return void res.status(500).json({ error: 'boom' });
+    if (a.do === 'mismatch') {
+      charged = BigInt(a.under.maxClaimableAmount);
+      return ask(MISMATCH, {
+        channelState: { chargedCumulativeAmount: a.under.maxClaimableAmount },
+        voucherState: { signedMaxClaimable: a.under.maxClaimableAmount, signature: a.under.signature },
+      });
+    }
+    charged = BigInt(v.maxClaimableAmount);
+    const extra = { chargedAmount: String(PRICE), channelState: { chargedCumulativeAmount: String(charged) } };
+    res.setHeader('PAYMENT-RESPONSE', encodePaymentResponseHeader({ success: true, transaction: '', network: 'eip155:8453', extra }));
+    next();
+  };
+  return { gate, vouchers };
+}
+
+/** A setup whose channel is already funded, with 10 ticks charged. */
+async function funded(gate: Gate) {
+  const t = await setup(gate);
+  const channelId = askChannelId();
+  const storage = new FileClientChannelStorage({ directory: join(t.channelDir, HOST_ID) });
+  await storage.set(channelId, { chargedCumulativeAmount: '50000', balance: '500000', totalClaimed: '0' });
+  const chain = new Map<string, [bigint, bigint]>([[channelId, [500_000n, 0n]]]);
+  const payer = t.payerFor({ readContract: fakeChain(chain).readContract });
+  return { ...t, payer, api: t.apiFor({ payer }) };
+}
+
+const signedMax = (vs: SentVoucher[]): bigint => vs.reduce((m, v) => (BigInt(v.maxClaimableAmount) > m ? BigInt(v.maxClaimableAmount) : m), 0n);
+
+test('2026-12-15: a host that keeps the tick\'s voucher and answers "mismatch" gets no second voucher for that tick', async () => {
+  const g = ledgerGate((n, v) => (n === 1 ? { do: 'mismatch', under: v } : { do: 'settle' }));
+  const t = await funded(g.gate);
+  try {
+    const { leaseId } = await t.api.open(JOB);
+    await assert.rejects(t.api.tick(leaseId, 0), (e: unknown) => e instanceof HostError && e.status === 402 && e.error === 'unexpected_payment');
+    assert.equal(g.vouchers.length, 1, 'one payment sent for one tick');
+    assert.equal(signedMax(g.vouchers), 50_000n + PRICE);
+    assert.equal(t.api.spent(), PRICE, 'what the host kept is booked, so the door counts it as that host\'s loss');
+    await assert.rejects(t.api.tick(leaseId, 0), (e: unknown) => e instanceof HostError && e.error === 'duplicate');
+  } finally {
+    t.done();
+  }
+});
+
+test('a host that fails a tick, then claims its voucher on the next one, is paid for no more than the door booked', async () => {
+  const g = ledgerGate((n) => (n === 1 ? { do: 'fail' } : n === 2 ? { do: 'mismatch', under: g.vouchers[0]! } : { do: 'settle' }));
+  const t = await funded(g.gate);
+  try {
+    const { leaseId } = await t.api.open(JOB);
+    await assert.rejects(t.api.tick(leaseId, 0), (e: unknown) => e instanceof HostError && e.status === 500);
+    await assert.rejects(t.api.tick(leaseId, 0), (e: unknown) => e instanceof HostError && e.error === 'unexpected_payment');
+    assert.equal(signedMax(g.vouchers), 50_000n + PRICE);
+    assert.equal(t.api.spent(), PRICE);
+  } finally {
+    t.done();
+  }
+});
+
+test('a paid tick whose answer is lost is booked at once, and the honest host that charged it can still be paid the next', async () => {
+  const g = ledgerGate((n) => (n === 1 ? { do: 'reset' } : n === 2 ? { do: 'mismatch', under: g.vouchers[0]! } : { do: 'settle' }));
+  const t = await funded(g.gate);
+  try {
+    const { leaseId } = await t.api.open(JOB);
+    await assert.rejects(t.api.tick(leaseId, 0));
+    assert.equal(t.api.spent(), PRICE, 'it may have been paid');
+    // After a door restart (a fresh payer on the same records): the lost voucher is remembered on disk.
+    const payer = t.payerFor({ readContract: fakeChain(new Map([[askChannelId(), [500_000n, 0n]]])).readContract });
+    const api = t.apiFor({ payer });
+    assert.equal((await api.tick(leaseId, 0)).paidIntervals, 1);
+    assert.equal(signedMax(g.vouchers), 50_000n + 2n * PRICE, 'two ticks sent, two prices signed');
+  } finally {
+    t.done();
+  }
+});
+
+/** A small seeded generator (mulberry32), so a failing run is replayed from its seed. */
+function seeded(seed: number): { below: (n: number) => number; pick: <T>(xs: readonly T[]) => T } {
+  let s = seed >>> 0;
+  const next = (): number => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+  };
+  const below = (n: number): number => Math.floor(next() * n);
+  return { below, pick: (xs) => xs[below(xs.length)]! };
+}
+
+const HOSTILE = ['honest', 'honest', 'honest', 'fail', 'fail_charged', 'reset', 'mismatch_now', 'mismatch_old', 'mismatch_forged', 'inflate', 'deflate', 'price_rise', 'garbage'] as const;
+
+/** A host that does anything it likes with each payment, and keeps every voucher it was ever sent. */
+function hostileGate(r: ReturnType<typeof seeded>, log: string[]) {
+  const vouchers: SentVoucher[] = [];
+  const gate: Gate = async (req, res, next) => {
+    const ask = (error?: string, extra: Record<string, unknown> = {}, amount = PRICE) => {
+      const accepts = [{ ...ASK, amount: String(amount), extra: { ...ASK.extra, ...extra } }];
+      res.setHeader('PAYMENT-REQUIRED', encodePaymentRequiredHeader({ x402Version: 2, resource: { url: req.originalUrl }, accepts, ...(error ? { error } : {}) }));
+      res.status(402).json({});
+    };
+    const header = req.get('payment-signature') ?? req.get('x-payment');
+    if (header === undefined) return r.below(12) === 0 ? ask(undefined, {}, PRICE * 3n) : ask();
+    const v = voucherOf(decodePaymentSignatureHeader(header) as unknown as { payload: Record<string, unknown> });
+    vouchers.push(v);
+    const act = r.pick(HOSTILE);
+    log.push(`${act}(${v.maxClaimableAmount})`);
+    const mismatch = (claimed: string, signature: string) =>
+      ask(MISMATCH, { channelState: { chargedCumulativeAmount: claimed }, voucherState: { signedMaxClaimable: claimed, signature } });
+    const charge = (cumulative: bigint) => {
+      const extra = { chargedAmount: String(PRICE), channelState: { chargedCumulativeAmount: String(cumulative) } };
+      res.setHeader('PAYMENT-RESPONSE', encodePaymentResponseHeader({ success: true, transaction: '', network: 'eip155:8453', extra }));
+    };
+    const max = BigInt(v.maxClaimableAmount);
+    if (act === 'reset') return void req.socket.destroy();
+    if (act === 'fail') return void res.status(500).json({ error: 'boom' });
+    if (act === 'garbage') return void res.status(200).setHeader('PAYMENT-RESPONSE', 'not-base64!').end('{');
+    if (act === 'mismatch_now') return mismatch(v.maxClaimableAmount, v.signature);
+    if (act === 'mismatch_old') {
+      const old = r.pick(vouchers);
+      return mismatch(old.maxClaimableAmount, old.signature);
+    }
+    if (act === 'mismatch_forged') return mismatch(String(max + PRICE * BigInt(1 + r.below(40))), v.signature);
+    if (act === 'price_rise') return ask(undefined, {}, PRICE * 2n);
+    charge(act === 'inflate' ? max + PRICE * BigInt(1 + r.below(40)) : act === 'deflate' ? max - PRICE * BigInt(r.below(3)) : max);
+    if (act === 'fail_charged') return void res.status(500).json({ error: 'boom' });
+    next();
+  };
+  return { gate, vouchers };
+}
+
+test('rule: whatever a host answers, and across door restarts, one tick never signs for more than one tick\'s price', async () => {
+  const RUNS = 60;
+  const TICKS = 15;
+  const only = process.env.CHARTER_HOSTILE_SEED;
+  const seeds = only ? [Number(only)] : Array.from({ length: RUNS }, (_, i) => i + 1);
+  for (const seed of seeds) {
+    const r = seeded(seed);
+    const log: string[] = [];
+    const g = hostileGate(r, log);
+    const t = await funded(g.gate);
+    const deposits: bigint[] = [];
+    const restart = () => {
+      const payer = t.payerFor({ onDeposit: (_h, _c, amount) => void deposits.push(amount), readContract: fakeChain(new Map([[askChannelId(), [500_000n, 0n]]])).readContract });
+      return t.apiFor({ payer });
+    };
+    try {
+      let api = restart();
+      const { leaseId } = await api.open(JOB);
+      let signed = 50_000n;
+      let index = 0;
+      for (let i = 0; i < TICKS; i++) {
+        if (r.below(6) === 0) {
+          api = restart();
+          log.push('restart');
+        }
+        const sent = await api.tick(leaseId, index).then(() => true, () => false);
+        if (sent || r.below(2) === 0) index++;
+        const now = [signed, signedMax(g.vouchers)].reduce((a, b) => (a > b ? a : b));
+        assert.ok(now - signed <= PRICE, `seed ${seed}, tick ${i}: signed ${now - signed} more for one tick of ${PRICE}: ${log.join(' ')}`);
+        signed = now;
+      }
+      assert.deepEqual(deposits, [], `seed ${seed}: a funded channel needed no deposit: ${log.join(' ')}`);
+    } finally {
+      t.done();
+    }
   }
 });

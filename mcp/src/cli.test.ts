@@ -19,11 +19,14 @@ function io(files: Record<string, string> = {}, stdin = '') {
     offers: rec('offers'),
     wallet: rec('wallet'),
     runPython: rec('runPython'),
+    runRattle: rec('runRattle'),
     fetchPages: rec('fetchPages'),
     rentHome: rec('rentHome'),
     lease: rec('lease'),
     receipt: rec('receipt'),
     extend: rec('extend'),
+    sleep: rec('sleep'),
+    wake: rec('wake'),
     pitch: rec('pitch'),
     grantStatus: rec('grantStatus'),
   } as unknown as Actions;
@@ -37,6 +40,7 @@ function io(files: Record<string, string> = {}, stdin = '') {
       return files[p]!;
     },
     readStdin: async () => stdin,
+    publish: async () => assert.fail('not asked to publish'),
   };
   return { i, calls, made: () => made };
 }
@@ -57,6 +61,10 @@ test('each command calls its action with what was typed and prints one JSON docu
   await run('rent-home', 'keys.pub', '--image', 'charter-hermes');
   await run('lease', ID);
   await run('extend', ID, '3');
+  await run('sleep', ID);
+  await run('sleep', ID, '--wake-in', '8h', '--every', '1d', '--awake', '30m');
+  await run('sleep', ID, '--wake-at', '2027-01-31T08:00:00Z');
+  await run('wake', ID);
   assert.deepEqual(t.calls, [
     ['offers'],
     ['wallet'],
@@ -67,6 +75,10 @@ test('each command calls its action with what was typed and prints one JSON docu
     ['rentHome', ['ssh-ed25519 AAAA one', 'ssh-ed25519 BBBB two'], 'charter-hermes', undefined],
     ['lease', ID],
     ['extend', ID, 3],
+    ['sleep', ID, {}],
+    ['sleep', ID, { wakeInMinutes: 480, everyMinutes: 1440, awakeMinutes: 30 }],
+    ['sleep', ID, { wakeAt: '2027-01-31T08:00:00Z' }],
+    ['wake', ID],
   ]);
 });
 
@@ -166,6 +178,12 @@ test('a command typed wrong is refused with exit 2 before any action runs', asyn
     ['extend', ID],
     ['extend', ID, 'many'],
     ['extend', ID, '1.5'],
+    ['sleep'],
+    ['sleep', ID, '--wake-in', '8'],
+    ['sleep', ID, '--wake-in', '0h'],
+    ['sleep', ID, '--wakeat', '1'],
+    ['wake'],
+    ['wake', ID, '--wake-in', '1h'],
   ]) {
     const r = await cli(argv, t.i);
     assert.equal(r.code, 2, argv.join(' '));
@@ -189,10 +207,10 @@ test('a failure in an action is one JSON error and exit 1', async () => {
 
 test('the usage text marks every paid command and has no em dash', () => {
   for (const line of USAGE.split('\n')) {
-    const paid = /charter-mcp (run-python|fetch|rent-home|extend) /.test(line);
+    const paid = /charter-mcp (run-python|run-rattle|fetch|rent-home|extend) /.test(line);
     if (paid) assert.match(line + USAGE, /PAID/);
   }
-  assert.equal((USAGE.match(/PAID/g) ?? []).length, 4);
+  assert.equal((USAGE.match(/PAID/g) ?? []).length, 5);
   assert.ok(!USAGE.includes(String.fromCharCode(0x2014)));
 });
 
@@ -226,4 +244,61 @@ test('receipt takes one leaseId and asks for that lease\'s receipt', async () =>
   assert.equal((await cli(['receipt'], io().i)).code, 2);
   assert.equal((await cli(['receipt', ID, 'extra'], io().i)).code, 2);
   assert.match(USAGE, /charter-mcp receipt <leaseId>/);
+});
+
+const HOME = { leaseId: ID, state: 'running', ssh: { host: '37.27.86.235', port: 22003, user: 'tenant', how: 'Plain SSH: ssh -p 22003 tenant@37.27.86.235' }, http: { url: 'https://h0123456789abcdef.homes.example.net', port: 8080 } };
+
+test('publish: reads the lease, sends the folder to its home and prints the address', async () => {
+  const asked: unknown[][] = [];
+  const run = (argv: string[], lease: unknown) =>
+    cli(argv, {
+      ...io().i,
+      actions: () => ({ lease: async () => ({ lease }) }) as unknown as Actions,
+      publish: async (...a) => (asked.push(a), { url: HOME.http.url, files: 1, bytes: 2, skipped: [], index: true, live: true }),
+    });
+  const r = await run(['publish', './site', '--lease', ID, '--identity', 'id'], HOME);
+  assert.equal(r.code, 0, r.out);
+  assert.equal(JSON.parse(r.out).url, HOME.http.url);
+  assert.deepEqual(asked, [['./site', { ssh: { host: '37.27.86.235', port: 22003 }, url: HOME.http.url }, 'id']]);
+  for (const [lease, why] of [
+    [{ ...HOME, http: undefined }, /no web address/],
+    [{ ...HOME, ssh: { ...HOME.ssh, host: '-oProxyCommand=x', how: 'The host sent an address that is not a valid ssh login' } }, /no ssh address/],
+    [{ ...HOME, state: 'closed' }, /closed/],
+  ] as const) {
+    const bad = await run(['publish', './site', '--lease', ID], lease);
+    assert.equal(bad.code, 1);
+    assert.match(JSON.parse(bad.out).error, why);
+  }
+  assert.equal(asked.length, 1, 'nothing was sent');
+  assert.equal((await run(['publish', './site'], HOME)).code, 2);
+  assert.equal((await run(['publish', '--lease', ID], HOME)).code, 2);
+});
+
+test('publish says why when the address was not seen serving the files', async () => {
+  const run = async (http: object) =>
+    JSON.parse(
+      (await cli(['publish', 'd', '--lease', ID], {
+        ...io().i,
+        actions: () => ({ lease: async () => ({ lease: { ...HOME, http } }) }) as unknown as Actions,
+        publish: async () => ({ url: HOME.http.url, files: 1, bytes: 2, skipped: [], index: true, live: false }),
+      })).out,
+    ).note as string;
+  assert.match(await run(HOME.http), /port 8080/);
+  assert.match(await run({ ...HOME.http, static: true }), /in a minute/);
+});
+
+test('run-rattle takes one crate folder, --unproved, --wait and --referral', async () => {
+  const t = io();
+  const ref = `0x${'1'.repeat(40)}`;
+  for (const argv of [['./c'], ['./c', '--unproved'], ['--unproved', './c', '--wait', '200', '--referral', ref]]) {
+    const r = await cli(['run-rattle', ...argv], t.i);
+    assert.equal(r.code, 0, r.out);
+  }
+  assert.deepEqual(t.calls, [
+    ['runRattle', { crateDir: './c', prove: true }, undefined, undefined],
+    ['runRattle', { crateDir: './c', prove: false }, undefined, undefined],
+    ['runRattle', { crateDir: './c', prove: false }, 200, ref],
+  ]);
+  for (const argv of [[], ['./a', './b'], ['./a', '--prove']]) assert.equal((await cli(['run-rattle', ...argv], t.i)).code, 2, argv.join(' '));
+  assert.equal((await cli(['run-python', 'x.py', '--unproved'], t.i)).code, 2, 'a flag of run-rattle only');
 });

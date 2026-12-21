@@ -17,6 +17,7 @@ import { parseResidentConfig } from './config.js';
 import { MoltbookClient } from './moltbook.js';
 import { MAX_REPLIES_DAY, commentUrl, scrubber, type ResidentDeps } from './replies.js';
 import { ResidentStore, type ResidentState } from './store.js';
+import { draftCommand, proactiveTick, readLiveFacts } from './proactive.js';
 import { TICK_MS, residentTick } from './tick.js';
 
 /** Moltbook, the door's offers, the Base RPC. */
@@ -25,6 +26,9 @@ export const FETCH_TIMEOUT_MS = 30_000;
 export const TELEGRAM_FETCH_TIMEOUT_MS = 45_000;
 /** Lets the bot write a fresh heartbeat before the first tick, so a restart does not read as a dead kill switch. */
 export const FIRST_TICK_DELAY_MS = 60_000;
+
+/** Room for a whole post and its check: both models spend most of their allowance thinking. */
+const MAX_TOKENS = 16_384;
 
 const HOUR_MS = 3_600_000;
 const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
@@ -50,6 +54,7 @@ export function residentStatus(kill: SocialState, s: ResidentState, o: { dryRun:
     `failed challenges in a row: ${s.verifyFailStreak}`,
     `removed replies in a row: ${s.removedStreak}`,
     `last reply: ${lastReply}`,
+    `posts of its own: ${s.posts.length}, comments under others' posts: ${s.outside.filter((r) => r.commentId).length}${s.proactiveEnded ? ` (trial ended ${s.proactiveEnded})` : ''}`,
     `heartbeat: ${beat}`,
     `missing settings: ${o.missing.length ? o.missing.join(', ') : 'none'}`,
   ].join('\n');
@@ -104,6 +109,26 @@ async function main(): Promise<number> {
     }
   };
 
+  // `draft`: print drafts and leave. No Telegram, no Moltbook writes, and the running copy's state is not touched.
+  if (process.argv[2] === 'draft') {
+    if (!config) return 1;
+    const fetchFn = timedFetch(FETCH_TIMEOUT_MS);
+    await draftCommand(
+      {
+        cfg: config,
+        mb: new MoltbookClient(config.moltbookKey, fetchFn),
+        model: geminiModel(config.gemini.apiKey, () => true, undefined, MAX_TOKENS),
+        files: () => ({ ...loadConfigFiles(config.configDir), residentFactsMd: readFileSync(join(config.configDir, 'resident-facts.md'), 'utf8') }),
+        offers: () => fetchOffers(config.doorUrl, fetchFn),
+        now,
+        live: () => readLiveFacts(config, now()),
+      },
+      process.argv.slice(3),
+      (line) => console.log(line),
+    );
+    return 0;
+  }
+
   const ac = new AbortController();
   const stop = (): void => ac.abort();
   process.once('SIGTERM', stop);
@@ -124,7 +149,7 @@ async function main(): Promise<number> {
     const deps: ResidentDeps = {
       cfg: config,
       mb: new MoltbookClient(config.moltbookKey, fetchFn),
-      model: geminiModel(config.gemini.apiKey, geminiAllowance(kill, config.geminiCallsCapDay)),
+      model: geminiModel(config.gemini.apiKey, geminiAllowance(kill, config.geminiCallsCapDay), undefined, MAX_TOKENS),
       tg,
       kill,
       store,
@@ -159,7 +184,12 @@ async function main(): Promise<number> {
         await tell(tg, text);
       }
     };
-    schedule('resident', TICK_MS, FIRST_TICK_DELAY_MS, () => residentTick(deps), onError, ac.signal);
+    // One after the other in one loop, so the two never send at the same time.
+    const live = () => readLiveFacts(config, now());
+    schedule('resident', TICK_MS, FIRST_TICK_DELAY_MS, async () => {
+      await residentTick(deps);
+      await proactiveTick({ ...deps, live });
+    }, onError, ac.signal);
     schedule(
       'balance',
       BALANCE_TICK_MS,

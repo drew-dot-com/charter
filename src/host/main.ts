@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { BatchSettlementChannelManager } from '@x402/evm/batch-settlement/server';
-import { execFileExec } from '../exec.js';
+import { execBytes, execFileExec } from '../exec.js';
 import { offerToJson } from '../offer.js';
 import type { Offer } from '../types.js';
 import { hostX402Command, idleMsFor, REFUND_IDLE_HOST_MS, startClaims } from '../x402/claims.js';
@@ -11,11 +11,12 @@ import { BASE_USDC, buildSchemes, facilitatorOffersBatch, parseClaimKey, type X4
 import { loadConfig } from './config.js';
 import { doorWatch, hostRegistrar } from './door-link.js';
 import { HOME_SWEEP_MS, homesFree, OFFER_LIFETIME_MS, homeSweep, reconcile, windowTick } from './loop.js';
-import { HomeStore } from './homes.js';
+import { freeBytes, homeDisksFit, HomeStore, pendingGrowthBytes } from './homes.js';
 import { hostHttpApp } from './http.js';
 import { dockerRunner } from './runner.js';
 import { fixTickPrices, LeaseStore, leasePrices } from './store.js';
-import { homeWebHandler, homeWebLookup } from './web.js';
+import { dockerSiteCopy, siteReader } from './site.js';
+import { homeWebHandler, homeWebLookup, runningLease } from './web.js';
 import { hostTickGate } from './x402.js';
 
 /** How often the host checks whether its free home slots changed, to register again. */
@@ -89,6 +90,9 @@ async function main(argv: string[]): Promise<number> {
     proxy: cfg.proxy,
     jobDns: cfg.jobDns,
     runtime: cfg.runtime,
+    cpu: cfg.offer.cpu,
+    memoryMiB: cfg.offer.memoryMiB,
+    jobSize: cfg.offer.job,
     home:
       h && homes
         ? {
@@ -116,7 +120,7 @@ async function main(argv: string[]): Promise<number> {
         : undefined,
   });
   // One object for reconcile, windowTick and homeSweep, so watched and published persist across ticks.
-  const deps = { store, runner, now, homes, log, published: new Set<string>(), onionBeside: !!(h?.publicHost && h.onion) };
+  const deps = { store, runner, now, homes, intervalMs: cfg.offer.intervalSeconds * 1000, log, published: new Set<string>(), maxHomes: cfg.maxHomes, maxLeases: cfg.maxLeases, onionBeside: !!(h?.publicHost && h.onion) };
   await reconcile(deps);
 
   // Ticks are paid to CHARTER_HOST_PAY_TO by the door's batch-settlement vouchers, claimed here through the facilitator.
@@ -129,14 +133,29 @@ async function main(argv: string[]): Promise<number> {
   await watch.refresh();
   watch.start();
 
+  // New home disks that fit, as last read: the offer is built without waiting for the disk.
+  let disksFit: number | undefined;
+  const readDisks = async () => {
+    const home = h;
+    if (!home) return;
+    try {
+      // A host's first run has no homes yet.
+      mkdirSync(home.dir, { recursive: true });
+      disksFit = homeDisksFit(await freeBytes(home.dir), await pendingGrowthBytes(home.dir), home.diskGib);
+    } catch (e) {
+      log(`home disk space not read: ${String(e)}`);
+    }
+  };
+  await readDisks();
+
   const offerNow = (): Offer => {
-    const free = cfg.offer.home ? homesFree(store, cfg.maxHomes) : undefined;
+    const free = cfg.offer.home ? homesFree(store, cfg.maxHomes, disksFit) : undefined;
     const base = { ...cfg.offer, expiresAt: now() + OFFER_LIFETIME_MS };
     return cfg.offer.home && free !== undefined ? { ...base, home: { ...cfg.offer.home, free } } : base;
   };
   const origin = new URL(cfg.hostUrl).origin;
   const app = hostHttpApp({
-    store, runner, offer: cfg.offer, now, maxLeases: cfg.maxLeases, maxHomes: cfg.maxHomes, log, homes, published: deps.published,
+    store, runner, offer: cfg.offer, now, maxLeases: cfg.maxLeases, maxHomes: cfg.maxHomes, maxSleepers: cfg.maxSleepers, log, homes, published: deps.published,
     door: watch.door,
     origin: () => origin,
     tickGate: hostTickGate(x402, leasePrices(store, () => cfg.offer.tickPrice), schemes, watch.door),
@@ -144,9 +163,14 @@ async function main(argv: string[]): Promise<number> {
   });
   const server = app.listen(cfg.port, '127.0.0.1');
   // Homes' web names: the TLS front sends every `h<homeId>.<domain>` request here, loopback only.
+  const siteOf = siteReader({ copy: dockerSiteCopy(execBytes('docker')), now });
+  const site = async (homeId: string) => {
+    const lease = homes && runningLease(store, homeId);
+    return lease ? siteOf(lease.id) : ('none' as const);
+  };
   const web =
     h?.webDomain && homes
-      ? createServer(homeWebHandler({ domain: h.webDomain, lookup: homeWebLookup(store, homes) })).listen(h.webListenPort, '127.0.0.1')
+      ? createServer(homeWebHandler({ domain: h.webDomain, lookup: homeWebLookup(store, homes), site, log })).listen(h.webListenPort, '127.0.0.1')
       : undefined;
   if (web) console.log(`charter-host web router on 127.0.0.1:${h!.webListenPort} for *.${h!.webDomain}`);
   const claims = claimManager(cfg, x402, schemes);
@@ -156,11 +180,12 @@ async function main(argv: string[]): Promise<number> {
   startClaims(claims, { log: (m) => console.log(m), idleMs: () => idleMsFor([cfg.offer.intervalSeconds]), refundIdleMs: () => REFUND_IDLE_HOST_MS });
 
   const registrar = hostRegistrar({ doorUrl: cfg.doorUrl, hostUrl: cfg.hostUrl, log });
-  let lastFree = cfg.offer.home ? homesFree(store, cfg.maxHomes) : undefined;
-  // Free home slots change when a home opens or closes: the door is told at once, not at its next refresh.
+  let lastFree = cfg.offer.home ? homesFree(store, cfg.maxHomes, disksFit) : undefined;
+  // Free home slots change when a home opens or closes, or a kept disk is removed: the door is told at once, not at its next refresh.
   const registerIfFreeChanged = async () => {
     if (!cfg.offer.home) return;
-    const free = homesFree(store, cfg.maxHomes);
+    await readDisks();
+    const free = homesFree(store, cfg.maxHomes, disksFit);
     if (free === lastFree) return;
     lastFree = free;
     await registrar.register();

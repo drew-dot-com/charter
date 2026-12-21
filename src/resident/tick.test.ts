@@ -100,11 +100,11 @@ function fakeMb(o: MbOpts = {}, now: () => number = () => NOW) {
       if (f) throw f;
       return o.byPost?.[postId] ?? [];
     },
-    async comment(postId: string, parentId: string, text: string): Promise<MbPosted> {
+    async comment(postId: string, parentId: string | undefined, text: string): Promise<MbPosted> {
       calls.commentAt.push(now());
       const f = o.commentFail?.();
       if (f) throw f;
-      posted.push({ postId, parentId, text });
+      posted.push({ postId, parentId: parentId ?? '', text });
       n++;
       o.onComment?.();
       return { id: `r${n}` };
@@ -115,6 +115,18 @@ function fakeMb(o: MbOpts = {}, now: () => number = () => NOW) {
     async commentAlive(_postId: string, replyId: string) {
       calls.alive.push(replyId);
       return o.alive ? o.alive(replyId) : true;
+    },
+    async newPosts() {
+      return [];
+    },
+    async post(): Promise<never> {
+      throw new Error('not used');
+    },
+    async createPost(): Promise<never> {
+      throw new Error('not used');
+    },
+    async postAlive() {
+      return true;
     },
     async markRead(postId: string) {
       const f = o.markReadFail?.(postId);
@@ -136,6 +148,7 @@ const cfgOf = (dryRun: boolean, postIds: string[] = []): ResidentConfig => ({
   stateDir: '/nonexistent',
   configDir: '/nonexistent',
   dryRun,
+  operatorWallets: [],
   baseRpcUrl: 'https://mainnet.base.org',
 });
 
@@ -644,8 +657,8 @@ test('a Gemini cap reached mid-backlog leaves the rest unhandled; they are answe
 
 test('too little Gemini budget for a full comment ends the tick before any model call, told once an hour', async () => {
   const t = setup({ byPost: { p1: fiveQuestions() } });
-  // A full comment and a challenge solve take up to 7 calls: 194 + 7 > 200.
-  t.kill.update((s) => void (s.geminiCallsToday = 194));
+  // A full comment and a challenge solve take up to 11 calls: 190 + 11 > 200.
+  t.kill.update((s) => void (s.geminiCallsToday = 190));
   await t.tick();
   assert.equal(t.model.classified, 0);
   assert.deepEqual(t.mb.posted, []);
@@ -655,9 +668,9 @@ test('too little Gemini budget for a full comment ends the tick before any model
   assert.equal(t.model.classified, 0);
   assert.equal(t.tg.sent.filter((m) => /next UTC day/.test(m)).length, 1, 'told once an hour');
 
-  // 193 + 7 = 200 is still enough.
+  // 189 + 11 = 200 is still enough.
   const u = setup({ byPost: { p1: [comment()] } });
-  u.kill.update((s) => void (s.geminiCallsToday = 193));
+  u.kill.update((s) => void (s.geminiCallsToday = 189));
   await u.tick();
   assert.deepEqual(parents(u.mb), ['c1']);
 

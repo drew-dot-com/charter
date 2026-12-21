@@ -14,6 +14,19 @@ export interface MbComment {
   isSpam: boolean;
   isDeleted: boolean;
 }
+/** A post as the feeds list it. */
+export interface MbPost {
+  id: string;
+  title: string;
+  text: string;
+  submolt: string;
+  authorId: string;
+  authorName: string;
+  /** Epoch ms. */
+  createdAt: number;
+  /** Spam, deleted or locked: nothing is said under it. */
+  closed: boolean;
+}
 export interface MbActivity {
   postId: string;
   newCount: number;
@@ -82,6 +95,20 @@ function mapComment(raw: Json, postId: string): MbComment {
     createdAt: ms(raw.created_at),
     isSpam: raw.is_spam === true,
     isDeleted: raw.is_deleted === true,
+  };
+}
+
+function mapPost(raw: Json): MbPost {
+  const author = obj(raw.author);
+  return {
+    id: str(raw.id),
+    title: str(raw.title),
+    text: str(raw.content),
+    submolt: str(obj(raw.submolt).name),
+    authorId: str(author.id) || str(raw.author_id),
+    authorName: str(author.name),
+    createdAt: ms(raw.created_at),
+    closed: raw.is_spam === true || raw.is_deleted === true || raw.is_locked === true,
   };
 }
 
@@ -187,14 +214,47 @@ export class MoltbookClient {
     return out;
   }
 
-  async comment(postId: string, parentId: string, text: string): Promise<MbPosted> {
+  /** The newest posts of one submolt, newest first. */
+  async newPosts(submolt: string, limit = 50): Promise<MbPost[]> {
+    const { body } = await this.call('GET', `/posts?submolt=${encodeURIComponent(submolt)}&sort=new&limit=${limit}`);
+    return (Array.isArray(body.posts) ? body.posts : []).map((p) => mapPost(obj(p))).filter((p) => p.id);
+  }
+
+  /** One post with its whole text: a feed cuts it at 500 characters. */
+  async post(postId: string): Promise<MbPost> {
+    const { body } = await this.call('GET', `/posts/${encodeURIComponent(postId)}`);
+    const p = mapPost(obj(body.post));
+    if (p.id !== postId) throw new MoltbookError(404, 'the post did not come back');
+    return p;
+  }
+
+  /** false when the post is gone, deleted or flagged spam. */
+  async postAlive(postId: string): Promise<boolean> {
+    const { body } = await this.call('GET', `/posts/${encodeURIComponent(postId)}`);
+    const p = obj(body.post);
+    return str(p.id) === postId && p.is_deleted !== true && p.is_spam !== true;
+  }
+
+  async createPost(submolt: string, title: string, text: string): Promise<MbPosted> {
+    const { status, body } = await this.call('POST', '/posts', { submolt_name: submolt, title, content: text });
+    return this.posted(status, body, obj(body.post), 'post');
+  }
+
+  /** A comment under a post, or with `parentId` a reply to one of its comments. */
+  async comment(postId: string, parentId: string | undefined, text: string): Promise<MbPosted> {
     const { status, body } = await this.call('POST', `/posts/${encodeURIComponent(postId)}/comments`, {
       content: text,
-      parent_id: parentId,
+      ...(parentId ? { parent_id: parentId } : {}),
     });
-    const inner = obj(body.comment);
+    return this.posted(status, body, obj(body.comment), 'comment');
+  }
+
+  /** The id and any challenge of something just created. */
+  private posted(status: number, body: Json, inner: Json, what: 'comment' | 'post'): MbPosted {
     const id = str(inner.id) || str(body.id);
-    if (!id) throw new MoltbookUnknownResultError(status, 'comment response had no id; the comment may be live');
+    if (!id) throw new MoltbookUnknownResultError(status, `${what} response had no id; the ${what} may be live`);
+    // Moltbook answers a repeat of earlier text with the earlier item, still hidden if its challenge was lost.
+    if (body.already_existed === true) throw new MoltbookError(409, `this ${what} already exists as ${id}; nothing new was made`);
     const v = obj(body.verification ?? inner.verification);
     const code = str(v.verification_code);
     // The live API (2026-12-13) sends no verification_required flag: the comment comes back with a pending

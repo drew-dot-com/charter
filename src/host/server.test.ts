@@ -592,6 +592,22 @@ test('a boot failure is logged with its detail while the renter gets only the co
   }
 });
 
+test('a home whose disk does not fit is refused busy, as a full host is, not as a host that cannot boot', async () => {
+  const lines: string[] = [];
+  const t = await setup({ ensureHome: async () => { throw new RunnerError('no_disk'); } }, 5, 1, undefined, (m) => void lines.push(m));
+  try {
+    const r = await t.post(t.urls.open, '/open', { job: HOME });
+    assert.equal(r.status, 200);
+    assert.deepEqual({ ...r.body, leaseId: undefined }, { leaseId: undefined, state: 'closed', closedReason: 'busy', error: 'no_disk' });
+    assert.equal(t.store.get(r.body.leaseId)?.state, 'closed');
+    assert.equal(t.store.get(r.body.leaseId)?.closedReason, 'busy');
+    assert.deepEqual(t.calls, [], 'no container was made, so none is stopped');
+    assert.ok(lines.some((l) => l.includes('no_disk')), lines.join('|'));
+  } finally {
+    t.done();
+  }
+});
+
 test('a full home port range closes the open boot_failed and says so', async () => {
   const u = await setup(
     homeRunner([], {

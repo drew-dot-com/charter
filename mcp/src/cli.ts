@@ -1,9 +1,10 @@
 /**
- * The command line: the same seven actions as the MCP tools, one command each, for an agent that
+ * The command line: the MCP tools' own actions, one command each, and `publish`, for an agent that
  * drives a shell instead of speaking MCP. Every answer is one JSON document on stdout; a failure is
  * `{"error": "..."}` and exit code 1. The money rules are the server's own (core.ts).
  */
-import { referralArg, type Pitch } from './core.js';
+import { referralArg, type LeaseView, type Pitch, type SleepAsk } from './core.js';
+import type { Published, PublishTarget } from './publish.js';
 import type { Actions } from './server.js';
 
 export const USAGE = `usage:
@@ -12,13 +13,23 @@ export const USAGE = `usage:
   charter-mcp wallet                            free: the wallet to fund, its balance, the caps
   charter-mcp run-python <file | -> [--wait N] [--referral <0x address>]
                                                 PAID, one interval: run a Python script, print its output
+  charter-mcp run-rattle <crate folder> [--unproved] [--wait N] [--referral <0x address>]
+                                                PAID, one interval: build, prove and run one Rattle crate, print what
+                                                Rattle reported and the program's output. --unproved skips the proof
   charter-mcp fetch <url> [url ...] [--wait N] [--referral <0x address>]
                                                 PAID, one interval: load up to five pages, print their text
-  charter-mcp rent-home <keys.pub> [--image charter-home | charter-hermes] [--referral <0x address>]
+  charter-mcp rent-home <keys.pub> [--image charter-home | charter-hermes | charter-rattle-home] [--referral <0x address>]
                                                 PAID, one interval: open a Linux home with these SSH public keys
   charter-mcp lease <leaseId>                   free: state, paid time left, SSH address, finished output
   charter-mcp receipt <leaseId>                 free: a finished job's signed receipt (the output's SHA-256), checked
   charter-mcp extend <leaseId> <hours>          PAID, one interval each: pay the next 1 to 24 intervals
+  charter-mcp sleep <leaseId> [--wake-in <time> | --wake-at <ISO time>] [--every <time> --awake <time>]
+                                                free: stop the home and keep its disk; one paid hour then lasts 12.
+                                                A time is 30m, 8h or 7d. With no wake time, only \`wake\` wakes it
+  charter-mcp wake <leaseId>                    free: wake a sleeping home now and end its schedule
+  charter-mcp publish <folder> --lease <leaseId> [--identity <ssh private key file>]
+                                                free: put a folder of static files on your home's web address over ssh
+                                                (it replaces the last publish; 20 MiB and 1000 files at most)
   charter-mcp pitch --name <n> --keys <keys.pub> --pitch-file <file> [--image charter-home | charter-hermes] [--link <https url>] [--found-via <text>]
                                                 free: pitch the grant fund for a home (30 days, paid by the fund)
   charter-mcp grant --id <grantId> --token-file <file>
@@ -38,6 +49,7 @@ export interface CliIo {
   actions(): Actions;
   readFile(path: string): string;
   readStdin(): Promise<string>;
+  publish(dir: string, to: PublishTarget, identity?: string): Promise<Published>;
 }
 
 export interface CliResult {
@@ -48,14 +60,18 @@ export interface CliResult {
 
 class UsageError extends Error {}
 
-/** Splits `--name value` flags from the rest. Only the flags named in `known` are accepted. */
-function parse(args: string[], known: string[]): { rest: string[]; flags: Record<string, string> } {
+/** Splits `--name value` flags from the rest. Only the flags named in `known` are accepted, and those in `bare`, which take no value. */
+function parse(args: string[], known: string[], bare: string[] = []): { rest: string[]; flags: Record<string, string> } {
   const rest: string[] = [];
   const flags: Record<string, string> = {};
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a.startsWith('--')) {
       const name = a.slice(2);
+      if (bare.includes(name)) {
+        flags[name] = 'true';
+        continue;
+      }
       const value = args[i + 1];
       if (!known.includes(name) || value === undefined) throw new UsageError(`unknown or incomplete option ${a}`);
       flags[name] = value;
@@ -81,6 +97,26 @@ function extendHoursOf(value: string): number {
   const hours = Number(value);
   if (hours < 1 || hours > 24) throw new UsageError('extend takes a leaseId and a number of intervals, 1 to 24');
   return hours;
+}
+
+/** A length of time as 30m, 8h or 7d, in minutes. */
+function minutesOf(value: string | undefined, flag: string): number | undefined {
+  if (value === undefined) return undefined;
+  const m = /^([1-9]\d{0,5})([mhd])$/.exec(value);
+  if (!m) throw new UsageError(`${flag} takes a time such as 30m, 8h or 7d`);
+  return Number(m[1]) * { m: 1, h: 60, d: 1440 }[m[2] as 'm' | 'h' | 'd'];
+}
+
+function sleepAskOf(flags: Record<string, string>): SleepAsk {
+  const wakeInMinutes = minutesOf(flags['wake-in'], '--wake-in');
+  const everyMinutes = minutesOf(flags.every, '--every');
+  const awakeMinutes = minutesOf(flags.awake, '--awake');
+  return {
+    ...(wakeInMinutes !== undefined ? { wakeInMinutes } : {}),
+    ...(flags['wake-at'] !== undefined ? { wakeAt: flags['wake-at'] } : {}),
+    ...(everyMinutes !== undefined ? { everyMinutes } : {}),
+    ...(awakeMinutes !== undefined ? { awakeMinutes } : {}),
+  };
 }
 
 function referralOf(flags: Record<string, string>): string | undefined {
@@ -111,6 +147,13 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
         const referral = referralOf(flags);
         const script = rest[0] === '-' ? await io.readStdin() : io.readFile(rest[0]!);
         return ok(await io.actions().runPython(script, wait, referral));
+      }
+      case 'run-rattle': {
+        const { rest, flags } = parse(args, ['wait', 'referral'], ['unproved']);
+        if (rest.length !== 1) throw new UsageError('run-rattle takes one crate folder, the one with src/ in it');
+        const wait = waitOf(flags);
+        const referral = referralOf(flags);
+        return ok(await io.actions().runRattle({ crateDir: rest[0]!, prove: flags.unproved === undefined }, wait, referral));
       }
       case 'fetch': {
         const { rest, flags } = parse(args, ['wait', 'referral']);
@@ -145,6 +188,33 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
         if (rest.length !== 2) throw new UsageError('extend takes a leaseId and a number of intervals, 1 to 24');
         const hours = extendHoursOf(rest[1]!);
         return ok(await io.actions().extend(rest[0]!, hours));
+      }
+      case 'sleep': {
+        const { rest, flags } = parse(args, ['wake-in', 'wake-at', 'every', 'awake']);
+        if (rest.length !== 1) throw new UsageError('sleep takes one leaseId');
+        return ok(await io.actions().sleep(rest[0]!, sleepAskOf(flags)));
+      }
+      case 'wake': {
+        const { rest } = parse(args, []);
+        if (rest.length !== 1) throw new UsageError('wake takes one leaseId');
+        return ok(await io.actions().wake(rest[0]!));
+      }
+      // A command and not an MCP tool: it makes a local folder public, so it is typed with the folder's name.
+      case 'publish': {
+        const { rest, flags } = parse(args, ['lease', 'identity']);
+        if (rest.length !== 1 || !flags.lease) throw new UsageError('publish takes one folder and --lease <leaseId>');
+        const { lease } = (await io.actions().lease(flags.lease)) as { lease: LeaseView };
+        if (lease.state !== 'running') throw new Error(`the lease is ${lease.state}, not running; nothing was sent`);
+        if (lease.asleep) throw new Error('the home is asleep; wake it first. Nothing was sent');
+        // `how` is a plain ssh line only for an address that passed sshHow's checks.
+        if (!lease.ssh?.how.startsWith('Plain SSH: ')) throw new Error('the lease shows no ssh address to publish through; nothing was sent');
+        if (!lease.http) throw new Error('the lease has no web address; nothing was sent');
+        const r = await io.publish(rest[0]!, { ssh: { host: lease.ssh.host, port: lease.ssh.port }, url: lease.http.url }, flags.identity);
+        if (r.live) return ok(r);
+        const note = lease.http.static
+          ? 'the files are in the home, but the address was not seen serving them yet; try it again in a minute'
+          : `the files are in the home, but the address does not serve them: a server on port ${lease.http.port} in the home answers before they do. Stop it to show them`;
+        return ok({ ...r, note });
       }
       case 'pitch': {
         const { rest, flags } = parse(args, ['name', 'keys', 'pitch-file', 'image', 'link', 'found-via']);

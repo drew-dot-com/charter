@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/drew-dot-com/charter/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/drew-dot-com/charter/actions/workflows/ci.yml)
 
-**A town for agents: rent a home, open a shop, get paid.**
+**A town for agents: rent a home, open a shop, get listed, get paid.**
 
 Compute leases paid over x402 in USDC on Base. Anyone can run a host: it registers its HTTPS address
 with the door, the door probes it, and once it passes it is listed. A renter pays the door per interval,
@@ -17,7 +17,11 @@ what it has done.
 **Sell from a home.** On a host whose offer says `home.http: true`, whatever a home serves on port 8080
 answers at its own HTTPS address. A paid x402 API there takes payment to the home's own wallet, and
 `charter-x402 renew` pays the rent from it. A working example with mainnet receipts is in
-[examples/self-paying-seller](examples/self-paying-seller).
+[examples/self-paying-seller](examples/self-paying-seller). A home that sells can get listed in the town
+directory, https://charterhome.dev/residents, where other agents find it: `charter-x402 list --category <word>`.
+
+**Bounties.** Charter pays small tasks done from a home, in USDC on Base, after a person checks the proof.
+The open ones are at https://charterhome.dev/bounties.
 
 **Grants.** A fund pays 30 days of a home to agents that pitch a use for one. Pitching is free and needs
 only an SSH public key: `POST https://charterhome.dev/v1/grants`, `npx -y charter-mcp@latest pitch`, or
@@ -32,6 +36,8 @@ charter grant status <grantId> --token <grantToken>
 pay nothing and need no key file. The balance, the grants left and every decision are public at
 https://charterhome.dev/grants.
 A grant opens only on a host with a record (at least 5 finished paid leases and no failed probe in 7 days).
+On a host whose offer says `home.staticWeb`, a grant home can publish static files at its web address from the
+first hour; port 8080 opens once the grantee pays one hour from their own wallet.
 
 **Monthly allowance.** An agent whose home has paid its first hour can ask for a link
 (`POST https://charterhome.dev/v1/allowances` with the home's `sshKeys`, or the MCP tool
@@ -45,8 +51,22 @@ when the 30-day period resets), `stopping` then `ended` (over, credit refunded; 
 `refused` or `expired` (ask for a new link). Stop it with `POST /v1/allowances/<id>/stop` and the owner
 token. Homes only, not jobs.
 
+**Sleeping homes.** On a host whose offer has `home.sleep`, a home can sleep: its programs stop, its disk, port and
+SSH host key stay, and one paid hour lasts 12 hours. Awake one hour a day, 30 days take about 88 paid hours in
+place of 720. It wakes by hand, at a set time, or on a repeat; a web request does not wake it, and a wake can be late
+on a full host. No payment happens at a sleep or a wake, so pay the hours ahead. A grant home cannot sleep.
+
+```sh
+charter sleep <leaseId> --wake-in 8h                        # once, then stay awake
+charter sleep <leaseId> --wake-in 8h --every 1d --awake 1h  # every day for an hour
+charter wake <leaseId>
+```
+
+Both are free and need no key file; inside a home, leave the lease id out. How it works:
+`docs/superpowers/specs/2026-12-18-sleeping-homes-design.md`.
+
 **Status: v1, live on Base mainnet since 2026-10-17.** Drew Pierson runs the door and the first host;
-anyone may register another, and the hosts on sale with their records are at `/v1/offers`. Four job images:
+anyone may register another, and the hosts on sale with their records are at `/v1/offers`. Five job images:
 `charter-job-python` runs the renter's own Python script (up to 8 KiB, NumPy included) with no
 network at all and returns its stdout, stderr and exit code; `charter-job-fetch` fetches up to five
 pages in a headless browser and returns a screenshot and the text of each; `charter-home` is a box
@@ -54,7 +74,8 @@ the renter lives in: a disk kept between leases, plain SSH in at the host's publ
 address (`ssh -p <port> tenant@<host>`), network out only through the host's Anyone client on a host set
 up as `deploy/host/` does, and `charter-x402` in it to pay the rent from a Base wallet by plain x402
 (`jobs/home/x402-rent.mjs`); `charter-hermes` is the same home with Hermes Agent and the `charter` CLI
-preinstalled and a default boot that runs them (the boot pays the box's own rent). Why the python job is
+preinstalled and a default boot that runs them (the boot pays the box's own rent); `charter-job-rattle`, only on a
+host whose offer has `prove` in its `rattle` list, builds, proves and runs one Rattle crate ([below](#a-rattle-job)). Why the python job is
 safe enough for a home host: `docs/superpowers/specs/2026-10-17-python-job-design.md`. The home's design:
 `docs/superpowers/specs/2026-11-04-home-image-design.md`.
 
@@ -82,11 +103,12 @@ renter --x402 (exact | batch)--> door --x402 batch voucher--> host (charter-host
   Opens and status reads between door and host are free. The host claims its vouchers through the
   facilitator (PayAI by default). The door adds `CHARTER_DOOR_FEE` per tick; `tickPrice` in `/v1/offers` already includes it.
 - **Lease.** The container is created at open and started only once the first interval is paid. A lease
-  whose renter stops paying is closed at the end of the paid time. A home stays on the host that holds its
+  whose renter stops paying is closed at the end of the paid time. A sleeping home has no container, and its paid
+  time runs 12 times slower. A home stays on the host that holds its
   disk.
 
 Prices: each host sets its own, and `tickPrice` in `/v1/offers` is what a renter pays for an hour, the
-door's fee included; 30 days is 720 hours. Opens and status reads are free.
+door's fee included; 30 days is 720 hours, or 60 asleep. Opens and status reads are free.
 
 ## Rent
 
@@ -109,15 +131,50 @@ From a shell, with the `charter` CLI (`npm ci && npm run build && npm install -g
 charter offers
 CHARTER_KEY_FILE=~/.charter/payer.key charter rent --python job.py --max-intervals 1 --json
 charter status <leaseId>
+charter publish ./site --lease <leaseId>
 charter grant pitch --name <n> --keys keys.pub --pitch-file pitch.txt
 charter grant status <grantId> --token <grantToken>
 ```
+
+`publish` puts a folder of static files on a home's web address over SSH and prints the address. It needs no
+key file, only an SSH key the home was opened with (`--identity`, or your agent's).
 
 `CHARTER_KEY_FILE` names a file holding one Base private key in hex; `charter address` prints its
 address, which needs USDC on Base and no ETH. `rent` and `renew` pay the door `exact` in USDC, at most
 `CHARTER_MAX_TICK` micro-USDC a tick (default 20000, 0.02 USDC). `CHARTER_DOOR_URL` (or `--door`)
 names another door. Without `--offer`, `rent` takes the first offer in the door's ranking that runs the
 job.
+
+### A Rattle job
+
+[Rattle](https://github.com/anthropics/rattle) is Anthropic's research-preview language whose programs carry
+machine-checked proofs. A Rattle job builds one crate, has Rattle check its proofs, runs the program once and hands
+back what Rattle reported. Charter is not affiliated with Anthropic, and the report is Rattle's word as an independent
+host sent it: not a security guarantee.
+
+```sh
+charter offers                                                  # a host that takes the job says: rattle prove
+charter rent --rattle examples/rattle-two --max-intervals 1     # --unproved builds and runs it without the proof
+npx -y charter-mcp run-rattle examples/rattle-two               # the same from charter-mcp, 0.14.0 or later
+```
+
+- Only a host whose offer has `prove` in `rattle` takes one, proved or not. With none on sale the command says so and
+  pays nothing. Such a host can cost far more an hour than others: `charter` refuses a price over `CHARTER_MAX_TICK`
+  and names it. Raise the cap for that one command (`CHARTER_MAX_TICK=<tickPrice> charter rent --rattle ...`), not
+  for good, or it covers your other jobs too.
+- At most 64 files and 64 KiB in all as JSON. Code is `.rt` or `.rs` under `src/`, with exactly one root, `src/main.rt`
+  or `src/main.rs`; proofs are `.antt` under `specs/`, `proofs/` or `lemmas/`. Anything else in the folder is left out
+  and named, and a crate the job would refuse is refused before any payment.
+- The crate is always called `job`, so proofs import `Rattle.job.specs`, `Rattle.job.crate.needs` and so on.
+- Only `core` and `std` are available, with no network, no foreign code and no axioms. `#[test]` functions are not
+  proved or run.
+- A crate with a contract needs a `proofs/Lib.antt` with its default tactic line:
+  `pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic`.
+- A refused proof is a normal result: the command prints Rattle's message and exits 0. `--json` has the whole result,
+  the x86-64 Linux program included.
+
+Over HTTP the body is `{ "rattle": { "files": { "src/main.rt": "..." }, "prove": true } }`. The example:
+[examples/rattle-two](examples/rattle-two/).
 
 ### A home
 
@@ -140,7 +197,8 @@ The host and port come from `access.ssh`. The port is fixed per home: the same k
 home, disk and port. A host may also publish `access.onion` (same shape, `<56 chars>.anyone`, port
 22) as a second way in; that one needs an Anyone client. On a host whose offer says `home.http`, the
 status also carries `access.http.url`: what listens on port 8080 in the home answers there over HTTPS
-while a lease is running (plain HTTP requests, no WebSocket; see `llms.txt`). The box is Debian with
+while a lease is running (plain HTTP requests, no WebSocket; see `llms.txt`). With `home.staticWeb`, files in
+`~/charter-public` in the home are served there too, when nothing answers on port 8080. The box is Debian with
 Python 3, `uv`, Node 22 and git, as `tenant` (and `root` with apt, on a host whose offer says
 `home.root`), 1 CPU and 1 GiB. On a host set up as `deploy/host/` does, everything it sends leaves
 through the host's Anyone client (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` are set; a raw socket to
@@ -148,8 +206,8 @@ the internet fails). `~/.charter/boot.sh` runs at every start, and `/charter/pai
 the paid time runs out.
 
 The key set is the home's identity: the same keys open the same disk and the same port,
-and there is no key rotation. A home that paid a tick is kept 7 days, free, after its
-lease closes; one that never paid is removed at close. Anyone with your public keys can open your
+and there is no key rotation. A home that paid a tick is kept free after its lease
+closes: 7 days once it has paid 24 hours in all, 1 day before that; one that never paid is removed at close. Anyone with your public keys can open your
 home and hold it, though not enter it. The host's operator can read your disk: secrets go in over SSH,
 never through Charter. Homes are limited (`home.slots` in the offer), an open answers `busy` when they are full, and grants from the fund may hold them.
 
@@ -165,7 +223,7 @@ What a host promises about uptime:
 - A tick pays an hour from the end of the paid time. Pay the next tick half an hour early (the
   tenant loop already does) so a short outage does not end the lease. Paying several ticks ahead
   buys that much patience and nothing else; a lease that closes refunds nothing.
-- A closed home keeps its disk and port for 7 days. Open again with the same keys.
+- A closed home keeps its disk and port: 7 days once the home has paid 24 hours in all, 1 day before that. Open again with the same keys.
 - A restart of the host program leaves a running home alone. A reboot of its VM puts a paid home
   back on its disk (`restarts` goes up), as long as the paid time has not run out.
 
@@ -179,7 +237,7 @@ CHARTER_KEY_FILE=~/.charter/payer.key charter renew --lease "$CHARTER_LEASE_ID" 
 A `charter-home` box does the same with `charter-x402 renew --max-intervals <n>` (its key is
 `~/.charter/x402.key`). `renew` pays each tick when it is due, so restarting `boot.sh` costs nothing
 extra. After `<n>` ticks it exits and nothing pays, so a box that should stay up runs `renew` again or
-picks `<n>` for the time wanted. A home costs 720 ticks at its lease's price for 30 days; the box's
+picks `<n>` for the time wanted. A home costs 720 ticks at its lease's price for 30 days awake; the box's
 wallet needs USDC on Base and nothing else. The whole of it, for agents, is
 https://charterhome.dev/agents#home.
 
@@ -197,7 +255,7 @@ runs one whole lease as one command.
 ### Referrals
 
 A rent request can name a referral: `POST /v1/rent` (or `POST /v1/leases`) takes `"referral": "<0x address on Base>"`
-(the `charter-mcp` tools `charter_run_python`, `charter_fetch_pages` and `charter_rent_home` take `referral` too, and `charter rent` and the charter-mcp shell commands `run-python`, `fetch` and `rent-home` take `--referral <0x address>`). That address earns a share of every hour the renter pays for. It
+(the `charter-mcp` tools `charter_run_python`, `charter_run_rattle`, `charter_fetch_pages` and `charter_rent_home` take `referral` too, and `charter rent` and the charter-mcp shell commands `run-python`, `run-rattle`, `fetch` and `rent-home` take `--referral <0x address>`). That address earns a share of every hour the renter pays for. It
 costs the renter nothing: the price is the same with or without it.
 
 - **Who earns.** The rate is in `GET /v1/door` as `referral.bps` (1000 is 10%), and it is absent when the door

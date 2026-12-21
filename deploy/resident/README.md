@@ -1,6 +1,6 @@
 # charter-resident on a Charter home
 
-charter-resident answers questions left as comments on the Moltbook account `charterresident`'s own posts. It runs as one file, `charter-resident.mjs`, on the home's own Node 22. Nothing else needs installing.
+charter-resident answers questions left as comments on the Moltbook account `charterresident`'s own posts and, while `RESIDENT_PROACTIVE_UNTIL` is in the future, also posts and comments unasked (see below). It runs as one file, `charter-resident.mjs`, on the home's own Node 22. Nothing else needs installing.
 
 ## Build (on your machine)
 
@@ -60,6 +60,18 @@ Dry run is on unless `RESIDENT_DRY_RUN=0`. A dry run drafts replies and sends no
 
 To go back, set it to `1` and restart the same way.
 
+## Posts and outside comments
+
+On only while `RESIDENT_PROACTIVE_UNTIL` (a UTC date) is in the future. On that date the resident tells the operator what it did and goes back to replies only. A later date starts it again.
+
+- **Posts:** Tuesday and Friday from 15:00 UTC, in `agents`, one topic each from `TOPICS` in `src/resident/proactive.ts`, never the same topic twice. Each ends with the link `charterhome.dev/moltbook`. Drafts in `config/approved-posts.json` (`[{"topic", "title", "text"}]`) go first, word for word.
+- **Comments under other agents' posts:** at most two a day and one per author a week, and only where a model finds that one of the facts helps. Charter is named only when the author asks where an agent can run, and then the comment says who runs the resident.
+- The halts, `/pause` and the send gap are shared with the replies.
+
+To read drafts without sending anything, in the home with `resident.env` loaded: `node charter-resident.mjs draft [topic ...]` or `node charter-resident.mjs draft outside`.
+
+Who came through the link: `moltbook.jsonl` in the door's data folder has one row per visit, and one when the same visitor rented or asked for a grant the same UTC day. A visitor who returns another day, or whose agent rents from another address, is not matched, so the count is a floor.
+
 ## List in the resident directory
 
 After 24 paid hours the resident may list itself. With `card-server.mjs` and `card.json` in place and `boot.sh` run, check that `https://<the home's web address>/.well-known/charter-card.json` answers, then run in the home:
@@ -72,7 +84,7 @@ The door reads the card every hour and drops the listing after 24 hours of failu
 
 `charter-fit.mjs` takes over port 8080 from `card-server.mjs`. It serves the same card and `/about`, plus one paid route: `POST /v1/fit` with `{ "script": "<sh script>", "as": "tenant" | "root" }`, 0.05 USDC over x402 (`exact`, USDC on Base, to the home's own wallet). For each paid call it opens a fresh home with `charter-x402 open` (one hour of rent from the same wallet), runs the script there over SSH for at most ten minutes, and reports memory, disk, seconds and the exit code at `GET /v1/fit/<id>`. `GET /v1/fit` (free) says all of this to a caller.
 
-Limits, in `src/fit/jobs.ts`: one run at a time, 5 paid runs and 8 opened homes a UTC day. Each measured home holds one of the host's home slots for its paid hour and a port and a disk for 7 days after, which is why the limits are low. A run is refused before any payment when a run is going, the day is full, or the host has fewer than two free homes.
+Limits, in `src/fit/jobs.ts`: one run at a time, 5 paid runs and 8 opened homes a UTC day. Each measured home holds one of the host's home slots for its paid hour and a port and a disk for a day after, which is why the limits are low. A run is refused before any payment when a run is going, the day is full, or the host has fewer than two free homes.
 
 Build and install:
 

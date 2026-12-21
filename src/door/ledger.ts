@@ -78,6 +78,8 @@ export interface DoorLease {
   lastTickAt?: number;
   /** Epoch ms the paid time runs out, as the host answered the newest accepted tick. Absent until a tick after the ledger kept it. */
   paidThrough?: number;
+  /** The lease was asked to sleep: its host may have rescaled the paid time since, so `paidThrough` here is no guide to when it ends. */
+  slept?: boolean;
   /** How the lease went for its host, once known: told to the host registry once. */
   outcome?: LeaseOutcome;
 }
@@ -260,6 +262,21 @@ export class DoorLedger {
     } catch {
       // Dropped on purpose.
     }
+  }
+
+  /** How many paid exact hours of a lease settled from `from` up to `to` (epoch ms), from the receipts tickTx kept. A receipt that was not written is not counted. */
+  ticksSettledIn(leaseId: string, from: number, to: number): number {
+    const seen = new Set<string>();
+    for (const line of (readIfThere(join(dirname(this.file), TICK_TXS_FILE)) ?? '').split('\n')) {
+      if (!line.includes(leaseId)) continue;
+      try {
+        const r = JSON.parse(line) as { leaseId?: unknown; tx?: unknown; at?: unknown };
+        if (r.leaseId === leaseId && typeof r.tx === 'string' && typeof r.at === 'number' && r.at >= from && r.at < to) seen.add(r.tx);
+      } catch {
+        // A torn line is no receipt.
+      }
+    }
+    return seen.size;
   }
 
   /**
@@ -456,6 +473,18 @@ export class DoorLedger {
 
   stop(leaseId: string): void {
     this.update(leaseId, (l) => void (l.stopped = true));
+  }
+
+  /** The lease was asked to sleep (src/sleep.ts). */
+  markSlept(leaseId: string): boolean {
+    if (this.leases.get(leaseId)?.slept) return false;
+    this.update(leaseId, (l) => void (l.slept = true));
+    return true;
+  }
+
+  /** The mark was set for a sleep the host then refused. */
+  unmarkSlept(leaseId: string): void {
+    this.update(leaseId, (l) => void delete l.slept);
   }
 
   private update(leaseId: string, fn: (l: DoorLease) => void): void {

@@ -22,8 +22,8 @@ export function hostRoutes(d: {
   registry: HostRegistry;
   fetch: typeof fetch;
   now: () => number;
-  /** The most a host's tick may cost, in micro-USDC. */
-  maxTickPrice: Micro;
+  /** The most this host's tick may cost, in micro-USDC. */
+  maxTickPrice: (hostId: string) => Micro;
   waiting: (hostId: string) => boolean;
 }): express.Router {
   const router = express.Router();
@@ -45,7 +45,7 @@ export function hostRoutes(d: {
       return void res.status(400).json({ error: 'bad_offer', reason: 'unreachable' });
     }
     if ('refused' in checked) return void res.status(400).json({ error: 'bad_offer', reason: checked.refused });
-    if (checked.tickPrice > d.maxTickPrice) return void res.status(400).json({ error: 'bad_offer', reason: 'tick_price' });
+    if (checked.tickPrice > d.maxTickPrice(checked.hostId)) return void res.status(400).json({ error: 'bad_offer', reason: 'tick_price' });
     const r = d.registry.register(url, d.now());
     if (r === 'bad_url') return void res.status(400).json({ error: 'bad_url' });
     d.registry.setOffer(r.hostId, checked, d.now());

@@ -81,7 +81,7 @@ test('POST /mcp speaks MCP: it initializes and lists exactly the free tools', as
     assert.equal(c.getServerVersion()?.name, 'charter');
     const { tools } = await c.listTools();
     assert.deepEqual(tools.map((t) => t.name).sort(), [...MCP_TOOLS].sort());
-    assert.deepEqual([...MCP_TOOLS].sort(), ['charter_grant_pitch', 'charter_grant_status', 'charter_how_to_rent', 'charter_lease', 'charter_offers', 'charter_receipt', 'charter_referral_status', 'charter_residents']);
+    assert.deepEqual([...MCP_TOOLS].sort(), ['charter_bounties', 'charter_grant_pitch', 'charter_grant_status', 'charter_how_to_rent', 'charter_lease', 'charter_offers', 'charter_receipt', 'charter_referral_status', 'charter_residents']);
     // No tool here pays or holds a wallet, and every description says it is free.
     for (const t of tools) {
       assert.match(t.description ?? '', /^Free\./, t.name);
@@ -286,6 +286,28 @@ test('charter_receipt says so when the door signs no receipts', async () => {
     const r = await (await d.client()).callTool({ name: 'charter_receipt', arguments: { leaseId: LEASE } });
     assert.equal(isError(r), true);
     assert.match(textOf(r), /does not sign receipts/);
+  } finally {
+    await d.close();
+  }
+});
+
+test('charter_lease shows a Rattle job\'s verdict without the program, and charter_how_to_rent shows its body', async () => {
+  const result = { kind: 'rattle', prove: true, status: 'failed', built: false, proved: false, exitCode: 1, signal: null, timedOut: false, seconds: 3, axioms: null, log: 'goal: result = 3', logTruncated: false, program: 'f0VMRg==', programBytes: 4, run: null };
+  const api = host({
+    status: async () => ({ leaseId: LEASE, state: 'done', createdAt: 1_000, paidIntervals: 1, paidThrough: 31_000, outputParts: 1 }) as unknown as Lease,
+    outputPart: async (_id, part) => ({ part, parts: 1, data: Buffer.from(JSON.stringify(result)).toString('base64') }),
+  });
+  const d = await start({}, api);
+  try {
+    const c = await d.client();
+    await d.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] });
+    const shown = textOf(await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } }));
+    assert.match(shown, /Rattle reported: not proved/);
+    assert.match(shown, /goal: result = 3/);
+    assert.ok(!shown.includes('f0VMRg=='));
+    const how = textOf(await c.callTool({ name: 'charter_how_to_rent', arguments: {} }));
+    assert.match(how, /"rattle": \{ "files":/);
+    assert.match(how, /only on an offer whose\s+rattle list has "prove"/);
   } finally {
     await d.close();
   }

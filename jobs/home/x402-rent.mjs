@@ -233,8 +233,13 @@ export async function renewLoop({ leaseId, maxIntervals = 720, once = false }, d
     }
     const interval = (st.body.offer?.intervalSeconds ?? 3600) * 1000;
     // The box's own file is rewritten by the host on every tick, so it is never behind the door's cached read.
-    const through = Math.max(lease.paidThrough ?? 0, paidThroughFile() ?? 0);
-    const due = through - interval / 2;
+    // A lease that sleeps shows a paid time stretched by the sleep. In the box that is a moment at the edge of a
+    // wake, and the file has the awake time. Elsewhere the home can wake between two reads, so an hour of awake
+    // time (12 asleep, Charter's own rate and not the host's word) is kept in hand.
+    const resting = typeof lease.sleep === 'object' && lease.sleep !== null && lease.sleep.phase !== 'awake';
+    const file = paidThroughFile();
+    const through = resting && file !== undefined ? file : Math.max(lease.paidThrough ?? 0, file ?? 0);
+    const due = through - (resting && file === undefined ? interval * 12 : interval / 2);
     if (lease.state === 'running' && now() < due) {
       await sleep(Math.min(due - now(), NAP_MS));
       continue;

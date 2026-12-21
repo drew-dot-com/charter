@@ -26,6 +26,11 @@ export interface DoorFunding {
   probesPerDay: number;
   /** CHARTER_PROBE_MAX_TICK: the most a probe pays for its one tick. */
   probeMaxTick: bigint;
+  /**
+   * CHARTER_LARGE_HOSTS: hostIds the operator lets charge up to LARGE_MAX_TICK, for machines far bigger than a home.
+   * Everyone else keeps the ordinary maxima, so a stranger's host can never take a large tick from the door.
+   */
+  largeHosts: string[];
   /** CHARTER_PROBE_DEPOSIT and CHARTER_PROBE_CAPITAL_CAP: an unproven host's deposit, and all of them together. */
   probeDeposit: bigint;
   probeCap: bigint;
@@ -42,6 +47,15 @@ export interface DoorFunding {
   depositTimeoutDailyCap: bigint;
 }
 
+/** The most a host named in CHARTER_LARGE_HOSTS may charge for a tick, in micro-USDC: 0.40 USDC. */
+export const LARGE_MAX_TICK = 400_000n;
+
+function hostIds(v: string | undefined): string[] {
+  const ids = (v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (!ids.every((id) => /^[0-9a-f]{64}$/.test(id))) throw new Error('CHARTER_LARGE_HOSTS must be comma-separated host ids (64 lowercase hex characters each)');
+  return ids;
+}
+
 function wholeEnv(env: Record<string, string | undefined>, name: string, dflt: bigint, min: bigint): bigint {
   const v = env[name]?.trim();
   if (v === undefined || v === '') return dflt;
@@ -50,7 +64,13 @@ function wholeEnv(env: Record<string, string | undefined>, name: string, dflt: b
 }
 
 export function doorFunding(env: Record<string, string | undefined>): DoorFunding {
+  const largeHosts = hostIds(env.CHARTER_LARGE_HOSTS);
+  // A large host is funded with one host deposit from its first probe on: it has to cover a tick.
+  if (largeHosts.length > 0 && wholeEnv(env, 'CHARTER_HOST_DEPOSIT', 500_000n, 1n) < LARGE_MAX_TICK) {
+    throw new Error(`CHARTER_LARGE_HOSTS needs CHARTER_HOST_DEPOSIT of at least ${LARGE_MAX_TICK}`);
+  }
   return {
+    largeHosts,
     probesPerDay: Number(wholeEnv(env, 'CHARTER_PROBES_PER_DAY', 10n, 0n)),
     probeMaxTick: wholeEnv(env, 'CHARTER_PROBE_MAX_TICK', 20_000n, 1n),
     probeDeposit: wholeEnv(env, 'CHARTER_PROBE_DEPOSIT', 100_000n, 1n),

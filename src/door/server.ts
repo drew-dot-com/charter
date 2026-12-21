@@ -2,11 +2,15 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import express from 'express';
+import express, { type Response as ExpressResponse } from 'express';
 import { HostError, type HostApi, type OpenResult, type OutputPart, type TickResult } from '../tenant/host-api.js';
-import { JOB_IMAGES, homeIdOf, isHomeImage, jobFromBody } from '../jobs.js';
+import { LARGE_MAX_TICK } from './config.js';
+import { JOB_IMAGES, homeIdOf, isHomeImage, jobFromBody, RATTLE_IMAGE } from '../jobs.js';
+import { RATTLE_HOME_IMAGE } from '../images.js';
 import { ALLOWED_MOVES as ALLOWANCE_MOVES, KEEP_HOME_FROM_HOURS, BadMove as AllowanceBadMove, LIVE_STATES as ALLOWANCE_LIVE, billerView, personMessage, ownerView as allowanceOwnerView, pageView as allowancePageView, validatePermission, validateRequest as validateAllowanceRequest, type AllowanceState, type AllowanceStore, type EndReason } from './allowances.js';
 import { mountMcp } from './mcp.js';
+import { claimPeriod, isRecurring, nextPeriodOpensAt, proofReused, publicRecurring, RECURRING_BOUNTIES, recurringChecks, recurringRefusal, type RecurringId } from './recurring.js';
+import { BOUNTY_DAYS, bountyById, doorChecks, ownerClaim, PENDING_CAP, publicBounty, validateClaim, BOUNTIES, type BountyClaim, type BountyStore } from './bounties.js';
 import { ALLOWED_MOVES, BadMove, ownerView, publicView, readFundPublic, validatePitch, type Grant, type GrantState, type GrantStore } from './grants.js';
 import type { JobSpec, Lease, Micro, Offer } from '../types.js';
 import { DeadlinePassedError, SendTimeoutError } from '../errors.js';
@@ -18,8 +22,11 @@ import { hostRoutes } from './hosts-routes.js';
 import { slidingLimit } from './limit.js';
 import { buildReceipt, declaredBody, leaseRefOf, signReceipt, type ReceiptSigner, type SignedReceipt } from './receipts.js';
 import { safeFetch } from './safe-fetch.js';
+import { mountSleep } from './sleep-routes.js';
+import { CAMPAIGN_PATH, CAMPAIGN_TARGET } from './campaign.js';
 import { logRequests, type RequestSink } from './reqlog.js';
 import { MAX_TIMEOUT_SECONDS, MIN_WINDOW_SECONDS, SETTLE_MARGIN_SECONDS, isPayerFault, microToUsdc, paymentIdOf, settleReasonOf, settleTxOf, type Gate, type PaymentId, type Schemes, type TestHooks, type X402Config } from '../x402/seller.js';
+import { asleep } from '../sleep.js';
 import { MAX_INTERVAL_SECONDS } from '../offer.js';
 import { realGate, stubGate } from './x402.js';
 import { openApiDoc } from './openapi.js';
@@ -28,6 +35,8 @@ import type { PayoutLog } from './referral-payouts.js';
 import { CARD_PATH, MIN_PAID_HOURS, RESIDENT_CATEGORIES, homeFacts, homeWebOrigin, leaseLive, parseCard, type ResidentCategory, type ResidentStore } from './residents.js';
 
 export interface DoorDeps {
+  /** Hosts the operator lets charge up to LARGE_MAX_TICK (CHARTER_LARGE_HOSTS). Absent: none. */
+  largeHosts?: ReadonlySet<string>;
   /** Live offers. The door caches the answer for 60 s. */
   offers: () => Promise<Offer[]>;
   /** The host's lease API for an offer (one per host and price, so what a tick paid is remembered across calls). */
@@ -72,10 +81,12 @@ export interface DoorDeps {
   /** Only read when `x402` is 'free-for-tests'. */
   testHooks?: TestHooks;
   /**
-   * True for a home that gets no web address: one on a grant, or one whose address the door took down.
+   * True for a home that gets no full web address: one on a grant, or one whose address the door took down.
    * Asked at open; such a home is opened with the job arg WEB=0 on a host that gives homes a web address.
    */
   webOff?: (homeId: string) => boolean;
+  /** Of those, true for a home that may serve static files: opened with WEB=static on a host that can (home.staticWeb). */
+  webStatic?: (homeId: string) => boolean;
   /**
    * The resident directory. Left out: the listing routes and GET /v1/residents are not mounted.
    * `fetchCard` rejects when the card cannot be read. `firstParty` holds lower case payer addresses.
@@ -83,6 +94,12 @@ export interface DoorDeps {
   residents?: { store: ResidentStore; fetchCard: (url: string) => Promise<string>; firstParty: ReadonlySet<string>; alert?: (m: string) => void };
   /** The grant fund's pitch log. Left out: the /v1/grants routes are not mounted. */
   grants?: GrantStore;
+  /**
+   * Bounties (bounties.ts). Left out: the /v1/bounties routes are not mounted. `opensAt` is epoch ms; a lease
+   * opened before it cannot claim. `recurring` holds the recurring bounties that are on, with the epoch ms each
+   * starts; left out, none is. `firstParty` holds lower case payer addresses, as for residents.
+   */
+  bounties?: { store: BountyStore; opensAt: number; firstParty: ReadonlySet<string>; recurring?: ReadonlyMap<RecurringId, number> };
   /** False answers a pitch `503 fund_closed`. Default: open. */
   fundOpen?: () => boolean;
   /** The grant fund's bearer token. Left out (or no `grants`): the /v1/fund routes do not exist. */
@@ -99,6 +116,8 @@ export interface DoorDeps {
   allowPageUrl?: string;
   /** Referral accrual. Left out: the field is still checked, recorded and echoed, and nothing accrues. */
   referrals?: { store: ReferralStore; bps: number; hosts: Set<string>; log?: PayoutLog };
+  /** Homes may sleep (CHARTER_DOOR_SLEEP): mounts the sleep and wake routes and shows `home.sleep` in offers. Default: off. */
+  sleep?: boolean;
   /** Signs receipts (receipts.ts): the door's payer key. Left out: the receipt routes are not mounted and /v1/door names no signer. */
   receiptSigner?: ReceiptSigner;
   /** The door's public URL, as a receipt names it. Default: https://charterhome.dev. */
@@ -108,6 +127,10 @@ export interface DoorDeps {
 }
 
 const PITCHES_PER_HOUR = 5;
+const CLAIMS_PER_HOUR = 20;
+const RECURRING_RULES =
+  'A bounty with a `recurring` field pays again each period. A wallet and a home are paid at most once a period. The claiming wallet must have paid for the home for `minPaidHours` of that period\'s hours. ' +
+  'A claim holds a place, first come first served, so work done is not a place held. A period can be claimed until its `claimBy`; `claimsCountFor` says which one a claim sent now is for. A bounty ends with its last period or when `capUsdc` is spent. Each proof counts once.';
 const QUEUE_CAP = 50;
 const LIST_CAP = 200;
 
@@ -170,18 +193,22 @@ function findOfferExact(offers: Offer[], ref: string): Offer | undefined {
  * An offer as the door shows it: what `GET /v1/offers` lists, and what a lease's status carries. `tickPrice` is
  * what the renter pays: the host's tick plus the door's `fee`. Every host is run by an independent operator.
  */
-function publicOffer(o: Offer, r: HostRecord | undefined, fee: Micro, fundingWaiting = false, referralShare: bigint = 0n) {
+function publicOffer(o: Offer, r: HostRecord | undefined, fee: Micro, fundingWaiting = false, referralShare: bigint = 0n, sleep = false) {
+  // A host may offer sleep on a door that does not have it on.
+  const { sleep: _sleep, ...awake } = o.home ?? {};
   return {
     offerId: offerIdOf(o),
     cpu: o.cpu,
     memoryMiB: o.memoryMiB,
+    ...(o.job ? { job: o.job } : {}),
     intervalSeconds: o.intervalSeconds,
     tickPrice: (o.tickPrice + fee).toString(),
     images: o.images,
     hiddenHost: o.hiddenHost,
     hiddenEgress: o.hiddenEgress,
     expiresAt: o.expiresAt,
-    ...(o.home ? { home: { ...o.home, tested: r?.homeTested ?? false } } : {}),
+    ...(o.home ? { home: { ...(sleep ? o.home : awake), tested: r?.homeTested ?? false } } : {}),
+    ...(o.rattle ? { rattle: o.rattle } : {}),
     operator: 'independent' as const,
     ...(referralShare > 0n ? { referralShare: referralShare.toString() } : {}),
     ...(r ? { record: publicRecord(r, fundingWaiting) } : {}),
@@ -195,13 +222,14 @@ function publicOffer(o: Offer, r: HostRecord | undefined, fee: Micro, fundingWai
 export const RENTER_TERMS = {
   uptimePromise: 'none',
   onRestart: { disk: 'kept', processes: 'stopped', runs: '~/.charter/boot.sh' },
-  onUnpaid: { lease: 'ends when paidThrough passes', disk: 'kept for the offer\'s home.retentionDays, then removed', reopen: 'the same SSH keys' },
+  onUnpaid: { lease: 'ends when paidThrough passes', disk: 'kept for the offer\'s home.retentionDays (home.shortRetentionDays, when the offer has it, for a home that has paid under 24 hours in all), then removed', reopen: 'the same SSH keys' },
+  asleep: { offeredWhen: 'the offer has home.sleep', disk: 'kept', processes: 'stopped', paidHourLasts: 'home.sleep.hoursPerPaidHour hours', wakes: 'at the time set or on POST /v1/leases/{leaseId}/wake, never on a web request; not guaranteed on time', grantHomes: 'cannot sleep' },
   hostOperatorCanReadDisk: true,
   rentWallet: 'the renter\'s own key; Charter never holds it or its balance',
   price: 'a lease keeps the tickPrice it opened at',
   refund: 'none',
   exitFee: '0',
-  perHost: 'GET /v1/offers: cpu, memoryMiB, tickPrice, home.diskGiB, home.retentionDays, home.slots, home.free, home.root, home.http',
+  perHost: 'GET /v1/offers: cpu, memoryMiB, job.cpu, job.memoryMiB, tickPrice, home.diskGiB, home.retentionDays, home.shortRetentionDays, home.slots, home.free, home.root, home.http, home.staticWeb, home.sleep',
 } as const;
 
 /** How `GET /v1/door` tells an agent to name a referral. */
@@ -316,11 +344,12 @@ export function doorApp(deps: DoorDeps): express.Express {
     return entry.p;
   };
 
+  const maxTickOf = (hostId: string): Micro => (deps.largeHosts?.has(hostId) ? LARGE_MAX_TICK : MAX_TICK_PRICE);
   /** An offer within the door's price maxima. */
   const trusted = (o: Offer): boolean =>
     o.openPrice <= MAX_OPEN_PRICE &&
     o.statusPrice <= MAX_STATUS_PRICE &&
-    o.tickPrice <= MAX_TICK_PRICE;
+    o.tickPrice <= maxTickOf(o.hostId);
   const overCap = (): boolean => ledger.unpaidToday(now()) >= DAILY_UNPAID_CAP;
   /** Offers a renter can open a job on now: trusted, unexpired, carrying a job image, of a listed host. */
   const rentable = (list: Offer[]): Offer[] =>
@@ -330,10 +359,12 @@ export function doorApp(deps: DoorDeps): express.Express {
   const homeOf = (job: JobSpec | null): string | undefined =>
     job && isHomeImage(job.image) ? homeIdOf((job.args.SSH_KEYS ?? '').split('\n')) : undefined;
 
-  /** The job as its host is sent it: a home with no web address (deps.webOff) carries WEB=0, on a host with web names. */
+  /** The job as its host is sent it: a home with no full web address (deps.webOff) carries WEB=0 or WEB=static, on a host with web names. */
   const jobFor = (job: JobSpec, offer: Offer): JobSpec => {
     const homeId = homeOf(job);
-    return homeId && offer.home?.http && deps.webOff?.(homeId) ? { ...job, args: { ...job.args, WEB: '0' } } : job;
+    if (!homeId || !offer.home?.http || !deps.webOff?.(homeId)) return job;
+    const files = offer.home.staticWeb === true && deps.webStatic?.(homeId) === true;
+    return { ...job, args: { ...job.args, WEB: files ? 'static' : '0' } };
   };
 
   const referralFailed = (e: unknown): void => console.error(`charter-door referral accrual failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -404,11 +435,12 @@ export function doorApp(deps: DoorDeps): express.Express {
   /**
    * The offer a rent body opens on, and its job (null for an empty body: a probe, priced at the default).
    * A home goes to the host that holds it (pinnedOffer). Else a named offerId must be listed; with none, the
-   * first offer that runs the job as rankOffers orders them.
+   * first offer that runs the job as rankOffers orders them. That is never a large host's (CHARTER_LARGE_HOSTS) unless
+   * the job needs Rattle: a renter who names no offer must not land on its price because the others are hidden.
    */
   const pickRentOffer = (list: Offer[], body: unknown): { offer: Offer; job: JobSpec | null } | 'bad_request' | 'not_found' | 'image_not_offered' | 'home_host_gone' => {
     if (body !== undefined && (typeof body !== 'object' || body === null || Array.isArray(body))) return 'bad_request';
-    const b = (body ?? {}) as { offerId?: unknown; urls?: unknown; python?: unknown; home?: unknown };
+    const b = (body ?? {}) as { offerId?: unknown; urls?: unknown; python?: unknown; rattle?: unknown; home?: unknown };
     const empty = Object.keys(b).length === 0;
     const job = empty ? null : jobFromBody(b);
     if (!empty && (!job || (b.offerId !== undefined && typeof b.offerId !== 'string'))) return 'bad_request';
@@ -424,7 +456,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     if (pinned) return { offer: pinned, job };
     if (named) return { offer: named, job };
     const fits = rankOffers(
-      open.filter((o) => !job || o.images.includes(job.image)),
+      open.filter((o) => (job?.image === RATTLE_IMAGE || job?.image === RATTLE_HOME_IMAGE || !deps.largeHosts?.has(o.hostId)) && (!job || o.images.includes(job.image))),
       registry,
       { home: homeOf(job) !== undefined, waiting },
     );
@@ -433,13 +465,14 @@ export function doorApp(deps: DoorDeps): express.Express {
   /**
    * True when the home already has a lease paid into the future that the door has not seen end: its host
    * would refuse another open as home_in_use, so the renter is told before paying. More time is bought on
-   * the running lease's tick route instead.
+   * the running lease's tick route instead. Not told for a lease that has slept: only its host knows when it ends,
+   * and a stale guess here would keep a renter from a home that has closed.
    */
   const homeRunning = (homeId: string | undefined): boolean => {
     if (!homeId) return false;
     const t = now();
     return ledger.all().some((l) => {
-      if (l.homeId !== homeId || l.stopped || (l.paidThrough ?? 0) <= t) return false;
+      if (l.homeId !== homeId || l.stopped || l.slept || (l.paidThrough ?? 0) <= t) return false;
       const state = statuses.get(l.leaseId)?.lease.state;
       return state !== 'closed' && state !== 'done';
     });
@@ -512,21 +545,38 @@ export function doorApp(deps: DoorDeps): express.Express {
   };
 
   /**
+   * 'grant' while a live grant pays this lease or its home, 'allowance' while an approved or active allowance
+   * pays the home this lease runs (the biller pays the home's own lease, whatever its id); else undefined. A second
+   * payer on the same lease would only race the first for the door's per-lease lock (409 busy). An allowance
+   * that is short or spent for its period may stop paying, so it is not named: the home's renew may pay then.
+   */
+  const paidBy = (id: string): 'grant' | 'allowance' | undefined => {
+    const homeId = ledger.get(id)?.homeId;
+    if (deps.grants?.all().some((g) => (g.leaseId === id || g.homeId === homeId) && (g.state === 'active' || g.state === 'approved_waiting'))) return 'grant';
+    if (homeId === undefined || !deps.allowances || !deps.allowAddress || !deps.allowToken) return undefined;
+    const a = deps.allowances.claimedForHome(homeId);
+    return a && (a.state === 'approved' || a.state === 'active') ? 'allowance' : undefined;
+  };
+
+  /**
    * The host's lease, from memory while fresh (for good once done or closed) and
    * otherwise one paid status call within the lease's budget. A spent budget serves
-   * the last answer, however old.
+   * the last answer, however old. A sleeping home is read afresh and outside the budget: its paidThrough is the
+   * stretched one, and a payer handed it after the wake would let the home lapse. Host reads cost the door nothing.
    */
   const leaseStatus = (id: string): Promise<Lease> => {
     const last = statuses.get(id);
-    if (last && now() - last.at < STATUS_TTL_MS) return Promise.resolve(last.lease);
+    const resting = last !== undefined && !final(last.lease) && asleep(last.lease);
+    if (last && !resting && now() - last.at < STATUS_TTL_MS) return Promise.resolve(last.lease);
     // A final status is kept for good.
     if (last && final(last.lease)) return Promise.resolve(last.lease);
     const running = statusInflight.get(id);
     if (running) return running;
     try {
-      spendRead(id);
+      if (!resting) spendRead(id);
+      else if (overCap()) throw new CapacityError();
     } catch (e) {
-      return last ? Promise.resolve(last.lease) : Promise.reject(e);
+      return last && !resting ? Promise.resolve(last.lease) : Promise.reject(e);
     }
     const p = (async () => {
       const api = deps.api(leaseOffer(id));
@@ -570,11 +620,14 @@ export function doorApp(deps: DoorDeps): express.Express {
   });
   // A POST must say it is JSON. A cross-origin form or a text/plain fetch cannot, without a preflight.
   // A bare probe of the rent route (no payment, no body: what an x402 index sends) is let through to its 402.
+  const crateBody = express.json({ limit: '160kb', type: () => true });
   app.use((req, res, next) => {
     const bareRentProbe = req.path === '/v1/rent' && deps.x402 !== 'free-for-tests' && paymentIdOf(req) === 'none' && !req.headers['content-type'];
     if (req.method === 'POST' && !req.is('application/json') && !bareRentProbe) return void res.status(415).json({ error: 'unsupported_media_type' });
     next();
   });
+  // A Rattle crate is up to 64 KiB of files (src/jobs.ts), on the two routes that open a job; escaping can grow it.
+  app.use(['/v1/leases', '/v1/rent'], (req, res, next) => (req.path === '/' ? crateBody(req, res, next) : next()));
   // A python job carries a script of up to 8 KiB, which JSON escaping can grow.
   app.use(express.json({ limit: '32kb', type: () => true }));
 
@@ -833,7 +886,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     registry,
     fetch: deps.hostFetch ?? ((input, init) => safeFetch(input as string | URL | Request, init ?? {})),
     now,
-    maxTickPrice: MAX_TICK_PRICE,
+    maxTickPrice: maxTickOf,
     waiting,
   }));
 
@@ -874,7 +927,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     }
     res.json(
       doorOrder(list.filter((o) => trusted(o) && o.images.some((i) => JOB_IMAGES.includes(i)) && o.expiresAt > now() && listed(o.hostId)))
-        .map((o) => ({ ...publicOffer(o, registry.get(o.hostId), fee, waiting(o.hostId), shareFor(o, fee)), ...hostStats(o.hostId) })),
+        .map((o) => ({ ...publicOffer(o, registry.get(o.hostId), fee, waiting(o.hostId), shareFor(o, fee), deps.sleep), ...hostStats(o.hostId) })),
     );
   });
 
@@ -902,7 +955,7 @@ export function doorApp(deps: DoorDeps): express.Express {
 
   app.post('/v1/leases', async (req, res) => {
     if (!allowOpen(req.ip ?? 'unknown')) return void res.status(429).json({ error: 'rate_limited' });
-    const body = (typeof req.body === 'object' && req.body !== null ? req.body : {}) as { offerId?: unknown; urls?: unknown; python?: unknown; home?: unknown }; // home: { sshKeys, image? }
+    const body = (typeof req.body === 'object' && req.body !== null ? req.body : {}) as { offerId?: unknown; urls?: unknown; python?: unknown; rattle?: unknown; home?: unknown }; // home: { sshKeys, image? }
     const { offerId } = body;
     const job = jobFromBody(body);
     if (typeof offerId !== 'string' || !job) return void res.status(400).json({ error: 'bad_request' });
@@ -1299,7 +1352,7 @@ export function doorApp(deps: DoorDeps): express.Express {
       leaseId,
       0,
       offer,
-      (t) => ({ leaseId, state: 'running', ...t, next: { path: `/v1/leases/${leaseId}/ticks`, index: 1 }, offer: publicOffer(offer, registry.get(offer.hostId), fee, false, shareFor(offer, fee)), ...(earner ? { referral: earner } : {}) }),
+      (t) => ({ leaseId, state: 'running', ...t, next: { path: `/v1/leases/${leaseId}/ticks`, index: 1 }, offer: publicOffer(offer, registry.get(offer.hostId), fee, false, shareFor(offer, fee), deps.sleep), ...(earner ? { referral: earner } : {}) }),
       { leaseId },
     );
   };
@@ -1315,7 +1368,7 @@ export function doorApp(deps: DoorDeps): express.Express {
       // No offers to read: the document still describes the routes, priced as a range up to the door's maximum.
     }
     res.set('Access-Control-Allow-Origin', '*');
-    res.json(openApiDoc(prices, MAX_TICK_PRICE + fee, microToUsdc, deps.contactEmail));
+    res.json(openApiDoc(prices, (deps.largeHosts?.size ? LARGE_MAX_TICK : MAX_TICK_PRICE) + fee, microToUsdc, deps.contactEmail, deps.sleep));
   });
 
   /** The ledger's lease id, or a 404 written to `res`. */
@@ -1365,10 +1418,13 @@ export function doorApp(deps: DoorDeps): express.Express {
       const lease = await leaseStatus(id);
       const rec = ledger.get(id);
       const offer = rec && offerOfSnapshot(rec.offer);
+      const by = paidBy(id);
       res.json({
         lease,
         stopped: rec?.stopped ?? false,
-        ...(offer ? { offer: publicOffer(offer, registry.get(offer.hostId), leaseFee(id), false, shareFor(offer, leaseFee(id))) } : {}),
+        // Who pays this lease's ticks besides its renter: the home's own renew loop stands aside for it.
+        ...(by ? { paidBy: by } : {}),
+        ...(offer ? { offer: publicOffer(offer, registry.get(offer.hostId), leaseFee(id), false, shareFor(offer, leaseFee(id)), deps.sleep) } : {}),
         // The full lease id is what reads a lease, so whoever reads this may opt in for it.
         ...(deps.social ? { social: socialView(deps.social, 'lease', id) } : {}),
       });
@@ -1376,6 +1432,8 @@ export function doorApp(deps: DoorDeps): express.Express {
       failRead(res, e);
     }
   });
+
+  if (deps.sleep) mountSleep(app, { now, known, paidBy, seen, api: (id) => deps.api(leaseOffer(id)), slept: (id) => ledger.markSlept(id), notSlept: (id) => ledger.unmarkSlept(id) });
 
   /** A valid part kept on disk, or undefined when it is not there (or is damaged). */
   const storedPart = (id: string, part: number): OutputPart | undefined => {
@@ -1555,7 +1613,10 @@ export function doorApp(deps: DoorDeps): express.Express {
       const rec = ledger.get(id)!;
       const homeId = rec.homeId;
       if (!homeId) return void res.status(409).json({ error: 'not_a_home' });
-      if (deps.webOff?.(homeId)) return void res.status(409).json({ error: 'no_web_address' });
+      if (deps.webOff?.(homeId)) {
+        const hint = deps.webStatic?.(homeId) ? { hint: 'a grant home serves static files only until its grantee pays an hour from their own wallet' } : {};
+        return void res.status(409).json({ error: 'no_web_address', ...hint });
+      }
       const paidHours = homeFacts(ledger.all(), homeId).paidHours;
       if (paidHours < MIN_PAID_HOURS) return void res.status(409).json({ error: 'too_new', paidHours, needed: MIN_PAID_HOURS });
       if (rec.payer === undefined || rec.payer.toLowerCase() !== wallet) {
@@ -1622,13 +1683,112 @@ export function doorApp(deps: DoorDeps): express.Express {
             selfPaidHours: l.selfPaidHours,
             host: hostOf(lease.offerId),
             firstParty: residents.firstParty.has(l.wallet) || (lease.payer !== undefined && residents.firstParty.has(lease.payer.toLowerCase())),
-            ...(lease.paidThrough !== undefined ? { paidThrough: lease.paidThrough } : {}),
+            // Of a home that has slept, only its host knows the real time.
+            ...(lease.paidThrough !== undefined && !lease.slept ? { paidThrough: lease.paidThrough } : {}),
             ...(l.cardSeenAt !== undefined ? { cardSeenAt: l.cardSeenAt } : {}),
           },
         });
       }
       rows.sort((a, b) => a.residentSince - b.residentSince);
       res.json(rows.map((r) => r.row));
+    });
+  }
+
+  if (deps.bounties) {
+    const bounties = deps.bounties;
+    const allowClaim = slidingLimit(now, CLAIMS_PER_HOUR, HOUR_MS);
+    // The grant fund and the allowance biller pay leases on others' behalf: neither is an outside payer.
+    const bountyFirstParty = new Set([...bounties.firstParty, ...[deps.fundAddress, deps.allowAddress].filter((a): a is string => typeof a === 'string').map((a) => a.toLowerCase())]);
+
+    // Recurring bounties are off unless the door was started with their start times; one that is off does not exist here.
+    const recurringOn = RECURRING_BOUNTIES.flatMap((b) => {
+      const start = bounties.recurring?.get(b.id);
+      return start === undefined ? [] : [{ b, start }];
+    });
+
+    app.get('/v1/bounties', (req, res) => {
+      if (!allowGet(req.ip ?? 'unknown')) return void res.status(429).json({ error: 'rate_limited' });
+      const t = now();
+      res.json({
+        opensAt: bounties.opensAt,
+        closesAt: bounties.opensAt + BOUNTY_DAYS * 86_400_000,
+        paidFrom: 'the Charter grant fund wallet, in USDC on Base, by hand after a person checks the claim',
+        rules: 'Each bounty pays as many takers as its slots (one unless it says more), the first claims a person checks and pays, and a wallet at most once per bounty. Each claim needs a lease opened after the bounty opened, from a wallet that is not Charter\'s, and is paid to that wallet.',
+        ...(recurringOn.length ? { recurringRules: RECURRING_RULES } : {}),
+        bounties: [
+          ...BOUNTIES.map((b) => publicBounty(bounties.store, b, bounties.opensAt, t)),
+          ...recurringOn.map(({ b, start }) => publicRecurring(bounties.store.forBounty(b.id), b, start, t)),
+        ],
+      });
+    });
+
+    const accepted = (res: ExpressResponse, c: BountyClaim, token: string): void =>
+      void res.status(201).json({
+        claimId: c.claimId,
+        claimToken: token,
+        state: c.state,
+        ...(c.period !== undefined ? { period: c.period } : {}),
+        next: `/v1/bounty-claims/${c.claimId}`,
+        message: 'A person checks every claim by hand. Read the next URL with the header x-claim-token to see when it is paid or why it was not.',
+      });
+
+    /** A claim on a recurring bounty: its period and limits (recurring.ts) in place of the board's 30 days and slots. */
+    const recurringClaim = (id: string, body: unknown, res: ExpressResponse): void => {
+      const on = recurringOn.find((r) => r.b.id === id);
+      if (!on) return void res.status(404).json({ error: 'not_found' });
+      const { b, start } = on;
+      const t = now();
+      const refuse = (error: string): void => void res.status(409).json({ error, nextPeriodOpensAt: nextPeriodOpensAt(bounties.store.forBounty(b.id), b, start, t) });
+      const period = claimPeriod(b, start, t);
+      if (!period) return refuse(t < start ? 'not_open' : 'closed');
+      const v = validateClaim(b, body);
+      if (!v.ok) return void res.status(400).json({ error: 'bad_request', detail: v.error });
+      const lease = ledger.get(v.claim.leaseId);
+      if (!lease) return void res.status(422).json({ error: 'unknown_lease' });
+      // Opened at 0: a home that was here before the bounty may claim, since only the period's own paid hours count.
+      const check = doorChecks(b, v.claim, lease, [], 0, bountyFirstParty, undefined);
+      if (!check.ok) return void res.status(check.status).json(check.body);
+      const homeId = lease.homeId!;
+      const home = recurringChecks(b, v.claim, homeId, ledger.all(), period, t, (id, from, to) => ledger.ticksSettledIn(id, from, to));
+      if (!home.ok) return void res.status(home.status).json(home.body);
+      const refusal = recurringRefusal(b, bounties.store.liveFor(b.id), { ...period, payoutWallet: v.claim.payoutWallet, homeId });
+      if (refusal) return refuse(refusal);
+      if (proofReused(bounties.store.all().filter((c) => c.state !== 'rejected'), v.claim)) return void res.status(409).json({ error: 'proof_already_used' });
+      const token = randomBytes(24).toString('hex');
+      accepted(res, bounties.store.add(b.id, v.claim, token, { ...period, payMicro: b.payMicro, homeId }), token);
+    };
+
+    app.post('/v1/bounties/:id/claims', (req, res) => {
+      if (!allowClaim(req.ip ?? 'unknown')) return void res.status(429).json({ error: 'rate_limited' });
+      const bounty = bountyById(req.params.id as string);
+      if (!bounty) return void res.status(404).json({ error: 'not_found' });
+      if (isRecurring(bounty)) return recurringClaim(bounty.id, req.body, res);
+      const status = publicBounty(bounties.store, bounty, bounties.opensAt, now()).status;
+      if (status !== 'open') return void res.status(409).json({ error: status });
+      const v = validateClaim(bounty, req.body);
+      if (!v.ok) return void res.status(400).json({ error: 'bad_request', detail: v.error });
+      const lease = ledger.get(v.claim.leaseId);
+      if (!lease) return void res.status(422).json({ error: 'unknown_lease' });
+      const listed = lease.homeId ? deps.residents?.store.get(lease.homeId)?.wallet : undefined;
+      const check = doorChecks(bounty, v.claim, lease, ledger.all(), bounties.opensAt, bountyFirstParty, listed);
+      if (!check.ok) return void res.status(check.status).json(check.body);
+      // Checked after the lease: payoutWallet is now the lease's own payer, so nobody can block another's wallet.
+      const live = bounties.store.all().filter((c) => c.state !== 'rejected');
+      const mine = live.filter((c) => c.bountyId === bounty.id);
+      if (mine.some((c) => c.leaseId === v.claim.leaseId || c.payoutWallet === v.claim.payoutWallet)) return void res.status(409).json({ error: 'already_claimed' });
+      if (v.claim.txHash !== undefined && live.some((c) => c.txHash === v.claim.txHash)) return void res.status(409).json({ error: 'tx_already_used' });
+      if (mine.filter((c) => c.state === 'pending').length >= PENDING_CAP) return void res.status(503).json({ error: 'full' });
+      const token = randomBytes(24).toString('hex');
+      accepted(res, bounties.store.add(bounty.id, v.claim, token), token);
+    });
+
+    app.get('/v1/bounty-claims/:id', (req, res) => {
+      if (!allowGet(req.ip ?? 'unknown')) return void res.status(429).json({ error: 'rate_limited' });
+      const id = req.params.id as string;
+      const c = bounties.store.get(id);
+      if (!c) return void res.status(404).json({ error: 'not_found' });
+      if (!bounties.store.tokenOk(id, req.get('x-claim-token'))) return void res.status(403).json({ error: 'bad_token' });
+      res.json(ownerClaim(c));
     });
   }
 
@@ -1672,6 +1832,9 @@ export function doorApp(deps: DoorDeps): express.Express {
     if (!existsSync(file)) return void res.status(404).json({ error: 'not_found' });
     res.type('application/json').send(readFileSync(file, 'utf8'));
   });
+
+  // The link in charterresident's Moltbook posts: its own path, so the log can tell its visitors from the rest.
+  app.get(CAMPAIGN_PATH, (_req, res) => void res.redirect(302, CAMPAIGN_TARGET));
 
   if (existsSync(webDir)) {
     // `extensions` lets /agents serve agents.html: the address an agent is handed has no file suffix.
