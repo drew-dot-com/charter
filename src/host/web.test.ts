@@ -331,6 +331,40 @@ test('headers named in Connection are stripped as hop-by-hop in both directions'
   }
 });
 
+test('Connection cannot strip the protected Host or framing headers in either direction', async () => {
+  let seenHeaders: IncomingMessage['headers'] = {};
+  let seenBody = '';
+  const up = createServer((req, res) => {
+    seenHeaders = req.headers;
+    void read(req).then((body) => {
+      seenBody = body;
+      res.writeHead(200, { connection: 'content-type, x-up-secret', 'content-type': 'text/plain', 'x-up-secret': 'drop', 'x-keep': 'yes' });
+      res.end('ok');
+    });
+  });
+  await new Promise<void>((resolve) => up.listen(0, '127.0.0.1', resolve));
+  const upPort = (up.address() as AddressInfo).port;
+  const r = await router(() => ({ port: upPort }));
+  try {
+    const res = await call(r.port, NAME, {
+      method: 'POST',
+      body: 'hello',
+      headers: { connection: 'Host, Content-Type, Content-Length', 'content-type': 'text/plain', 'content-length': '5' },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(seenBody, 'hello', 'the body is forwarded whole');
+    assert.equal(seenHeaders.host, NAME, 'the public Host is kept, not replaced with the home port');
+    assert.equal(seenHeaders['content-type'], 'text/plain');
+    assert.equal(seenHeaders['content-length'], '5');
+    assert.equal(res.headers['content-type'], 'text/plain', 'a Connection token does not strip the answer content type');
+    assert.equal(res.headers['x-up-secret'], undefined, 'an ordinary hop-by-hop header named in Connection is still stripped');
+    assert.equal(res.headers['x-keep'], 'yes');
+  } finally {
+    await r.close();
+    await new Promise<void>((resolve) => up.close(() => resolve()));
+  }
+});
+
 /** A home's own web server that counts what reaches it: in static mode nothing may. */
 async function tenantServer() {
   const seen: string[] = [];
