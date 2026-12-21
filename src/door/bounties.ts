@@ -261,7 +261,8 @@ export class BountyStore {
       this.readStamp = '';
       return;
     }
-    this.vanished = false;
+    // vanished is never cleared in this process: an empty file reappearing at the path does not
+    // restore the lost history, so add() keeps refusing until a restart reads a real ledger.
     const stamp = `${st.size}:${st.mtimeMs}:${st.ino}`;
     if (st.size === this.readBytes && stamp === this.readStamp) return;
     const buf = readFileSync(this.file);
