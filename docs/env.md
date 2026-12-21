@@ -35,7 +35,7 @@ steps: README.md, "Run a host".
 | `CHARTER_JOB_CPU` | no | `CHARTER_CPU` | CPUs each job that is not a home gets. Differs from `CHARTER_CPU`: the offer says so as `job.cpu`. |
 | `CHARTER_JOB_MEMORY_MIB` | no | `CHARTER_MEMORY_MIB` | Memory each job that is not a home gets, so a small job can run beside a large home. The offer says it as `job.memoryMiB`. Homes keep `CHARTER_MEMORY_MIB`. |
 | `CHARTER_RATTLE` | no | none | What this host does with [Rattle](https://github.com/anthropics/rattle): `run` (compiled Rattle programs run in its homes), `prove` (it runs `charter-job-rattle`), or both. The offer carries it as `rattle`. x86-64 only. `prove` needs `charter-job-rattle` in `CHARTER_ALLOW_IMAGES` and a job size (`CHARTER_JOB_MEMORY_MIB`, or `CHARTER_MEMORY_MIB` when that is unset) of at least 4096. Check both on the machine first with `deploy/rattle/check.sh`. |
-| `CHARTER_MAX_HOMES` | no | `0` | Homes live at once, counted inside `CHARTER_MAX_LEASES` (so at most that). `home.free` counts no more homes than lease slots left, so live job leases filling `CHARTER_MAX_LEASES` leave it 0. `0` offers no homes. The rows below are read only when it is above 0. |
+| `CHARTER_MAX_HOMES` | no | `0` | Homes live at once, counted inside `CHARTER_MAX_LEASES` (so at most that). `0` offers no homes. The rows below are read only when it is above 0. |
 | `CHARTER_HOME_SLEEP_MAX` | no | `0` | Homes that may use sleep at once. A sleeping home has no box and holds no slot, only its disk and port, and one paid hour keeps it 12 hours. `0` turns sleep off: no new sleep, while homes already asleep still wake on time. Count the disks first: free space must hold a full disk for every slot and every one of these, plus the kept disks of closed homes. The offer then says `home.sleep`. The door shows it and takes the calls only with `CHARTER_DOOR_SLEEP=1`. |
 | `CHARTER_HOME_DISK_GIB` | no | `2` | GiB of each new home's disk, 1 to 64; the offer advertises it as `home.diskGiB`. A new home is refused (`busy`, `no_disk`), and `home.free` counts no slot for it, unless the free space, less what every existing disk may still grow by, less this size, leaves 3 GiB. A disk that exists keeps its size. |
 | `CHARTER_HOME_ROOT` | no | off | `1`: every new home is also reached as `root`, apt works, and its system lives on its own disk. Refused unless `CHARTER_RUNTIME=runsc`. The offer says `home.root`. |
@@ -55,6 +55,8 @@ the offer `GET /v1/offer` answers is valid 45 min, and a malformed or unknown le
 a read-only root, no capabilities and `no-new-privileges`.
 With homes, the host also runs `sudo -n losetup` to attach each home's disk image; `deploy/host/install-home.sh`
 installs the sudo rule (`/etc/sudoers.d/charter-home`, that one command only).
+`home.free` counts no more homes than the lease slots left inside `CHARTER_MAX_LEASES`,
+so live job leases filling `CHARTER_MAX_LEASES` leave it 0.
 
 ## charter-door
 
