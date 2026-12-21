@@ -300,9 +300,44 @@ export async function rent(d: Deps, job: Job, referral?: string | null): Promise
 }
 
 const iso = (ms: unknown): string => (typeof ms === 'number' && Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 19) + 'Z' : 'unknown');
+// Mirrors cut() in src/door/mcp.ts: keep the two copies in step (the judge variant in
+// src/fund/judge.ts deliberately differs). Lone surrogates become U+FFFD by hand so this
+// needs no ES2024 String.prototype.toWellFormed (Node 21+); length never changes.
+const wellFormed = (t: string): string => {
+  let out = '';
+  for (let i = 0; i < t.length; i++) {
+    const code = t.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < t.length ? t.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) { out += t[i]! + t[i + 1]!; i++; }
+      else out += '\ufffd';
+    } else if (code >= 0xdc00 && code <= 0xdfff) out += '\ufffd';
+    else out += t[i]!;
+  }
+  return out;
+};
 const cut = (s: unknown): string => {
   const t = typeof s === 'string' ? s : '';
-  return t.length > MAX_TEXT ? `${t.slice(0, MAX_TEXT)}\n[cut: ${t.length - MAX_TEXT} more characters]` : t;
+  // Short text too: a lone surrogate under the cap (a JSON escape can carry one) is handed
+  // back well-formed, with no cut note; well-formed text passes through unchanged.
+  if (t.length <= MAX_TEXT) return wellFormed(t);
+  // Never inside a surrogate pair: an astral character straddling the cap is dropped whole, and counted.
+  // Lone low surrogates at the cap (reachable through JSON escapes) are dropped the same way, so the
+  // kept text stays well-formed; a low surrogate completing a pair inside the cap is kept.
+  let end = MAX_TEXT;
+  const code = t.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end--;
+  while (end > 0) {
+    const last = t.charCodeAt(end - 1);
+    const before = end > 1 ? t.charCodeAt(end - 2) : 0;
+    if (!(last >= 0xdc00 && last <= 0xdfff && !(before >= 0xd800 && before <= 0xdbff))) break;
+    end--;
+  }
+  // A lone surrogate just inside the cap (a high at end - 2, a high before a kept pair) is not
+  // trimmed by the checks above, so the kept prefix is made well-formed whole; its length, and so
+  // the cut count (UTF-16 code units, as the note now says), does not change.
+  const dropped = t.length - end;
+  return `${wellFormed(t.slice(0, end))}\n[cut: ${dropped} more UTF-16 code unit${dropped === 1 ? '' : 's'}]`;
 };
 
 export interface LeaseView {
