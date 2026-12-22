@@ -57,6 +57,20 @@ function signedAmount(header: string): bigint | undefined {
 /** The most of a door answer read: door answers are small JSON objects, never megabytes. */
 const MAX_ANSWER_BYTES = 16 * 1024 * 1024;
 
+/** Cancel a refused body without letting a hanging cancel hang the
+ * call, and without leaving the race timer holding the event loop. */
+async function cancelBounded(cancel: () => Promise<void> | undefined): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.resolve().then(cancel).catch(() => undefined),
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, 250); }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 /** `res`'s text, read a chunk at a time and refused past MAX_ANSWER_BYTES instead of buffered whole.
  * Refusals name their reason: `overCap` past the cap, `unreadable` when the body has no BYOB reader. */
 async function answerText(res: Response): Promise<{ text: string } | { overCap: true } | { unreadable: true }> {
@@ -65,7 +79,7 @@ async function answerText(res: Response): Promise<{ text: string } | { overCap: 
   const encoding = res.headers.get('content-encoding')?.trim().toLowerCase();
   const identity = !encoding || encoding.split(',').every((part) => part.trim() === 'identity');
   if (identity && declared !== null && declared > BigInt(MAX_ANSWER_BYTES)) {
-    await Promise.race([res.body?.cancel().catch(() => undefined), new Promise((resolve) => { setTimeout(resolve, 250); })]);
+    await cancelBounded(() => res.body?.cancel());
     return { overCap: true };
   }
   if (!res.body) return { text: '' };
@@ -81,7 +95,7 @@ async function answerText(res: Response): Promise<{ text: string } | { overCap: 
   try {
     reader = res.body.getReader({ mode: 'byob' }) as typeof reader;
   } catch {
-    await Promise.race([res.body.cancel().catch(() => undefined), new Promise((resolve) => { setTimeout(resolve, 250); })]);
+    await cancelBounded(() => res.body.cancel());
     return { unreadable: true };
   }
   // Decoded as chunks land, so retained memory is the text itself,
@@ -97,7 +111,7 @@ async function answerText(res: Response): Promise<{ text: string } | { overCap: 
       if (value.length === 0) {
         // A body yielding empty chunks forever must not loop unbounded.
         if (++emptyReads > 100) {
-          await Promise.race([reader.cancel().catch(() => undefined), new Promise((resolve) => { setTimeout(resolve, 250); })]);
+          await cancelBounded(() => reader.cancel());
           return { unreadable: true };
         }
         continue;
@@ -105,7 +119,7 @@ async function answerText(res: Response): Promise<{ text: string } | { overCap: 
       emptyReads = 0;
       size += value.length;
       if (size > MAX_ANSWER_BYTES) {
-        await Promise.race([reader.cancel().catch(() => undefined), new Promise((resolve) => { setTimeout(resolve, 250); })]);
+        await cancelBounded(() => reader.cancel());
         return { overCap: true };
       }
       parts.push(decoder.decode(value, { stream: true }));
