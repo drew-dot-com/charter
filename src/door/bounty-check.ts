@@ -180,7 +180,8 @@ export const liveCheckDeps: CheckDeps = {
     // A mixed-case signer must carry a valid EIP-55 checksum; an
     // all-lower/all-upper spelling carries none and is accepted as before.
     const spelled = receiptSigner.trim();
-    const checksummed = spelled !== spelled.toLowerCase() && spelled !== spelled.toUpperCase();
+    const hex = spelled.slice(2);
+    const checksummed = hex !== hex.toLowerCase() && hex !== hex.toUpperCase();
     if (checksummed && !isAddress(spelled, { strict: true })) throw new Error('the door names no receipt signer');
     return receiptSigner.trim().toLowerCase();
   },
