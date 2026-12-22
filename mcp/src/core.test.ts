@@ -818,3 +818,12 @@ test('sleep and wake refusals are said in words, and a lost answer is not called
   assert.equal(v.asleep, undefined);
   assert.deepEqual(d.posts.at(-1), { path: `/v1/leases/${ID}/wake`, json: {} });
 });
+
+test('output keeps a whole emoji at the limit or leaves it entirely in the cut', async () => {
+  const prefix = 'a'.repeat(MAX_TEXT - 1);
+  const stderr = 'b'.repeat(MAX_TEXT - 2) + '😀';
+  const d = fake({ [`/v1/leases/${ID}/output/0`]: part({ stdout: prefix + '😀!', stderr }) });
+  const out = (await output(d, ID, 1)) as { stdout: string; stderr: string };
+  assert.equal(out.stdout.slice(prefix.length), '\n[cut: 3 more characters]');
+  assert.equal(out.stderr, stderr);
+});

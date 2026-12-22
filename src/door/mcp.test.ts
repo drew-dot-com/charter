@@ -312,3 +312,21 @@ test('charter_lease shows a Rattle job\'s verdict without the program, and chart
     await d.close();
   }
 });
+
+test('charter_lease leaves a straddling emoji entirely in the cut', async () => {
+  const prefix = 'a'.repeat(19_999);
+  const data = Buffer.from(JSON.stringify({ stdout: prefix + '😀!' })).toString('base64');
+  const d = await start({}, host({
+    status: async () => ({ leaseId: LEASE, state: 'done', outputParts: 1 } as Lease),
+    outputPart: async (_id, part) => ({ part, parts: 1, data }),
+  }));
+  try {
+    await d.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] });
+    const c = await d.client();
+    const r = await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } });
+    assert.equal(isError(r), false, textOf(r));
+    assert.match(JSON.parse(textOf(r)).output.stdout.slice(prefix.length), /^\n\[cut: 3 more characters;/);
+  } finally {
+    await d.close();
+  }
+});
