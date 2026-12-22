@@ -148,9 +148,9 @@ export const liveCheckDeps: CheckDeps = {
     } catch {
       throw new Error('the door answered with no readable receipt signer');
     }
-    if (typeof receiptSigner !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(receiptSigner.trim()))
+    if (typeof receiptSigner !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(receiptSigner.trim()) || /^0x0{40}$/i.test(receiptSigner.trim()))
       throw new Error('the door names no receipt signer');
-    return receiptSigner.trim();
+    return receiptSigner.trim().toLowerCase();
   },
 };
 
