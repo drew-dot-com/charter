@@ -207,6 +207,8 @@ test('a door answer past 16 MiB is stopped instead of buffered whole, status kep
   const a = await c.get('/v1/big');
   assert.equal(a.status, 200);
   assert.equal(a.body, null, 'an over-cap answer parses as no body, like an unparseable one');
+  assert.equal(a.overCap, true, 'past the cap is named overCap');
+  assert.equal(a.unreadable, undefined, 'past the cap is not named unreadable');
   assert.equal(cancelled, true, 'the reader is cancelled once the cap is crossed');
   const { f: f2 } = fake({}, (u) =>
     u.endsWith('/v1/big') ? json(200, { ok: true }, { 'content-length': String(64 * 1024 * 1024) }) : undefined,
@@ -265,7 +267,8 @@ test('a door answer without BYOB is refused unread, not pulled whole through a d
   const { f } = fake({}, (u) => (u.endsWith('/v1/big') ? new Response(body) : undefined));
   const a = await (await mk(f)).get('/v1/big');
   assert.equal(a.body, null);
-  assert.equal(a.overCap, true, 'a non-BYOB body is refused like an over-cap one');
+  assert.equal(a.unreadable, true, 'a non-BYOB body is named unreadable');
+  assert.equal(a.overCap, undefined, 'a small non-BYOB body is not misreported as over-cap');
   assert.equal(cancelled, true, 'the body is cancelled without being read');
   assert.ok(pulls <= 1, `pulled ${pulls} times, the oversized chunk is never drained`);
 });
