@@ -186,6 +186,7 @@ test('hostRegistrar logs the door\'s named refusal reason, and only that shape',
     () => Response.json({ error: 'bad_offer', reason: 'proxy words' }, { status: 502 }),
     () => new Response('{ "error" : "bad_offer" , "reason" : "' + 's'.repeat(2000) + '" }', { status: 400 }),
     () => Response.json({ error: 'bad_url', reason: 'a\u17b4b\u17b5c\ufff0d\u{1bca0}e\u{1d173}f' }, { status: 400 }),
+    () => new Response('{\n  "error" : "bad_offer",\n  "reason" : "openPrice must be a positive amount",\n  "pad" : "' + 'p'.repeat(2000) + '"\n}', { status: 400 }),
   ];
   const r = hostRegistrar({
     doorUrl: DOOR_URL,
@@ -194,7 +195,7 @@ test('hostRegistrar logs the door\'s named refusal reason, and only that shape',
     fetch: (async () => answers.shift()!()) as typeof fetch,
     schedule: () => () => undefined,
   });
-  for (let i = 0; i < 14; i++) assert.equal(await r.register(), false);
+  for (let i = 0; i < 15; i++) assert.equal(await r.register(), false);
   r.stop();
   assert.equal(
     logs[0],
@@ -219,6 +220,7 @@ test('hostRegistrar logs the door\'s named refusal reason, and only that shape',
   assert.equal(logs[11], `register with ${DOOR_URL} answered 502; trying again in 60 s`, 'a 5xx body is not logged as the door refusal');
   assert.ok(logs[12]!.startsWith(`register with ${DOOR_URL} answered 400 (bad_offer: ${'s'.repeat(160)}`), 'a spaced refusal past the bounded read still logs its reason');
   assert.ok(logs[13]!.includes('(bad_url: a b c d e f)'), logs[13]);
+  assert.ok(logs[14]!.startsWith(`register with ${DOOR_URL} answered 400 (bad_offer: openPrice must be a positive amount)`), 'a pretty-printed refusal cut mid-pad still logs both fields');
 });
 
 test('a refusal in one oversized chunk is pulled in bounded reads, and a hanging cancel does not hang register()', async () => {
