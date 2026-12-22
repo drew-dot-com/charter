@@ -443,8 +443,12 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
       log(`paid call ${path} failed ${signed ? 'after' : 'before'} a payment was signed: ${String((e as Error)?.message ?? e).slice(0, 160)}`);
       // The too-large refusal carries the do-not-retry warning and its typed
       // flag; wrapping it in PayError would slice the warning away on the one
-      // path where a blind retry can double-pay.
-      if (e instanceof AnswerTooLargeError) throw e;
+      // path where a blind retry can double-pay. But that only holds once a
+      // payment was signed: unsigned, the typed error would also keep the
+      // spend reservation, counting money never signed against the day cap.
+      // Unsigned wraps as PayError(..., false) below, warning text kept, so
+      // core releases the reservation.
+      if (e instanceof AnswerTooLargeError && signed) throw e;
       throw new PayError(
         `${String((e as Error)?.message ?? e).slice(0, 300)}. ${signed ? 'A signed payment had left, so it is counted against the day in case it settles.' : 'No payment was signed; nothing was charged.'}`,
         signed,

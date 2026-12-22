@@ -964,3 +964,13 @@ test('a signed answer past the body cap is counted as spent and warned not to re
   assert.match(r.text, /do not retry it blindly/);
   assert.equal(fileSpendBook(o.spendFile, o.maxDay).spent(today()), 7000n, 'the signed oversized answer still counts against the spend book');
 });
+
+test('an unsigned answer past the body cap releases the spend reservation', async () => {
+  const o = options();
+  const d = door({ '/v1/offers': [OFFER] }, { post: () => new Response('{}', { status: 500, headers: { 'content-length': String(MAX_DOOR_BODY_BYTES + 1) } }) });
+  const r = await (await connect(o, d.fetchFn)).call('charter_run_python', { script: 'x' });
+  assert.equal(r.isError, true);
+  assert.equal(d.seen.signed.length, 0, 'nothing was signed');
+  assert.match(r.text, /over \d+ bytes.*No payment was signed; nothing was charged/s);
+  assert.equal(fileSpendBook(o.spendFile, o.maxDay).spent(today()), 0n, 'the unsigned oversized answer releases the reservation');
+});
