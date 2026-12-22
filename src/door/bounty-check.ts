@@ -83,23 +83,36 @@ const MAX_DOOR_BYTES = 64 * 1024;
 
 /** `res`'s text up to `cap` bytes, read a chunk at a time instead of buffered whole; `over` past the cap, reader cancelled. */
 async function answerText(res: Response, cap: number): Promise<{ text: string; over: boolean }> {
-  const declared = Number(res.headers.get('content-length'));
+  const declaredText = res.headers.get('content-length')?.trim() ?? '';
+  const declared = /^\d+$/.test(declaredText) ? Number(declaredText) : Number.NaN;
   const encoding = res.headers.get('content-encoding')?.trim().toLowerCase();
-  if ((!encoding || encoding === 'identity') && Number.isFinite(declared) && declared > cap) {
+  const identity = !encoding || encoding.split(',').every((part) => part.trim() === 'identity');
+  if (identity && Number.isFinite(declared) && declared > cap) {
     await res.body?.cancel().catch(() => undefined);
     return { text: '', over: true };
   }
   if (!res.body) return { text: '', over: false };
-  const reader = res.body.getReader();
+  // A BYOB reader bounds each read itself, so one oversized chunk is
+  // never pulled whole; streams without BYOB fall back to counting.
+  let reader: {
+    read(view?: Uint8Array): Promise<ReadableStreamReadResult<Uint8Array>>;
+    cancel(): Promise<void>;
+    releaseLock(): void;
+  };
+  try {
+    reader = res.body.getReader({ mode: 'byob' }) as typeof reader;
+  } catch {
+    reader = res.body.getReader() as typeof reader;
+  }
   const chunks: Uint8Array[] = [];
   let size = 0;
   for (;;) {
-    const { done, value } = await reader.read();
+    const { done, value } = await reader.read(new Uint8Array(Math.min(64 * 1024, cap - size + 1)));
     if (done) break;
     if (size + value.length > cap) {
-      const keep = value.subarray(0, cap - size);
+      const keep = Uint8Array.from(value.subarray(0, cap - size));
       if (keep.length) chunks.push(keep);
-      await reader.cancel().catch(() => undefined);
+      await Promise.race([reader.cancel().catch(() => undefined), new Promise((resolve) => { setTimeout(resolve, 250); })]);
       return { text: new TextDecoder().decode(Buffer.concat(chunks)), over: true };
     }
     size += value.length;
