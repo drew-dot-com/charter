@@ -184,6 +184,29 @@ test('pay() reports the exact amount it signed on a 2xx answer, and none on a re
   assert.equal((await (await mk(free)).pay('/v1/free', {})).paid, undefined, 'nothing asked, nothing paid');
 });
 
+test('pay() keeps paid and tx on an over-cap 2xx answer', async () => {
+  const offer = {
+    x402Version: 2, error: 'payment required', resource: { url: 'https://door.test/v1/rent' },
+    accepts: [{ ...req(), maxTimeoutSeconds: 300, extra: { name: 'USD Coin', version: '2' } }],
+  };
+  const receipt = Buffer.from(JSON.stringify({ success: true, transaction: '0xabc123', network: BASE })).toString('base64');
+  const { f } = fake({}, (u, init) => {
+    if (!u.endsWith('/v1/rent')) return undefined;
+    const signed = init?.headers ? new Headers(init.headers).get('payment-signature') : null;
+    return signed
+      ? json(200, { leaseId: 'x' }, { 'content-length': String(64 * 1024 * 1024), 'payment-response': receipt })
+      : json(402, {}, { 'payment-required': Buffer.from(JSON.stringify(offer)).toString('base64') });
+  });
+  const f2 = (async (input: RequestInfo | URL, init?: RequestInit) =>
+    input instanceof Request ? f(input.url, { method: input.method, headers: input.headers }) : f(input, init)) as typeof fetch;
+  const a = await (await mk(f2)).pay('/v1/rent', { a: 1 });
+  assert.equal(a.status, 200);
+  assert.equal(a.body, null);
+  assert.equal(a.overCap, true);
+  assert.equal(a.paid, 7000n, 'a possibly settled pay still reports what it signed');
+  assert.equal(a.tx, '0xabc123', 'the payment receipt survives the refused body');
+});
+
 test('a door answer past 16 MiB is stopped instead of buffered whole, status kept and body null', async () => {
   let cancelled = false;
   const chunk = new TextEncoder().encode(' '.repeat(1024 * 1024));
