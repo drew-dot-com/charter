@@ -156,6 +156,10 @@ test('the live signer read stops an endless door answer at the cap instead of bu
     await assert.rejects(liveCheckDeps.signer(), /past the receipt-signer cap/, 'a respelled Identity encoding still refuses a declared length over the cap before reading');
     globalThis.fetch = (async () => new Response(JSON.stringify({ receiptSigner: ME }))) as typeof fetch;
     assert.equal(await liveCheckDeps.signer(), ME);
+    globalThis.fetch = (async () => new Response(JSON.stringify({ receiptSigner: ` ${ME} ` }))) as typeof fetch;
+    assert.equal(await liveCheckDeps.signer(), ME, 'a padded signer reads as the address it names');
+    globalThis.fetch = (async () => new Response(JSON.stringify({ receiptSigner: '0xabc' }))) as typeof fetch;
+    await assert.rejects(liveCheckDeps.signer(), /names no receipt signer/, 'a non-address signer is refused here, not downstream');
   } finally {
     globalThis.fetch = real;
   }
