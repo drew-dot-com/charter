@@ -89,7 +89,10 @@ async function answerText(res: Response, cap: number): Promise<{ text: string; o
   const encoding = res.headers.get('content-encoding')?.trim().toLowerCase();
   const identity = !encoding || encoding.split(',').every((part) => part.trim() === 'identity');
   if (identity && Number.isFinite(declared) && declared > cap) {
-    await res.body?.cancel().catch(() => undefined);
+    await Promise.race([
+      res.body?.cancel().catch(() => undefined),
+      new Promise((resolve) => { setTimeout(resolve, 250); }),
+    ]);
     return { text: '', over: true };
   }
   if (!res.body) return { text: '', over: false };
@@ -144,7 +147,10 @@ export const liveCheckDeps: CheckDeps = {
       throw new Error(timedOut ? 'the door timed out when asked for its receipt signer' : 'the door could not be reached for its receipt signer');
     }
     if (!r.ok) {
-      await r.body?.cancel().catch(() => undefined);
+      await Promise.race([
+        r.body?.cancel().catch(() => undefined),
+        new Promise((resolve) => { setTimeout(resolve, 250); }),
+      ]);
       throw new Error(`the door answered ${r.status} when asked for its receipt signer`);
     }
     let answer: { text: string; over: boolean };
