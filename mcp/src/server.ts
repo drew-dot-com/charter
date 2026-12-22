@@ -234,8 +234,9 @@ async function body(res: Response): Promise<any> {
   }
   let text: string;
   if (res.body === null) {
-    text = await res.text();
-    if (Buffer.byteLength(text, 'utf8') > MAX_DOOR_BODY_BYTES) throw tooLarge();
+    // A real fetch null body has no payload; never call text() on it, which
+    // an injected response could resolve to an unbounded string.
+    text = '';
   } else {
     const reader = res.body.getReader();
     const chunks: Uint8Array[] = [];

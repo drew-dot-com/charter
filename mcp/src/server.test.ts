@@ -884,3 +884,14 @@ test('a BOM-prefixed door answer parses as it did through res.text()', async () 
   const { actions } = build(options(), () => {}, fetchFn);
   assert.ok(JSON.stringify(await actions.offers()).includes('host:one'));
 });
+
+test('a body-less door answer is empty, never read through text()', async () => {
+  let textCalled = false;
+  const fetchFn = (async () => {
+    const res = new Response(null, { status: 200 });
+    res.text = async () => { textCalled = true; return 'x'.repeat(MAX_DOOR_BODY_BYTES + 1); };
+    return res;
+  }) as typeof fetch;
+  await assert.rejects(build(options(), () => {}, fetchFn).actions.offers(), /GET \/v1\/offers answered 200/);
+  assert.equal(textCalled, false, 'text() is never called on a null body');
+});
