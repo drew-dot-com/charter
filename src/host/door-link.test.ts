@@ -216,3 +216,48 @@ test('hostRegistrar logs the door\'s named refusal reason, and only that shape',
   assert.ok(!/[\ud800-\udbff](?![\udc00-\udfff])/.test(logs[10]!), 'truncation never leaves a lone surrogate');
   assert.equal(logs[11], `register with ${DOOR_URL} answered 502; trying again in 60 s`, 'a 5xx body is not logged as the door refusal');
 });
+
+test('a refusal in one oversized chunk is pulled in bounded reads, and a hanging cancel does not hang register()', async () => {
+  const logs: string[] = [];
+  let pulled = 0;
+  const payload = new TextEncoder().encode('{"error":"bad_offer","reason":"' + 'y'.repeat(64 * 1024) + '"}');
+  const oversized = new ReadableStream<Uint8Array>({
+    type: 'bytes',
+    pull(controller) {
+      const view = controller.byobRequest?.view;
+      if (view) {
+        pulled += view.byteLength;
+        new Uint8Array(view.buffer, view.byteOffset, view.byteLength).set(payload.subarray(pulled - view.byteLength, pulled));
+        controller.byobRequest.respond(view.byteLength);
+      } else {
+        pulled += payload.byteLength;
+        controller.enqueue(payload);
+      }
+    },
+  });
+  const hangingCancel = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"error":"bad_url","reason":"' + 'z'.repeat(4096) + '"}'));
+    },
+    cancel() {
+      return new Promise<void>(() => undefined); // never settles
+    },
+  });
+  const answers = [
+    () => new Response(oversized, { status: 400 }),
+    () => new Response(hangingCancel, { status: 400 }),
+  ];
+  const r = hostRegistrar({
+    doorUrl: DOOR_URL,
+    hostUrl: 'https://host.example',
+    log: (m) => logs.push(m),
+    fetch: (async () => answers.shift()!()) as typeof fetch,
+    schedule: () => () => undefined,
+  });
+  assert.equal(await r.register(), false);
+  assert.ok(pulled <= 1024, `pulled ${pulled}, bounded by the 1 KiB refusal read`);
+  assert.ok(logs[0]!.includes('(bad_offer:'), logs[0]);
+  assert.equal(await r.register(), false, 'a hanging cancel does not hang register()');
+  assert.ok(logs[1]!.includes('(bad_url:'), logs[1]);
+  r.stop();
+});

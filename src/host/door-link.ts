@@ -71,12 +71,23 @@ async function refusalDetail(res: Response): Promise<string | undefined> {
 
 async function refusalDetailInner(res: Response): Promise<string | undefined> {
   if (!res.body) return undefined;
-  const reader = res.body.getReader();
+  // A BYOB reader bounds each read itself, so one oversized chunk is
+  // never pulled whole; streams without BYOB fall back to counting.
+  let reader: {
+    read(view?: Uint8Array): Promise<ReadableStreamReadResult<Uint8Array>>;
+    cancel(): Promise<void>;
+    releaseLock(): void;
+  };
+  try {
+    reader = res.body.getReader({ mode: 'byob' }) as typeof reader;
+  } catch {
+    reader = res.body.getReader() as typeof reader;
+  }
   // A dedicated deadline: a trickling body must not delay retry scheduling.
   const deadline = Date.now() + 1500;
-  const readChunk = () =>
+  const readChunk = (viewBytes: number) =>
     Promise.race([
-      reader.read(),
+      reader.read(new Uint8Array(viewBytes)),
       new Promise<never>((_, reject) => {
         const t = setTimeout(() => reject(new Error('refusal read deadline')), Math.max(0, deadline - Date.now()));
         t.unref?.();
@@ -86,7 +97,7 @@ async function refusalDetailInner(res: Response): Promise<string | undefined> {
   let read = 0;
   try {
     while (read < REFUSAL_READ_BYTES) {
-      const { done, value } = await readChunk();
+      const { done, value } = await readChunk(REFUSAL_READ_BYTES - read);
       if (done) break;
       const kept = value.subarray(0, REFUSAL_READ_BYTES - read);
       chunks.push(Uint8Array.from(kept)); // copy: a view would retain the whole chunk
@@ -95,7 +106,12 @@ async function refusalDetailInner(res: Response): Promise<string | undefined> {
   } catch {
     return undefined; // the timeout, or a body that broke mid-read: the status alone is logged
   } finally {
-    await reader.cancel().catch(() => undefined);
+    // A cancel that never settles must not hang register() past the deadline.
+    await Promise.race([
+      reader.cancel().catch(() => undefined),
+      new Promise((resolve) => { setTimeout(resolve, 250); }),
+    ]);
+    try { reader.releaseLock(); } catch { /* already released */ }
   }
   const text = new TextDecoder().decode(Buffer.concat(chunks));
   let body: unknown;
