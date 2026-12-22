@@ -258,6 +258,28 @@ test('every fetch passes redirect error', async () => {
   assert.equal(calls[0].init.redirect, 'error');
 });
 
+test('an answer that never sends headers times out instead of hanging', async () => {
+  // The fake models the deadline signal firing: it only settles by
+  // rejecting with the TimeoutError an aborted fetch produces, and it
+  // asserts the client actually passed an abort signal to wait on.
+  let sawSignal = false;
+  const fn = (async (_url: unknown, init?: RequestInit) => {
+    sawSignal = init?.signal instanceof AbortSignal;
+    throw new DOMException('The operation timed out.', 'TimeoutError');
+  }) as unknown as typeof fetch;
+  await assert.rejects(
+    new MoltbookClient('k', fn).home(),
+    (e: unknown) => e instanceof MoltbookError && e.status === 0 && /timed out waiting for an answer/.test(e.message) && !/may already have been processed/.test(e.message),
+    'a pre-headers stall is named as a timeout, not a generic network error',
+  );
+  assert.equal(sawSignal, true, 'the fetch carries the deadline signal');
+  await assert.rejects(
+    new MoltbookClient('k', fn).createPost('agents', 'T', 'B'),
+    (e: unknown) => e instanceof MoltbookError && /timed out waiting for an answer; the request may already have been processed, do not retry it blindly/.test(e.message),
+    'a timed-out mutating call warns against a blind retry',
+  );
+});
+
 test('comment: the live shape (2026-12-13) has no verification_required flag; a pending status with a challenge is a challenge', async () => {
   // What POST /posts/:id/comments answered on 2026-12-13: no flag anywhere, the challenge under comment.verification.
   const live = {

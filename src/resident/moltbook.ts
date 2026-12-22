@@ -234,14 +234,23 @@ export class MoltbookClient {
     const headers: Record<string, string> = { Authorization: `Bearer ${this.apiKey}`, Accept: 'application/json' };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     let res: Response;
+    // The deadline covers the wait for headers too, not only the body
+    // read in answerText: a server that accepts the connection but
+    // never answers must not stall the resident loop forever.
+    const signal = AbortSignal.timeout(ANSWER_READ_MS);
     try {
       res = await this.fetchFn(this.base + path, {
         method,
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
         redirect: 'error',
+        signal,
       });
-    } catch {
+    } catch (e) {
+      const timedOut = signal.aborted || (e instanceof Error && e.name === 'TimeoutError');
+      if (timedOut) {
+        throw new MoltbookError(0, `${method} ${path} timed out waiting for an answer${method !== 'GET' ? '; the request may already have been processed, do not retry it blindly' : ''}`);
+      }
       throw new MoltbookError(0, `${method} ${path} failed: network error`);
     }
     const answer = await answerText(res);
