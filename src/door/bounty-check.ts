@@ -83,7 +83,7 @@ export async function checkNetworkWeek(doc: unknown, ctx: { periodStart: number;
 const MAX_DOOR_BYTES = 64 * 1024;
 
 /** `res`'s text up to `cap` bytes, read a chunk at a time instead of buffered whole; `over` past the cap, reader cancelled. */
-async function answerText(res: Response, cap: number): Promise<{ text: string; over: boolean }> {
+async function answerText(res: Response, cap: number): Promise<{ text: string; over: boolean; unreadable?: boolean }> {
   const declaredText = res.headers.get('content-length')?.trim() ?? '';
   const declared = /^\d+$/.test(declaredText) ? BigInt(declaredText) : null;
   const encoding = res.headers.get('content-encoding')?.trim().toLowerCase();
@@ -109,7 +109,7 @@ async function answerText(res: Response, cap: number): Promise<{ text: string; o
     reader = res.body.getReader({ mode: 'byob' }) as typeof reader;
   } catch {
     await Promise.race([res.body.cancel().catch(() => undefined), new Promise((resolve) => { setTimeout(resolve, 250); })]);
-    return { text: '', over: true };
+    return { text: '', over: false, unreadable: true };
   }
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -160,13 +160,14 @@ export const liveCheckDeps: CheckDeps = {
       ]);
       throw new Error(`the door answered ${r.status} when asked for its receipt signer`);
     }
-    let answer: { text: string; over: boolean };
+    let answer: { text: string; over: boolean; unreadable?: boolean };
     try {
       answer = await answerText(r, MAX_DOOR_BYTES);
     } catch (error) {
       const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
       throw new Error(timedOut ? 'the door timed out when asked for its receipt signer' : 'the door could not be reached for its receipt signer');
     }
+    if (answer.unreadable) throw new Error('the door answer could not be read within bounds when asked for its receipt signer');
     if (answer.over) throw new Error('the door answered past the receipt-signer cap');
     let receiptSigner: unknown;
     try {

@@ -202,7 +202,7 @@ test('the live signer read stops an endless door answer at the cap instead of bu
           },
         }),
       )) as typeof fetch;
-    await assert.rejects(liveCheckDeps.signer(), /past the receipt-signer cap/, 'a non-BYOB answer is refused unread');
+    await assert.rejects(liveCheckDeps.signer(), /could not be read within bounds/, 'a non-BYOB answer is refused unread and not mislabelled over-cap');
     assert.equal(cancelled, true, 'the non-BYOB body is cancelled without being read');
     assert.ok(pulls <= 1, `pulled ${pulls} times, the oversized chunk is never drained`);
   } finally {
