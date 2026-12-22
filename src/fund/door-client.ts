@@ -14,7 +14,7 @@ const PAID_MS = 60_000;
 const FREE_MS = 20_000;
 
 /** `paid`: micro-USDC this call signed, on a 2xx answer (what an `exact` payment settles). */
-export interface Answer { status: number; body: any; tx?: string; paid?: bigint }
+export interface Answer { status: number; body: any; tx?: string; paid?: bigint; overCap?: boolean }
 export interface DoorClient {
   /** A free read. `headers` is for the one read that carries a token (a grant's owner view). */
   get(path: string, headers?: Record<string, string>): Promise<Answer>;
@@ -56,9 +56,11 @@ const MAX_ANSWER_BYTES = 16 * 1024 * 1024;
 
 /** `res`'s text, read a chunk at a time and refused past MAX_ANSWER_BYTES instead of buffered whole; null past the cap. */
 async function answerText(res: Response): Promise<string | null> {
-  const declared = Number(res.headers.get('content-length'));
+  const declaredText = res.headers.get('content-length')?.trim() ?? '';
+  const declared = /^\d+$/.test(declaredText) ? Number(declaredText) : Number.NaN;
   const encoding = res.headers.get('content-encoding')?.trim().toLowerCase();
-  if ((!encoding || encoding === 'identity') && Number.isFinite(declared) && declared > MAX_ANSWER_BYTES) {
+  const identity = !encoding || encoding.split(',').every((part) => part.trim() === 'identity');
+  if (identity && Number.isFinite(declared) && declared > MAX_ANSWER_BYTES) {
     await res.body?.cancel().catch(() => undefined);
     return null;
   }
@@ -66,15 +68,19 @@ async function answerText(res: Response): Promise<string | null> {
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.length;
-    if (size > MAX_ANSWER_BYTES) {
-      await reader.cancel().catch(() => undefined);
-      return null;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > MAX_ANSWER_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
     }
-    chunks.push(value);
+  } finally {
+    reader.releaseLock();
   }
   // TextDecoder strips a leading BOM, as res.text() did; Buffer.toString keeps it.
   return new TextDecoder().decode(Buffer.concat(chunks));
@@ -88,7 +94,7 @@ async function answer(res: Response): Promise<Answer> {
   } catch {
     body = null;
   }
-  return { status: res.status, body };
+  return text === null ? { status: res.status, body, overCap: true } : { status: res.status, body };
 }
 
 function cleanUrl(u: string): string {
