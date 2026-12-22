@@ -376,6 +376,33 @@ test('an answer in one oversized chunk is pulled in bounded reads, and a hanging
   assert.ok(pulled <= 8 * 1024 * 1024 + 64 * 1024, `pulled ${pulled}, bounded by the cap plus one read view`);
 });
 
+test('an endless empty-chunk answer is refused instead of looping', async () => {
+  // Modelled with a fake reader: a BYOB respond(0) is EOF, so only a
+  // reader resolving empty chunks immediately can spin the loop.
+  let reads = 0;
+  let cancelled = false;
+  const fn = (async () => ({
+    status: 200,
+    ok: true,
+    headers: new Headers({ 'content-type': 'application/json' }),
+    body: {
+      getReader: () => ({
+        read: async () => { reads += 1; return { done: false, value: new Uint8Array(0) }; },
+        cancel: async () => { cancelled = true; },
+        releaseLock: () => undefined,
+      }),
+      cancel: async () => undefined,
+    },
+  })) as unknown as typeof fetch;
+  await assert.rejects(
+    new MoltbookClient('k', fn).home(),
+    (e: unknown) => e instanceof MoltbookError && /could not be read to the end/.test(e.message),
+    'an endless empty-chunk body is named as a read failure, not a hang',
+  );
+  assert.ok(reads <= 1025, `refused after ${reads} empty reads, bounded`);
+  assert.equal(cancelled, true, 'the spinning reader was cancelled');
+});
+
 test('more than a hundred empty chunks before the data still read the answer', async () => {
   // A BYOB respond(0) is EOF, so empty chunks are modelled with a fake
   // reader like the interleaved test below.

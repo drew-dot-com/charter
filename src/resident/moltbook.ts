@@ -41,23 +41,33 @@ async function answerText(res: Response): Promise<{ text: string } | { failure: 
   const chunks: Uint8Array[] = [];
   let size = 0;
   const deadline = Date.now() + ANSWER_READ_MS;
+  let emptyReads = 0;
   try {
     for (;;) {
+      // Check the deadline explicitly: an immediately-resolving empty
+      // read wins the race below as a microtask against a 0 ms timer,
+      // so the timer alone never fires once the deadline has passed.
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new Error('answer read deadline');
       const view = new Uint8Array(Math.min(64 * 1024, MAX_ANSWER_BYTES - size + 1));
       let timer: ReturnType<typeof setTimeout> | undefined;
       const { done, value } = await Promise.race([
         reader.read(view),
-        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('answer read deadline')), Math.max(0, deadline - Date.now())); }),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('answer read deadline')), remaining); }),
       ]).finally(() => clearTimeout(timer));
       if (done) break;
       if (value.length === 0) {
-        // Empty chunks are legal and not a stall: yield so a stream
-        // resolving empties immediately cannot spin past the deadline
-        // timer, but never refuse a body for them; the deadline above
-        // bounds a body that truly never delivers.
+        // Empty chunks are legal in small numbers (see the tests), but
+        // an endless empty-chunk body makes no progress: bound the
+        // consecutive run and refuse it as a read failure instead of
+        // spinning. Yield so a stream resolving empties immediately
+        // cannot starve the deadline timer either.
+        emptyReads += 1;
+        if (emptyReads > 1024) throw new Error('answer read made no progress');
         await new Promise((resolve) => { setTimeout(resolve, 0); });
         continue;
       }
+      emptyReads = 0;
       size += value.length;
       if (size > MAX_ANSWER_BYTES) {
         await Promise.race([
