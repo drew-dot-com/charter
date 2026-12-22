@@ -225,10 +225,12 @@ export const MAX_DOOR_BODY_BYTES = 16 * 1024 * 1024;
 /** A door answer past MAX_DOOR_BODY_BYTES, refused instead of buffered whole. */
 export class AnswerTooLargeError extends Error {
   readonly tooLarge = true;
-  constructor(mutating: boolean) {
+  readonly unsupportedBody: boolean;
+  constructor(mutating: boolean, unsupportedBody = false) {
     super(
-      `the door's answer is over ${MAX_DOOR_BODY_BYTES} bytes; not read further${mutating ? '; the request may already have been processed, do not retry it blindly' : ''}`,
+      `${unsupportedBody ? "the door's answer body cannot be read with a bounded reader" : `the door's answer is over ${MAX_DOOR_BODY_BYTES} bytes`}; not read further${mutating ? '; the request may already have been processed, do not retry it blindly' : ''}`,
     );
+    this.unsupportedBody = unsupportedBody;
     this.name = 'AnswerTooLargeError';
   }
 }
@@ -270,7 +272,7 @@ async function body(res: Response, mutating = false): Promise<any> {
         res.body.cancel().catch(() => undefined),
         new Promise((resolve) => { setTimeout(resolve, 250); }),
       ]);
-      throw tooLarge();
+      throw new AnswerTooLargeError(mutating, true);
     }
     const chunks: Uint8Array[] = [];
     let total = 0;
@@ -420,6 +422,10 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
       parsed = await body(res, true);
     } catch (e) {
       log(`paid call ${path} failed ${signed ? 'after' : 'before'} a payment was signed: ${String((e as Error)?.message ?? e).slice(0, 160)}`);
+      // The too-large refusal carries the do-not-retry warning and its typed
+      // flag; wrapping it in PayError would slice the warning away on the one
+      // path where a blind retry can double-pay.
+      if (e instanceof AnswerTooLargeError) throw e;
       throw new PayError(
         `${String((e as Error)?.message ?? e).slice(0, 300)}. ${signed ? 'A signed payment had left, so it is counted against the day in case it settles.' : 'No payment was signed; nothing was charged.'}`,
         signed,

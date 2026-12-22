@@ -931,7 +931,11 @@ test('a door answer without BYOB is refused unread, and a hanging cancel does no
     pull(c) { pulls += 1; c.enqueue(new Uint8Array(64 * 1024 * 1024).fill(0x61)); },
     cancel() { cancelled = true; },
   }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
-  await assert.rejects(build(options(), () => {}, fetchFn).actions.offers(), AnswerTooLargeError, 'a non-BYOB answer is refused unread');
+  await assert.rejects(
+    build(options(), () => {}, fetchFn).actions.offers(),
+    (e: unknown) => e instanceof AnswerTooLargeError && e.unsupportedBody && /bounded reader/.test(e.message) && !/over \d+ bytes/.test(e.message),
+    'a non-BYOB answer is refused unread and named as an unsupported body, not as over the cap',
+  );
   assert.equal(cancelled, true, 'the non-BYOB body is cancelled without being read');
   assert.ok(pulls <= 1, `pulled ${pulls} times, the oversized chunk is never drained`);
   const hanging = (async () => new Response(new ReadableStream({ cancel: () => new Promise<void>(() => undefined) }), {
