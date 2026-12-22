@@ -279,8 +279,16 @@ async function body(res: Response, mutating = false): Promise<any> {
     try {
       for (;;) {
         const view = new Uint8Array(Math.min(64 * 1024, MAX_DOOR_BODY_BYTES - total + 1));
-        const { done, value } = await reader.read(view);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const { done, value } = await Promise.race([
+          reader.read(view),
+          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('door answer read deadline')), 20_000); }),
+        ]).finally(() => clearTimeout(timer));
         if (done) break;
+        if (value.byteLength === 0) {
+          await new Promise((resolve) => { setTimeout(resolve, 0); });
+          continue;
+        }
         total += value.byteLength;
         if (total > MAX_DOOR_BODY_BYTES) {
           await Promise.race([
@@ -289,8 +297,19 @@ async function body(res: Response, mutating = false): Promise<any> {
           ]);
           throw tooLarge();
         }
-        chunks.push(value);
+        // Copy: retaining the BYOB view would pin its whole read buffer.
+        chunks.push(Uint8Array.from(value));
       }
+    } catch (error) {
+      // A mid-body failure or stalled read is the same ambiguity as an
+      // over-cap answer on a mutating call: name it with the typed,
+      // mutating-aware error instead of letting it escape raw.
+      if (error instanceof AnswerTooLargeError) throw error;
+      await Promise.race([
+        reader.cancel().catch(() => undefined),
+        new Promise((resolve) => { setTimeout(resolve, 250); }),
+      ]);
+      throw new AnswerTooLargeError(mutating, true);
     } finally {
       try { reader.releaseLock(); } catch { /* already released */ }
     }
