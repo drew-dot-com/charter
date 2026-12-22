@@ -296,15 +296,22 @@ test('an answer past 8 MiB is stopped, not buffered whole', async () => {
   let cancelled = false;
   const chunk = new TextEncoder().encode(' '.repeat(64 * 1024));
   const body = new ReadableStream<Uint8Array>({
+    type: 'bytes',
     pull(controller) {
-      controller.enqueue(chunk);
+      const view = controller.byobRequest?.view;
+      if (view) {
+        new Uint8Array(view.buffer, view.byteOffset, view.byteLength).fill(0x20);
+        controller.byobRequest.respond(view.byteLength);
+      } else {
+        controller.enqueue(new TextEncoder().encode(' '.repeat(64 * 1024)));
+      }
     },
     cancel() {
       cancelled = true;
     },
   });
   const fn = (async () => new Response(body, { headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch;
-  await assert.rejects(new MoltbookClient('k', fn).home(), (e: unknown) => e instanceof MoltbookError && /not JSON/.test(e.message));
+  await assert.rejects(new MoltbookClient('k', fn).home(), (e: unknown) => e instanceof MoltbookError && /over the answer cap/.test(e.message), 'an over-cap answer is named as over-cap, not as malformed JSON');
   assert.equal(cancelled, true, 'the reader is cancelled once the cap is crossed');
   const declared = (async () =>
     new Response('{}', { headers: { 'content-type': 'application/json', 'content-length': String(16 * 1024 * 1024) } })) as unknown as typeof fetch;
@@ -317,8 +324,30 @@ test('an answer past 8 MiB is stopped, not buffered whole', async () => {
       headers: { 'content-type': 'application/json', 'content-length': String(16 * 1024 * 1024) },
     })) as unknown as typeof fetch;
   await assert.rejects(new MoltbookClient('k', hangingDeclared).home(), MoltbookError, 'a hanging cancel on the declared-length refusal does not hang home()');
-  const broken = (async () => new Response(new ReadableStream<Uint8Array>({ pull(controller) { controller.error(new Error('mid-body')); } }), { headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch;
-  await assert.rejects(new MoltbookClient('k', broken).home(), MoltbookError, 'a mid-body read error is loud, not an empty success-shaped answer');
+  const broken = (async () => new Response(new ReadableStream<Uint8Array>({ type: 'bytes', pull(controller) { controller.error(new Error('mid-body')); } }), { headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch;
+  await assert.rejects(new MoltbookClient('k', broken).home(), (e: unknown) => e instanceof MoltbookError && /could not be read to the end/.test(e.message), 'a mid-body read error is named as a read failure, not as malformed JSON');
+  const overCapPost = (async () =>
+    new Response('{}', { status: 500, headers: { 'content-type': 'application/json', 'content-length': String(16 * 1024 * 1024) } })) as unknown as typeof fetch;
+  await assert.rejects(
+    new MoltbookClient('k', overCapPost).createPost('agents', 'T', 'B'),
+    (e: unknown) => e instanceof MoltbookError && e.status === 500 && /over the answer cap/.test(e.message) && /may already have been processed, do not retry it blindly/.test(e.message),
+    'an over-cap answer to a mutating call keeps its status and warns against a blind retry',
+  );
+  let pulls = 0;
+  let defaultCancelled = false;
+  const defaultBody = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulls += 1;
+      controller.enqueue(new Uint8Array(64 * 1024 * 1024).fill(0x61));
+    },
+    cancel() {
+      defaultCancelled = true;
+    },
+  });
+  const defaultFn = (async () => new Response(defaultBody, { headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch;
+  await assert.rejects(new MoltbookClient('k', defaultFn).home(), (e: unknown) => e instanceof MoltbookError && /over the answer cap/.test(e.message), 'a non-BYOB answer is refused unread');
+  assert.equal(defaultCancelled, true, 'the non-BYOB body is cancelled without being read');
+  assert.ok(pulls <= 1, `pulled ${pulls} times, the oversized chunk is never drained`);
   const bom = fake([{ raw: '\uFEFF{}' }]);
   await new MoltbookClient('k', bom.fn).home(); // a BOM-prefixed answer parses, as it did via res.text()
 });
@@ -343,6 +372,6 @@ test('an answer in one oversized chunk is pulled in bounded reads, and a hanging
     },
   });
   const fn = (async () => new Response(body, { headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch;
-  await assert.rejects(new MoltbookClient('k', fn).home(), (e: unknown) => e instanceof MoltbookError && /not JSON/.test(e.message));
+  await assert.rejects(new MoltbookClient('k', fn).home(), (e: unknown) => e instanceof MoltbookError && /over the answer cap/.test(e.message));
   assert.ok(pulled <= 8 * 1024 * 1024 + 64 * 1024, `pulled ${pulled}, bounded by the cap plus one read view`);
 });

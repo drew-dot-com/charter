@@ -4,8 +4,11 @@ const MAX_PAGES = 10;
 /** The most of a Moltbook answer read: a page of 100 comments or posts is well under this. */
 const MAX_ANSWER_BYTES = 8 * 1024 * 1024;
 
-/** `res`'s text, read a chunk at a time and refused past MAX_ANSWER_BYTES instead of buffered whole; null past the cap. */
-async function answerText(res: Response): Promise<string | null> {
+/** Why an answer could not be read as text: past the cap, or the body broke mid-read. */
+type AnswerFailure = 'over-cap' | 'read-error';
+
+/** `res`'s text, read a chunk at a time and refused past MAX_ANSWER_BYTES instead of buffered whole. */
+async function answerText(res: Response): Promise<{ text: string } | { failure: AnswerFailure }> {
   const declaredText = res.headers.get('content-length')?.trim() ?? '';
   const declared = /^\d+$/.test(declaredText) ? BigInt(declaredText) : null;
   const encoding = res.headers.get('content-encoding')?.trim().toLowerCase();
@@ -15,11 +18,13 @@ async function answerText(res: Response): Promise<string | null> {
       res.body?.cancel().catch(() => undefined),
       new Promise((resolve) => { setTimeout(resolve, 250); }),
     ]);
-    return null;
+    return { failure: 'over-cap' };
   }
-  if (!res.body) return '';
+  if (!res.body) return { text: '' };
   // A BYOB reader bounds each read itself, so one oversized chunk is
-  // never pulled whole; streams without BYOB fall back to counting.
+  // never pulled whole. A default reader ignores the view and would
+  // return the next queued chunk whole, so a body without BYOB is
+  // refused unread instead of counted after the pull.
   let reader: {
     read(view?: Uint8Array): Promise<ReadableStreamReadResult<Uint8Array>>;
     cancel(): Promise<void>;
@@ -28,7 +33,8 @@ async function answerText(res: Response): Promise<string | null> {
   try {
     reader = res.body.getReader({ mode: 'byob' }) as typeof reader;
   } catch {
-    reader = res.body.getReader() as typeof reader;
+    await Promise.race([res.body.cancel().catch(() => undefined), new Promise((resolve) => { setTimeout(resolve, 250); })]);
+    return { failure: 'over-cap' };
   }
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -43,17 +49,17 @@ async function answerText(res: Response): Promise<string | null> {
           reader.cancel().catch(() => undefined),
           new Promise((resolve) => { setTimeout(resolve, 250); }),
         ]);
-        return null;
+        return { failure: 'over-cap' };
       }
       chunks.push(value);
     }
   } catch {
-    return null;
+    return { failure: 'read-error' };
   } finally {
     try { reader.releaseLock(); } catch { /* already released */ }
   }
   // TextDecoder strips a leading BOM, as res.text() did; Buffer.toString keeps it.
-  return new TextDecoder().decode(Buffer.concat(chunks));
+  return { text: new TextDecoder().decode(Buffer.concat(chunks)) };
 }
 
 export interface MbComment {
@@ -210,7 +216,13 @@ export class MoltbookClient {
     } catch {
       throw new MoltbookError(0, `${method} ${path} failed: network error`);
     }
-    const text = await answerText(res);
+    const answer = await answerText(res);
+    // Over-cap and mid-body read failures are not malformed JSON: on a
+    // mutating call the request may already have been processed, so
+    // the message says so instead of inviting a blind retry.
+    const unreadable = (failure: AnswerFailure): string =>
+      `${res.status} response ${failure === 'over-cap' ? 'was over the answer cap and was not read further' : 'could not be read to the end'}${method !== 'GET' ? '; the request may already have been processed, do not retry it blindly' : ''}`;
+    const text = 'text' in answer ? answer.text : null;
     let parsed: unknown;
     let jsonOk = text !== null;
     try {
@@ -224,9 +236,15 @@ export class MoltbookClient {
       const detail = this.apiKey ? raw.split(this.apiKey).join('[redacted]') : raw;
       const n = b.retry_after_seconds === undefined || b.retry_after_seconds === '' ? NaN : Number(b.retry_after_seconds);
       const retry = Number.isFinite(n) ? n : undefined;
+      if ('failure' in answer) throw new MoltbookError(res.status, unreadable(answer.failure), retry);
       throw new MoltbookError(res.status, `${res.status} ${detail}`.trim().slice(0, 200), retry);
     }
-    if (!jsonOk) throw new MoltbookError(res.status, `${res.status} response was not JSON`);
+    if (!jsonOk) {
+      throw new MoltbookError(
+        res.status,
+        'failure' in answer ? unreadable(answer.failure) : `${res.status} response was not JSON`,
+      );
+    }
     return { status: res.status, body: b };
   }
 
