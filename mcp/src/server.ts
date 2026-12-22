@@ -262,7 +262,7 @@ async function body(res: Response): Promise<any> {
         if (total > MAX_DOOR_BODY_BYTES) {
           await Promise.race([
             reader.cancel().catch(() => undefined),
-            new Promise((resolve) => { const t = setTimeout(resolve, 250); t.unref?.(); }),
+            new Promise((resolve) => { setTimeout(resolve, 250); }),
           ]);
           throw tooLarge();
         }
