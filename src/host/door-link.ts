@@ -98,10 +98,19 @@ async function refusalDetailInner(res: Response): Promise<string | undefined> {
     ]);
   const chunks: Uint8Array[] = [];
   let read = 0;
+  let empty = 0;
   try {
     while (read < REFUSAL_READ_BYTES) {
       const { done, value } = await readChunk(REFUSAL_READ_BYTES - read);
       if (done) break;
+      if (value.length === 0) {
+        // Empty reads resolve in microtasks and would starve the
+        // deadline timer: yield, and bound them.
+        if (++empty > 100) break;
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+        continue;
+      }
+      empty = 0;
       const kept = value.subarray(0, REFUSAL_READ_BYTES - read);
       chunks.push(Uint8Array.from(kept)); // copy: a view would retain the whole chunk
       read += kept.length;
