@@ -312,6 +312,11 @@ test('an answer past 8 MiB is stopped, not buffered whole', async () => {
   const respelled = (async () =>
     new Response('{}', { headers: { 'content-type': 'application/json', 'content-encoding': 'Identity', 'content-length': String(16 * 1024 * 1024) } })) as unknown as typeof fetch;
   await assert.rejects(new MoltbookClient('k', respelled).home(), MoltbookError, 'a respelled Identity encoding still refuses a declared length over the cap before reading');
+  const hangingDeclared = (async () =>
+    new Response(new ReadableStream<Uint8Array>({ cancel: () => new Promise<void>(() => undefined) }), {
+      headers: { 'content-type': 'application/json', 'content-length': String(16 * 1024 * 1024) },
+    })) as unknown as typeof fetch;
+  await assert.rejects(new MoltbookClient('k', hangingDeclared).home(), MoltbookError, 'a hanging cancel on the declared-length refusal does not hang home()');
   const bom = fake([{ raw: '\uFEFF{}' }]);
   await new MoltbookClient('k', bom.fn).home(); // a BOM-prefixed answer parses, as it did via res.text()
 });

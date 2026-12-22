@@ -11,7 +11,10 @@ async function answerText(res: Response): Promise<string | null> {
   const encoding = res.headers.get('content-encoding')?.trim().toLowerCase();
   const identity = !encoding || encoding.split(',').every((part) => part.trim() === 'identity');
   if (identity && Number.isFinite(declared) && declared > MAX_ANSWER_BYTES) {
-    await res.body?.cancel().catch(() => undefined);
+    await Promise.race([
+      res.body?.cancel().catch(() => undefined),
+      new Promise((resolve) => { setTimeout(resolve, 250); }),
+    ]);
     return null;
   }
   if (!res.body) return '';
