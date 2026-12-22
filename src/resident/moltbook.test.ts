@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MoltbookChallengeMissingError, MoltbookClient, MoltbookError, MoltbookUnknownResultError, MOLTBOOK_API } from './moltbook.js';
 
@@ -345,7 +345,7 @@ test('an answer past 8 MiB is stopped, not buffered whole', async () => {
     },
   });
   const defaultFn = (async () => new Response(defaultBody, { headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch;
-  await assert.rejects(new MoltbookClient('k', defaultFn).home(), (e: unknown) => e instanceof MoltbookError && /over the answer cap/.test(e.message), 'a non-BYOB answer is refused unread');
+  await assert.rejects(new MoltbookClient('k', defaultFn).home(), (e: unknown) => e instanceof MoltbookError && /could not be read within bounds/.test(e.message) && !/over the answer cap/.test(e.message), 'a non-BYOB answer is refused unread, named unreadable not over-cap');
   assert.equal(defaultCancelled, true, 'the non-BYOB body is cancelled without being read');
   assert.ok(pulls <= 1, `pulled ${pulls} times, the oversized chunk is never drained`);
   const bom = fake([{ raw: '\uFEFF{}' }]);
