@@ -38,7 +38,7 @@ async function answerText(res: Response): Promise<string | null> {
       if (size > MAX_ANSWER_BYTES) {
         await Promise.race([
           reader.cancel().catch(() => undefined),
-          new Promise((resolve) => { const t = setTimeout(resolve, 250); t.unref?.(); }),
+          new Promise((resolve) => { setTimeout(resolve, 250); }),
         ]);
         return null;
       }
