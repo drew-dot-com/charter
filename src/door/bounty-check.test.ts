@@ -175,6 +175,8 @@ test('the live signer read stops an endless door answer at the cap instead of bu
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ receiptSigner: '0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe' }))) as typeof fetch;
     assert.equal(await liveCheckDeps.signer(), '0xde0b295669a9fd93d5f28d9ec85e40f4cb697bae', 'a valid EIP-55 signer reads lowercase');
+    globalThis.fetch = (async () => new Response(JSON.stringify({ receiptSigner: '0xABCDEFABCDEFABCDEFABCDEFABCDEFABCDEFABCD' }))) as typeof fetch;
+    assert.equal(await liveCheckDeps.signer(), '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd', 'an all-uppercase signer reads lowercase');
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ receiptSigner: '0xde0b295669a9FD93d5F28D9Ec85E40f4cb697BAe' }))) as typeof fetch;
     await assert.rejects(liveCheckDeps.signer(), /names no receipt signer/, 'a broken EIP-55 checksum is refused');
