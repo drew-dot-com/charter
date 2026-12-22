@@ -85,10 +85,10 @@ const MAX_DOOR_BYTES = 64 * 1024;
 /** `res`'s text up to `cap` bytes, read a chunk at a time instead of buffered whole; `over` past the cap, reader cancelled. */
 async function answerText(res: Response, cap: number): Promise<{ text: string; over: boolean }> {
   const declaredText = res.headers.get('content-length')?.trim() ?? '';
-  const declared = /^\d+$/.test(declaredText) ? Number(declaredText) : Number.NaN;
+  const declared = /^\d+$/.test(declaredText) ? BigInt(declaredText) : null;
   const encoding = res.headers.get('content-encoding')?.trim().toLowerCase();
   const identity = !encoding || encoding.split(',').every((part) => part.trim() === 'identity');
-  if (identity && Number.isFinite(declared) && declared > cap) {
+  if (identity && declared !== null && declared > BigInt(cap)) {
     await Promise.race([
       res.body?.cancel().catch(() => undefined),
       new Promise((resolve) => { setTimeout(resolve, 250); }),
