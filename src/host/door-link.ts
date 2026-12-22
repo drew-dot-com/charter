@@ -72,7 +72,9 @@ async function refusalDetail(res: Response): Promise<string | undefined> {
 async function refusalDetailInner(res: Response): Promise<string | undefined> {
   if (!res.body) return undefined;
   // A BYOB reader bounds each read itself, so one oversized chunk is
-  // never pulled whole; streams without BYOB fall back to counting.
+  // never pulled whole. A default reader ignores the view and would
+  // return the next queued chunk whole, so a body without BYOB is
+  // refused unread instead of counted after the pull.
   let reader: {
     read(view?: Uint8Array): Promise<ReadableStreamReadResult<Uint8Array>>;
     cancel(): Promise<void>;
@@ -81,7 +83,8 @@ async function refusalDetailInner(res: Response): Promise<string | undefined> {
   try {
     reader = res.body.getReader({ mode: 'byob' }) as typeof reader;
   } catch {
-    reader = res.body.getReader() as typeof reader;
+    await Promise.race([res.body.cancel().catch(() => undefined), new Promise((resolve) => { setTimeout(resolve, 250); })]);
+    return undefined;
   }
   // A dedicated deadline: a trickling body must not delay retry scheduling.
   const deadline = Date.now() + 1500;

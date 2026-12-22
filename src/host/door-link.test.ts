@@ -236,6 +236,7 @@ test('a refusal in one oversized chunk is pulled in bounded reads, and a hanging
     },
   });
   const hangingCancel = new ReadableStream<Uint8Array>({
+    type: 'bytes',
     start(controller) {
       controller.enqueue(new TextEncoder().encode('{"error":"bad_url","reason":"' + 'z'.repeat(4096) + '"}'));
     },
@@ -259,5 +260,32 @@ test('a refusal in one oversized chunk is pulled in bounded reads, and a hanging
   assert.ok(logs[0]!.includes('(bad_offer:'), logs[0]);
   assert.equal(await r.register(), false, 'a hanging cancel does not hang register()');
   assert.ok(logs[1]!.includes('(bad_url:'), logs[1]);
+  r.stop();
+});
+
+test('a refusal without BYOB is not read through a default reader; the status alone is logged', async () => {
+  const logs: string[] = [];
+  let pulls = 0;
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulls += 1;
+      controller.enqueue(new Uint8Array(64 * 1024 * 1024).fill(0x61));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const r = hostRegistrar({
+    doorUrl: DOOR_URL,
+    hostUrl: 'https://host.example',
+    log: (m) => logs.push(m),
+    fetch: (async () => new Response(body, { status: 400 })) as typeof fetch,
+    schedule: () => () => undefined,
+  });
+  assert.equal(await r.register(), false);
+  assert.equal(logs[0], `register with ${DOOR_URL} answered 400; trying again in 60 s`, 'no reason is read from a non-BYOB body');
+  assert.equal(cancelled, true, 'the non-BYOB body is cancelled without being read');
+  assert.ok(pulls <= 1, `pulled ${pulls} times, the oversized chunk is never drained`);
   r.stop();
 });
