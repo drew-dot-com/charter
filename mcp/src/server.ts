@@ -230,7 +230,10 @@ async function body(res: Response): Promise<any> {
   const identity = !encoding || encoding.split(',').every((part) => part.trim() === 'identity');
   const declared = identity ? res.headers.get('content-length')?.trim() : undefined;
   if (declared !== undefined && /^\d+$/.test(declared) && Number(declared) > MAX_DOOR_BODY_BYTES) {
-    await res.body?.cancel().catch(() => undefined);
+    await Promise.race([
+      res.body?.cancel().catch(() => undefined),
+      new Promise((resolve) => { setTimeout(resolve, 250); }),
+    ]);
     throw tooLarge();
   }
   let text: string;
