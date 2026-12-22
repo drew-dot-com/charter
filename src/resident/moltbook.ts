@@ -40,7 +40,6 @@ async function answerText(res: Response): Promise<{ text: string } | { failure: 
   }
   const chunks: Uint8Array[] = [];
   let size = 0;
-  let emptyReads = 0;
   const deadline = Date.now() + ANSWER_READ_MS;
   try {
     for (;;) {
@@ -52,9 +51,12 @@ async function answerText(res: Response): Promise<{ text: string } | { failure: 
       ]).finally(() => clearTimeout(timer));
       if (done) break;
       if (value.length === 0) {
-        if (++emptyReads > 100) throw new Error('answer read made no progress');
-      } else {
-        emptyReads = 0;
+        // Empty chunks are legal and not a stall: yield so a stream
+        // resolving empties immediately cannot spin past the deadline
+        // timer, but never refuse a body for them; the deadline above
+        // bounds a body that truly never delivers.
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+        continue;
       }
       size += value.length;
       if (size > MAX_ANSWER_BYTES) {
@@ -64,7 +66,9 @@ async function answerText(res: Response): Promise<{ text: string } | { failure: 
         ]);
         return { failure: 'over-cap' };
       }
-      chunks.push(value);
+      // Copy: retaining the BYOB view would pin its whole 64 KiB read
+      // buffer, so many tiny reads would retain far past the cap.
+      chunks.push(Uint8Array.from(value));
     }
   } catch {
     await Promise.race([reader.cancel().catch(() => undefined), new Promise((resolve) => { setTimeout(resolve, 250); })]);

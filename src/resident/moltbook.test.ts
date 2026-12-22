@@ -376,6 +376,23 @@ test('an answer in one oversized chunk is pulled in bounded reads, and a hanging
   assert.ok(pulled <= 8 * 1024 * 1024 + 64 * 1024, `pulled ${pulled}, bounded by the cap plus one read view`);
 });
 
+test('more than a hundred empty chunks before the data still read the answer', async () => {
+  let pulls = 0;
+  const body = new ReadableStream<Uint8Array>({
+    type: 'bytes',
+    pull(controller) {
+      const view = controller.byobRequest?.view;
+      if (!view) return;
+      if (++pulls <= 150) { controller.byobRequest.respond(0); return; }
+      const data = new TextEncoder().encode(JSON.stringify({ activity: [] }));
+      new Uint8Array(view.buffer, view.byteOffset, view.byteLength).set(data);
+      controller.byobRequest.respond(data.length);
+    },
+  });
+  const fn = (async () => new Response(body)) as unknown as typeof fetch;
+  assert.deepEqual(await new MoltbookClient('k', fn).home(), { activity: [] });
+});
+
 test('empty chunks interleaved with data are progress, not a stalled read', async () => {
   const payload = new TextEncoder().encode(JSON.stringify({ activity_on_your_posts: [], pad: 'x'.repeat(200) }));
   let step = 0;
