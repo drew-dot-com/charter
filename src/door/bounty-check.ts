@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { getAddress } from 'viem';
 import { BOUNTY_CLAIMS_FILE, BountyStore, bountyById } from './bounties.js';
 import { DoorLedger, LEDGER_FILE, type DoorLease } from './ledger.js';
 import { leaseRefOf, RECEIPT_PREFIX, verifyReceipt, type Receipt, type SignedReceipt } from './receipts.js';
@@ -135,12 +136,24 @@ export const liveCheckDeps: CheckDeps = {
     return r.text();
   },
   signer: async () => {
-    const r = await fetch('https://charterhome.dev/v1/door', { signal: AbortSignal.timeout(20_000) });
+    let r: Response;
+    try {
+      r = await fetch('https://charterhome.dev/v1/door', { signal: AbortSignal.timeout(20_000) });
+    } catch (error) {
+      const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+      throw new Error(timedOut ? 'the door timed out when asked for its receipt signer' : 'the door could not be reached for its receipt signer');
+    }
     if (!r.ok) {
       await r.body?.cancel().catch(() => undefined);
       throw new Error(`the door answered ${r.status} when asked for its receipt signer`);
     }
-    const answer = await answerText(r, MAX_DOOR_BYTES);
+    let answer: { text: string; over: boolean };
+    try {
+      answer = await answerText(r, MAX_DOOR_BYTES);
+    } catch (error) {
+      const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+      throw new Error(timedOut ? 'the door timed out when asked for its receipt signer' : 'the door could not be reached for its receipt signer');
+    }
     if (answer.over) throw new Error('the door answered past the receipt-signer cap');
     let receiptSigner: unknown;
     try {
@@ -150,6 +163,13 @@ export const liveCheckDeps: CheckDeps = {
     }
     if (typeof receiptSigner !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(receiptSigner.trim()) || /^0x0{40}$/i.test(receiptSigner.trim()))
       throw new Error('the door names no receipt signer');
+    try {
+      // A mixed-case signer must carry a valid EIP-55 checksum; an
+      // all-lower/all-upper spelling carries none and is accepted as before.
+      getAddress(receiptSigner.trim());
+    } catch {
+      throw new Error('the door names no receipt signer');
+    }
     return receiptSigner.trim().toLowerCase();
   },
 };

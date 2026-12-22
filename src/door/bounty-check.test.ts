@@ -160,6 +160,16 @@ test('the live signer read stops an endless door answer at the cap instead of bu
     assert.equal(await liveCheckDeps.signer(), ME, 'a padded signer reads as the address it names');
     globalThis.fetch = (async () => new Response(JSON.stringify({ receiptSigner: '0xabc' }))) as typeof fetch;
     await assert.rejects(liveCheckDeps.signer(), /names no receipt signer/, 'a non-address signer is refused here, not downstream');
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ receiptSigner: '0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe' }))) as typeof fetch;
+    assert.equal(await liveCheckDeps.signer(), '0xde0b295669a9fd93d5f28d9ec85e40f4cb697bae', 'a valid EIP-55 signer reads lowercase');
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ receiptSigner: '0xde0b295669a9FD93d5F28D9Ec85E40f4cb697BAe' }))) as typeof fetch;
+    await assert.rejects(liveCheckDeps.signer(), /names no receipt signer/, 'a broken EIP-55 checksum is refused');
+    globalThis.fetch = (async () => { throw new TypeError('fetch failed'); }) as typeof fetch;
+    await assert.rejects(liveCheckDeps.signer(), /could not be reached/, 'a transport failure is named, not raw');
+    globalThis.fetch = (async () => { throw new DOMException('The operation timed out', 'TimeoutError'); }) as typeof fetch;
+    await assert.rejects(liveCheckDeps.signer(), /timed out/, 'a timeout is named, not raw');
   } finally {
     globalThis.fetch = real;
   }
