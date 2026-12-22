@@ -101,6 +101,11 @@ async function refusalDetailInner(res: Response): Promise<string | undefined> {
   let empty = 0;
   try {
     while (read < REFUSAL_READ_BYTES) {
+      // Check the deadline explicitly: an empty read resolves in a
+      // microtask and always beats the race timer, and interleaving
+      // single bytes resets the empty bound, so the timer alone
+      // never enforces the deadline against that body.
+      if (Date.now() >= deadline) break;
       const { done, value } = await readChunk(REFUSAL_READ_BYTES - read);
       if (done) break;
       if (value.length === 0) {

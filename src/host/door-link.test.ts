@@ -269,6 +269,39 @@ test('a refusal in one oversized chunk is pulled in bounded reads, and a hanging
   r.stop();
 });
 
+test('a refusal interleaving empty reads with single bytes still settles at the deadline', async () => {
+  const logs: string[] = [];
+  let step = 0;
+  const res = {
+    status: 400,
+    body: {
+      getReader: () => ({
+        read: async () => {
+          const at = step++;
+          return at % 100 === 99
+            ? { done: false, value: new Uint8Array([0x78]) }
+            : { done: false, value: new Uint8Array(0) };
+        },
+        cancel: async () => undefined,
+        releaseLock: () => undefined,
+      }),
+      cancel: async () => undefined,
+    },
+  };
+  const r = hostRegistrar({
+    doorUrl: DOOR_URL,
+    hostUrl: 'https://host.example',
+    log: (m) => logs.push(m),
+    fetch: (async () => res) as unknown as typeof fetch,
+    schedule: () => () => undefined,
+  });
+  const started = Date.now();
+  assert.equal(await r.register(), false);
+  assert.ok(Date.now() - started < 4000, `register settled in ${Date.now() - started} ms, near the 1.5 s deadline`);
+  assert.equal(logs[0], `register with ${DOOR_URL} answered 400; trying again in 60 s`, 'the trickled refusal logs the status alone');
+  r.stop();
+});
+
 test('a refusal without BYOB is not read through a default reader; the status alone is logged', async () => {
   const logs: string[] = [];
   let pulls = 0;
