@@ -955,3 +955,12 @@ test('a body-less door answer is empty, never read through text()', async () => 
   await assert.rejects(build(options(), () => {}, fetchFn).actions.offers(), /GET \/v1\/offers answered 200/);
   assert.equal(textCalled, false, 'text() is never called on a null body');
 });
+
+test('a signed answer past the body cap is counted as spent and warned not to retry blindly', async () => {
+  const o = options();
+  const d = door({ '/v1/offers': [OFFER] }, { onPaid: () => new Response('{}', { status: 200, headers: { 'content-length': String(MAX_DOOR_BODY_BYTES + 1) } }) });
+  const r = await (await connect(o, d.fetchFn)).call('charter_run_python', { script: 'x' });
+  assert.equal(d.seen.signed.length, 1);
+  assert.match(r.text, /do not retry it blindly/);
+  assert.equal(fileSpendBook(o.spendFile, o.maxDay).spent(today()), 7000n, 'the signed oversized answer still counts against the spend book');
+});
