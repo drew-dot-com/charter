@@ -51,7 +51,11 @@ async function answerText(res: Response): Promise<{ text: string } | { failure: 
         new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('answer read deadline')), Math.max(0, deadline - Date.now())); }),
       ]).finally(() => clearTimeout(timer));
       if (done) break;
-      if (value.length === 0 && ++emptyReads > 100) throw new Error('answer read made no progress');
+      if (value.length === 0) {
+        if (++emptyReads > 100) throw new Error('answer read made no progress');
+      } else {
+        emptyReads = 0;
+      }
       size += value.length;
       if (size > MAX_ANSWER_BYTES) {
         await Promise.race([

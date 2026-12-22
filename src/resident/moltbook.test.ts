@@ -376,6 +376,31 @@ test('an answer in one oversized chunk is pulled in bounded reads, and a hanging
   assert.ok(pulled <= 8 * 1024 * 1024 + 64 * 1024, `pulled ${pulled}, bounded by the cap plus one read view`);
 });
 
+test('empty chunks interleaved with data are progress, not a stalled read', async () => {
+  const payload = new TextEncoder().encode(JSON.stringify({ activity_on_your_posts: [], pad: 'x'.repeat(200) }));
+  let step = 0;
+  const fn = (async () => ({
+    status: 200,
+    ok: true,
+    headers: new Headers({ 'content-type': 'application/json' }),
+    body: {
+      getReader: () => ({
+        read: async () => {
+          const at = step++;
+          if (at >= payload.length * 2) return { done: true, value: undefined };
+          return at % 2 === 0
+            ? { done: false, value: new Uint8Array(0) }
+            : { done: false, value: payload.subarray(at >> 1, (at >> 1) + 1) };
+        },
+        cancel: async () => undefined,
+        releaseLock: () => undefined,
+      }),
+      cancel: async () => undefined,
+    },
+  })) as unknown as typeof fetch;
+  assert.deepEqual(await new MoltbookClient('k', fn).home(), { activity: [] });
+});
+
 test('a trickling Moltbook answer hits the read deadline instead of hanging home()', async () => {
   mock.timers.enable({ apis: ['setTimeout'] });
   try {
