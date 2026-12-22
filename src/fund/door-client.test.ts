@@ -212,3 +212,25 @@ test('a door answer past 16 MiB is stopped instead of buffered whole, status kep
   );
   assert.equal((await (await mk(f3)).get('/v1/big')).body, null, 'a respelled Identity encoding is refused before reading too');
 });
+
+test('a door answer in one oversized chunk is pulled in bounded reads, not whole', async () => {
+  let pulled = 0;
+  const body = new ReadableStream<Uint8Array>({
+    type: 'bytes',
+    pull(controller) {
+      const view = controller.byobRequest?.view;
+      if (view) {
+        pulled += view.byteLength;
+        new Uint8Array(view.buffer, view.byteOffset, view.byteLength).fill(0x61);
+        controller.byobRequest.respond(view.byteLength);
+      } else {
+        pulled += 64 * 1024 * 1024;
+        controller.enqueue(new Uint8Array(64 * 1024 * 1024).fill(0x61));
+      }
+    },
+  });
+  const { f } = fake({}, (u) => (u.endsWith('/v1/big') ? new Response(body) : undefined));
+  const a = await (await mk(f)).get('/v1/big');
+  assert.equal(a.body, null);
+  assert.ok(pulled <= 16 * 1024 * 1024 + 64 * 1024, `pulled ${pulled}, bounded by the cap plus one read view`);
+});

@@ -65,16 +65,27 @@ async function answerText(res: Response): Promise<string | null> {
     return null;
   }
   if (!res.body) return '';
-  const reader = res.body.getReader();
+  // A BYOB reader bounds each read itself, so one oversized chunk is
+  // never pulled whole; streams without BYOB fall back to counting.
+  let reader: {
+    read(view?: Uint8Array): Promise<ReadableStreamReadResult<Uint8Array>>;
+    cancel(): Promise<void>;
+    releaseLock(): void;
+  };
+  try {
+    reader = res.body.getReader({ mode: 'byob' }) as typeof reader;
+  } catch {
+    reader = res.body.getReader() as typeof reader;
+  }
   const chunks: Uint8Array[] = [];
   let size = 0;
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await reader.read(new Uint8Array(Math.min(64 * 1024, MAX_ANSWER_BYTES - size + 1)));
       if (done) break;
       size += value.length;
       if (size > MAX_ANSWER_BYTES) {
-        await reader.cancel().catch(() => undefined);
+        await Promise.race([reader.cancel().catch(() => undefined), new Promise((resolve) => { setTimeout(resolve, 250); })]);
         return null;
       }
       chunks.push(value);
