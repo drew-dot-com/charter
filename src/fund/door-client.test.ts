@@ -188,8 +188,15 @@ test('a door answer past 16 MiB is stopped instead of buffered whole, status kep
   let cancelled = false;
   const chunk = new TextEncoder().encode(' '.repeat(1024 * 1024));
   const body = new ReadableStream<Uint8Array>({
+    type: 'bytes',
     pull(controller) {
-      controller.enqueue(chunk);
+      const view = controller.byobRequest?.view;
+      if (view) {
+        new Uint8Array(view.buffer, view.byteOffset, view.byteLength).fill(0x20);
+        controller.byobRequest.respond(view.byteLength);
+      } else {
+        controller.enqueue(new TextEncoder().encode(' '.repeat(1024 * 1024)));
+      }
     },
     cancel() {
       cancelled = true;
@@ -241,4 +248,24 @@ test('a declared length with hundreds of digits is refused, and a hanging cancel
   const hanging = new ReadableStream<Uint8Array>({ cancel: () => new Promise<void>(() => undefined) });
   const { f: f2 } = fake({}, (u) => (u.endsWith('/v1/big') ? new Response(hanging, { headers: { 'content-length': String(64 * 1024 * 1024) } }) : undefined));
   assert.equal((await (await mk(f2)).get('/v1/big')).body, null, 'a hanging cancel on the declared-length refusal still returns promptly');
+});
+
+test('a door answer without BYOB is refused unread, not pulled whole through a default reader', async () => {
+  let pulls = 0;
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulls += 1;
+      controller.enqueue(new Uint8Array(64 * 1024 * 1024).fill(0x61));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const { f } = fake({}, (u) => (u.endsWith('/v1/big') ? new Response(body) : undefined));
+  const a = await (await mk(f)).get('/v1/big');
+  assert.equal(a.body, null);
+  assert.equal(a.overCap, true, 'a non-BYOB body is refused like an over-cap one');
+  assert.equal(cancelled, true, 'the body is cancelled without being read');
+  assert.ok(pulls <= 1, `pulled ${pulls} times, the oversized chunk is never drained`);
 });
