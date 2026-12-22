@@ -89,10 +89,20 @@ async function answerText(res: Response): Promise<{ text: string } | { overCap: 
   const decoder = new TextDecoder();
   const parts: string[] = [];
   let size = 0;
+  let emptyReads = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read(new Uint8Array(Math.min(64 * 1024, MAX_ANSWER_BYTES - size + 1)));
       if (done) break;
+      if (value.length === 0) {
+        // A body yielding empty chunks forever must not loop unbounded.
+        if (++emptyReads > 100) {
+          await Promise.race([reader.cancel().catch(() => undefined), new Promise((resolve) => { setTimeout(resolve, 250); })]);
+          return { unreadable: true };
+        }
+        continue;
+      }
+      emptyReads = 0;
       size += value.length;
       if (size > MAX_ANSWER_BYTES) {
         await Promise.race([reader.cancel().catch(() => undefined), new Promise((resolve) => { setTimeout(resolve, 250); })]);
@@ -100,6 +110,11 @@ async function answerText(res: Response): Promise<{ text: string } | { overCap: 
       }
       parts.push(decoder.decode(value, { stream: true }));
     }
+  } catch {
+    // The body broke or the caller aborted mid-read: the answer is
+    // ambiguous, so name it unreadable instead of throwing the
+    // settled/ambiguous signal away.
+    return { unreadable: true };
   } finally {
     // A cancel raced past its 250 ms may leave the lock unreleasable;
     // that must not turn a refused answer into a thrown call.

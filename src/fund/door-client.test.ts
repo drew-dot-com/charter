@@ -252,6 +252,28 @@ test('a declared length with hundreds of digits is refused, and a hanging cancel
   assert.equal((await (await mk(f2)).get('/v1/big')).body, null, 'a hanging cancel on the declared-length refusal still returns promptly');
 });
 
+test('a door answer whose body errors mid-read is named unreadable, not thrown', async () => {
+  let pulls = 0;
+  const body = new ReadableStream<Uint8Array>({
+    type: 'bytes',
+    pull(controller) {
+      pulls += 1;
+      const view = controller.byobRequest?.view;
+      if (pulls === 1 && view) {
+        new Uint8Array(view.buffer, view.byteOffset, 2).set([0x7b, 0x22]);
+        controller.byobRequest.respond(2);
+      } else {
+        controller.error(new Error('body broke'));
+      }
+    },
+  });
+  const { f } = fake({}, (u) => (u.endsWith('/v1/big') ? new Response(body) : undefined));
+  const a = await (await mk(f)).get('/v1/big');
+  assert.equal(a.status, 200);
+  assert.equal(a.body, null);
+  assert.equal(a.unreadable, true, 'a mid-read failure keeps the ambiguous refused shape');
+});
+
 test('a door answer without BYOB is refused unread, not pulled whole through a default reader', async () => {
   let pulls = 0;
   let cancelled = false;
