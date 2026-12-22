@@ -157,7 +157,7 @@ async function refusalDetailInner(res: Response): Promise<string | undefined> {
     return found;
   };
   const clean = (v: unknown): string =>
-    typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]/g, ' ').trim().slice(0, 160).replace(/[?-?]$/, '') : '';
+    typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]/g, ' ').trim().slice(0, 160).replace(/[\ud800-\udbff]$/, '') : '';
   const error = clean(field('error'));
   const reason = clean(field('reason'));
   if (error && reason) return `${error}: ${reason}`;
