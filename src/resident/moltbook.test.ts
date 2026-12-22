@@ -375,3 +375,21 @@ test('an answer in one oversized chunk is pulled in bounded reads, and a hanging
   await assert.rejects(new MoltbookClient('k', fn).home(), (e: unknown) => e instanceof MoltbookError && /over the answer cap/.test(e.message));
   assert.ok(pulled <= 8 * 1024 * 1024 + 64 * 1024, `pulled ${pulled}, bounded by the cap plus one read view`);
 });
+
+test('a trickling Moltbook answer hits the read deadline instead of hanging home()', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const body = new ReadableStream<Uint8Array>({ type: 'bytes', pull() { /* never delivers */ } });
+    const fn = (async () => new Response(body, { headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch;
+    const pending = assert.rejects(
+      new MoltbookClient('k', fn).home(),
+      (e: unknown) => e instanceof MoltbookError && /could not be read to the end/.test(e.message),
+      'a body that never delivers the next chunk is a read failure at the deadline',
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    mock.timers.tick(20_000);
+    await pending;
+  } finally {
+    mock.timers.reset();
+  }
+});
