@@ -92,10 +92,11 @@ async function answerText(res: Response): Promise<{ text: string } | { overCap: 
     cancel(): Promise<void>;
     releaseLock(): void;
   };
+  const body = res.body;
   try {
-    reader = res.body.getReader({ mode: 'byob' }) as typeof reader;
+    reader = body.getReader({ mode: 'byob' }) as typeof reader;
   } catch {
-    await cancelBounded(() => res.body.cancel());
+    await cancelBounded(() => body.cancel());
     return { unreadable: true };
   }
   // Decoded as chunks land, so retained memory is the text itself,
