@@ -7,10 +7,10 @@ const MAX_ANSWER_BYTES = 8 * 1024 * 1024;
 /** `res`'s text, read a chunk at a time and refused past MAX_ANSWER_BYTES instead of buffered whole; null past the cap. */
 async function answerText(res: Response): Promise<string | null> {
   const declaredText = res.headers.get('content-length')?.trim() ?? '';
-  const declared = /^\d+$/.test(declaredText) ? Number(declaredText) : Number.NaN;
+  const declared = /^\d+$/.test(declaredText) ? BigInt(declaredText) : null;
   const encoding = res.headers.get('content-encoding')?.trim().toLowerCase();
   const identity = !encoding || encoding.split(',').every((part) => part.trim() === 'identity');
-  if (identity && Number.isFinite(declared) && declared > MAX_ANSWER_BYTES) {
+  if (identity && declared !== null && declared > BigInt(MAX_ANSWER_BYTES)) {
     await Promise.race([
       res.body?.cancel().catch(() => undefined),
       new Promise((resolve) => { setTimeout(resolve, 250); }),
@@ -48,7 +48,7 @@ async function answerText(res: Response): Promise<string | null> {
       chunks.push(value);
     }
   } catch {
-    return '';
+    return null;
   } finally {
     try { reader.releaseLock(); } catch { /* already released */ }
   }
