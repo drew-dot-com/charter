@@ -956,6 +956,21 @@ test('a body-less door answer is empty, never read through text()', async () => 
   assert.equal(textCalled, false, 'text() is never called on a null body');
 });
 
+test('an endless zero-byte door answer is refused instead of spinning', async () => {
+  let cancelled = false;
+  const fetchFn = (async () => new Response(new ReadableStream({
+    type: 'bytes',
+    pull(c) { c.byobRequest?.respond(0); },
+    cancel() { cancelled = true; },
+  }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  await assert.rejects(
+    build(options(), () => {}, fetchFn).actions.offers(),
+    (e: unknown) => e instanceof AnswerTooLargeError && e.unsupportedBody,
+    'zero-byte reads without end are refused as unreadable, promptly',
+  );
+  assert.equal(cancelled, true, 'the spinning reader was cancelled');
+});
+
 test('a signed answer past the body cap is counted as spent and warned not to retry blindly', async () => {
   const o = options();
   const d = door({ '/v1/offers': [OFFER] }, { onPaid: () => new Response('{}', { status: 200, headers: { 'content-length': String(MAX_DOOR_BODY_BYTES + 1) } }) });

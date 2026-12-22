@@ -276,19 +276,31 @@ async function body(res: Response, mutating = false): Promise<any> {
     }
     const chunks: Uint8Array[] = [];
     let total = 0;
+    // One deadline across the whole read, not a fresh timer per read:
+    // a trickling or empty-reading body cannot renew its lease forever.
+    const deadline = Date.now() + 20_000;
+    let emptyReads = 0;
     try {
       for (;;) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw new Error('door answer read deadline');
         const view = new Uint8Array(Math.min(64 * 1024, MAX_DOOR_BODY_BYTES - total + 1));
         let timer: ReturnType<typeof setTimeout> | undefined;
         const { done, value } = await Promise.race([
           reader.read(view),
-          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('door answer read deadline')), 20_000); }),
+          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('door answer read deadline')), remaining); }),
         ]).finally(() => clearTimeout(timer));
         if (done) break;
         if (value.byteLength === 0) {
+          // Bounded consecutive empty reads: a BYOB reader resolving
+          // zero bytes forever never crosses the cap, so refuse it as
+          // unreadable instead of spinning until the deadline.
+          emptyReads += 1;
+          if (emptyReads > 1024) throw new Error('door answer read made no progress');
           await new Promise((resolve) => { setTimeout(resolve, 0); });
           continue;
         }
+        emptyReads = 0;
         total += value.byteLength;
         if (total > MAX_DOOR_BODY_BYTES) {
           await Promise.race([
