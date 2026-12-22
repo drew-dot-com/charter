@@ -234,3 +234,11 @@ test('a door answer in one oversized chunk is pulled in bounded reads, not whole
   assert.equal(a.body, null);
   assert.ok(pulled <= 16 * 1024 * 1024 + 64 * 1024, `pulled ${pulled}, bounded by the cap plus one read view`);
 });
+
+test('a declared length with hundreds of digits is refused, and a hanging cancel does not hang the refusal', async () => {
+  const { f } = fake({}, (u) => (u.endsWith('/v1/big') ? json(200, { ok: true }, { 'content-length': '9'.repeat(400) }) : undefined));
+  assert.equal((await (await mk(f)).get('/v1/big')).body, null, 'a 400-digit declared length is over the cap, not Infinity past the check');
+  const hanging = new ReadableStream<Uint8Array>({ cancel: () => new Promise<void>(() => undefined) });
+  const { f: f2 } = fake({}, (u) => (u.endsWith('/v1/big') ? new Response(hanging, { headers: { 'content-length': String(64 * 1024 * 1024) } }) : undefined));
+  assert.equal((await (await mk(f2)).get('/v1/big')).body, null, 'a hanging cancel on the declared-length refusal still returns promptly');
+});
