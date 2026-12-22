@@ -300,9 +300,59 @@ export async function rent(d: Deps, job: Job, referral?: string | null): Promise
 }
 
 const iso = (ms: unknown): string => (typeof ms === 'number' && Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 19) + 'Z' : 'unknown');
+// Mirrors cut() in src/door/mcp.ts: keep the two copies in step (the judge variant in
+// src/fund/judge.ts deliberately differs, and the non-string input rule below differs
+// between the copies on purpose (core: '', door: String(s) except null/undefined)). Lone surrogates become U+FFFD by hand so this
+// needs no ES2024 String.prototype.toWellFormed (Node 21+); length never changes.
+const wellFormed = (t: string): string => {
+  let first = -1;
+  for (let i = 0; i < t.length; i++) {
+    const code = t.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < t.length ? t.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) { i++; continue; }
+      first = i; break;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) { first = i; break; }
+  }
+  if (first < 0) return t;
+  let out = t.slice(0, first);
+  for (let i = first; i < t.length; i++) {
+    const code = t.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < t.length ? t.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) { out += t[i]! + t[i + 1]!; i++; }
+      else out += '\ufffd';
+    } else if (code >= 0xdc00 && code <= 0xdfff) out += '\ufffd';
+    else out += t[i]!;
+  }
+  return out;
+};
+const cutTo60 = (t: string): string => {
+  let end = Math.min(60, t.length);
+  if (end === 60) {
+    const code = t.charCodeAt(end - 1);
+    const next = t.charCodeAt(end);
+    if (code >= 0xd800 && code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end--;
+  }
+  return wellFormed(t.slice(0, end));
+};
 const cut = (s: unknown): string => {
   const t = typeof s === 'string' ? s : '';
-  return t.length > MAX_TEXT ? `${t.slice(0, MAX_TEXT)}\n[cut: ${t.length - MAX_TEXT} more characters]` : t;
+  // Short text too: a lone surrogate under the cap (a JSON escape can carry one) is handed
+  // back well-formed, with no cut note; well-formed text passes through unchanged.
+  if (t.length <= MAX_TEXT) return wellFormed(t);
+  // Never inside a surrogate pair: an astral character straddling the cap is dropped whole, and counted.
+  // A lone surrogate at or inside the cap, high or low (reachable through JSON escapes), is replaced with U+FFFD by
+  // wellFormed below, exactly as an interior one is, so a run of lone lows ending at the cap keeps its
+  // length and position instead of being dropped without bound. Grapheme clusters (combining marks,
+  // ZWJ sequences, flags) can still split at the cap: the guarantee is well-formedness, not graphemes.
+  let end = MAX_TEXT;
+  const code = t.charCodeAt(end - 1);
+  const next = t.charCodeAt(end);
+  if (code >= 0xd800 && code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end--;
+  const dropped = t.length - end;
+  return `${wellFormed(t.slice(0, end))}\n[cut: ${dropped} more UTF-16 code unit${dropped === 1 ? '' : 's'}]`;
 };
 
 export interface LeaseView {
@@ -707,7 +757,7 @@ const GRANT_ERRORS: Record<string, string> = {
 };
 
 function grantRefusal(r: Answer): Error {
-  const code = typeof r.body?.error === 'string' ? r.body.error.slice(0, 60) : `status ${r.status}`;
+  const code = typeof r.body?.error === 'string' ? cutTo60(r.body.error) : `status ${r.status}`;
   return new Error(`${GRANT_ERRORS[code] ?? 'the door refused the pitch'} (${code}). Pitching is free; nothing was paid.`);
 }
 
@@ -784,7 +834,7 @@ export function allowanceMessage(approveUrl: string): string {
 }
 
 function allowanceRefusal(r: Answer): Error {
-  const code = typeof r.body?.error === 'string' ? r.body.error.slice(0, 60) : `status ${r.status}`;
+  const code = typeof r.body?.error === 'string' ? cutTo60(r.body.error) : `status ${r.status}`;
   if (code === 'no_home') return new Error('this key set has no home yet: open the home and pay its first hour first (charter_rent_home), then ask for the link again (no_home). Nothing was paid.');
   if (code === 'already_live') {
     // The door does not say which allowance: anyone who knows a home's public keys can ask.
@@ -874,7 +924,7 @@ export async function receipt(d: Pick<Deps, 'get'>, leaseId: string): Promise<un
   if (r.status === 429) throw new Error('the door is rate limiting reads of this lease, or the lease has no free read left for a part of its output. Wait a minute and ask again.');
   const b = r.body;
   if (r.status !== 200 || typeof b?.message !== 'string' || typeof b?.signer !== 'string' || typeof b?.signature !== 'string') {
-    const why = typeof b?.error === 'string' ? b.error.slice(0, 60) : `status ${r.status}`;
+    const why = typeof b?.error === 'string' ? cutTo60(b.error) : `status ${r.status}`;
     throw new Error(`the door signed no receipt (${why}). no_output: the job has not finished with output. unpaid: no interval was paid. home_lease: a home has no output; inside the home run charter-x402 receipt <file>.`);
   }
   const info = await d.get('/v1/door');
