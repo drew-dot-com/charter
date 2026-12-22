@@ -222,8 +222,19 @@ export function fileSpendBook(file: string, maxDay: bigint): SpendBook {
  */
 export const MAX_DOOR_BODY_BYTES = 16 * 1024 * 1024;
 
-async function body(res: Response): Promise<any> {
-  const tooLarge = () => new Error(`the door's answer is over ${MAX_DOOR_BODY_BYTES} bytes; not read further; the request may already have been processed, do not retry it blindly`);
+/** A door answer past MAX_DOOR_BODY_BYTES, refused instead of buffered whole. */
+export class AnswerTooLargeError extends Error {
+  readonly tooLarge = true;
+  constructor(mutating: boolean) {
+    super(
+      `the door's answer is over ${MAX_DOOR_BODY_BYTES} bytes; not read further${mutating ? '; the request may already have been processed, do not retry it blindly' : ''}`,
+    );
+    this.name = 'AnswerTooLargeError';
+  }
+}
+
+async function body(res: Response, mutating = false): Promise<any> {
+  const tooLarge = () => new AnswerTooLargeError(mutating);
   // A declared identity length over the cap is refused before a byte is read; a compressed or
   // undeclared body is counted as it streams and cancelled the moment it crosses the cap.
   const encoding = res.headers.get('content-encoding')?.trim().toLowerCase();
@@ -243,7 +254,10 @@ async function body(res: Response): Promise<any> {
     text = '';
   } else {
     // A BYOB reader bounds each read itself, so one oversized chunk is
-    // never pulled whole; streams without BYOB fall back to counting.
+    // never pulled whole. A default reader ignores the view and would
+    // return the next queued chunk whole, so a body without BYOB is
+    // refused unread instead of counted after the pull. Peak memory is
+    // bounded by the cap plus the concatenated copy and its string.
     let reader: {
       read(view?: Uint8Array): Promise<ReadableStreamReadResult<Uint8Array>>;
       cancel(): Promise<void>;
@@ -252,7 +266,11 @@ async function body(res: Response): Promise<any> {
     try {
       reader = res.body.getReader({ mode: 'byob' }) as typeof reader;
     } catch {
-      reader = res.body.getReader() as typeof reader;
+      await Promise.race([
+        res.body.cancel().catch(() => undefined),
+        new Promise((resolve) => { setTimeout(resolve, 250); }),
+      ]);
+      throw tooLarge();
     }
     const chunks: Uint8Array[] = [];
     let total = 0;
@@ -363,7 +381,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
   // Free: same guard as `get` (door origin only, no redirect, 30 s) and no payment wrapper, so nothing is ever signed.
   const post = async (path: string, json: unknown, headers: Record<string, string> = {}): Promise<Answer> => {
     const res = await guarded(GET_TIMEOUT_MS)(`${o.door}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...agent, ...headers }, body: JSON.stringify(json) });
-    return { status: res.status, body: await body(res) };
+    return { status: res.status, body: await body(res, true) };
   };
 
   // Where payments go is read from the door once, and nothing is signed until it is known.
@@ -399,7 +417,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
         },
       );
       res = await paidFetch(`${o.door}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...agent }, body: JSON.stringify(json) });
-      parsed = await body(res);
+      parsed = await body(res, true);
     } catch (e) {
       log(`paid call ${path} failed ${signed ? 'after' : 'before'} a payment was signed: ${String((e as Error)?.message ?? e).slice(0, 160)}`);
       throw new PayError(

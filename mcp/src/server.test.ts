@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { BASE, BASE_USDC, CapError, MAX_PARTS } from './core.js';
-import { build, fileSpendBook, loadKey, MAX_DOOR_BODY_BYTES, optionsFromEnv, type Options } from './server.js';
+import { AnswerTooLargeError, build, fileSpendBook, loadKey, MAX_DOOR_BODY_BYTES, optionsFromEnv, type Options } from './server.js';
 
 const ID = 'c'.repeat(32);
 const DOOR = 'https://door.test';
@@ -731,7 +731,7 @@ test('a day of a home at 0.012 an hour fits the default day cap', () => {
 
 test('a body read error in pay() wraps as PayError and releases spend when nothing was signed', async () => {
   const brokenBody = () => new Response(
-    new ReadableStream({ pull: (c) => c.error(new Error('socket reset while reading body')) }),
+    new ReadableStream({ type: 'bytes', pull: (c) => c.error(new Error('socket reset while reading body')) }),
     { status: 500 },
   );
   const unsigned = options();
@@ -857,13 +857,28 @@ test('a door answer past the body cap is cancelled at the cap, not buffered whol
   let cancelled = false;
   const chunk = new Uint8Array(1024 * 1024).fill(0x61);
   const fetchFn = (async () => new Response(new ReadableStream({
-    pull(c) { pulled += chunk.byteLength; c.enqueue(chunk); },
+    type: 'bytes',
+    pull(c) {
+      const view = c.byobRequest?.view;
+      if (view) {
+        pulled += view.byteLength;
+        new Uint8Array(view.buffer, view.byteOffset, view.byteLength).fill(0x61);
+        c.byobRequest.respond(view.byteLength);
+      } else {
+        pulled += chunk.byteLength;
+        c.enqueue(new Uint8Array(chunk));
+      }
+    },
     cancel() { cancelled = true; },
   }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
   const { actions } = build(options(), () => {}, fetchFn);
-  await assert.rejects(actions.offers(), new RegExp(`over ${MAX_DOOR_BODY_BYTES} bytes`));
+  await assert.rejects(
+    actions.offers(),
+    (e: unknown) => e instanceof AnswerTooLargeError && e.tooLarge && !/do not retry it blindly/.test(e.message),
+    'a safe read is refused as too large without the blind-retry warning',
+  );
   assert.equal(cancelled, true, 'the reader was cancelled once the cap was crossed');
-  assert.ok(pulled <= MAX_DOOR_BODY_BYTES + chunk.byteLength, `pulled ${pulled}, at most one chunk past the cap`);
+  assert.ok(pulled <= MAX_DOOR_BODY_BYTES + 64 * 1024, `pulled ${pulled}, bounded by the cap plus one read view`);
 });
 
 test('a door answer declaring a length past the body cap is refused before it is read', async () => {
@@ -907,6 +922,23 @@ test('a BOM-prefixed door answer parses as it did through res.text()', async () 
   const fetchFn = (async () => new Response(bytes, { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
   const { actions } = build(options(), () => {}, fetchFn);
   assert.ok(JSON.stringify(await actions.offers()).includes('host:one'));
+});
+
+test('a door answer without BYOB is refused unread, and a hanging cancel does not hang the refusal', async () => {
+  let pulls = 0;
+  let cancelled = false;
+  const fetchFn = (async () => new Response(new ReadableStream({
+    pull(c) { pulls += 1; c.enqueue(new Uint8Array(64 * 1024 * 1024).fill(0x61)); },
+    cancel() { cancelled = true; },
+  }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  await assert.rejects(build(options(), () => {}, fetchFn).actions.offers(), AnswerTooLargeError, 'a non-BYOB answer is refused unread');
+  assert.equal(cancelled, true, 'the non-BYOB body is cancelled without being read');
+  assert.ok(pulls <= 1, `pulled ${pulls} times, the oversized chunk is never drained`);
+  const hanging = (async () => new Response(new ReadableStream({ cancel: () => new Promise<void>(() => undefined) }), {
+    status: 200,
+    headers: { 'content-length': String(MAX_DOOR_BODY_BYTES + 1) },
+  })) as typeof fetch;
+  await assert.rejects(build(options(), () => {}, hanging).actions.offers(), AnswerTooLargeError, 'a hanging cancel on the declared-length refusal still returns promptly');
 });
 
 test('a body-less door answer is empty, never read through text()', async () => {
