@@ -127,7 +127,21 @@ async function answerText(res: Response): Promise<{ text: string } | { overCap: 
 
 async function answer(res: Response): Promise<Answer> {
   const read = await answerText(res);
-  if (!('text' in read)) return { status: res.status, body: null, ...read };
+  if (!('text' in read)) {
+    // The payment receipt lives in the headers, so a refused body
+    // still carries its tx; pay() adds `paid` for a 2xx answer.
+    const out: Answer = { status: res.status, body: null, ...read };
+    const receipt = res.headers.get('payment-response');
+    if (receipt) {
+      try {
+        const d = decodePaymentResponseHeader(receipt);
+        if (d.transaction) out.tx = d.transaction;
+      } catch {
+        // A receipt that does not decode changes nothing.
+      }
+    }
+    return out;
+  }
   let body: any = null;
   try {
     body = JSON.parse(read.text);
