@@ -377,19 +377,28 @@ test('an answer in one oversized chunk is pulled in bounded reads, and a hanging
 });
 
 test('more than a hundred empty chunks before the data still read the answer', async () => {
-  let pulls = 0;
-  const body = new ReadableStream<Uint8Array>({
-    type: 'bytes',
-    pull(controller) {
-      const view = controller.byobRequest?.view;
-      if (!view) return;
-      if (++pulls <= 150) { controller.byobRequest.respond(0); return; }
-      const data = new TextEncoder().encode(JSON.stringify({ activity: [] }));
-      new Uint8Array(view.buffer, view.byteOffset, view.byteLength).set(data);
-      controller.byobRequest.respond(data.length);
+  // A BYOB respond(0) is EOF, so empty chunks are modelled with a fake
+  // reader like the interleaved test below.
+  let step = 0;
+  const data = new TextEncoder().encode(JSON.stringify({ activity: [] }));
+  const fn = (async () => ({
+    status: 200,
+    ok: true,
+    headers: new Headers({ 'content-type': 'application/json' }),
+    body: {
+      getReader: () => ({
+        read: async () => {
+          const at = step++;
+          if (at < 150) return { done: false, value: new Uint8Array(0) };
+          if (at === 150) return { done: false, value: data };
+          return { done: true, value: undefined };
+        },
+        cancel: async () => undefined,
+        releaseLock: () => undefined,
+      }),
+      cancel: async () => undefined,
     },
-  });
-  const fn = (async () => new Response(body)) as unknown as typeof fetch;
+  })) as unknown as typeof fetch;
   assert.deepEqual(await new MoltbookClient('k', fn).home(), { activity: [] });
 });
 
