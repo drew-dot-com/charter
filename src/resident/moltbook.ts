@@ -6,29 +6,48 @@ const MAX_ANSWER_BYTES = 8 * 1024 * 1024;
 
 /** `res`'s text, read a chunk at a time and refused past MAX_ANSWER_BYTES instead of buffered whole; null past the cap. */
 async function answerText(res: Response): Promise<string | null> {
-  const declared = Number(res.headers.get('content-length'));
+  const declaredText = res.headers.get('content-length')?.trim() ?? '';
+  const declared = /^\d+$/.test(declaredText) ? Number(declaredText) : Number.NaN;
   const encoding = res.headers.get('content-encoding')?.trim().toLowerCase();
-  if ((!encoding || encoding === 'identity') && Number.isFinite(declared) && declared > MAX_ANSWER_BYTES) {
+  const identity = !encoding || encoding.split(',').every((part) => part.trim() === 'identity');
+  if (identity && Number.isFinite(declared) && declared > MAX_ANSWER_BYTES) {
     await res.body?.cancel().catch(() => undefined);
     return null;
   }
   if (!res.body) return '';
-  const reader = res.body.getReader();
+  // A BYOB reader bounds each read itself, so one oversized chunk is
+  // never pulled whole; streams without BYOB fall back to counting.
+  let reader: {
+    read(view?: Uint8Array): Promise<ReadableStreamReadResult<Uint8Array>>;
+    cancel(): Promise<void>;
+    releaseLock(): void;
+  };
+  try {
+    reader = res.body.getReader({ mode: 'byob' }) as typeof reader;
+  } catch {
+    reader = res.body.getReader() as typeof reader;
+  }
   const chunks: Uint8Array[] = [];
   let size = 0;
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const view = new Uint8Array(Math.min(64 * 1024, MAX_ANSWER_BYTES - size + 1));
+      const { done, value } = await reader.read(view);
       if (done) break;
       size += value.length;
       if (size > MAX_ANSWER_BYTES) {
-        await reader.cancel().catch(() => undefined);
+        await Promise.race([
+          reader.cancel().catch(() => undefined),
+          new Promise((resolve) => { const t = setTimeout(resolve, 250); t.unref?.(); }),
+        ]);
         return null;
       }
       chunks.push(value);
     }
   } catch {
     return '';
+  } finally {
+    try { reader.releaseLock(); } catch { /* already released */ }
   }
   // TextDecoder strips a leading BOM, as res.text() did; Buffer.toString keeps it.
   return new TextDecoder().decode(Buffer.concat(chunks));

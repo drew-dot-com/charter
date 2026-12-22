@@ -315,3 +315,27 @@ test('an answer past 8 MiB is stopped, not buffered whole', async () => {
   const bom = fake([{ raw: '\uFEFF{}' }]);
   await new MoltbookClient('k', bom.fn).home(); // a BOM-prefixed answer parses, as it did via res.text()
 });
+
+test('an answer in one oversized chunk is pulled in bounded reads, and a hanging cancel does not hang home()', async () => {
+  let pulled = 0;
+  const body = new ReadableStream<Uint8Array>({
+    type: 'bytes',
+    pull(controller) {
+      const view = controller.byobRequest?.view;
+      if (view) {
+        pulled += view.byteLength;
+        new Uint8Array(view.buffer, view.byteOffset, view.byteLength).fill(0x61);
+        controller.byobRequest.respond(view.byteLength);
+      } else {
+        pulled += 64 * 1024 * 1024;
+        controller.enqueue(new Uint8Array(64 * 1024 * 1024).fill(0x61));
+      }
+    },
+    cancel() {
+      return new Promise<void>(() => undefined); // never settles
+    },
+  });
+  const fn = (async () => new Response(body, { headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch;
+  await assert.rejects(new MoltbookClient('k', fn).home(), (e: unknown) => e instanceof MoltbookError && /not JSON/.test(e.message));
+  assert.ok(pulled <= 8 * 1024 * 1024 + 64 * 1024, `pulled ${pulled}, bounded by the cap plus one read view`);
+});
