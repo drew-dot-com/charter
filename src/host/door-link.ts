@@ -72,11 +72,21 @@ async function refusalDetail(res: Response): Promise<string | undefined> {
 async function refusalDetailInner(res: Response): Promise<string | undefined> {
   if (!res.body) return undefined;
   const reader = res.body.getReader();
+  // A dedicated deadline: a trickling body must not delay retry scheduling.
+  const deadline = Date.now() + 1500;
+  const readChunk = () =>
+    Promise.race([
+      reader.read(),
+      new Promise<never>((_, reject) => {
+        const t = setTimeout(() => reject(new Error('refusal read deadline')), Math.max(0, deadline - Date.now()));
+        t.unref?.();
+      }),
+    ]);
   const chunks: Uint8Array[] = [];
   let read = 0;
   try {
     while (read < REFUSAL_READ_BYTES) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readChunk();
       if (done) break;
       const kept = value.subarray(0, REFUSAL_READ_BYTES - read);
       chunks.push(Uint8Array.from(kept)); // copy: a view would retain the whole chunk
@@ -147,7 +157,7 @@ async function refusalDetailInner(res: Response): Promise<string | undefined> {
     return found;
   };
   const clean = (v: unknown): string =>
-    typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\u2800\ufeff]/g, ' ').trim().slice(0, 160).replace(/[?-?]$/, '') : '';
+    typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]/g, ' ').trim().slice(0, 160).replace(/[?-?]$/, '') : '';
   const error = clean(field('error'));
   const reason = clean(field('reason'));
   if (error && reason) return `${error}: ${reason}`;
@@ -193,7 +203,9 @@ export function hostRegistrar(o: {
       });
       status = res.status;
       if (status === 202) await res.body?.cancel().catch(() => undefined);
-      else refusal = await refusalDetail(res);
+      // Only a 4xx is the door's own refusal; a proxy 5xx body is not attributed to it.
+      else if (status >= 400 && status < 500) refusal = await refusalDetail(res);
+      else await res.body?.cancel().catch(() => undefined);
     } catch (e) {
       o.log(`register with ${o.doorUrl} failed: ${String(e instanceof Error ? e.message : e).slice(0, 160)}`);
     }
