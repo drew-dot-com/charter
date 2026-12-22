@@ -30,6 +30,7 @@ import {
   type Deps,
   type SpendBook,
 } from './core.js';
+const isWellFormed = (s: string): boolean => !/[\ud800-\udfff]/.test(s.replace(/[\ud800-\udbff][\udc00-\udfff]/g, ''));
 
 const PAY_TO = '0xbD87E8Ff0691f0A924e5ce2A06821db818B62385';
 const ID = 'a'.repeat(32);
@@ -497,7 +498,7 @@ test('fetch output drops the screenshots and long text is cut', async () => {
   });
   const out = (await output(d, ID, 2)) as { pages: any[] };
   assert.equal(out.pages.length, 2);
-  assert.equal(out.pages[0].text.length, MAX_TEXT + '\n[cut: 50 more characters]'.length);
+  assert.equal(out.pages[0].text.length, MAX_TEXT + '\n[cut: 50 more UTF-16 code units]'.length);
   assert.match(out.pages[0].screenshot, /^taken/);
   assert.equal(out.pages[0].jpegBase64, undefined);
   assert.equal(out.pages[1].error, 'timeout');
@@ -506,6 +507,90 @@ test('fetch output drops the screenshots and long text is cut', async () => {
   await assert.rejects(output(d, ID, MAX_PARTS + 1), new RegExp(`at most ${MAX_PARTS} are read`));
   await assert.rejects(output(d, ID, 1e9), new RegExp(`at most ${MAX_PARTS} are read`));
   assert.equal(d.gets.length, 5);
+});
+
+test('long text cut at the cap never splits a surrogate pair', async () => {
+  // The emoji straddles MAX_TEXT: its high surrogate would be the last kept code unit.
+  const text = 'y'.repeat(MAX_TEXT - 1) + '\u{1f600}' + 'z'.repeat(10);
+  const whole = Buffer.from(JSON.stringify({ pages: [{ url: 'https://a.example', text }] }));
+  const d = fake({ [`/v1/leases/${ID}/output/0`]: { status: 200, body: { part: 0, parts: 1, data: whole.toString('base64') } } });
+  const out = (await output(d, ID, 1)) as { pages: any[] };
+  assert.equal(out.pages[0].text, 'y'.repeat(MAX_TEXT - 1) + '\n[cut: 12 more UTF-16 code units]');
+  assert.equal(isWellFormed(out.pages[0].text), true);
+});
+
+test('long text cut at the cap replaces a lone low surrogate at the cap, keeping its length', async () => {
+  // A lone low surrogate (a JSON escape can carry one) sits exactly at MAX_TEXT.
+  const text = 'y'.repeat(MAX_TEXT - 1) + '\udc00' + 'z'.repeat(10);
+  const whole = Buffer.from(JSON.stringify({ pages: [{ url: 'https://a.example', text }] }));
+  const d = fake({ [`/v1/leases/${ID}/output/0`]: { status: 200, body: { part: 0, parts: 1, data: whole.toString('base64') } } });
+  const out = (await output(d, ID, 1)) as { pages: any[] };
+  assert.equal(out.pages[0].text, 'y'.repeat(MAX_TEXT - 1) + '\ufffd\n[cut: 10 more UTF-16 code units]');
+  assert.equal(isWellFormed(out.pages[0].text), true);
+  // Two lone low surrogates at the cap are both replaced, not dropped.
+  const two = 'y'.repeat(MAX_TEXT - 2) + '\udc00\udc00' + 'z'.repeat(10);
+  const whole2 = Buffer.from(JSON.stringify({ pages: [{ url: 'https://a.example', text: two }] }));
+  const d2 = fake({ [`/v1/leases/${ID}/output/0`]: { status: 200, body: { part: 0, parts: 1, data: whole2.toString('base64') } } });
+  const out2 = (await output(d2, ID, 1)) as { pages: any[] };
+  assert.equal(out2.pages[0].text, 'y'.repeat(MAX_TEXT - 2) + '\ufffd\ufffd\n[cut: 10 more UTF-16 code units]');
+  assert.equal(isWellFormed(out2.pages[0].text), true);
+  // A long run of lone lows ending at the cap is replaced in place, not dropped without bound.
+  const run = 'y'.repeat(MAX_TEXT - 5000) + '\udc00'.repeat(5000) + 'z'.repeat(10);
+  const wholeRun = Buffer.from(JSON.stringify({ pages: [{ url: 'https://a.example', text: run }] }));
+  const dRun = fake({ [`/v1/leases/${ID}/output/0`]: { status: 200, body: { part: 0, parts: 1, data: wholeRun.toString('base64') } } });
+  const outRun = (await output(dRun, ID, 1)) as { pages: any[] };
+  assert.equal(outRun.pages[0].text, 'y'.repeat(MAX_TEXT - 5000) + '\ufffd'.repeat(5000) + '\n[cut: 10 more UTF-16 code units]');
+  assert.equal(isWellFormed(outRun.pages[0].text), true);
+  // A grapheme cluster can still split at the cap (a ZWJ sequence here): well-formedness is the
+  // guarantee, not grapheme wholeness, and the kept prefix ending in the joiner is pinned as such.
+  const zwj = 'y'.repeat(MAX_TEXT - 3) + '\u{1f468}\u200d\u{1f469}' + 'z'.repeat(10);
+  const wholeZwj = Buffer.from(JSON.stringify({ pages: [{ url: 'https://a.example', text: zwj }] }));
+  const dZwj = fake({ [`/v1/leases/${ID}/output/0`]: { status: 200, body: { part: 0, parts: 1, data: wholeZwj.toString('base64') } } });
+  const outZwj = (await output(dZwj, ID, 1)) as { pages: any[] };
+  assert.equal(outZwj.pages[0].text, 'y'.repeat(MAX_TEXT - 3) + '\u{1f468}\u200d\n[cut: 12 more UTF-16 code units]');
+  assert.equal(isWellFormed(outZwj.pages[0].text), true);
+  // A lone high surrogate just inside the cap, and one before a kept pair, stay well-formed too.
+  for (const [text, kept] of [
+    ['y'.repeat(MAX_TEXT - 1) + '\ud800' + 'z'.repeat(10), 'y'.repeat(MAX_TEXT - 1) + '\ufffd'],
+    ['y'.repeat(MAX_TEXT - 2) + '\ud800z' + 'z'.repeat(10), 'y'.repeat(MAX_TEXT - 2) + '\ufffdz'],
+    ['y'.repeat(MAX_TEXT - 3) + '\ud800\ud800\udc00' + 'z'.repeat(10), 'y'.repeat(MAX_TEXT - 3) + '\ufffd\ud800\udc00'],
+  ] as const) {
+    const wholeN = Buffer.from(JSON.stringify({ pages: [{ url: 'https://a.example', text }] }));
+    const dN = fake({ [`/v1/leases/${ID}/output/0`]: { status: 200, body: { part: 0, parts: 1, data: wholeN.toString('base64') } } });
+    const outN = (await output(dN, ID, 1)) as { pages: any[] };
+    assert.equal(outN.pages[0].text, kept + '\n[cut: 10 more UTF-16 code units]');
+    assert.equal(isWellFormed(outN.pages[0].text), true);
+  }
+});
+
+test('a pair ending exactly at the cap is kept whole, and one plain character over cuts one', async () => {
+  const pair = 'y'.repeat(MAX_TEXT - 2) + '\u{1f600}' + 'z'.repeat(10);
+  const whole = Buffer.from(JSON.stringify({ pages: [{ url: 'https://a.example', text: pair }] }));
+  const d = fake({ [`/v1/leases/${ID}/output/0`]: { status: 200, body: { part: 0, parts: 1, data: whole.toString('base64') } } });
+  const out = (await output(d, ID, 1)) as { pages: any[] };
+  assert.equal(out.pages[0].text, 'y'.repeat(MAX_TEXT - 2) + '\u{1f600}' + '\n[cut: 10 more UTF-16 code units]');
+  assert.equal(isWellFormed(out.pages[0].text), true);
+  const plain = 'y'.repeat(MAX_TEXT + 1);
+  const whole2 = Buffer.from(JSON.stringify({ pages: [{ url: 'https://a.example', text: plain }] }));
+  const d2 = fake({ [`/v1/leases/${ID}/output/0`]: { status: 200, body: { part: 0, parts: 1, data: whole2.toString('base64') } } });
+  const out2 = (await output(d2, ID, 1)) as { pages: any[] };
+  assert.equal(out2.pages[0].text, 'y'.repeat(MAX_TEXT) + '\n[cut: 1 more UTF-16 code unit]');
+});
+
+test('short text under the cap is handed back well-formed, with no cut note', async () => {
+  // A lone surrogate anywhere in short output (a JSON escape can carry one) must not be
+  // handed back ill-formed just because no cut was needed; a whole pair passes through.
+  for (const [text, kept] of [
+    ['a\udc00b', 'a\ufffdb'],
+    ['a\ud800b', 'a\ufffdb'],
+    ['a\u{1f600}b', 'a\u{1f600}b'],
+  ] as const) {
+    const whole = Buffer.from(JSON.stringify({ pages: [{ url: 'https://a.example', text }] }));
+    const d = fake({ [`/v1/leases/${ID}/output/0`]: { status: 200, body: { part: 0, parts: 1, data: whole.toString('base64') } } });
+    const out = (await output(d, ID, 1)) as { pages: any[] };
+    assert.equal(out.pages[0].text, kept);
+    assert.equal(isWellFormed(out.pages[0].text), true);
+  }
 });
 
 test('an output the host may store whole, past 3 MiB, is read in every part the door serves', async () => {
