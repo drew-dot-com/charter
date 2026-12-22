@@ -138,8 +138,15 @@ test('the live signer read stops an endless door answer at the cap instead of bu
     globalThis.fetch = (async () =>
       new Response(
         new ReadableStream<Uint8Array>({
+          type: 'bytes',
           pull(controller) {
-            controller.enqueue(new TextEncoder().encode(' '.repeat(16 * 1024)));
+            const view = controller.byobRequest?.view;
+            if (view) {
+              new Uint8Array(view.buffer, view.byteOffset, view.byteLength).fill(0x20);
+              controller.byobRequest.respond(view.byteLength);
+            } else {
+              controller.enqueue(new TextEncoder().encode(' '.repeat(16 * 1024)));
+            }
           },
           cancel() {
             flag.cancelled = true;
@@ -175,6 +182,29 @@ test('the live signer read stops an endless door answer at the cap instead of bu
     await assert.rejects(liveCheckDeps.signer(), /could not be reached/, 'a transport failure is named, not raw');
     globalThis.fetch = (async () => { throw new DOMException('The operation timed out', 'TimeoutError'); }) as typeof fetch;
     await assert.rejects(liveCheckDeps.signer(), /timed out/, 'a timeout is named, not raw');
+    globalThis.fetch = (async () => new Response(JSON.stringify({ receiptSigner: ME }), { status: 503 })) as typeof fetch;
+    await assert.rejects(liveCheckDeps.signer(), /answered 503/, 'a non-2xx answer is named by status');
+    globalThis.fetch = (async () => new Response('null')) as typeof fetch;
+    await assert.rejects(liveCheckDeps.signer(), /no readable receipt signer/, 'a JSON null body names no signer');
+    globalThis.fetch = (async () => new Response('[]')) as typeof fetch;
+    await assert.rejects(liveCheckDeps.signer(), /names no receipt signer/, 'a JSON array body names no signer');
+    let pulls = 0;
+    let cancelled = false;
+    globalThis.fetch = (async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            pulls += 1;
+            controller.enqueue(new Uint8Array(64 * 1024 * 1024).fill(0x61));
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+      )) as typeof fetch;
+    await assert.rejects(liveCheckDeps.signer(), /past the receipt-signer cap/, 'a non-BYOB answer is refused unread');
+    assert.equal(cancelled, true, 'the non-BYOB body is cancelled without being read');
+    assert.ok(pulls <= 1, `pulled ${pulls} times, the oversized chunk is never drained`);
   } finally {
     globalThis.fetch = real;
   }
