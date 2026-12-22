@@ -4,7 +4,7 @@ import { BOUNTY_CLAIMS_FILE, BountyStore, bountyById } from './bounties.js';
 import { DoorLedger, LEDGER_FILE, type DoorLease } from './ledger.js';
 import { leaseRefOf, RECEIPT_PREFIX, verifyReceipt, type Receipt, type SignedReceipt } from './receipts.js';
 import { isRecurring, NETWORK_DAY_HOURS, NETWORK_GOOD_DAYS, NETWORK_SIGN_HOURS, NETWORK_TARGETS, paidHoursBetween } from './recurring.js';
-import { safeFetch } from './safe-fetch.js';
+import { safeFetch, type SafeFetchDeps, type SafeFetchInit } from './safe-fetch.js';
 
 export { NETWORK_TARGETS };
 
@@ -84,18 +84,41 @@ export interface CheckDeps {
   signer: () => Promise<string>;
 }
 
+const DOOR_URL = 'https://charterhome.dev/v1/door';
+/** One address is well under this; an answer that is not gets cut off instead of kept whole. */
+export const SIGNER_MAX_BYTES = 65_536;
+export const SIGNER_TIMEOUT_MS = 20_000;
+
+type Read = (url: string, init: SafeFetchInit, deps?: SafeFetchDeps) => Promise<Response>;
+
+/**
+ * The receipt signer off the door's `/v1/door`. It is someone else's answer read before paying, so it
+ * goes through safeFetch: 20 s for the whole call, 20 s even if the resolver hangs, a 64 KiB cap that
+ * refuses a declared length past it before reading and cancels the reader once the body crosses it, and
+ * a status that has to be ok before the body is used at all. Only the one address is kept.
+ */
+export async function fetchReceiptSigner(url = DOOR_URL, fetcher: Read = safeFetch, deps: SafeFetchDeps = {}): Promise<string> {
+  const r = await fetcher(url, { maxBytes: SIGNER_MAX_BYTES, timeoutMs: SIGNER_TIMEOUT_MS }, deps);
+  if (r.status !== 200) throw new Error(`the door answered ${r.status}`);
+  let body: unknown;
+  try {
+    body = JSON.parse(await r.text());
+  } catch (e) {
+    if (e instanceof SyntaxError) throw new Error('the door answer is not JSON');
+    throw e;
+  }
+  const { receiptSigner } = (typeof body === 'object' && body !== null ? body : {}) as { receiptSigner?: unknown };
+  if (typeof receiptSigner !== 'string') throw new Error('the door names no receipt signer');
+  return receiptSigner;
+}
+
 export const liveCheckDeps: CheckDeps = {
   fetchText: async (url) => {
     const r = await safeFetch(url, { maxBytes: MAX_FILE_BYTES, timeoutMs: 30_000 });
     if (r.status !== 200) throw new Error(`answered ${r.status}`);
     return r.text();
   },
-  signer: async () => {
-    const r = await fetch('https://charterhome.dev/v1/door');
-    const { receiptSigner } = (await r.json()) as { receiptSigner?: unknown };
-    if (typeof receiptSigner !== 'string') throw new Error('the door names no receipt signer');
-    return receiptSigner;
-  },
+  signer: () => fetchReceiptSigner(),
 };
 
 /** `charter-door bounties check <claimId>`: run before paying. Moves and records nothing. 0 when nothing the door can check is against paying. */
