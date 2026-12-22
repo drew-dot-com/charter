@@ -223,11 +223,12 @@ export function fileSpendBook(file: string, maxDay: bigint): SpendBook {
 export const MAX_DOOR_BODY_BYTES = 16 * 1024 * 1024;
 
 async function body(res: Response): Promise<any> {
-  const tooLarge = () => new Error(`the door's answer is over ${MAX_DOOR_BODY_BYTES} bytes; not read further`);
+  const tooLarge = () => new Error(`the door's answer is over ${MAX_DOOR_BODY_BYTES} bytes; not read further; the request may already have been processed, do not retry it blindly`);
   // A declared identity length over the cap is refused before a byte is read; a compressed or
   // undeclared body is counted as it streams and cancelled the moment it crosses the cap.
   const encoding = res.headers.get('content-encoding')?.trim().toLowerCase();
-  const declared = !encoding || encoding === 'identity' ? res.headers.get('content-length')?.trim() : undefined;
+  const identity = !encoding || encoding.split(',').every((part) => part.trim() === 'identity');
+  const declared = identity ? res.headers.get('content-length')?.trim() : undefined;
   if (declared !== undefined && /^\d+$/.test(declared) && Number(declared) > MAX_DOOR_BODY_BYTES) {
     await res.body?.cancel().catch(() => undefined);
     throw tooLarge();
@@ -238,22 +239,37 @@ async function body(res: Response): Promise<any> {
     // an injected response could resolve to an unbounded string.
     text = '';
   } else {
-    const reader = res.body.getReader();
+    // A BYOB reader bounds each read itself, so one oversized chunk is
+    // never pulled whole; streams without BYOB fall back to counting.
+    let reader: {
+      read(view?: Uint8Array): Promise<ReadableStreamReadResult<Uint8Array>>;
+      cancel(): Promise<void>;
+      releaseLock(): void;
+    };
+    try {
+      reader = res.body.getReader({ mode: 'byob' }) as typeof reader;
+    } catch {
+      reader = res.body.getReader() as typeof reader;
+    }
     const chunks: Uint8Array[] = [];
     let total = 0;
     try {
       for (;;) {
-        const { done, value } = await reader.read();
+        const view = new Uint8Array(Math.min(64 * 1024, MAX_DOOR_BODY_BYTES - total + 1));
+        const { done, value } = await reader.read(view);
         if (done) break;
         total += value.byteLength;
         if (total > MAX_DOOR_BODY_BYTES) {
-          await reader.cancel().catch(() => undefined);
+          await Promise.race([
+            reader.cancel().catch(() => undefined),
+            new Promise((resolve) => { const t = setTimeout(resolve, 250); t.unref?.(); }),
+          ]);
           throw tooLarge();
         }
         chunks.push(value);
       }
     } finally {
-      reader.releaseLock();
+      try { reader.releaseLock(); } catch { /* already released */ }
     }
     text = new TextDecoder().decode(Buffer.concat(chunks, total));
   }

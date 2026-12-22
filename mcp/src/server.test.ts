@@ -878,6 +878,30 @@ test('a door answer declaring a length past the body cap is refused before it is
   await assert.rejects(build(options(), () => {}, respelled).actions.offers(), new RegExp(`over ${MAX_DOOR_BODY_BYTES} bytes`), 'a respelled Identity encoding still refuses a declared length over the cap before reading');
 });
 
+test('a door answer in one oversized chunk is pulled in bounded reads, not whole', async () => {
+  let pulled = 0;
+  let cancelled = false;
+  const fetchFn = (async () => new Response(new ReadableStream({
+    type: 'bytes',
+    pull(c) {
+      const view = c.byobRequest?.view;
+      if (view) {
+        pulled += view.byteLength;
+        new Uint8Array(view.buffer, view.byteOffset, view.byteLength).fill(0x61);
+        c.byobRequest.respond(view.byteLength);
+      } else {
+        pulled += 64 * 1024 * 1024;
+        c.enqueue(new Uint8Array(64 * 1024 * 1024).fill(0x61));
+      }
+    },
+    cancel() { cancelled = true; },
+  }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  const { actions } = build(options(), () => {}, fetchFn);
+  await assert.rejects(actions.offers(), new RegExp(`over ${MAX_DOOR_BODY_BYTES} bytes`));
+  assert.equal(cancelled, true, 'the reader was cancelled once the cap was crossed');
+  assert.ok(pulled <= MAX_DOOR_BODY_BYTES + 64 * 1024, `pulled ${pulled}, bounded by the cap plus one read view`);
+});
+
 test('a BOM-prefixed door answer parses as it did through res.text()', async () => {
   const bytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(JSON.stringify([OFFER]))]);
   const fetchFn = (async () => new Response(bytes, { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
