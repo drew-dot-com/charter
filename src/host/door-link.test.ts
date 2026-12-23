@@ -187,6 +187,7 @@ test('hostRegistrar logs the door\'s named refusal reason, and only that shape',
     () => new Response('{ "error" : "bad_offer" , "reason" : "' + 's'.repeat(2000) + '" }', { status: 400 }),
     () => Response.json({ error: 'bad_url', reason: 'a\u17b4b\u17b5c\ufff0d\u{1bca0}e\u{1d173}f' }, { status: 400 }),
     () => new Response('{\n  "error" : "bad_offer",\n  "reason" : "openPrice must be a positive amount",\n  "pad" : "' + 'p'.repeat(2000) + '"\n}', { status: 400 }),
+    () => Response.json({ error: 'bad_url', reason: 'a\udc00b\ud800c' }, { status: 400 }),
   ];
   const r = hostRegistrar({
     doorUrl: DOOR_URL,
