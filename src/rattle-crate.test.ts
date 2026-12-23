@@ -150,3 +150,15 @@ test('rattleView leaves the program out, leads with the verdict, and keeps both 
   assert.equal((v.run as { stdout: string }).stdout, 'hi\n');
   assert.equal(rattleView({ kind: 'python' }, 100), undefined);
 });
+
+test('rattleView ends never split a surrogate pair at either cut edge', () => {
+  const stdout = 'a'.repeat(9999) + '\u{1f600}' + 'b'.repeat(1000) + '\u{1f600}' + 'c'.repeat(9999);
+  const v = rattleView({ ...RESULT, run: { ...RESULT.run, stdout } }, 20000)!;
+  const shown = (v.run as { stdout: string }).stdout;
+  const [prefix, cut, suffix] = shown.split('\n');
+  assert.equal(prefix!.isWellFormed(), true);
+  assert.equal(suffix!.isWellFormed(), true);
+  assert.equal(prefix, 'a'.repeat(9999));
+  assert.equal(suffix, 'c'.repeat(9999));
+  assert.equal(cut, '[cut: 1004 characters]');
+});
