@@ -31,6 +31,13 @@ export const BASE = 'eip155:8453';
 /** The most one hour may cost by default, micro-USDC (0.02 USDC). */
 export const DEFAULT_MAX_TICK = 20000n;
 export const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
+
+export function sshKeysOf(text) {
+  return text
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l !== '' && !l.startsWith('#'));
+}
 const DEFAULT_DOOR = 'https://charterhome.dev';
 const LEASE_ID = /^[0-9a-f]{32}$/;
 /** After a failed try: a minute, doubling to ten while the tries keep failing, so a dry wallet does not spend the lease's free reads. */
@@ -494,7 +501,7 @@ export async function main(argv, env) {
 
   if (cmd === 'open') {
     if (!f.keys) throw new Error('open needs --keys <file of SSH public keys, one a line>');
-    const sshKeys = readFileSync(f.keys, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean);
+    const sshKeys = sshKeysOf(readFileSync(f.keys, 'utf8'));
     const home = { sshKeys, ...(f.image ? { image: f.image } : {}) };
     const r = await pay('/v1/rent', { home, ...(f.offer ? { offerId: f.offer } : {}) });
     if (r.status !== 200) {
