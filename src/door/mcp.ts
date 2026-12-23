@@ -92,10 +92,77 @@ function doorOf(req: express.Request): Door {
   };
 }
 
-const errorOf = (r: Answer): string => (typeof r.body?.error === 'string' ? r.body.error.slice(0, 60) : `status ${r.status}`);
+// Mirrors cut() in mcp/src/core.ts: keep the two copies in step (the judge variant in
+// src/fund/judge.ts deliberately differs, and the non-string input rule below differs
+// between the copies on purpose (core: '', door: String(s) except null/undefined)). Lone surrogates become U+FFFD by hand so this
+// needs no ES2024 String.prototype.toWellFormed (Node 21+); length never changes.
+const wellFormed = (t: string): string => {
+  let first = -1;
+  for (let i = 0; i < t.length; i++) {
+    const code = t.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < t.length ? t.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) { i++; continue; }
+      first = i; break;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) { first = i; break; }
+  }
+  if (first < 0) return t;
+  // Chunked: whole well-formed spans are sliced, only lone surrogates are
+  // replaced one by one, so a lone surrogate near the start does not force
+  // per-character concatenation over the rest of the output.
+  const parts: string[] = [t.slice(0, first)];
+  let span = first;
+  for (let i = first; i < t.length; i++) {
+    const code = t.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < t.length ? t.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) { i++; continue; }
+    } else if (!(code >= 0xdc00 && code <= 0xdfff)) continue;
+    if (span < i) parts.push(t.slice(span, i));
+    parts.push('\ufffd');
+    span = i + 1;
+  }
+  if (span < t.length) parts.push(t.slice(span));
+  return parts.join('');
+};
+const cutTo60 = (t: string): string => {
+  let end = Math.min(60, t.length);
+  if (end === 60) {
+    const code = t.charCodeAt(end - 1);
+    const next = t.charCodeAt(end);
+    if (code >= 0xd800 && code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end--;
+  }
+  return wellFormed(t.slice(0, end));
+};
+const errorOf = (r: Answer): string => (typeof r.body?.error === 'string' ? cutTo60(r.body.error) : `status ${r.status}`);
 const cut = (s: unknown): string => {
-  const t = typeof s === 'string' ? s : s === undefined || s === null ? '' : String(s);
-  return t.length > MAX_TEXT ? `${t.slice(0, MAX_TEXT)}\n[cut: ${t.length - MAX_TEXT} more characters; the whole output is at /v1/leases/<leaseId>/output/<part>]` : t;
+  let t = '';
+  if (typeof s === 'string') t = s;
+  else if (s !== undefined && s !== null) { try { t = String(s); } catch { t = ''; } }
+  // Short text too: a lone surrogate under the cap (a JSON escape can carry one) is handed
+  // back well-formed, with no cut note; well-formed text passes through unchanged.
+  if (t.length <= MAX_TEXT) return wellFormed(t);
+  // Never inside a surrogate pair: an astral character straddling the cap is dropped whole, and counted.
+  // A lone surrogate at or inside the cap, high or low (reachable through JSON escapes), is replaced with U+FFFD by
+  // wellFormed below, exactly as an interior one is, so a run of lone lows ending at the cap keeps its
+  // length and position instead of being dropped without bound. Grapheme clusters (combining marks,
+  // ZWJ sequences, flags) can still split at the cap: the guarantee is well-formedness, not graphemes.
+  let end = MAX_TEXT;
+  const code = t.charCodeAt(end - 1);
+  const next = t.charCodeAt(end);
+  if (code >= 0xd800 && code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end--;
+  const dropped = t.length - end;
+  // The count is in UTF-16 code units, but the note only says so when the dropped
+  // text contains a surrogate pair; for plain BMP/ASCII text units are characters
+  // and the long-standing "more characters" wording stands.
+  let astral = false;
+  for (let i = end; i + 1 < t.length; i++) {
+    const code = t.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) { const next = t.charCodeAt(i + 1); if (next >= 0xdc00 && next <= 0xdfff) { astral = true; break; } }
+  }
+  const unit = astral ? `UTF-16 code unit${dropped === 1 ? '' : 's'}` : `character${dropped === 1 ? '' : 's'}`;
+  return `${wellFormed(t.slice(0, end))}\n[cut: ${dropped} more ${unit}; the whole output is at /v1/leases/<leaseId>/output/<part>]`;
 };
 
 /** A finished job's output, decoded: a python job's streams and exit code, a Rattle job's verdict and run without the program, or a fetch job's pages without the screenshots. */
