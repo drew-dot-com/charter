@@ -196,7 +196,7 @@ test('hostRegistrar logs the door\'s named refusal reason, and only that shape',
     fetch: (async () => answers.shift()!()) as typeof fetch,
     schedule: () => () => undefined,
   });
-  for (let i = 0; i < 15; i++) assert.equal(await r.register(), false);
+  for (let i = 0; i < 16; i++) assert.equal(await r.register(), false);
   r.stop();
   assert.equal(
     logs[0],
