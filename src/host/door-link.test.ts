@@ -222,6 +222,8 @@ test('hostRegistrar logs the door\'s named refusal reason, and only that shape',
   assert.ok(logs[12]!.startsWith(`register with ${DOOR_URL} answered 400 (bad_offer: ${'s'.repeat(160)}`), 'a spaced refusal past the bounded read still logs its reason');
   assert.ok(logs[13]!.includes('(bad_url: a b c d e f)'), logs[13]);
   assert.ok(logs[14]!.startsWith(`register with ${DOOR_URL} answered 400 (bad_offer: openPrice must be a positive amount)`), 'a pretty-printed refusal cut mid-pad still logs both fields');
+  assert.ok(logs[15]!.isWellFormed(), 'a lone surrogate anywhere in the reason never reaches the log ill-formed');
+  assert.ok(logs[15]!.includes('(bad_url: a\ufffdb\ufffdc)'), logs[15]);
 });
 
 test('a refusal in one oversized chunk is pulled in bounded reads, and a hanging cancel does not hang register()', async () => {
