@@ -616,6 +616,37 @@ test('halt announces a halt the store set itself but never told', async () => {
   assert.equal(store.get().haltedAt, NOW - 1000);
 });
 
+test('halt leaves haltAnnounced false when Telegram fails and retries until send lands', async () => {
+  const { deps, store, kill, tg, setClock } = setup();
+  let failSend = true;
+  const origSend = tg.send.bind(tg);
+  tg.send = async (text: string) => {
+    if (failSend) throw new Error('telegram 502');
+    return origSend(text);
+  };
+
+  await halt(deps, '3 failed challenges in a row');
+  // The halt itself takes effect immediately, even though the Telegram alert failed.
+  assert.equal(kill.get().paused, true);
+  assert.equal(store.get().haltedAt, NOW);
+  assert.equal(store.get().haltReason, '3 failed challenges in a row');
+  assert.equal(store.get().haltPauseSeen, true);
+  assert.equal(store.get().haltAnnounced, false);
+  assert.equal(tg.sent.length, 0);
+
+  // Next tick retries halt(): once Telegram succeeds, haltAnnounced becomes true and original halt time is kept.
+  failSend = false;
+  setClock(NOW + 60_000);
+  await halt(deps, store.get().haltReason!);
+  assert.equal(store.get().haltAnnounced, true);
+  assert.equal(store.get().haltedAt, NOW);
+  assert.equal(tg.sent.filter((m) => m.startsWith('resident halted')).length, 1);
+
+  // Subsequent halt() calls do not spam Telegram once announced.
+  await halt(deps, 'again');
+  assert.equal(tg.sent.filter((m) => m.startsWith('resident halted')).length, 1);
+});
+
 test('a success after two failures resets the streak', async () => {
   let ok = false;
   const { deps, store } = setup({ verify: () => ok });

@@ -149,8 +149,8 @@ export async function halt(deps: ResidentDeps, reason: string): Promise<void> {
       if (s.haltedAt === undefined) {
         s.haltedAt = now;
         s.haltReason = reason;
+        s.haltAnnounced = false;
       }
-      s.haltAnnounced = true;
     });
   } catch {
     // best effort: the pause below still stops every send
@@ -169,7 +169,24 @@ export async function halt(deps: ResidentDeps, reason: string): Promise<void> {
   } catch {
     // best effort: haltPauseSeen stays false, so the next tick pauses again
   }
-  if (announce) await tell(deps.tg, scrub(`resident halted: ${reason}. Nothing is sent until /resume.`));
+  if (announce) {
+    let sent = false;
+    try {
+      await deps.tg.send(scrub(`resident halted: ${reason}. Nothing is sent until /resume.`));
+      sent = true;
+    } catch {
+      // best effort: haltAnnounced stays false so the next tick retries the alert
+    }
+    if (sent) {
+      try {
+        deps.store.update((s) => {
+          if (s.haltedAt !== undefined) s.haltAnnounced = true;
+        });
+      } catch {
+        // best effort
+      }
+    }
+  }
 }
 
 /**
