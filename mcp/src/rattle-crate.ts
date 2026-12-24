@@ -131,19 +131,50 @@ function ends(s: string, max: number): string {
   return `${s.slice(0, half)}\n[cut: ${s.length - 2 * half} characters]\n${s.slice(-half)}`;
 }
 
+/** Whole axioms up to max characters in total; the rest are counted rather than cut mid-axiom. */
+function capAxioms(axioms: string[], max: number): string[] {
+  const kept: string[] = [];
+  let used = 0;
+  for (let i = 0; i < axioms.length; i++) {
+    const a = axioms[i]!;
+    const cost = a.length || 1;
+    if (used + cost > max) {
+      let restChars = 0;
+      for (let j = i; j < axioms.length; j++) restChars += axioms[j]!.length;
+      const rest = axioms.length - i;
+      kept.push(`[cut: ${rest} more ${rest === 1 ? 'axiom' : 'axioms'}; ${restChars} characters]`);
+      return kept;
+    }
+    kept.push(a);
+    used += cost;
+  }
+  return kept;
+}
+
 /** A Rattle job's result for an agent to read: the verdict first, and the program named but not repeated. Undefined for any other result. */
 export function rattleView(v: unknown, maxText: number): Record<string, unknown> | undefined {
   const r = parseRattle(v);
   if (!r) return undefined;
   const { log, programBytes, run, axioms, ...rest } = r;
+  const cutRun =
+    run === undefined
+      ? undefined
+      : 'error' in run
+        ? { error: ends(run.error, maxText) }
+        : {
+            ...run,
+            signal: run.signal === null ? null : ends(run.signal, maxText),
+            stdout: ends(run.stdout, maxText),
+            stderr: ends(run.stderr, maxText),
+          };
   return {
     reported: verdictOf(r),
     kind: 'rattle',
     ...rest,
-    axioms: axioms ?? null,
+    axioms: axioms === undefined ? null : capAxioms(axioms, maxText),
     log: ends(log, maxText),
     program: programBytes === undefined ? 'none' : `${programBytes} bytes, x86-64 Linux (not returned here; it is base64 in the raw output parts)`,
-    ended: runLine(r),
-    run: run === undefined ? null : 'error' in run ? { error: ends(run.error, maxText) } : { ...run, stdout: ends(run.stdout, maxText), stderr: ends(run.stderr, maxText) },
+    ended: runLine({ ...r, run: cutRun }),
+    run: cutRun ?? null,
   };
 }
