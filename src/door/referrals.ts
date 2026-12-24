@@ -61,6 +61,9 @@ interface StoredRecord {
   lastPayoutId?: string;
 }
 
+/** Corrupt-total guard: ~31,700 aggregate lease-years, far past any real paid time. */
+const MAX_PAID_SECONDS = 1e12;
+
 /** Per-address earned and paid totals, and which referrer each home is bound to. bigints are decimal strings on disk. */
 export class ReferralStore {
   private readonly referrers = new Map<string, InternalRecord>();
@@ -76,17 +79,25 @@ export class ReferralStore {
       // picked up (59.999999999997875 h after 3,600 one-minute ticks becomes 216,000 s).
       // When both are present take the larger: an older build downgraded onto this file
       // accrues by incrementing `hours` without touching `seconds`, and preferring the
-      // stale `seconds` would silently drop every tick it accrued. A present but corrupt
-      // value (non-number, non-finite, negative) fails loudly instead of migrating to
-      // NaN/negative paid time that would serialize back as `null` and re-migrate.
+      // stale `seconds` would silently drop every tick it accrued. Trade-off: that is
+      // indistinguishable from an operator correcting `seconds` downward while leaving
+      // the stale derived `hours` beside it, so a downward correction must lower (or
+      // remove) `hours` too, or the larger stale total wins. A present but corrupt
+      // value fails loudly instead of migrating to NaN/negative paid time that would
+      // serialize back as `null` and re-migrate: `seconds` must be a whole number
+      // within MAX_PAID_SECONDS (the invariant accrue enforces on write; no silent
+      // rounding of a fractional stored total), `hours` a finite non-negative number
+      // whose implied seconds fit the same bound.
       const stored = (v: number | undefined, field: string): number | undefined => {
         if (v === undefined) return undefined;
-        if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`referrals file: ${a} has invalid ${field}: ${JSON.stringify(v)}`);
+        const bad = typeof v !== 'number' || !Number.isFinite(v) || v < 0
+          || (field === 'seconds' ? !Number.isInteger(v) || v > MAX_PAID_SECONDS : v * 3600 > MAX_PAID_SECONDS);
+        if (bad) throw new Error(`referrals file: ${a} has invalid ${field}: ${JSON.stringify(v)}`);
         return v;
       };
       const fromSeconds = stored(r.seconds, 'seconds');
       const fromHours = stored(r.hours, 'hours');
-      const seconds = Math.max(fromSeconds === undefined ? 0 : Math.round(fromSeconds), fromHours === undefined ? 0 : Math.round(fromHours * 3600));
+      const seconds = Math.max(fromSeconds ?? 0, fromHours === undefined ? 0 : Math.round(fromHours * 3600));
       const rec: InternalRecord = { earned: BigInt(r.earned), paid: BigInt(r.paid), seconds };
       if (r.held !== undefined) rec.held = r.held;
       if (r.owedSince !== undefined) rec.owedSince = r.owedSince;
@@ -106,7 +117,10 @@ export class ReferralStore {
   accrue(address: string, micro: bigint, at: number, intervalSeconds = 3600): void {
     // Refuse a fractional/negative/NaN interval from an offer snapshot before mutating
     // anything: it would break the whole-seconds invariant (NaN serializes as `null`).
-    if (!Number.isInteger(intervalSeconds) || intervalSeconds <= 0) throw new RangeError(`accrue: intervalSeconds must be a positive integer, got ${intervalSeconds}`);
+    // Zero is allowed: it accrues the money with no paid time, the caller's fallback
+    // when a settled tick's snapshot interval is unusable, so the earned share (real
+    // money) is never lost over the display figure.
+    if (!Number.isInteger(intervalSeconds) || intervalSeconds < 0) throw new RangeError(`accrue: intervalSeconds must be a non-negative integer, got ${intervalSeconds}`);
     const a = address.toLowerCase();
     const r = this.referrers.get(a) ?? { earned: 0n, paid: 0n, seconds: 0 };
     if (r.earned === r.paid) delete r.owedSince;
@@ -211,7 +225,7 @@ export class ReferralStore {
   }
 }
 
-/** The read view of a stored record: hours derived from the whole paid seconds. */
+/** The read view of a stored record: hours derived from the whole paid seconds. `seconds` is internal storage, not part of the published referral response (only `hours` is). */
 function view(r: InternalRecord): ReferrerRecord {
   const rec: ReferrerRecord = { earned: r.earned, paid: r.paid, seconds: r.seconds, hours: r.seconds / 3600 };
   if (r.held !== undefined) rec.held = r.held;

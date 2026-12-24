@@ -187,7 +187,7 @@ export function openApiDoc(prices: Micro[], max: Micro, usd: (m: Micro) => strin
               properties: {
                 address: { type: 'string' },
                 bps: { type: 'integer' },
-                hours: { type: 'number' },
+                hours: { type: 'number', description: 'Paid time in hours, fractional for sub-hour intervals. The whole-seconds total behind it is internal storage and is not returned.' },
                 earned: { type: 'string' },
                 paid: { type: 'string' },
                 owed: { type: 'string' },

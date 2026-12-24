@@ -146,13 +146,17 @@ test('store: hours ahead of seconds on load wins, so a downgrade does not lose a
   assert.equal(new ReferralStore(f).get(R)?.seconds, 5_400);
 });
 
-test('store: accrue refuses a non-positive-integer interval and changes nothing', () => {
+test('store: accrue refuses a negative/fractional interval and changes nothing; zero accrues money only', () => {
   const s = new ReferralStore(file());
   s.accrue(R, 700n, 1_000, 1800);
-  for (const bad of [0, -60, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+  for (const bad of [-60, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
     assert.throws(() => s.accrue(R, 700n, 2_000, bad), RangeError, `interval ${bad}`);
   }
   assert.deepEqual(s.get(R), { earned: 700n, paid: 0n, seconds: 1_800, hours: 0.5, owedSince: 1_000 });
+  // The settled-tick fallback for an unusable snapshot interval: the earned share
+  // still lands, the paid-time figure just does not move.
+  s.accrue(R, 700n, 2_000, 0);
+  assert.deepEqual(s.get(R), { earned: 1400n, paid: 0n, seconds: 1_800, hours: 0.5, owedSince: 1_000 });
 });
 
 test('store: corrupt stored seconds/hours fail loudly instead of migrating to NaN/negative', () => {
@@ -163,6 +167,9 @@ test('store: corrupt stored seconds/hours fail loudly instead of migrating to Na
     { earned: '0', paid: '0', hours: 'x' },
     { earned: '0', paid: '0', seconds: 3_600, hours: {} },
     { earned: '0', paid: '0', seconds: null, hours: 1 },
+    { earned: '0', paid: '0', seconds: 1.5 },
+    { earned: '0', paid: '0', seconds: 1e308 },
+    { earned: '0', paid: '0', hours: 1e308 },
   ]) {
     writeFileSync(f, JSON.stringify({ referrers: { [R]: rec }, homes: {} }));
     assert.throws(() => new ReferralStore(f), /invalid (seconds|hours)/, JSON.stringify(rec));
