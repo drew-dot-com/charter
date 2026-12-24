@@ -74,7 +74,19 @@ export class ReferralStore {
       // A file written before `seconds` existed carries only float `hours`; rounding it to
       // whole seconds migrates the paid time and repairs any drift the float total had
       // picked up (59.999999999997875 h after 3,600 one-minute ticks becomes 216,000 s).
-      const seconds = typeof r.seconds === 'number' && Number.isFinite(r.seconds) ? Math.round(r.seconds) : Math.round((r.hours ?? 0) * 3600);
+      // When both are present take the larger: an older build downgraded onto this file
+      // accrues by incrementing `hours` without touching `seconds`, and preferring the
+      // stale `seconds` would silently drop every tick it accrued. A present but corrupt
+      // value (non-number, non-finite, negative) fails loudly instead of migrating to
+      // NaN/negative paid time that would serialize back as `null` and re-migrate.
+      const stored = (v: number | undefined, field: string): number | undefined => {
+        if (v === undefined) return undefined;
+        if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`referrals file: ${a} has invalid ${field}: ${JSON.stringify(v)}`);
+        return v;
+      };
+      const fromSeconds = stored(r.seconds, 'seconds');
+      const fromHours = stored(r.hours, 'hours');
+      const seconds = Math.max(fromSeconds === undefined ? 0 : Math.round(fromSeconds), fromHours === undefined ? 0 : Math.round(fromHours * 3600));
       const rec: InternalRecord = { earned: BigInt(r.earned), paid: BigInt(r.paid), seconds };
       if (r.held !== undefined) rec.held = r.held;
       if (r.owedSince !== undefined) rec.owedSince = r.owedSince;
@@ -92,6 +104,9 @@ export class ReferralStore {
    * intervals never pick up float drift (3,600 one-minute ticks read as exactly 60 h).
    */
   accrue(address: string, micro: bigint, at: number, intervalSeconds = 3600): void {
+    // Refuse a fractional/negative/NaN interval from an offer snapshot before mutating
+    // anything: it would break the whole-seconds invariant (NaN serializes as `null`).
+    if (!Number.isInteger(intervalSeconds) || intervalSeconds <= 0) throw new RangeError(`accrue: intervalSeconds must be a positive integer, got ${intervalSeconds}`);
     const a = address.toLowerCase();
     const r = this.referrers.get(a) ?? { earned: 0n, paid: 0n, seconds: 0 };
     if (r.earned === r.paid) delete r.owedSince;
@@ -174,7 +189,8 @@ export class ReferralStore {
     const referrers: Record<string, StoredRecord> = {};
     for (const [a, r] of this.referrers) {
       // `seconds` is authoritative; `hours` rides along derived so an older build reading
-      // this file still sees the paid time (and a later load prefers `seconds`).
+      // this file still sees the paid time (and a later load takes the larger of the two,
+      // so ticks an older build accrued into `hours` alone are not lost).
       const s: StoredRecord = { earned: r.earned.toString(), paid: r.paid.toString(), seconds: r.seconds, hours: r.seconds / 3600 };
       if (r.held !== undefined) s.held = r.held;
       if (r.owedSince !== undefined) s.owedSince = r.owedSince;

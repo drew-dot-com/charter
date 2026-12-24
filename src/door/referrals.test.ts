@@ -133,6 +133,42 @@ test('store: a legacy file with float hours migrates to whole seconds on load', 
   assert.equal(new ReferralStore(f).get(R)?.seconds, 216_060);
 });
 
+test('store: hours ahead of seconds on load wins, so a downgrade does not lose accruals', () => {
+  const f = file();
+  // This build wrote seconds 3,600 / hours 1; an older build then accrued two more ticks
+  // into `hours` alone, leaving `seconds` stale. The larger total is the paid time.
+  writeFileSync(f, JSON.stringify({ referrers: { [R]: { earned: '300', paid: '0', seconds: 3_600, hours: 3 } }, homes: {} }));
+  const s = new ReferralStore(f);
+  assert.equal(s.get(R)?.seconds, 10_800);
+  assert.equal(s.get(R)?.hours, 3);
+  // And the reverse: seconds ahead of the derived hours (the normal save) is kept as-is.
+  writeFileSync(f, JSON.stringify({ referrers: { [R]: { earned: '300', paid: '0', seconds: 5_400, hours: 1.5 } }, homes: {} }));
+  assert.equal(new ReferralStore(f).get(R)?.seconds, 5_400);
+});
+
+test('store: accrue refuses a non-positive-integer interval and changes nothing', () => {
+  const s = new ReferralStore(file());
+  s.accrue(R, 700n, 1_000, 1800);
+  for (const bad of [0, -60, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.throws(() => s.accrue(R, 700n, 2_000, bad), RangeError, `interval ${bad}`);
+  }
+  assert.deepEqual(s.get(R), { earned: 700n, paid: 0n, seconds: 1_800, hours: 0.5, owedSince: 1_000 });
+});
+
+test('store: corrupt stored seconds/hours fail loudly instead of migrating to NaN/negative', () => {
+  const f = file();
+  for (const rec of [
+    { earned: '0', paid: '0', seconds: -3_600 },
+    { earned: '0', paid: '0', hours: -2 },
+    { earned: '0', paid: '0', hours: 'x' },
+    { earned: '0', paid: '0', seconds: 3_600, hours: {} },
+    { earned: '0', paid: '0', seconds: null, hours: 1 },
+  ]) {
+    writeFileSync(f, JSON.stringify({ referrers: { [R]: rec }, homes: {} }));
+    assert.throws(() => new ReferralStore(f), /invalid (seconds|hours)/, JSON.stringify(rec));
+  }
+});
+
 test('store: bindHome keeps the first; setHome replaces and unbinds', () => {
   const s = new ReferralStore(file());
   const other = '0x' + 'cd'.repeat(20);
