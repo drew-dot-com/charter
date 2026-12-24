@@ -651,6 +651,15 @@ const SSH_KEY = /^(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) ([A-Za-z
  * isSshKeyBlob: canonical base64 that decodes to length-prefixed wire-format fields which exactly
  * consume the blob, the first naming the declared type, and the fields that key type requires.
  */
+/** Bit length of a positive SSH wire-format mpint, or 0 if empty, negative (top bit set), or zero. */
+function positiveMpintBits(b: Uint8Array): number {
+  if (b.length === 0 || (b[0]! & 0x80) !== 0) return 0;
+  let i = 0;
+  while (i < b.length && b[i] === 0) i++;
+  if (i === b.length) return 0;
+  return (b.length - i - 1) * 8 + (32 - Math.clz32(b[i]!));
+}
+
 function isSshKeyBlob(type: string, b64: string): boolean {
   const raw = Buffer.from(b64, 'base64');
   if (raw.toString('base64') !== b64) return false; // non-canonical base64
@@ -666,7 +675,7 @@ function isSshKeyBlob(type: string, b64: string): boolean {
   }
   if (fields.length < 2 || fields[0]?.toString('utf8') !== type) return false;
   if (type === 'ssh-ed25519') return fields.length === 2 && fields[1]?.length === 32;
-  if (type === 'ssh-rsa') return fields.length === 3 && (fields[1]?.length ?? 0) > 0 && (fields[2]?.length ?? 0) > 0;
+  if (type === 'ssh-rsa') return fields.length === 3 && fields[1] !== undefined && fields[2] !== undefined && positiveMpintBits(fields[1]) > 0 && positiveMpintBits(fields[2]) >= 1024;
   const ECDSA: Record<string, { curve: string; point: number }> = {
     'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65 },
     'ecdsa-sha2-nistp384': { curve: 'nistp384', point: 97 },

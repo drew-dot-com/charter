@@ -13,6 +13,15 @@ const SSH_KEY = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) ([A-Za-z
  * ed25519 is exactly one 32-byte field, RSA is exactly the two mpints (e, n), and ECDSA is exactly its
  * curve name and one uncompressed point of that curve's length (65/97/133 bytes).
  */
+/** Bit length of a positive SSH wire-format mpint, or 0 if empty, negative (top bit set), or zero. */
+function positiveMpintBits(b: Uint8Array): number {
+  if (b.length === 0 || (b[0]! & 0x80) !== 0) return 0;
+  let i = 0;
+  while (i < b.length && b[i] === 0) i++;
+  if (i === b.length) return 0;
+  return (b.length - i - 1) * 8 + (32 - Math.clz32(b[i]!));
+}
+
 function isSshKeyBlob(type: string, b64: string): boolean {
   let raw: Uint8Array;
   try {
@@ -36,7 +45,7 @@ function isSshKeyBlob(type: string, b64: string): boolean {
   }
   if (fields.length < 2 || text.decode(fields[0]) !== type) return false;
   if (type === 'ssh-ed25519') return fields.length === 2 && fields[1].length === 32;
-  if (type === 'ssh-rsa') return fields.length === 3 && fields[1].length > 0 && fields[2].length > 0;
+  if (type === 'ssh-rsa') return fields.length === 3 && positiveMpintBits(fields[1]) > 0 && positiveMpintBits(fields[2]) >= 1024;
   const ECDSA: Record<string, { curve: string; point: number }> = {
     'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65 },
     'ecdsa-sha2-nistp384': { curve: 'nistp384', point: 97 },

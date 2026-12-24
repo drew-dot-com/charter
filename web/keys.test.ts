@@ -31,6 +31,35 @@ test('parseSshKeys refuses a base64 payload that is not an SSH key blob', () => 
     'an ECDSA key with no point',
   );
   assert.equal(parseSshKeys('ssh-rsa AAAAB3NzaC1yc2E='), 'Line 1 is not an SSH public key.', 'an RSA key with no mpints');
+  // 512-bit RSA modulus (below sshd's 1024-bit floor), negative exponent/modulus, and zero exponent.
+  const rsa512 = 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAQQD/AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQED';
+  assert.equal(parseSshKeys(rsa512), 'Line 1 is not an SSH public key.', 'a 512-bit RSA key');
+  const mpintRsa = (e: Uint8Array, n: Uint8Array) => {
+    const typeBytes = new TextEncoder().encode('ssh-rsa');
+    const parts = [typeBytes, e, n];
+    const total = parts.reduce((s, p) => s + 4 + p.length, 0);
+    const out = new Uint8Array(total);
+    const dv = new DataView(out.buffer);
+    let off = 0;
+    for (const p of parts) {
+      dv.setUint32(off, p.length);
+      out.set(p, off + 4);
+      off += 4 + p.length;
+    }
+    return 'ssh-rsa ' + btoa(String.fromCharCode(...out));
+  };
+  const n1024 = new Uint8Array(129).fill(1);
+  n1024[0] = 0x00;
+  n1024[1] = 0x80;
+  assert.deepEqual(parseSshKeys(mpintRsa(new Uint8Array([1, 0, 1]), n1024)), [mpintRsa(new Uint8Array([1, 0, 1]), n1024)], 'a 1024-bit RSA key passes');
+  const n1023 = new Uint8Array(128).fill(1);
+  n1023[0] = 0x7f;
+  assert.equal(parseSshKeys(mpintRsa(new Uint8Array([1, 0, 1]), n1023)), 'Line 1 is not an SSH public key.', 'a 1023-bit RSA key');
+  assert.equal(parseSshKeys(mpintRsa(new Uint8Array([0x80, 1]), n1024)), 'Line 1 is not an SSH public key.', 'negative RSA exponent');
+  const negN = new Uint8Array(128).fill(1);
+  negN[0] = 0x80;
+  assert.equal(parseSshKeys(mpintRsa(new Uint8Array([1, 0, 1]), negN)), 'Line 1 is not an SSH public key.', 'negative RSA modulus');
+  assert.equal(parseSshKeys(mpintRsa(new Uint8Array([0x00]), n1024)), 'Line 1 is not an SSH public key.', 'zero RSA exponent');
   assert.equal(
     parseSshKeys('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl='),
     'Line 1 is not an SSH public key.',
