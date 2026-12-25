@@ -695,6 +695,37 @@ test('allowanceLink checks keys before any request, refuses private keys, and ma
   await assert.rejects(allowanceLink(d, { sshKeys: [KEY] }), /rate_limited/);
 });
 
+test('allowanceLink refuses an allowance answer whose id, token or approve link does not check out', async () => {
+  const d = fake({});
+  const bads = [
+    { ...LINK, allowanceId: 'not-hex' },
+    { ...LINK, allowanceId: AID.toUpperCase() },
+    { ...LINK, ownerToken: '   ' },
+    { ...LINK, approveUrl: 'http://charterhome.dev/allow/' + AID },
+    { ...LINK, approveUrl: 'https://user:pw@charterhome.dev/allow/' + AID },
+    { ...LINK, approveUrl: 'https://router.local/allow/' + AID },
+    { ...LINK, approveUrl: 'https://localhost/allow/' + AID },
+    { ...LINK, approveUrl: 'https://127.0.0.1/allow/' + AID },
+    { ...LINK, approveUrl: 'https://[::1]/allow/' + AID },
+    { ...LINK, approveUrl: 'javascript:alert(1)' },
+    { ...LINK, approveUrl: 'not a url' },
+  ];
+  for (const body of bads) {
+    d.postAnswer = { status: 201, body };
+    await assert.rejects(allowanceLink(d, { sshKeys: [KEY] }), (e: unknown) => {
+      const m = (e as Error).message;
+      assert.match(m, /does not check out/);
+      assert.ok(!m.includes(LINK.ownerToken) && !m.includes(body.approveUrl), 'none of the unchecked answer is repeated');
+      return true;
+    });
+  }
+  // A public IPv4 approve link is accepted, and the token is returned trimmed.
+  d.postAnswer = { status: 201, body: { ...LINK, ownerToken: ' owner-tok ', approveUrl: 'https://93.184.216.34/allow/' + AID } };
+  const ok = await allowanceLink(d, { sshKeys: [KEY] });
+  assert.equal(ok.ownerToken, 'owner-tok');
+  assert.equal(ok.approveUrl, 'https://93.184.216.34/allow/' + AID);
+});
+
 test('allowanceStatus reads the owner view with the token header', async () => {
   const d = fake({ [`/v1/allowances/${AID}`]: { status: 200, body: { allowanceId: AID, state: 'active' } } });
   const r = await allowanceStatus(d, AID, 'owner-tok');

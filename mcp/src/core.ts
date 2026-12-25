@@ -793,6 +793,23 @@ function allowanceRefusal(r: Answer): Error {
   return new Error(`${ALLOWANCE_ERRORS[code] ?? 'the door refused the allowance request'} (${code}). Nothing was paid.`);
 }
 
+/**
+ * Whether a door-sent approve link is one this server can hand to a person: https, no username or password in
+ * it, and a host that is a public IPv4 address or a public DNS name. Anything else (plain http, a credential,
+ * localhost/.local/an abbreviated IP, a bracketed IPv6 literal) is not repeated.
+ */
+function isPublicApproveUrl(raw: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'https:' || u.username !== '' || u.password !== '') return false;
+  const host = u.hostname;
+  return IPV4.test(host) ? isPublicIPv4(host) : HOSTNAME.test(host) && isPublicHostname(host);
+}
+
 function allowanceArgs(allowanceId: string, ownerToken: string): string {
   if (typeof allowanceId !== 'string' || !ALLOWANCE_ID.test(allowanceId)) throw new Error('an allowanceId is 32 lowercase hex digits');
   if (typeof ownerToken !== 'string' || ownerToken.trim().length < 1) throw new Error('the ownerToken is the one charter_allowance_link returned');
@@ -809,9 +826,18 @@ export async function allowanceLink(d: Pick<Deps, 'post'>, p: AllowanceRequest):
   const r = await d.post('/v1/allowances', { sshKeys: keys, ...(p.image ? { image: p.image } : {}) });
   const b = r.body;
   if (r.status !== 201 || typeof b?.allowanceId !== 'string' || typeof b?.ownerToken !== 'string' || typeof b?.approveUrl !== 'string') throw allowanceRefusal(r);
+  const ownerToken = b.ownerToken.trim();
+  const badField = !ALLOWANCE_ID.test(b.allowanceId) ? 'allowanceId'
+    : ownerToken.length < 1 ? 'ownerToken'
+    : !isPublicApproveUrl(b.approveUrl) ? 'approveUrl'
+    : undefined;
+  if (badField !== undefined) {
+    // The answer is not one the status/stop tools could use or a person should be sent: repeat none of it.
+    throw new Error(`the door sent an allowance answer whose ${badField} does not check out, so it is not repeated here and nothing was paid. The allowance link request is free; ask the door again later or tell your operator.`);
+  }
   return {
     allowanceId: b.allowanceId,
-    ownerToken: b.ownerToken,
+    ownerToken,
     approveUrl: b.approveUrl,
     message: allowanceMessage(b.approveUrl),
     forAgent: 'Send the message to your person as it is. Keep the ownerToken: it is the only way to read or stop this allowance (charter_allowance_status, charter_allowance_stop). Read the status now and then; once the state is active, Charter keeps the home paid, so stop your own renew loop.',
