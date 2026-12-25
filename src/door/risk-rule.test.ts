@@ -29,6 +29,11 @@ test('a host charged past its deposit takes nothing off the others', () => {
   assert.deepEqual(riskVerdict(487_000n, [h(100_000n, 0n)]), { risk: 587_000n }, 'on top of the hosts before');
   assert.deepEqual(riskVerdict(0n, []), { risk: 0n });
   assert.deepEqual(riskVerdict(TOP, [h(1n, 0n)]), { no: 'too_big' });
+  // A number no line can carry is too_big even when it nets away: deposited and charged
+  // 2^64 alike, or a negative before, cannot be asked of charter-core as fields.
+  assert.deepEqual(riskVerdict(0n, [h(TOP + 1n, TOP + 1n)]), { no: 'too_big' });
+  assert.deepEqual(riskVerdict(-1n, []), { no: 'too_big' });
+  assert.deepEqual(riskVerdict(0n, [h(-5n, -10n)]), { no: 'too_big' });
   assert.equal(riskAnswerText({ risk: 7n }), 'risk 7');
   assert.equal(riskAnswerText({ no: 'too_big' }), 'no too_big');
   assert.deepEqual(riskFields(3n, [h(1n, 2n), h(4n, 5n)]), [3n, 1n, 2n, 4n, 5n]);
