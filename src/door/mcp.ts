@@ -95,7 +95,10 @@ function doorOf(req: express.Request): Door {
 const errorOf = (r: Answer): string => (typeof r.body?.error === 'string' ? r.body.error.slice(0, 60) : `status ${r.status}`);
 const cut = (s: unknown): string => {
   const t = typeof s === 'string' ? s : s === undefined || s === null ? '' : String(s);
-  return t.length > MAX_TEXT ? `${t.slice(0, MAX_TEXT)}\n[cut: ${t.length - MAX_TEXT} more characters; the whole output is at /v1/leases/<leaseId>/output/<part>]` : t;
+  if (t.length <= MAX_TEXT) return t;
+  const last = t.charCodeAt(MAX_TEXT - 1);
+  const kept = last >= 0xd800 && last <= 0xdbff ? t.slice(0, MAX_TEXT - 1) : t.slice(0, MAX_TEXT);
+  return `${kept}\n[cut: ${t.length - kept.length} more characters; the whole output is at /v1/leases/<leaseId>/output/<part>]`;
 };
 
 /** A finished job's output, decoded: a python job's streams and exit code, a Rattle job's verdict and run without the program, or a fetch job's pages without the screenshots. */

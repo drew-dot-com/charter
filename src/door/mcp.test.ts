@@ -159,6 +159,30 @@ test('charter_lease reads a lease the door knows, with a finished job\'s output 
   }
 });
 
+test('charter_lease cut at the cap never splits an astral character and counts it as cut', async () => {
+  const done: Lease = { leaseId: LEASE, state: 'done', createdAt: 1_000, paidIntervals: 1, paidThrough: 31_000, outputParts: 1 } as Lease;
+  const long = 'y'.repeat(20_000 - 1) + '\u{1f600}' + 'z'.repeat(49);
+  const api = host({
+    status: async () => done,
+    outputPart: async (_id, part) => ({ part, parts: 1, data: Buffer.from(JSON.stringify({ stdout: long, stderr: '', exitCode: 0 })).toString('base64') }),
+  });
+  const d = await start({}, api);
+  try {
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
+    const c = await d.client();
+    const r = await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } });
+    assert.equal(isError(r), false, textOf(r));
+    const body = JSON.parse(textOf(r));
+    assert.equal(
+      body.output.stdout,
+      'y'.repeat(20_000 - 1) + '\n[cut: 51 more characters; the whole output is at /v1/leases/<leaseId>/output/<part>]',
+    );
+    assert.equal(/[\ud800-\udbff](?![\udc00-\udfff])/.test(body.output.stdout), false);
+  } finally {
+    await d.close();
+  }
+});
+
 test('charter_grant_pitch and charter_grant_status go through the grant routes', async () => {
   const d = await start();
   try {

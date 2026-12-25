@@ -508,6 +508,18 @@ test('fetch output drops the screenshots and long text is cut', async () => {
   assert.equal(d.gets.length, 5);
 });
 
+test('fetch output cut at the cap never splits an astral character and counts it as cut', async () => {
+  // The high surrogate of the emoji is the 20,000th code unit, so a code-unit slice would keep half of it.
+  const long = 'y'.repeat(MAX_TEXT - 1) + '\u{1f600}' + 'z'.repeat(49);
+  assert.equal(long.length, MAX_TEXT + 50);
+  const one = Buffer.from(JSON.stringify({ pages: [{ url: 'https://a.example', text: long }] }));
+  const d = fake({ [`/v1/leases/${ID}/output/0`]: { status: 200, body: { part: 0, parts: 1, data: one.toString('base64') } } });
+  const out = (await output(d, ID, 1)) as { pages: any[] };
+  const text: string = out.pages[0].text;
+  assert.equal(text, 'y'.repeat(MAX_TEXT - 1) + '\n[cut: 51 more characters]');
+  assert.equal(/[\ud800-\udbff](?![\udc00-\udfff])/.test(text), false);
+});
+
 test('an output the host may store whole, past 3 MiB, is read in every part the door serves', async () => {
   // The host keeps result.json up to 8 MiB in 48 KiB parts, and the door serves up to 171 of them.
   const PART = 48 * 1024;
