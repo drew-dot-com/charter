@@ -44,7 +44,10 @@ export async function askProgram(program: string, args: string[], questions: Que
   const answers: Answer[] = [];
   let at = 0;
   while (at < out.length) {
+    // A truncated frame (a header cut short, or a length past the output) is a wrong number of answers, not a RangeError.
+    if (out.length - at < 5) break;
     const end = at + 5 + out.readUInt32LE(at + 1);
+    if (end > out.length) break;
     answers.push({ ok: out[at] === 0, bytes: out.subarray(at + 5, end) });
     at = end;
   }
