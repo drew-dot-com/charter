@@ -286,7 +286,9 @@ function tickAnswer(t: TickResult, index: number): { paidIntervals?: number; pai
   const raw = (typeof t === 'object' && t !== null ? t : {}) as { paidIntervals?: unknown; paidThrough?: unknown; duplicate?: unknown };
   const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
   const duplicate = raw.duplicate === true;
-  if (!duplicate && (raw.duplicate !== false || !count(raw.paidIntervals) || raw.paidIntervals <= index)) throw new HostError(502, 'bad_host_answer');
+  // A duplicate claim is no exception: its own count must still include this tick, or the answer does not say the
+  // tick was counted and the lease must not be stopped as a duplicate on a count that excludes it.
+  if ((raw.duplicate !== true && raw.duplicate !== false) || !count(raw.paidIntervals) || raw.paidIntervals <= index) throw new HostError(502, 'bad_host_answer');
   return {
     ...(count(raw.paidIntervals) ? { paidIntervals: raw.paidIntervals } : {}),
     ...(count(raw.paidThrough) ? { paidThrough: raw.paidThrough } : {}),
