@@ -2335,6 +2335,9 @@ const NOT_COUNTED: Array<[string, unknown]> = [
   ['a count without this tick', { paidIntervals: 0, paidThrough: 31_000, duplicate: false }],
   ['no word on duplicate', { paidIntervals: 1, paidThrough: 31_000 }],
   ['a duplicate that is no yes or no', { paidIntervals: 1, paidThrough: 31_000, duplicate: 'no' }],
+  ['a duplicate whose count excludes this tick', { paidIntervals: 0, paidThrough: 31_000, duplicate: true }],
+  ['a duplicate with no count', { paidThrough: 31_000, duplicate: true }],
+  ['a duplicate whose count is no number', { paidIntervals: 'one', paidThrough: 31_000, duplicate: true }],
 ];
 
 for (const route of ['tick', 'rent'] as const) {
@@ -2356,6 +2359,7 @@ for (const route of ['tick', 'rent'] as const) {
         assert.deepEqual([rec.ticksPaidToHost, rec.ticksPaidByRenter], [0, 0], about);
         assert.equal(rec.losses, took, about);
         assert.equal(rec.lossKind, took > 0n ? 'host_refused' : undefined, about);
+        assert.equal(rec.stopped, took > 0n, `${about}: stopped only when the host took the door's money`);
         assert.equal(d.ledger.hostLossToday(OFFER.hostId, d.clock.t), took, about);
         assert.equal(d.ledger.payerHasLoss('0xabc', d.clock.t), false, `${about}: not the renter's fault`);
       } finally {
