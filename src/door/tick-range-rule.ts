@@ -44,6 +44,9 @@ export function rangeVerdict(q: RangeQuestion): RangeAnswer {
   let last = 0n;
   let owned = q.voucher > q.floor ? q.voucher - q.floor : 0n;
   for (const [i, [a, b]] of q.mine.entries()) {
+    // A part starting below 0 is a number no line can carry, like the other fields checked below:
+    // (-5, 5] would otherwise own 10 of a channel that starts at 0.
+    if (a < 0n) return { no: 'too_big' };
     if (a >= b || (i > 0 && a < last)) return { no: 'order' };
     last = b;
     owned += kept(a, b, q.floor, q.voucher);
