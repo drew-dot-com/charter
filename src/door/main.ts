@@ -203,8 +203,22 @@ async function main(): Promise<void> {
   // Hosts: who registered, what the door has locked in their channels, and how much more it may lock.
   const registry = new HostRegistry(join(dataDir, HOSTS_FILE));
   const capital = new CapitalBook(join(dataDir, CAPITAL_FILE));
-  // What the caps count: deposits not withdrawn and not yet charged by the host (R10). `payer` is built below; this runs later.
-  const locked = capitalAtRisk(capital, (hostId) => payer.chargedNow(hostId));
+  // What the caps count: deposits not withdrawn and not yet charged by the host (R10), plus a deposit
+  // chosen but not yet signed (reservedNow), so two hosts' deposits signed at once cannot each pass a
+  // tier cap only one fits. `parts` carries the reservation in `deposited`, so kind 11's totals are the
+  // same numbers the allocator weighs; floored at what was charged, so atRisk(parts) is locked itself.
+  // `payer` is built below; this runs later.
+  const atRisk = capitalAtRisk(capital, (hostId) => payer.chargedNow(hostId));
+  const locked = Object.assign(
+    (hostId: string): bigint => atRisk(hostId) + payer.reservedNow(hostId),
+    {
+      parts: (hostId: string) => {
+        const part = atRisk.parts!(hostId); // capitalAtRisk always gives parts
+        const reserved = payer.reservedNow(hostId);
+        return { deposited: (part.deposited > part.charged ? part.deposited : part.charged) + reserved, charged: part.charged };
+      },
+    },
+  );
   const largeHosts = new Set(funding.largeHosts);
   const depositFor = capitalAllocator({
     largeHosts,
@@ -350,7 +364,8 @@ async function main(): Promise<void> {
   const stopReaper = startChannelReaper({
     registry, payer, chain: baseChannelChain(baseRpcUrl(env), key), lastLeaseAt, ticking,
     // Releasing what is at risk leaves the book equal to what the host charged: nothing counted once channels are empty.
-    capital: { locked, withdrawn: (hostId, amount) => capital.withdrawn(hostId, amount) },
+    // `atRisk`, not `locked`: a deposit merely reserved is not in the book, so it is not the reaper's to release.
+    capital: { locked: atRisk, withdrawn: (hostId, amount) => capital.withdrawn(hostId, amount) },
     now: Date.now, log: (m) => console.log(`charter-door: ${m}`),
   });
   // Daily: everything the wallet holds above CHARTER_SWEEP_KEEP goes to CHARTER_SWEEP_TO. A failure is logged
