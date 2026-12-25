@@ -222,7 +222,7 @@ test('proofReused compares a tx, an address without its query, and a report with
 test('claim records from before recurring bounties load and keep their rules', () => {
   const { s, file, add } = store();
   const old = (id: string, wallet: number, state = 'pending') =>
-    JSON.stringify({ claimId: id.repeat(32), bountyId: 'rent-cold', state, payoutWallet: w(wallet), leaseId: lease32(wallet), report: 'r', tokenHash: '00', createdAt: 1, updatedAt: 1, ...(state === 'paid' ? { payoutTx: hash(wallet) } : {}) }) + '\n';
+    JSON.stringify({ claimId: id.repeat(32), bountyId: 'rent-cold', state, payoutWallet: w(wallet), leaseId: lease32(wallet), report: 'r', tokenHash: '0'.repeat(64), createdAt: 1, updatedAt: 1, ...(state === 'paid' ? { payoutTx: hash(wallet) } : {}) }) + '\n';
   appendFileSync(file, old('a', 1, 'paid') + old('b', 1) + old('c', 2));
   assert.throws(() => s.markPaid('b'.repeat(32), hash(9)), /already paid to wallet/);
   // The same payer and the same payout tx as another wallet's claim: one-off rules do not look at either.
