@@ -5,6 +5,7 @@ import {
   shouldFollowRedirect,
   downgradeForRedirect,
   stripContentHeaders,
+  stripCredentialHeaders,
 } from './redirect.mjs';
 
 test('only 301/302/303/307/308 are followed, like fetch', () => {
@@ -39,4 +40,16 @@ test('stripContentHeaders drops the body headers and keeps the rest', () => {
   const headers = { 'content-length': '11', 'content-type': 'application/json', accept: '*/*' };
   assert.deepEqual(stripContentHeaders(headers), { accept: '*/*' });
   assert.deepEqual(headers, { 'content-length': '11', 'content-type': 'application/json', accept: '*/*' });
+});
+
+test('stripCredentialHeaders drops credentials and host, keeping the rest', () => {
+  const headers = {
+    authorization: 'Bearer secret',
+    cookie: 'session=1',
+    host: 'api.example',
+    'content-type': 'application/json',
+    accept: '*/*',
+  };
+  assert.deepEqual(stripCredentialHeaders(headers), { 'content-type': 'application/json', accept: '*/*' });
+  assert.equal(headers.authorization, 'Bearer secret');
 });

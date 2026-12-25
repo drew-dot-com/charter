@@ -6,7 +6,12 @@ import { chromium } from 'playwright';
 import { writeFile } from 'node:fs/promises';
 import { checkUrl } from './guard.mjs';
 import { chromiumArgs } from './launch.mjs';
-import { shouldFollowRedirect, downgradeForRedirect, stripContentHeaders } from './redirect.mjs';
+import {
+  shouldFollowRedirect,
+  downgradeForRedirect,
+  stripContentHeaders,
+  stripCredentialHeaders,
+} from './redirect.mjs';
 import { collectPages, loadPage } from './pages.mjs';
 
 const MAX_URLS = 5;
@@ -77,7 +82,8 @@ async function main() {
       const isMain = request.isNavigationRequest() && request.frame().parentFrame() === null;
       let url = request.url();
       let method = request.method();
-      let headers; // set once a hop downgrades to GET, with content headers stripped
+      let headers; // set once a hop downgrades to GET or crosses origins, with headers rewritten
+      let downgraded = false;
       for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
         const verdict = await verdictFor(url);
         if (!verdict.ok) {
@@ -91,7 +97,9 @@ async function main() {
           // through the context's request instead, which sends no body.
           response = headers === undefined
             ? await route.fetch({ url, maxRedirects: 0 })
-            : await context.request.fetch(url, { method, headers, maxRedirects: 0 });
+            : downgraded
+              ? await context.request.fetch(url, { method, headers, maxRedirects: 0 })
+              : await route.fetch({ url, headers, maxRedirects: 0 });
         } catch {
           return route.abort('failed');
         }
@@ -104,7 +112,11 @@ async function main() {
           }
           if (downgradeForRedirect(response.status(), method)) {
             method = 'GET';
-            headers = stripContentHeaders(request.headers());
+            downgraded = true;
+            headers = stripContentHeaders(headers ?? request.headers());
+          }
+          if (new URL(next).origin !== new URL(url).origin) {
+            headers = stripCredentialHeaders(headers ?? request.headers());
           }
           url = next;
           continue;

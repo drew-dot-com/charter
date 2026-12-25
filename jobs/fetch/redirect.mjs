@@ -27,3 +27,17 @@ export function stripContentHeaders(headers) {
   delete out['content-type'];
   return out;
 }
+
+/**
+ * Credentials are scoped to the origin they were meant for: a hop to another
+ * origin drops Authorization, Cookie, Host and friends (fetch does the same),
+ * so a redirect to a storage host never receives the page's token.
+ */
+export function stripCredentialHeaders(headers) {
+  const out = { ...headers };
+  delete out.authorization;
+  delete out['proxy-authorization'];
+  delete out.cookie;
+  delete out.host;
+  return out;
+}
