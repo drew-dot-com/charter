@@ -27,10 +27,15 @@ export const atRisk = (h: HostRisk): bigint => (h.deposited > h.charged ? h.depo
 /** The largest number a line may carry. */
 const TOP = (1n << 64n) - 1n;
 
+const fits = (...ns: bigint[]): boolean => ns.every((n) => n >= 0n && n <= TOP);
+
 export type RiskAnswer = { risk: bigint } | { no: 'too_big' };
 
 /** Kind 11: `before` (the hosts counted already) and what is at risk with each of `hosts`. */
 export function riskVerdict(before: bigint, hosts: readonly HostRisk[]): RiskAnswer {
+  // Every number on the line must fit it, not only the total: a host deposited and charged
+  // 2^64 alike nets to nothing here, but no line can carry either number to charter-core.
+  if (!fits(before, ...hosts.flatMap((h) => [h.deposited, h.charged]))) return { no: 'too_big' };
   const total = hosts.reduce((sum, h) => sum + atRisk(h), before);
   return total > TOP ? { no: 'too_big' } : { risk: total };
 }
