@@ -92,18 +92,21 @@ export function siteReader(d: {
   now: () => number;
   ttlMs?: number;
 }): (leaseId: string) => Promise<SiteRead> {
-  const kept = new Map<string, { at: number; site: Promise<SiteRead> }>();
+  // `at` is when the copy landed (or when it started, while it is still running) so a slow copy is shared for as
+  // long as it takes, and the ttl is counted from the copy being served, not from when it was asked for.
+  const kept = new Map<string, { at: number; site: Promise<SiteRead>; landed: boolean }>();
   return (leaseId) => {
     const now = d.now();
     for (const [id, k] of kept) if (now - k.at > SITE_IDLE_MS) kept.delete(id);
     const have = kept.get(leaseId);
-    if (have && now - have.at <= (d.ttlMs ?? SITE_TTL_MS)) return have.site;
+    if (have && (!have.landed || now - have.at <= (d.ttlMs ?? SITE_TTL_MS))) return have.site;
     const site = d.copy(leaseId).then((c) => (typeof c === 'string' ? c : parseSite(c)));
-    const mine = { at: now, site };
+    const mine = { at: now, site, landed: false };
     kept.set(leaseId, mine);
-    site.catch(() => {
-      if (kept.get(leaseId) === mine) kept.delete(leaseId);
-    });
+    site.then(
+      () => { mine.at = d.now(); mine.landed = true; },
+      () => { if (kept.get(leaseId) === mine) kept.delete(leaseId); },
+    );
     return site;
   };
 }

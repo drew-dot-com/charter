@@ -81,6 +81,28 @@ test('siteReader: one copy serves every request until it is old, and requests at
   assert.deepEqual(asked, ['l1', 'l1', 'l2'], 'another lease is another copy');
 });
 
+test('siteReader: a copy still running past the ttl is shared, and its age runs from when it lands', async () => {
+  let now = 0;
+  let n = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const read = siteReader({ now: () => now, ttlMs: 100, copy: async () => { const k = ++n; if (k === 1) await gate; return archive({ a: String(k) }); } });
+  const first = read('l1');
+  now = 250; // past the ttl while the first copy is still running
+  const second = read('l1');
+  assert.equal(n, 1, 'the running copy is shared however long it takes');
+  release();
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(a, b);
+  assert.equal(n, 1);
+  now = 300; // 50 ms after it landed: still inside the ttl
+  await read('l1');
+  assert.equal(n, 1);
+  now = 351; // 101 ms after it landed: old now, a new copy
+  assert.deepEqual(files((await read('l1')) as Site), { a: '2' });
+  assert.equal(n, 2);
+});
+
 test('siteReader: a failed copy is not kept', async () => {
   let n = 0;
   const read = siteReader({ now: () => 0, copy: async () => { if (n++ === 0) throw new Error('docker'); return 'none' as const; } });
