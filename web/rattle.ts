@@ -48,6 +48,9 @@ function renderRow(c: Check, commit: string): string {
 
 /** `commit`: the Rattle compiler's commit (core/bin/built.json, `rattle`). A proved row cannot be shown without it. */
 export function renderChecks(rows: Check[], commit = ''): string {
+  for (const r of rows) {
+    if (!SECTIONS.some((s) => s.state === r.state)) throw new Error(`rattle-checks: row "${r.id}" has unknown state "${r.state}"`);
+  }
   const out: string[] = [];
   for (const s of SECTIONS) {
     const mine = rows.filter((r) => r.state === s.state);
