@@ -27,6 +27,10 @@ test('the four headings appear in order', () => {
   assert.deepEqual([...at].sort((a, b) => a - b), at);
 });
 
+test('a row whose state names no section throws, naming the row, instead of vanishing from the page', () => {
+  assert.throws(() => renderChecks([row({ id: 'typo', state: 'prove' as Check['state'] })], COMMIT), /typo.*prove/);
+});
+
 test('a section with no rows is left out', () => {
   const html = renderChecks([proved()], COMMIT);
   assert.match(html, /Rules Rattle has checked/);
