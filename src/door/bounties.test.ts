@@ -49,6 +49,26 @@ test('the store survives a reload, pays once per bounty, and the command marks p
   assert.equal(readFileSync(file, 'utf8').trim().split('\n').length, 4);
 });
 
+test('a claim record appended by the other process during add() is seen by the running store', () => {
+  const d = dir();
+  const file = join(d, 'bounty-claims.jsonl');
+  let t = 1;
+  const s = new BountyStore(file, () => t++);
+  const a = s.add('paid-inference', { payoutWallet: PAYOUT, leaseId: LEASE, txHash: TX }, 'tok');
+  const other = new BountyStore(file, () => 50);
+  let injected = false;
+  const racing = new BountyStore(file, () => {
+    if (!injected) {
+      injected = true;
+      other.markPaid(a.claimId, '0x' + 'ab'.repeat(32)); // the bounties command, between load() and append()
+    }
+    return 100 + t++;
+  });
+  racing.add('paid-inference', { payoutWallet: '0x' + '88'.repeat(20), leaseId: 'b'.repeat(32), txHash: TX }, 'tok2');
+  assert.equal(injected, true);
+  assert.equal(racing.get(a.claimId)!.state, 'paid', 'the running store reloads and sees the paid record');
+});
+
 test('rent-cold pays 4 different wallets, then is taken; a wallet is paid once', () => {
   const d = dir();
   const s = new BountyStore(join(d, 'bounty-claims.jsonl'), () => 5);
