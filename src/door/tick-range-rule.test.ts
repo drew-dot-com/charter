@@ -50,6 +50,9 @@ test('numbers at the top of 64 bits: no too_big, never a wrapped sum', () => {
   assert.deepEqual(rangeVerdict(q({ price: TOP, elsewhere: TOP, floor: 0n, voucher: TOP })), { no: 'too_big' });
   assert.deepEqual(rangeVerdict(q({ price: TOP, elsewhere: 0n, floor: 0n, voucher: TOP })), { take: TOP });
   assert.deepEqual(rangeVerdict(q({ price: TOP, elsewhere: 1n, floor: 0n, voucher: TOP })), { no: 'too_big' });
+  // A part starting below 0 cannot be carried on the line either, and must not own the
+  // stretch below the channel's start: (-5, 5] at a floor of 5 is not 10 owned.
+  assert.deepEqual(rangeVerdict(q({ price: 100n, floor: 5n, voucher: 5n, mine: [[-5n, 5n]] })), { no: 'too_big' });
 });
 
 /** The decision of TickRanges before it was a function, kept here word for word as a second opinion. */
