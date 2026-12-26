@@ -21,7 +21,13 @@ export type TickAnswer = { sign: bigint } | { no: 'amount' | 'charged' | 'too_bi
 
 const U64 = 1n << 64n;
 
+/** The largest number a line may carry. */
+const TOP = U64 - 1n;
+
 export function tickVoucher(q: TickQuestion): TickAnswer {
+  // A field no line can carry (a charged or unanswered record past 64 bits, say) is too_big, however the
+  // voucher itself comes out: charter-core reads that question as unreadable, so no sign may rest on it.
+  if (![q.price, q.amount, q.start, q.charged, q.unanswered].every((n) => n >= 0n && n <= TOP)) return { no: 'too_big' };
   if (q.amount <= 0n || q.amount > q.price) return { no: 'amount' };
   const booked = q.start > q.unanswered ? q.start : q.unanswered;
   if (q.charged > booked) return { no: 'charged' };
