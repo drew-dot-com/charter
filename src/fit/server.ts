@@ -30,8 +30,8 @@ export interface FitDeps {
   payments: Payments;
   /** Starts the run and returns at once; the run writes its result to the store. */
   run: (job: FitJob) => void;
-  /** True when a home can be opened without taking the last free one. */
-  homeFree: () => Promise<boolean>;
+  /** True when a home that can serve this login can be opened without taking the last free one. */
+  homeFree: (as: 'tenant' | 'root') => Promise<boolean>;
   cardFile: string;
   aboutFile: string;
   /** The price as the card and the info read say it, in micro-USDC. */
@@ -117,7 +117,7 @@ export function fitHandler(d: FitDeps): (req: IncomingMessage, res: ServerRespon
         if (why === 'not_found') return send(res, { status: 404, body: { error: why } });
         if (why === 'not_retryable') return send(res, { status: 409, body: { error: why } });
         if (why) return send(res, { status: 503, headers: { 'retry-after': why === 'busy' ? '600' : '3600' }, body: { error: why } });
-        if (!(await d.homeFree())) return send(res, { status: 503, headers: { 'retry-after': '1800' }, body: { error: 'no_free_home' } });
+        if (!(await d.homeFree(d.store.get(m[1]!, now)?.as ?? 'tenant'))) return send(res, { status: 503, headers: { 'retry-after': '1800' }, body: { error: 'no_free_home' } });
         let job: FitJob;
         try {
           job = d.store.retry(m[1]!, d.now());
@@ -141,7 +141,7 @@ export function fitHandler(d: FitDeps): (req: IncomingMessage, res: ServerRespon
         if (!r.ok) return send(res, { status: 400, body: { error: 'bad_request', hint: r.error } });
         const blocked = d.store.blocked(now);
         if (blocked) return send(res, { status: 503, headers: { 'retry-after': blocked === 'busy' ? '600' : '3600' }, body: { error: blocked, hint: blocked === 'busy' ? 'one run at a time: try again in ten minutes' : 'today\'s runs are used up: try again after 00:00 UTC' } });
-        if (!(await d.homeFree())) return send(res, { status: 503, headers: { 'retry-after': '1800' }, body: { error: 'no_free_home', hint: 'the host has too few free homes right now' } });
+        if (!(await d.homeFree(r.as))) return send(res, { status: 503, headers: { 'retry-after': '1800' }, body: { error: 'no_free_home', hint: 'the host has too few free homes right now' } });
 
         const pay = await d.payments.check(req);
         if (pay.kind === 'reject') return send(res, pay.answer);
