@@ -118,8 +118,9 @@ const TYPES: Record<string, string> = {
 };
 
 function note(res: ServerResponse, status: number, text: string, headers: Record<string, string> = {}): void {
-  res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', ...headers });
-  res.end(`${text}\n`);
+  const body = `${text}\n`;
+  res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(body), ...headers });
+  res.end(body);
 }
 
 /** The names in a request path, or undefined for one that is malformed, empty in the middle or names something never served. */
