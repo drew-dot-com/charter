@@ -296,6 +296,13 @@ test('biller routes are 401 without the token', async () => {
   s.close();
 });
 
+test('biller routes accept a respelled bearer scheme with the right token', async () => {
+  const s = await start();
+  assert.equal((await s.call('GET', '/v1/biller/allowances', undefined, { authorization: `bearer ${BILLER_TOKEN}` })).status, 200);
+  assert.equal((await s.call('GET', '/v1/biller/allowances', undefined, { authorization: `BEARER  ${BILLER_TOKEN}` })).status, 200);
+  s.close();
+});
+
 test('GET /v1/biller/allowances names the door\'s spender, so the biller can check it is that address', async () => {
   const s = await start();
   const j = (await (await s.bill('GET', '/v1/biller/allowances')).json()) as { spender: string };

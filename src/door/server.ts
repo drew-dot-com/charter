@@ -750,7 +750,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     const grants = deps.grants;
     const want = createHash('sha256').update(deps.fundToken).digest();
     const fundAuth: express.RequestHandler = (req, res, next) => {
-      const m = /^Bearer (.+)$/.exec(req.get('authorization') ?? '');
+      const m = /^Bearer +(.+)$/i.exec(req.get('authorization') ?? '');
       const got = createHash('sha256').update(m?.[1] ?? '').digest();
       if (!m || !timingSafeEqual(got, want)) return void res.status(401).json({ error: 'unauthorized' });
       next();
@@ -883,7 +883,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     {
       const want = createHash('sha256').update(allowToken).digest();
       const billerAuth: express.RequestHandler = (req, res, next) => {
-        const m = /^Bearer (.+)$/.exec(req.get('authorization') ?? '');
+        const m = /^Bearer +(.+)$/i.exec(req.get('authorization') ?? '');
         const got = createHash('sha256').update(m?.[1] ?? '').digest();
         if (!m || !timingSafeEqual(got, want)) return void res.status(401).json({ error: 'unauthorized' });
         next();
