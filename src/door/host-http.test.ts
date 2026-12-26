@@ -22,7 +22,7 @@ import { HostError, type HostApi } from '../tenant/host-api.js';
 import type { JobSpec, Offer } from '../types.js';
 import { BASE_USDC, type Gate } from '../x402/seller.js';
 import { stubGate } from './x402.js';
-import { CapitalCapError, channelSalt, DepositPendingError, DepositTimeoutError, doorPayer, NotCheckedError, httpHostApi, DOOR_MAX_TIMEOUT_SECONDS, MAX_OUTPUT_PARTS, PENDING_CHECK_MS, paysOnly, UnexpectedPaymentError, type DepositFor, type DoorPayer, type ReadContract } from './host-http.js';
+import { CapitalCapError, channelSalt, DepositPendingError, DepositTimeoutError, doorPayer, NotCheckedError, httpHostApi, DOOR_MAX_TIMEOUT_SECONDS, MAX_HOST_ANSWER_BYTES, MAX_OUTPUT_PARTS, PENDING_CHECK_MS, paysOnly, UnexpectedPaymentError, type DepositFor, type DoorPayer, type ReadContract } from './host-http.js';
 import { CapitalBook } from './capital.js';
 import { CORE_PROGRAM, CORE_DIFFERS_FILE, CoreShadow, type DepositCore, type RiskCore, type RangesCore } from './core-shadow.js';
 import { depositVerdict, type DepositQuestion } from './deposit-rule.js';
@@ -2336,4 +2336,59 @@ test('in charge: a refusal by the door\'s own rule with under 5 s left is the ho
   } finally {
     t.done();
   }
+});
+
+test('a host answer past MAX_HOST_ANSWER_BYTES is refused as it streams, not read whole', async () => {
+  let pulled = 0;
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(c) {
+      pulled++;
+      c.enqueue(new Uint8Array(64 * 1024).fill(97));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const fetchStub = (async () => new Response(body, { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  const payer = { address: DOOR.address, account: DOOR, paidFetch: () => fetchStub, charged: async () => 0n } as unknown as DoorPayer;
+  const api = httpHostApi(offerAt('https://host.example'), { payer, queue: new HostQueue(), now: () => T0, fetch: fetchStub });
+  await assert.rejects(
+    api.status('a'.repeat(32)),
+    (e: unknown) => e instanceof HostError && e.status === 502 && e.error === 'bad_host_answer',
+  );
+  assert.equal(cancelled, true, 'the stream is cancelled at the cap');
+  assert.ok(pulled <= MAX_HOST_ANSWER_BYTES / (64 * 1024) + 2, `only ${pulled} chunks were pulled`);
+  // Control: an ordinary small answer still reads.
+  const okFetch = (async () => Response.json({ lease: { id: 'a'.repeat(32), state: 'running' } })) as typeof fetch;
+  const okApi = httpHostApi(offerAt('https://host.example'), { payer, queue: new HostQueue(), now: () => T0, fetch: okFetch });
+  assert.equal((await okApi.status('a'.repeat(32))).state, 'running');
+  // A BOM-prefixed small answer parses as it did through res.text(), which stripped the BOM.
+  const bomFetch = (async () =>
+    new Response(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(JSON.stringify({ lease: { id: 'a'.repeat(32), state: 'running' } }))]), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })) as typeof fetch;
+  const bomApi = httpHostApi(offerAt('https://host.example'), { payer, queue: new HostQueue(), now: () => T0, fetch: bomFetch });
+  assert.equal((await bomApi.status('a'.repeat(32))).state, 'running', 'a leading BOM is stripped');
+  // A declared length past the cap does not refuse early under a content-encoding: it is the encoded
+  // size, while the cap bounds the decoded body (here small, as fetch delivers it decoded).
+  const gzipFetch = (async () =>
+    new Response(JSON.stringify({ lease: { id: 'a'.repeat(32), state: 'running' } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json', 'content-encoding': 'gzip', 'content-length': String(MAX_HOST_ANSWER_BYTES + 1) },
+    })) as typeof fetch;
+  const gzipApi = httpHostApi(offerAt('https://host.example'), { payer, queue: new HostQueue(), now: () => T0, fetch: gzipFetch });
+  assert.equal((await gzipApi.status('a'.repeat(32))).state, 'running', 'a compressed declared length is not the decoded size');
+  // Control: the same declared length under identity encoding still refuses before the body is read.
+  const identityFetch = (async () =>
+    new Response(JSON.stringify({ lease: { id: 'a'.repeat(32), state: 'running' } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json', 'content-encoding': 'Identity', 'content-length': String(MAX_HOST_ANSWER_BYTES + 1) },
+    })) as typeof fetch;
+  const identityApi = httpHostApi(offerAt('https://host.example'), { payer, queue: new HostQueue(), now: () => T0, fetch: identityFetch });
+  await assert.rejects(
+    identityApi.status('a'.repeat(32)),
+    (e: unknown) => e instanceof HostError && e.status === 502 && e.error === 'bad_host_answer',
+  );
 });

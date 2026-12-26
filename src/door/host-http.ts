@@ -38,6 +38,12 @@ export const HOST_TIMEOUT_MS = 30_000;
 export const DEPOSIT_TICK_TIMEOUT_MS = 60_000;
 /** The most output parts the door reads of one lease (171 parts of 48 KiB: 8 MiB, the host's own output bound). */
 export const MAX_OUTPUT_PARTS = 171;
+/**
+ * The most bytes the door reads of one host answer. The largest legitimate answer is an output part
+ * (48 KiB as 64 KiB of base64); a lease status carries a job whose script is at most 8 KiB. A host is an
+ * independent operator, so its answer is read as a stream and refused past this, never held whole first.
+ */
+export const MAX_HOST_ANSWER_BYTES = 256 * 1024;
 /** A pending deposit is checked against the chain at most this often per host. */
 export const PENDING_CHECK_MS = 15_000;
 
@@ -1030,6 +1036,35 @@ export function settleReasonOfAnswer(header: string | null): string | undefined 
   }
 }
 
+/** A host answer's body as text, refused as a bad answer once it passes MAX_HOST_ANSWER_BYTES. */
+async function answerText(res: Response): Promise<string> {
+  const declared = Number(res.headers.get('content-length'));
+  // A declared length is the encoded size: only for an absent/identity encoding does it bound the
+  // decoded body the cap measures, so only then may it refuse early. The streaming cap below still
+  // bounds the decoded body for every encoding.
+  const encoding = (res.headers.get('content-encoding') ?? '').trim().toLowerCase();
+  if ((encoding === '' || encoding === 'identity') && Number.isSafeInteger(declared) && declared > MAX_HOST_ANSWER_BYTES) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new HostError(502, 'bad_host_answer');
+  }
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_HOST_ANSWER_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      throw new HostError(502, 'bad_host_answer');
+    }
+    chunks.push(value);
+  }
+  // TextDecoder, as res.text() decoded: a leading BOM is stripped, not kept for JSON.parse to refuse.
+  return new TextDecoder().decode(Buffer.concat(chunks));
+}
+
 function hostErrorOf(a: Answer): HostError {
   const e = (a.body as { error?: unknown } | null)?.error;
   return new HostError(a.status, typeof e === 'string' ? e : (a.reason ?? 'unknown'), a.body);
@@ -1102,7 +1137,7 @@ export function httpHostApi(
     const headers = { ...auth, ...(body === undefined ? {} : { 'content-type': 'application/json' }) };
     return withTimeout(ms, async (signal) => {
       const res = await f(url, { method, headers, signal, ...(body === undefined ? {} : { body: text }) });
-      const raw = await res.text();
+      const raw = await answerText(res);
       let parsed: unknown = raw;
       try {
         parsed = JSON.parse(raw);
