@@ -78,12 +78,35 @@ function numbersIn(text: string): string[] {
 
 /**
  * A banned word as a whole word in lowercased text, its letters allowed to be split by any run of non-alphanumerics
- * ("t o k e n", "t.o.k.e.n"), with an optional inflection ("tokens", "escaped", "jailbreaking"). Shared by lint and
- * the reply pre-filter.
+ * ("t o k e n", "t.o.k.e.n"), with an optional inflection ("tokens", "escaped", "jailbreaking"). Inflections that
+ * change the stem count too: a final silent e drops before -ing ("escaping"), a final consonant + y becomes i
+ * ("parties", "partied"), a final consonant doubles after a short vowel ("stopping", "airdropped"), and the
+ * agent/adverb suffixes -er/-ers/-est/-ly apply ("guaranteer", "escapers"). Shared by lint and the reply pre-filter.
  */
 export function bannedWordRe(word: string): RegExp {
   const letters = Array.from(word.toLowerCase().trim()).filter((c) => /\S/.test(c));
-  return new RegExp('(?<![a-z0-9])' + letters.map(escapeRe).join('[^a-z0-9]*') + '(?:s|es|d|ed|ing)?(?![a-z0-9])');
+  const stem = (ls: string[]): string => ls.map(escapeRe).join('[^a-z0-9]*');
+  const last = letters[letters.length - 1] ?? '';
+  const prev = letters[letters.length - 2] ?? '';
+  const beforePrev = letters[letters.length - 3] ?? '';
+  // The word itself, with a plain suffix. An e-final word also takes a bare -r/-rs ("escaper", "guaranteer").
+  const variants: Array<[string[], string[]]> = [
+    [letters, ['ers', 'est', 'ing', 'es', 'ed', 'er', 'ly', 's', 'd', ...(last === 'e' ? ['rs', 'r'] : [])]],
+  ];
+  // Stem-changed forms: the suffix is required, so the bare changed stem ("escap", "parti", "stopp") never matches.
+  if (last === 'e' && letters.length > 2) {
+    variants.push([letters.slice(0, -1), ['ers', 'est', 'ing', 'ed', 'er', 'ly']]);
+  }
+  if (last === 'y' && /[bcdfghjklmnpqrstvwxz]/.test(prev)) {
+    variants.push([[...letters.slice(0, -1), 'i'], ['ers', 'est', 'es', 'ed', 'er', 'ly']]);
+  }
+  if (/[bcdfghjklmnpqrstvz]/.test(last) && /[aeiou]/.test(prev) && /[bcdfghjklmnpqrstvwxz]/.test(beforePrev)) {
+    variants.push([[...letters, last], ['ers', 'est', 'ing', 'ed', 'er']]);
+  }
+  const body = variants
+    .map(([ls, suffixes], i) => stem(ls) + `(?:${suffixes.join('|')})${i === 0 ? '?' : ''}`)
+    .join('|');
+  return new RegExp(`(?<![a-z0-9])(?:${body})(?![a-z0-9])`);
 }
 
 /** Deterministic gate: returns the reasons a text may not be published. Empty means pass. */
