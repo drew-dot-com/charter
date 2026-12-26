@@ -23,7 +23,7 @@ const DOOR = privateKeyToAccount(('0x' + '11'.repeat(32)) as `0x${string}`);
 const OTHER = privateKeyToAccount(('0x' + '22'.repeat(32)) as `0x${string}`);
 const OFFER_JSON = { offer: { id: 'o1', tickPrice: '5000' } };
 
-function fakeRunner(output: Buffer = Buffer.alloc(0)) {
+function fakeRunner(output: Buffer = Buffer.alloc(0), over: Partial<Runner> = {}) {
   const calls: string[] = [];
   const r: Runner = {
     create: async (id) => void calls.push(`create ${id}`),
@@ -39,17 +39,18 @@ function fakeRunner(output: Buffer = Buffer.alloc(0)) {
     homeAccess: async () => null,
     removeHome: async () => undefined,
     writePaidThrough: async (homeId, at) => void calls.push(`paid-through ${homeId} ${at}`),
+    ...over,
   };
   return { r, calls };
 }
 
-async function setup(output?: Buffer, gate?: Gate) {
-  const store = new LeaseStore();
-  const { r, calls } = fakeRunner(output);
+async function setup(output?: Buffer, gate?: Gate, opts: { runner?: Partial<Runner>; log?: (msg: string) => void; store?: LeaseStore } = {}) {
+  const store = opts.store ?? new LeaseStore();
+  const { r, calls } = fakeRunner(output, opts.runner);
   const gated: string[] = [];
   const hooks: TestHooks = { onGate: (id) => void gated.push(id) };
   const app = hostHttpApp({
-    store, runner: r, offer: OFFER, now: () => T0, log: () => undefined,
+    store, runner: r, offer: OFFER, now: () => T0, log: opts.log ?? (() => undefined),
     door: () => DOOR.address, origin: () => ORIGIN, tickGate: gate ?? stubGate(() => OFFER.tickPrice, hooks), offerJson: () => OFFER_JSON,
   });
   const server = app.listen(0, '127.0.0.1');
@@ -215,21 +216,21 @@ const unsettled: Gate = stubGate(() => OFFER.tickPrice, {
   },
 });
 
-/** The undo runs once the answer is out: wait for the store to show it. */
+/** Used only when the client aborted before settlement finished, so the test has no response to wait on. */
 async function until(ok: () => boolean): Promise<void> {
   for (let i = 0; i < 100 && !ok(); i++) await new Promise((r) => setTimeout(r, 10));
   assert.ok(ok(), 'the undo did not happen');
 }
 
-test('a first tick whose payment does not settle is undone: the job is stopped and the lease closes unpaid', async () => {
+test('a first tick whose payment does not settle is undone before the 402 answer is sent: the job is stopped and the lease closes unpaid', async () => {
   const t = await setup(undefined, unsettled);
   try {
     const open = await t.signed('POST', '/v1/leases', { job: JOB });
     const leaseId = open.body.leaseId as string;
     const tick = await t.signed('POST', `/v1/leases/${leaseId}/ticks`, { index: 0 });
     assert.equal(tick.status, 402, 'the door is told the payment did not settle');
-    await until(() => t.store.get(leaseId)!.state === 'closed');
     const l = t.store.get(leaseId)!;
+    assert.equal(l.state, 'closed');
     assert.equal(l.closedReason, 'missed_tick');
     assert.equal(l.paidIntervals, 0, 'no interval was paid');
     assert.equal(l.paidThrough, undefined);
@@ -239,14 +240,13 @@ test('a first tick whose payment does not settle is undone: the job is stopped a
   }
 });
 
-test('a later tick whose payment does not settle is undone: the lease runs on to the time it had paid for', async () => {
+test('a later tick whose payment does not settle is undone before the 402 answer is sent: the lease runs on to the time it had paid for', async () => {
   const t = await setup(undefined, unsettled);
   try {
     const before = { id: LID, offerId: 'o1', job: HOME_JOB, state: 'running' as const, createdAt: T0 - 1000, paidIntervals: 1, paidThrough: T0 + 20_000, homeId: 'a'.repeat(16), access: ACCESS, startedAt: T0 - 900 };
     t.store.put(before);
     const tick = await t.signed('POST', `/v1/leases/${LID}/ticks`, { index: 1 });
     assert.equal(tick.status, 402);
-    await until(() => t.calls.includes(`paid-through ${'a'.repeat(16)} ${T0 + 20_000}`));
     assert.deepEqual(t.store.get(LID), before, 'exactly as it was before the tick');
     assert.ok(!t.calls.some((c) => c.startsWith('stop')), 'nothing is stopped');
     assert.deepEqual(t.calls.filter((c) => c.startsWith('paid-through')), [`paid-through ${'a'.repeat(16)} ${T0 + 50_000}`, `paid-through ${'a'.repeat(16)} ${T0 + 20_000}`], 'the home is told its earlier paid time again');
@@ -255,7 +255,7 @@ test('a later tick whose payment does not settle is undone: the lease runs on to
   }
 });
 
-test('a first tick whose gate throws while settling is undone', async () => {
+test('a first tick whose gate throws while settling is undone before the 500 answer is sent', async () => {
   // As the x402 middleware when its facilitator cannot be reached: the handler has answered, then the gate
   // rejects instead of answering 402.
   const throwing: Gate = async (_req, res, next) => {
@@ -277,10 +277,11 @@ test('a first tick whose gate throws while settling is undone', async () => {
     const leaseId = open.body.leaseId as string;
     const tick = await t.signed('POST', `/v1/leases/${leaseId}/ticks`, { index: 0 });
     assert.ok(tick.status >= 500, 'the door is told the tick failed');
-    await until(() => t.store.get(leaseId)!.state === 'closed');
     const l = t.store.get(leaseId)!;
+    assert.equal(l.state, 'closed');
     assert.equal(l.closedReason, 'missed_tick');
     assert.equal(l.paidIntervals, 0, 'no interval was paid');
+    assert.deepEqual(t.calls, [`create ${leaseId}`, `start ${leaseId}`, `stop ${leaseId}`]);
   } finally {
     t.done();
   }
@@ -337,5 +338,138 @@ test('a first tick whose payment fails to settle after the door stopped waiting 
     assert.deepEqual(t.calls, [`create ${leaseId}`, `start ${leaseId}`, `stop ${leaseId}`]);
   } finally {
     t.done();
+  }
+});
+
+test('a slow container stop during undo completes before the 402 refusal is returned, so an immediate status read sees the closed lease', async () => {
+  const stopDone: string[] = [];
+  const t = await setup(undefined, unsettled, {
+    runner: {
+      stop: async (id) => {
+        await new Promise((r) => setTimeout(r, 40));
+        stopDone.push(id);
+      },
+    },
+  });
+  try {
+    const open = await t.signed('POST', '/v1/leases', { job: JOB });
+    const leaseId = open.body.leaseId as string;
+    const tick = await t.signed('POST', `/v1/leases/${leaseId}/ticks`, { index: 0 });
+    assert.equal(tick.status, 402);
+    assert.deepEqual(stopDone, [leaseId], 'stop finished before the 402 reached the caller');
+    const status = await t.signed('GET', `/v1/leases/${leaseId}`);
+    assert.equal(status.status, 200);
+    assert.equal(status.body.lease.state, 'closed');
+    assert.equal(status.body.lease.closedReason, 'missed_tick');
+    assert.equal(status.body.lease.paidIntervals, 0);
+  } finally {
+    t.done();
+  }
+});
+
+test('a slow writePaidThrough during undo completes before the 402 refusal is returned, and an immediate retry of the same tick is not treated as a duplicate', async () => {
+  let attempt = 0;
+  const gate = stubGate(() => OFFER.tickPrice, {
+    settle: () => {
+      if (++attempt === 1) throw new Error('invalid_transaction_state');
+    },
+  });
+  const written: number[] = [];
+  const t = await setup(undefined, gate, {
+    runner: {
+      writePaidThrough: async (_homeId, at) => {
+        if (at === T0 + 20_000) await new Promise((r) => setTimeout(r, 40));
+        written.push(at);
+      },
+    },
+  });
+  try {
+    const before = { id: LID, offerId: 'o1', job: HOME_JOB, state: 'running' as const, createdAt: T0 - 1000, paidIntervals: 1, paidThrough: T0 + 20_000, homeId: 'a'.repeat(16), access: ACCESS, startedAt: T0 - 900 };
+    t.store.put(before);
+    const failed = await t.signed('POST', `/v1/leases/${LID}/ticks`, { index: 1 });
+    assert.equal(failed.status, 402);
+    assert.deepEqual(t.store.get(LID), before);
+    assert.deepEqual(written, [T0 + 50_000, T0 + 20_000], 'writePaidThrough rollback finished before the 402 reached the caller');
+
+    const retried = await t.signed('POST', `/v1/leases/${LID}/ticks`, { index: 1 });
+    assert.deepEqual(retried, { status: 200, body: { paidIntervals: 2, paidThrough: T0 + 50_000, duplicate: false } });
+    assert.equal(t.store.get(LID)!.paidIntervals, 2);
+  } finally {
+    t.done();
+  }
+});
+
+test('a slow container stop during undo completes before a throwing gate answers 500', async () => {
+  const throwing: Gate = async (_req, res, next) => {
+    const end = res.end.bind(res);
+    let ended!: () => void;
+    const answered = new Promise<void>((r) => (ended = r));
+    (res as unknown as { end: (...a: unknown[]) => unknown }).end = () => {
+      ended();
+      return res;
+    };
+    next();
+    await answered;
+    res.end = end;
+    throw new Error('facilitator unreachable');
+  };
+  const stopDone: string[] = [];
+  const t = await setup(undefined, throwing, {
+    runner: {
+      stop: async (id) => {
+        await new Promise((r) => setTimeout(r, 40));
+        stopDone.push(id);
+      },
+    },
+  });
+  try {
+    const open = await t.signed('POST', '/v1/leases', { job: JOB });
+    const leaseId = open.body.leaseId as string;
+    const tick = await t.signed('POST', `/v1/leases/${leaseId}/ticks`, { index: 0 });
+    assert.equal(tick.status, 500);
+    assert.deepEqual(stopDone, [leaseId], 'stop finished before the 500 reached the caller');
+    assert.equal(t.store.get(leaseId)!.state, 'closed');
+    assert.equal(t.store.get(leaseId)!.paidIntervals, 0);
+  } finally {
+    t.done();
+  }
+});
+
+test('an error inside undoTick is logged and never prevents the refusal or gate error response from finishing', async () => {
+  for (const kind of ['refusal', 'throw'] as const) {
+    const logs: string[] = [];
+    const store = new LeaseStore();
+    const origPut = store.put.bind(store);
+    const gate: Gate = kind === 'refusal'
+      ? unsettled
+      : async (_req, res, next) => {
+          const end = res.end.bind(res);
+          let ended!: () => void;
+          const answered = new Promise<void>((r) => (ended = r));
+          (res as unknown as { end: (...a: unknown[]) => unknown }).end = () => {
+            ended();
+            return res;
+          };
+          next();
+          await answered;
+          res.end = end;
+          throw new Error('facilitator unreachable');
+        };
+    const t = await setup(undefined, gate, { store, log: (m) => void logs.push(m) });
+    try {
+      const before = { id: LID, offerId: 'o1', job: HOME_JOB, state: 'running' as const, createdAt: T0 - 1000, paidIntervals: 1, paidThrough: T0 + 20_000, homeId: 'a'.repeat(16), access: ACCESS, startedAt: T0 - 900 };
+      origPut(before);
+      // Let tickHandler's put succeed; fail the rollback put inside undoTick.
+      let puts = 0;
+      store.put = (l) => {
+        if (++puts === 2) throw new Error('disk full');
+        return origPut(l);
+      };
+      const tick = await t.signed('POST', `/v1/leases/${LID}/ticks`, { index: 1 });
+      assert.equal(tick.status, kind === 'refusal' ? 402 : 500, kind);
+      assert.ok(logs.some((m) => m.includes(`undo of tick on ${LID} failed`) && m.includes('disk full')), kind);
+    } finally {
+      t.done();
+    }
   }
 });

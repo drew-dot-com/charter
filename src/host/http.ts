@@ -37,23 +37,46 @@ export function hostHttpApp(deps: HostHttpDeps): express.Express {
     next();
   };
   // The gate settles the payment after the handler has answered, and replaces a 200 whose settlement
-  // failed with a refusal. A tick the handler accepted is then taken back (undoTick). The gate resolves
-  // once that is decided, also when the door has stopped waiting (its send timed out and the socket is
-  // gone, so the refusal never finishes): the answer's status is read then, not on 'finish'.
-  // A gate that throws (its facilitator could not be reached) leaves the tick unsettled too.
+  // failed with a refusal. A tick the handler accepted is then taken back (undoTick) before the refusal
+  // is sent to the door, so a follow-up status read, retry, or re-open never sees the unsettled tick or
+  // races the container stop. The gate resolves once settlement is decided, also when the door has
+  // stopped waiting (its send timed out and the socket is gone, so the refusal never finishes): the
+  // answer's status is read then, not on 'finish'. A gate that throws (its facilitator could not be
+  // reached) leaves the tick unsettled too.
   const paidTick: express.RequestHandler = async (req, res, next) => {
-    const undo = () => {
+    const origEnd = res.end.bind(res);
+    let heldEnd: unknown[] | undefined;
+    (res as unknown as { end: (...a: unknown[]) => express.Response }).end = (...a: unknown[]) => {
+      if (res.locals.tickBefore !== undefined && res.statusCode >= 400) {
+        heldEnd ??= a;
+        return res;
+      }
+      return (origEnd as (...args: unknown[]) => express.Response)(...a);
+    };
+    const undo = async (): Promise<void> => {
       const before = res.locals.tickBefore as Lease | undefined;
       if (before === undefined) return;
-      void undoTick(deps, before).catch((e: unknown) => (deps.log ?? console.error)(`undo of tick on ${before.id} failed: ${String(e)}`));
+      res.locals.tickBefore = undefined;
+      try {
+        await undoTick(deps, before);
+      } catch (e: unknown) {
+        (deps.log ?? console.error)(`undo of tick on ${before.id} failed: ${String(e)}`);
+      }
     };
     try {
       await deps.tickGate(req, res, next);
     } catch (e) {
-      undo();
+      res.end = origEnd;
+      await undo();
+      if (heldEnd !== undefined) {
+        (origEnd as (...args: unknown[]) => unknown)(...heldEnd);
+        return;
+      }
       throw e;
     }
-    if (res.statusCode >= 400) undo();
+    res.end = origEnd;
+    if (res.statusCode >= 400) await undo();
+    if (heldEnd !== undefined) (origEnd as (...args: unknown[]) => unknown)(...heldEnd);
   };
   app.post('/v1/leases/:id/ticks', ...door, known, paidTick, tickHandler(deps));
   app.post('/v1/leases/:id/web', ...door, known, webHandler(deps));
