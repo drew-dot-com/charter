@@ -26,12 +26,13 @@ async function searchFrom(
   x: LeadsDeps['x'],
   query: string,
   sinceId: string | undefined,
-): Promise<{ posts: Mention[]; newestId?: string; cursorRefused: boolean }> {
+  maxPosts: number,
+): Promise<{ posts: Mention[]; newestId?: string; more?: boolean; cursorRefused: boolean }> {
   try {
-    return { ...(await x.search(query, sinceId)), cursorRefused: false };
+    return { ...(await x.search(query, sinceId, maxPosts)), cursorRefused: false };
   } catch (e) {
     if (!sinceId || !(e instanceof XError) || e.status !== 400 || !/since_id/.test(e.message)) throw e;
-    return { ...(await x.search(query, undefined)), cursorRefused: true };
+    return { ...(await x.search(query, undefined, maxPosts)), cursorRefused: true };
   }
 }
 
@@ -118,7 +119,7 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
 
     let r: Awaited<ReturnType<typeof searchFrom>>;
     try {
-      r = await searchFrom(deps.x, query, st.leads.cursors[query]);
+      r = await searchFrom(deps.x, query, st.leads.cursors[query], cfg.maxReadsPerDay - st.leads.readsToday);
     } catch (e) {
       // No query read yet: the run never happened, so its slot is not spent either (as with a facts
       // failure above) and the next tick retries. Once a search has answered, the run stands.
@@ -143,9 +144,14 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
       // A query taken out of leads.json loses its cursor.
       for (const q of Object.keys(s.leads.cursors)) if (!cfg.queries.includes(q)) delete s.leads.cursors[q];
     });
-    /** This post is settled: the next search starts after it. */
+    /**
+     * This post is settled: the next search starts after it. Unless the search left a page unread (`more`):
+     * those posts are older than every returned one, so moving the cursor at all would jump past them and
+     * they would never be read. The cursor stays, and a later run with read budget to spare pages deeper;
+     * authors already sent are gated, so no lead is sent twice.
+     */
     const advance = (p: Mention): void => {
-      if (/^\d+$/.test(p.id)) deps.state.update((s) => void (s.leads.cursors[query] = p.id));
+      if (!r.more && /^\d+$/.test(p.id)) deps.state.update((s) => void (s.leads.cursors[query] = p.id));
     };
     /**
      * A model call threw, so nothing was decided about this post. Below MAX_ATTEMPTS the run stops with the cursor
@@ -232,8 +238,9 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
       await tell(deps.tg, leadMessage(query, p, composed.text));
       advance(p);
     }
-    // The whole page was handled: the cursor ends at the page's newest id, past any post the gate never saw.
-    if (newest) deps.state.update((s) => void (s.leads.cursors[query] = newest));
+    // Every returned post was handled: the cursor ends at the newest id, past any post the gate never saw.
+    // Not when a page was left unread (see advance): the cursor stays before the unreturned remainder.
+    if (newest && !r.more) deps.state.update((s) => void (s.leads.cursors[query] = newest));
   }
 }
 
