@@ -96,7 +96,9 @@ class UsageError extends Error {}
 /**
  * parseArgs, but a repeated flag is a usage error instead of silently last-wins: `rent --referral A
  * --referral B` paid the referral share to B, `grant pitch --keys mine.pub --keys theirs.pub` pitched a
- * home for their keys, and a second --door quietly re-aimed every call. The same rule charter-mcp's CLI
+ * home for their keys, and a second --door quietly re-aimed every call. sleep, publish and exec/put/get kept
+ * plain parseArgs after that rule landed, so a repeated --wake-in, --lease, --identity or --accept-host-key
+ * there was still last-wins. The same rule charter-mcp's CLI
  * and charter-x402's flags keep.
  */
 function parseOnce<T extends Record<string, { type: 'string' | 'boolean' }>>(config: {
@@ -653,7 +655,7 @@ const SLEEP_ERRORS: Record<string, string> = {
  * (parseSleep), so a bad one sends nothing.
  */
 async function sleepCommand(what: 'sleep' | 'wake', rest: string[], env: Env, d: CliDeps): Promise<number> {
-  const { values, positionals } = parseArgs({
+  const { values, positionals } = parseOnce({
     args: rest,
     options: {
       ...(what === 'sleep' ? { 'wake-in': { type: 'string' as const }, 'wake-at': { type: 'string' as const }, every: { type: 'string' as const }, awake: { type: 'string' as const } } : {}),
@@ -662,7 +664,7 @@ async function sleepCommand(what: 'sleep' | 'wake', rest: string[], env: Env, d:
     },
     allowPositionals: true,
     strict: true,
-  }) as { values: Record<string, string | undefined> & { json?: boolean }; positionals: string[] };
+  }) as unknown as { values: Record<string, string | undefined> & { json?: boolean }; positionals: string[] };
   const leaseId = positionals[0] ?? env.CHARTER_LEASE_ID?.trim();
   if (positionals.length > 1 || !leaseId) throw new UsageError(`${what} takes one <leaseId> (inside a home, none: it is CHARTER_LEASE_ID)`);
   const ask: SleepRequest = {};
@@ -709,7 +711,7 @@ async function sleepCommand(what: 'sleep' | 'wake', rest: string[], env: Env, d:
  * status command prints it, so a host-sent shape those refuse is never handed to ssh. stdout is the address alone.
  */
 async function publishCommand(rest: string[], env: Env, d: CliDeps): Promise<number> {
-  const { values, positionals } = parseArgs({
+  const { values, positionals } = parseOnce({
     args: rest,
     options: { lease: { type: 'string' }, identity: { type: 'string' }, door: { type: 'string' }, json: { type: 'boolean' } },
     allowPositionals: true,
@@ -744,7 +746,7 @@ const HOME_WORDS = { wake: 'charter wake', lease: 'charter status', rent: 'chart
 async function homeCommand(what: 'exec' | 'put' | 'get', rest: string[], env: Env, d: CliDeps): Promise<number> {
   const text = { type: 'string' } as const;
   const flag = { type: 'boolean' } as const;
-  const { values, positionals } = parseArgs({
+  const { values, positionals } = parseOnce({
     args: rest,
     options: {
       door: text, json: flag, identity: text, root: flag, 'accept-host-key': text,
@@ -752,7 +754,7 @@ async function homeCommand(what: 'exec' | 'put' | 'get', rest: string[], env: En
     },
     allowPositionals: true,
     strict: true,
-  }) as { values: Record<string, string | boolean | undefined>; positionals: string[] };
+  }) as unknown as { values: Record<string, string | boolean | undefined>; positionals: string[] };
   const str = (name: string): string | undefined => values[name] as string | undefined;
   const [leaseId, a, b] = positionals;
   const job = str('job');
