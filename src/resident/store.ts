@@ -41,13 +41,21 @@ export interface ResidentState {
   posts: PostRow[];
   /** Topics given up on: no draft passed. */
   droppedTopics: string[];
+  /** Topics a dry run gave up on. Cleared when the resident goes live, like dryHandled. */
+  dryDroppedTopics: string[];
   /** The last UTC day the post loop finished its work. */
   lastPostDay?: string;
+  /** The last UTC day a dry run's post loop finished its work. Cleared on going live. */
+  dryLastPostDay?: string;
   /** Comments under other agents' posts (the last 200). */
   outside: OutsideRow[];
   /** Other agents' posts already judged, whatever came of it (the last 2000). */
   outsideSeen: string[];
+  /** Other agents' posts a dry run judged (the last 2000). Cleared on going live. */
+  dryOutsideSeen: string[];
   lastOutsideAt?: number;
+  /** When a dry run last looked outside. Cleared on going live. */
+  dryLastOutsideAt?: number;
   /** When the direct replies under `outside` were last read. */
   lastOutsideReadAt?: number;
   /** The RESIDENT_PROACTIVE_UNTIL whose end the operator was told about. */
@@ -62,7 +70,7 @@ export const SET_ASIDE_REASON = 'the state file did not parse and was set aside'
 const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 
 function fresh(day: string): ResidentState {
-  return { day, repliesToday: 0, authorRepliesToday: {}, handled: [], dryHandled: [], sent: [], verifyFailStreak: 0, removedStreak: 0, haltAnnounced: false, haltPauseSeen: false, ownPostIds: [], posts: [], droppedTopics: [], outside: [], outsideSeen: [] };
+  return { day, repliesToday: 0, authorRepliesToday: {}, handled: [], dryHandled: [], sent: [], verifyFailStreak: 0, removedStreak: 0, haltAnnounced: false, haltPauseSeen: false, ownPostIds: [], posts: [], droppedTopics: [], dryDroppedTopics: [], outside: [], outsideSeen: [], dryOutsideSeen: [] };
 }
 
 /** The resident's own state, one JSON file. Every update re-reads it first. */
@@ -82,6 +90,7 @@ export class ResidentStore {
     if (s.sent.length > SENT_MAX) s.sent = s.sent.slice(-SENT_MAX);
     if (s.outside.length > SENT_MAX) s.outside = s.outside.slice(-SENT_MAX);
     if (s.outsideSeen.length > HANDLED_MAX) s.outsideSeen = s.outsideSeen.slice(-HANDLED_MAX);
+    if (s.dryOutsideSeen.length > HANDLED_MAX) s.dryOutsideSeen = s.dryOutsideSeen.slice(-HANDLED_MAX);
     this.write(s);
     return s;
   }
@@ -169,8 +178,10 @@ function checked(raw: Record<string, unknown>, day: string): ResidentState {
     haltPauseSeen: typeof raw.haltPauseSeen === 'boolean' ? raw.haltPauseSeen : d.haltPauseSeen,
     posts: Array.isArray(raw.posts) && raw.posts.every(isPost) ? raw.posts : d.posts,
     droppedTopics: isStrs(raw.droppedTopics) ? raw.droppedTopics : d.droppedTopics,
+    dryDroppedTopics: isStrs(raw.dryDroppedTopics) ? raw.dryDroppedTopics : d.dryDroppedTopics,
     outside: Array.isArray(raw.outside) && raw.outside.every(isOutside) ? raw.outside : d.outside,
     outsideSeen: isStrs(raw.outsideSeen) ? raw.outsideSeen : d.outsideSeen,
+    dryOutsideSeen: isStrs(raw.dryOutsideSeen) ? raw.dryOutsideSeen : d.dryOutsideSeen,
   };
   if (isNum(raw.haltedAt)) s.haltedAt = raw.haltedAt;
   if (typeof raw.haltReason === 'string') s.haltReason = raw.haltReason;
@@ -181,7 +192,9 @@ function checked(raw: Record<string, unknown>, day: string): ResidentState {
   if (typeof raw.lastFullReadDay === 'string') s.lastFullReadDay = raw.lastFullReadDay;
   if (typeof raw.lowBalanceDay === 'string') s.lowBalanceDay = raw.lowBalanceDay;
   if (typeof raw.lastPostDay === 'string') s.lastPostDay = raw.lastPostDay;
+  if (typeof raw.dryLastPostDay === 'string') s.dryLastPostDay = raw.dryLastPostDay;
   if (isNum(raw.lastOutsideAt)) s.lastOutsideAt = raw.lastOutsideAt;
+  if (isNum(raw.dryLastOutsideAt)) s.dryLastOutsideAt = raw.dryLastOutsideAt;
   if (isNum(raw.lastOutsideReadAt)) s.lastOutsideReadAt = raw.lastOutsideReadAt;
   if (typeof raw.proactiveEnded === 'string') s.proactiveEnded = raw.proactiveEnded;
   return s;

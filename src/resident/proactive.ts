@@ -215,11 +215,11 @@ export async function draftOutside(deps: ProactiveDeps, p: MbPost, verdict: 'fac
 }
 
 /** Whether a post may be judged at all: every rule that needs no model. */
-export function outsideGate(p: MbPost, s: ResidentState, ctx: { selfName: string; blocklist: Set<string>; banned: readonly string[]; now: number }): boolean {
+export function outsideGate(p: MbPost, s: ResidentState, ctx: { selfName: string; blocklist: Set<string>; banned: readonly string[]; now: number; dryRun?: boolean }): boolean {
   const name = p.authorName.trim().toLowerCase();
   if (!p.id || !p.authorId || !name || name === ctx.selfName.trim().toLowerCase() || p.closed) return false;
   if (!(p.createdAt > 0) || ctx.now - p.createdAt > OUTSIDE_MAX_AGE_MS) return false;
-  if (s.outsideSeen.includes(p.id) || s.outside.some((r) => r.postId === p.id)) return false;
+  if (s.outsideSeen.includes(p.id) || (ctx.dryRun && s.dryOutsideSeen.includes(p.id)) || s.outside.some((r) => r.postId === p.id)) return false;
   if (s.outside.some((r) => r.authorId === p.authorId && ctx.now - r.at < OUTSIDE_AUTHOR_REST_MS)) return false;
   if (ctx.blocklist.has(name) || ctx.banned.some((w) => w.trim() && name.includes(w.trim().toLowerCase()))) return false;
   return NEAR.test(`${p.title}\n${p.text}`);
@@ -310,16 +310,20 @@ async function postTick(deps: ProactiveDeps, log: Log): Promise<void> {
   const now = deps.now();
   const day = utcDay(now);
   const d = new Date(now);
-  if (!POST_WEEKDAYS.includes(d.getUTCDay()) || d.getUTCHours() < POST_HOUR || store.get().lastPostDay === day) return;
   const s = store.get();
-  const free = (id: string): boolean => !s.posts.some((p) => p.topic === id) && !s.droppedTopics.includes(id);
+  // A dry run keeps its own day and dropped topics, as dryHandled does for replies: going live later
+  // the same day still posts, and a topic a dry draft failed on is still there to try for real.
+  if (!POST_WEEKDAYS.includes(d.getUTCDay()) || d.getUTCHours() < POST_HOUR || (cfg.dryRun ? s.dryLastPostDay : s.lastPostDay) === day) return;
+  const free = (id: string): boolean =>
+    !s.posts.some((p) => p.topic === id) && !s.droppedTopics.includes(id) && !(cfg.dryRun && s.dryDroppedTopics.includes(id));
   const ready = approvedPosts(cfg.configDir).find((p) => free(p.topic) && approvedDue(p, now));
   const topic = ready ? undefined : TOPICS.find((t) => free(t.id));
   const id = ready?.topic ?? topic?.id;
   if (!id) return;
   const doneToday = (extra?: (x: ResidentState) => void): void =>
     void store.update((x) => {
-      x.lastPostDay = day;
+      if (cfg.dryRun) x.dryLastPostDay = day;
+      else x.lastPostDay = day;
       extra?.(x);
     });
 
@@ -332,7 +336,7 @@ async function postTick(deps: ProactiveDeps, log: Log): Promise<void> {
       if (draft.transient && countAttempt(deps.kill, `mbpost:${id}:${day}`) < MAX_ATTEMPTS) return;
       await tell(deps.tg, `post dropped (${id}): ${draft.dropped}`.slice(0, 900));
       log('skip', `post ${id} dropped: ${draft.dropped}`);
-      return doneToday((x) => void (draft.transient || x.droppedTopics.push(id)));
+      return doneToday((x) => void (draft.transient || (cfg.dryRun ? x.dryDroppedTopics : x.droppedTopics).push(id)));
     }
     post = draft;
   }
@@ -367,7 +371,7 @@ async function postTick(deps: ProactiveDeps, log: Log): Promise<void> {
 export async function outsidePass(deps: ProactiveDeps, log: Log, onDraft?: (p: MbPost, verdict: Verdict, text: string) => void): Promise<void> {
   const { store, cfg, mb } = deps;
   const { facts, files } = await factSheet(deps);
-  const ctx = { selfName: cfg.agentName, blocklist: files.blocklist, banned: files.rules.banned, now: deps.now() };
+  const ctx = { selfName: cfg.agentName, blocklist: files.blocklist, banned: files.rules.banned, now: deps.now(), dryRun: cfg.dryRun };
   const near = new Map<string, MbPost>();
   for (const sub of OUTSIDE_SUBMOLTS) {
     try {
@@ -387,13 +391,15 @@ export async function outsidePass(deps: ProactiveDeps, log: Log, onDraft?: (p: M
       if (!(e instanceof MoltbookError)) throw e;
       continue;
     }
+    // Judged in a dry run goes in dryOutsideSeen, so the post can still be commented on live.
+    const seen = (): void => void store.update((s) => void (cfg.dryRun ? s.dryOutsideSeen : s.outsideSeen).push(p.id));
     if (!outsideGate({ ...p, authorName: p.authorName || listed.authorName }, store.get(), ctx) || preFilter(`${p.title}\n${p.text}`, files.rules)) {
-      store.update((s) => void s.outsideSeen.push(p.id));
+      seen();
       continue;
     }
     judged++;
     const verdict = await judge(deps, p, facts);
-    store.update((s) => void s.outsideSeen.push(p.id));
+    seen();
     if (verdict === 'none') {
       onDraft?.(p, verdict, '');
       continue;
@@ -436,9 +442,9 @@ export async function outsidePass(deps: ProactiveDeps, log: Log, onDraft?: (p: M
 async function outsideTick(deps: ProactiveDeps, log: Log): Promise<void> {
   const now = deps.now();
   const s = deps.store.get();
-  if (new Date(now).getUTCHours() < OUTSIDE_FROM_HOUR || now - (s.lastOutsideAt ?? 0) < OUTSIDE_EVERY_MS) return;
+  if (new Date(now).getUTCHours() < OUTSIDE_FROM_HOUR || now - ((deps.cfg.dryRun ? s.dryLastOutsideAt : s.lastOutsideAt) ?? 0) < OUTSIDE_EVERY_MS) return;
   if (s.outside.filter((r) => utcDay(r.at) === utcDay(now)).length >= OUTSIDE_MAX_DAY) return;
-  deps.store.update((x) => void (x.lastOutsideAt = now));
+  deps.store.update((x) => void (deps.cfg.dryRun ? (x.dryLastOutsideAt = now) : (x.lastOutsideAt = now)));
   await outsidePass(deps, log);
 }
 
@@ -489,6 +495,17 @@ export async function proactiveTick(deps: ProactiveDeps): Promise<void> {
   const log = logger(deps);
   const room = (): boolean => deps.kill.get().geminiCallsToday + CALLS_PER_JOB + GEMINI_RESERVE <= cfg.geminiCallsCapDay;
   try {
+    // Going live: what a dry run would have done is done for real, so its markers go, as dryHandled does.
+    if (!cfg.dryRun) {
+      const s = store.get();
+      if (s.dryDroppedTopics.length || s.dryOutsideSeen.length || s.dryLastPostDay || s.dryLastOutsideAt)
+        store.update((x) => {
+          x.dryDroppedTopics = [];
+          x.dryOutsideSeen = [];
+          delete x.dryLastPostDay;
+          delete x.dryLastOutsideAt;
+        });
+    }
     await checkPosts(deps, log);
     if (stopped(deps) || !room()) return;
     const before = store.get().lastSendAt;

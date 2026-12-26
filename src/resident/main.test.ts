@@ -21,8 +21,10 @@ const res = (over: Partial<ResidentState> = {}): ResidentState => ({
   ownPostIds: [],
   posts: [],
   droppedTopics: [],
+  dryDroppedTopics: [],
   outside: [],
   outsideSeen: [],
+  dryOutsideSeen: [],
   ...over,
 });
 

@@ -211,6 +211,32 @@ test('dry run, a pause and a low model budget send nothing', async () => {
   assert.equal(spent.made.length, 0);
 });
 
+test('a dry run spends no live post day, topic or outside post: going live the same day does them for real', async () => {
+  const r = rig({ dryRun: true, verdict: 'fact', feed: [mbPost()] });
+  await r.tick();
+  assert.equal(r.made.length + r.commented.length, 0);
+  assert.ok(r.told.some((t) => /would post/.test(t)) && r.told.some((t) => /would comment/.test(t)));
+  const dry = r.store.get();
+  assert.equal(dry.lastPostDay, undefined);
+  assert.deepEqual(dry.droppedTopics, []);
+  assert.deepEqual(dry.outsideSeen, []);
+  assert.equal(dry.lastOutsideAt, undefined);
+  assert.equal(dry.dryLastPostDay, '2026-12-22');
+  assert.deepEqual(dry.dryOutsideSeen, ['x1']);
+  // A topic a dry draft gave up on is not given up on for real.
+  r.store.update((x) => void x.dryDroppedTopics.push(TOPICS[0]!.id));
+  r.deps.cfg.dryRun = false;
+  r.to(TUE + 10 * 60_000);
+  await r.tick();
+  assert.equal(r.made.length, 1, 'the post the dry run would have made goes out live the same day');
+  assert.equal(r.store.get().posts[0]?.topic, TOPICS[0]!.id);
+  r.to(TUE + 20 * 60_000);
+  await r.tick();
+  assert.deepEqual(r.commented.map((c) => c.postId), ['x1'], 'the post the dry run judged is commented on live');
+  const live = r.store.get();
+  assert.deepEqual([live.dryDroppedTopics, live.dryOutsideSeen, live.dryLastPostDay, live.dryLastOutsideAt], [[], [], undefined, undefined]);
+});
+
 test("under another agent's post only a direct reply to our comment is answered", async () => {
   const c = (id: string, parentId?: string): MbComment => ({ id, postId: 'x1', ...(parentId ? { parentId } : {}), authorId: id, authorName: `n${id}`, text: 'How is it paid?', createdAt: TUE - 60_000, isSpam: false, isDeleted: false });
   const r = rig({ comments: [c('top'), c('mine', 'm0')] });
