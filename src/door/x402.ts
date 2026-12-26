@@ -12,7 +12,15 @@ export const CATALOG_KEPT_TAGS = 5;
 
 /** The lease id out of `/v1/leases/<id>/ticks`. */
 function leaseIdOfPath(path: string): string {
-  return /^\/v1\/leases\/([^/]+)\/ticks\/?$/.exec(path)?.[1] ?? '';
+  const seg = /^\/v1\/leases\/([^/]+)\/ticks\/?$/.exec(path)?.[1] ?? '';
+  // Express percent-decodes route params before the tick guard reads the id, so a tick spelled
+  // `%61aaa…` reaches the guard as the lease `aaaa…`; this gate reads the raw path, so decode the
+  // segment the same way or the price lookup misses a lease the guard already resolved.
+  try {
+    return decodeURIComponent(seg);
+  } catch {
+    return ''; // Not valid percent-encoding: the guard cannot have resolved it either.
+  }
 }
 
 /** The body `POST /v1/rent` takes: the body of `POST /v1/leases`, with `offerId` optional. One of urls, python, rattle, home. */

@@ -370,6 +370,21 @@ test('with offerBatch false the challenge lists exact only, and a lease without 
   }
 });
 
+test('a percent-encoded lease id is priced as the lease it decodes to, not answered 500', async () => {
+  const fac = await facilitator({ batch: false });
+  const g = await bareGate(fac, false);
+  try {
+    // Express decodes `%61` to `a` before the route guard reads the id, so the guard resolves this
+    // spelling to LEASE; the gate prices from the raw path and must decode it the same way.
+    const r = await g.post(`/v1/leases/%61${'a'.repeat(31)}/ticks`);
+    assert.equal(r.status, 402);
+    assert.equal(unb64<Required>(r.headers.get('payment-required')!).accepts[0]!.amount, '5000');
+  } finally {
+    g.close();
+    fac.close();
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Exact payments through the door
 
