@@ -22,6 +22,8 @@ export interface HostHttpDeps extends HostDeps {
 export function hostHttpApp(deps: HostHttpDeps): express.Express {
   const app = express();
   app.disable('x-powered-by');
+  // No ETag: the Rattle host sends none and answers a conditional GET whole, so this host does the same.
+  app.disable('etag');
   // rawJson is the only body parser: the door signature covers the raw body, which it records.
   const door = [rawJson, requireDoor(deps.door, deps.origin, deps.now)];
 
