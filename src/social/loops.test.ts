@@ -433,6 +433,33 @@ test('weeklyTick posts one summary per ISO week and sends one report', async () 
   assert.equal(t.x.posts.length, 2);
 });
 
+test('a weekly report whose Telegram send fails is not marked sent, so the next tick retries it', async () => {
+  const t = setup({});
+  const monday = Date.UTC(2026, 10, 23, 13, 5);
+  t.state.update((s) => {
+    s.week = { key: '2026-W48', hoursPaidAtStart: 0, summaryPosted: true, reportSent: false };
+  });
+  const send = t.tg.send.bind(t.tg);
+  let down = true;
+  t.tg.send = async (text: string) => {
+    if (down) throw new Error('telegram down');
+    await send(text);
+  };
+  const reports = () => t.tg.sent.filter((m) => m.startsWith('Weekly report')).length;
+
+  t.clock.now = monday;
+  t.beat();
+  await weeklyTick(t.deps);
+  assert.equal(t.state.get().week.reportSent, false, 'a failed send does not stamp the week');
+  assert.equal(reports(), 0);
+
+  down = false;
+  t.beat();
+  await weeklyTick(t.deps);
+  assert.equal(t.state.get().week.reportSent, true);
+  assert.equal(reports(), 1);
+});
+
 test('the weekly report counts posts, replies and mention skips by reason from the log', async () => {
   const t = setup({});
   const monday = Date.UTC(2026, 10, 23, 13, 5);
