@@ -125,7 +125,7 @@ export const OPTIN_REPLY = {
 const NOUN: Record<Section, string> = { renters: 'a renter', grants: 'a grantee', hosts: 'a host' };
 
 /** Who a valid opt-in is for, or why it is refused. Reasons never quote the code. */
-function subjectFor(p: Exclude<ParsedOptin, { kind: 'malformed' }>, handle: string, src: Sources, excluded: ReadonlySet<string>): { section: Section; key: string } | { refused: string } {
+function subjectFor(p: Exclude<ParsedOptin, { kind: 'malformed' }>, handle: string, src: Sources, excluded: ReadonlySet<string>): { section: Section; key: string; revocable?: (key: string) => boolean } | { refused: string } {
   if (p.kind === 'host') {
     // Revoking an existing host opt-in checks the stored binding in selfOptins.update (mine),
     // so a dropped host or one that removed/changed xHandle in its offer can still opt out.
@@ -139,6 +139,28 @@ function subjectFor(p: Exclude<ParsedOptin, { kind: 'malformed' }>, handle: stri
   const hash = optinHash(p.code);
   const row = src.optinCodes.find((c) => c.hash === hash);
   if (!row) return { refused: 'unknown code' };
+  // Revoking checks the stored binding, as for hosts: a renter binding is keyed by the payer at bind time,
+  // and a later tick from another wallet overwrites the lease payer, so resolving a stop from current state
+  // (payer, grant, exclusion) can strand it. The row itself comes from optin-codes.jsonl, which the door
+  // appends to when it first serves a code (OptinCodes.codeFor) and readSources reads apart from
+  // grants.jsonl, so deleting a grant does not delete its code row and a grantee stop still resolves.
+  // Deletion stays scoped to this code's row as far as stored state allows: a grant stop removes only that
+  // grant's binding, and a lease stop removes the poster's bindings keyed by this lease's current payer or
+  // by a wallet no other lease currently names as payer. That orphan arm is broader than "this lease's old
+  // payer": nothing stored links an orphan key back to a lease (and nothing new is stored), so one stop
+  // also clears the poster's unrelated orphaned bindings, e.g. from an ended lease. That is the accepted
+  // trade-off — the alternative strands the payer-changed binding this fixes, and only the poster's own
+  // bindings ever go. A binding another lease's current payer keys survives, unless that payer is also
+  // this lease's: bindings are keyed by payer alone, so two leases sharing a payer share one binding and
+  // either lease's stop removes it for both. Keys are lowercased at bind time and again on store read;
+  // revocable lowercases too, so a mixed-case stored key cannot slip past the sibling check.
+  if (p.stop) {
+    if (row.kind === 'grant') return { section: 'grants', key: row.id.toLowerCase() };
+    if (src.grants.some((g) => g.leaseId === row.id)) return { refused: 'a grant lease: the grant has its own code' };
+    const current = src.leases.find((l) => l.leaseId === row.id)?.payer?.toLowerCase();
+    const otherPayers = new Set(src.leases.filter((l) => l.leaseId !== row.id && l.payer).map((l) => l.payer!.toLowerCase()));
+    return { section: 'renters', key: current ?? '', revocable: (k) => { const key = k.toLowerCase(); return key === current || !otherPayers.has(key); } };
+  }
   if (row.kind === 'grant') {
     const g = src.grants.find((x) => x.grantId === row.id);
     return g ? { section: 'grants', key: g.grantId.toLowerCase() } : { refused: 'unknown grant' };
@@ -196,13 +218,21 @@ export async function handleOptin(deps: LoopDeps, m: Mention, parsed: ParsedOpti
   if ('refused' in subject) return skip(subject.refused);
 
   let outcome: 'bound' | 'unbound' | string = '';
+  let actedKey = subject.key;
   try {
     deps.selfOptins.update((s) => {
       const cur = s[subject.section][subject.key];
       const mine = cur !== undefined && cur.handle.toLowerCase() === handle.toLowerCase();
       if (parsed.stop) {
-        if (!mine) return void (outcome = 'stop from a handle that is not opted in');
-        delete s[subject.section][subject.key];
+        // A code stop removes the poster's bindings this code's row could have made (see subjectFor), so
+        // one stop also clears a second binding the same code made after the payer changed, while a binding
+        // for another lease or grant survives.
+        const keys = parsed.kind === 'code'
+          ? Object.keys(s[subject.section]).filter((k) => s[subject.section][k]!.handle.toLowerCase() === handle.toLowerCase() && (subject.revocable ? subject.revocable(k) : k === subject.key))
+          : mine ? [subject.key] : [];
+        if (keys.length === 0) return void (outcome = 'stop from a handle that is not opted in');
+        for (const k of keys) delete s[subject.section][k];
+        actedKey = keys[0]!;
         outcome = 'unbound';
       } else {
         if (mine) return void (outcome = 'already opted in');
@@ -216,7 +246,7 @@ export async function handleOptin(deps: LoopDeps, m: Mention, parsed: ParsedOpti
   }
   if (outcome !== 'bound' && outcome !== 'unbound') return skip(outcome);
 
-  const who = `${NOUN[subject.section]} (${subject.key.slice(0, 10)})`;
+  const who = `${NOUN[subject.section]} (${actedKey.slice(0, 10)})`;
   note(`${outcome} @${handle} as ${who}`);
   await tell(deps.tg, outcome === 'bound' ? `opt-in: @${handle} is now named as ${who}. To undo it, add the handle to blocklist.json.` : `opt-out: @${handle} is no longer named as ${who}.`);
 
