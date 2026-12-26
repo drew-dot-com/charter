@@ -64,6 +64,9 @@ test('kind 13: the later of what the host says and what was paid for', () => {
   assert.equal(floorAnswerText({ show: 7n }), 'show 7');
   assert.equal(floorAnswerText({ no: 'too_big' }), 'no too_big');
   assert.deepEqual(floorFields({ opened: 1n, interval: 2n, ticks: 3n, slept: 4n, since: 5n, wake: 6n, every: 7n, awake: 8n, now: 9n, resting: 10n, said: 11n }), [1n, 2n, 3n, 4n, 5n, 6n, 7n, 8n, 9n, 10n, 11n]);
+  assert.deepEqual(floorVerdict(q(1000n, H, 2n, TOP + 1n)), { no: 'too_big' });
+  assert.deepEqual(floorVerdict({ ...NONE, opened: 1000n, interval: H, ticks: 3n, slept: -12n * H }), { no: 'too_big' });
+  assert.deepEqual(floorVerdict({ ...NONE, opened: -TOP, interval: TOP, ticks: 2n }), { no: 'too_big' });
 });
 
 test('kind 13: twelve hours asleep use one paid hour, and what is left lasts twelve times as long while the home sleeps', () => {
