@@ -76,7 +76,7 @@ const BASE = 'https://api.x.com';
 interface MentionsBody {
   data?: { id: string; text: string; author_id: string; conversation_id: string; created_at: string }[];
   includes?: { users?: { id: string; username: string }[] };
-  meta?: { newest_id?: string };
+  meta?: { newest_id?: string; next_token?: string };
 }
 
 export class XClient {
@@ -138,27 +138,44 @@ export class XClient {
 
   /**
    * Recent search (the last 7 days): original posts in English that match `query`, never a repost or a reply.
-   * Ten posts at most, the endpoint's smallest page, since every returned post is charged as a read.
+   * Pages of ten (the endpoint's smallest page, since every returned post is charged as a read) are followed
+   * via meta.next_token while another full page fits in `maxPosts`, the caller's remaining read budget.
+   * `more` says a next page was left unread: those posts are older than every returned one, so the caller
+   * must not move its cursor past them.
    */
-  async search(query: string, sinceId?: string): Promise<{ posts: Mention[]; newestId?: string }> {
-    const q: Record<string, string> = {
-      query: `(${query}) -is:retweet -is:reply lang:en`,
-      'tweet.fields': 'conversation_id,created_at,author_id',
-      expansions: 'author_id',
-      'user.fields': 'username',
-      max_results: '10',
-    };
-    if (sinceId) q.since_id = sinceId;
-    const r = (await this.call('GET', '/2/tweets/search/recent', q)) as MentionsBody;
-    const handles = new Map((r.includes?.users ?? []).map((u) => [u.id, u.username]));
-    const posts = (r.data ?? []).map((t) => ({
-      id: t.id,
-      text: t.text,
-      authorId: t.author_id,
-      authorHandle: handles.get(t.author_id) ?? '',
-      conversationId: t.conversation_id,
-      createdAt: Date.parse(t.created_at),
-    }));
-    return { posts, newestId: r.meta?.newest_id };
+  async search(
+    query: string,
+    sinceId?: string,
+    maxPosts = 10,
+  ): Promise<{ posts: Mention[]; newestId?: string; more?: boolean }> {
+    const posts: Mention[] = [];
+    let newestId: string | undefined;
+    let nextToken: string | undefined;
+    do {
+      const q: Record<string, string> = {
+        query: `(${query}) -is:retweet -is:reply lang:en`,
+        'tweet.fields': 'conversation_id,created_at,author_id',
+        expansions: 'author_id',
+        'user.fields': 'username',
+        max_results: '10',
+      };
+      if (sinceId) q.since_id = sinceId;
+      if (nextToken) q.pagination_token = nextToken;
+      const r = (await this.call('GET', '/2/tweets/search/recent', q)) as MentionsBody;
+      newestId ??= r.meta?.newest_id;
+      const handles = new Map((r.includes?.users ?? []).map((u) => [u.id, u.username]));
+      posts.push(
+        ...(r.data ?? []).map((t) => ({
+          id: t.id,
+          text: t.text,
+          authorId: t.author_id,
+          authorHandle: handles.get(t.author_id) ?? '',
+          conversationId: t.conversation_id,
+          createdAt: Date.parse(t.created_at),
+        })),
+      );
+      nextToken = r.meta?.next_token;
+    } while (nextToken && posts.length + 10 <= maxPosts);
+    return { posts, newestId, ...(nextToken ? { more: true } : {}) };
   }
 }
