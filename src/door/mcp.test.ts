@@ -143,7 +143,7 @@ test('charter_lease reads a lease the door knows, with a finished job\'s output 
   const done: Lease = { leaseId: LEASE, state: 'done', createdAt: 1_000, paidIntervals: 1, paidThrough: 31_000, outputParts: 1 } as Lease;
   const d = await start({}, host({ status: async () => done }));
   try {
-    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
+    assert.equal((await d.post('/v1/rent', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
     const c = await d.client();
     const r = await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } });
     assert.equal(isError(r), false, textOf(r));
@@ -156,6 +156,20 @@ test('charter_lease reads a lease the door knows, with a finished job\'s output 
     assert.match(textOf(unknown), /does not know this lease/);
   } finally {
     await d.close();
+  }
+
+  // An unpaid lease (opened without settling tick 0) must not leak decoded job output through charter_lease.
+  const unpaid = await start({}, host({ status: async () => done }));
+  try {
+    assert.equal((await unpaid.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
+    const c = await unpaid.client();
+    const r = await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } });
+    assert.equal(isError(r), false, textOf(r));
+    const body = JSON.parse(textOf(r));
+    assert.equal(body.output, undefined);
+    assert.equal(body.lease.outputParts, undefined);
+  } finally {
+    await unpaid.close();
   }
 });
 

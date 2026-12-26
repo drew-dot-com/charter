@@ -1505,8 +1505,13 @@ export function doorApp(deps: DoorDeps): express.Express {
       if (!(await timeChecked(id, asked))) return void res.status(503).json({ error: 'retry_later' });
       const offer = rec && offerOfSnapshot(rec.offer);
       const by = paidBy(id);
+      // Output parts and home access are served only once the renter has paid at least one tick.
+      const view =
+        (rec?.ticksPaidByRenter ?? 0) >= 1
+          ? lease
+          : (({ access: _a, outputParts: _o, ...rest }) => rest)(lease);
       res.json({
-        lease,
+        lease: view,
         stopped: rec?.stopped ?? false,
         // The paid time ends no earlier than this, by the door's own record and not the host's word.
         ...(asked ? { paidAtLeast: floorOf(rec!, now()) } : {}),
@@ -1889,6 +1894,8 @@ export function doorApp(deps: DoorDeps): express.Express {
     }
     const id = known(req, res);
     if (!id) return;
+    // Output is paid compute: refuse before the renter has settled tick 0, even if the host already ran the job.
+    if (ledger.get(id)!.ticksPaidByRenter < 1) return void res.status(409).json({ error: 'unpaid' });
     const part = Number(raw);
     try {
       // A valid part already fetched is never fetched again, even across a restart.
