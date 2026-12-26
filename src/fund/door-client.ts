@@ -13,8 +13,11 @@ const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 const PAID_MS = 60_000;
 const FREE_MS = 20_000;
 
-/** `paid`: micro-USDC this call signed, on a 2xx answer (what an `exact` payment settles). */
-export interface Answer { status: number; body: any; tx?: string; paid?: bigint }
+/** `paid`: micro-USDC this call signed, on a 2xx answer (what an `exact` payment settles).
+ * `overCap`/`unreadable`: the answer body was refused (past the cap, or not BYOB-readable),
+ * so `body` is null while `status` stands. On `pay` that is ambiguous, not a failure:
+ * a 2xx may already have settled (`paid` is still set), so never retry it blindly. */
+export interface Answer { status: number; body: any; tx?: string; paid?: bigint; overCap?: boolean; unreadable?: boolean }
 export interface DoorClient {
   /** A free read. `headers` is for the one read that carries a token (a grant's owner view). */
   get(path: string, headers?: Record<string, string>): Promise<Answer>;
@@ -51,11 +54,112 @@ function signedAmount(header: string): bigint | undefined {
   }
 }
 
+/** The most of a door answer read: door answers are small JSON objects, never megabytes. */
+const MAX_ANSWER_BYTES = 16 * 1024 * 1024;
+
+/** Cancel a refused body without letting a hanging cancel hang the
+ * call, and without leaving the race timer holding the event loop. */
+async function cancelBounded(cancel: () => Promise<void> | undefined): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.resolve().then(cancel).catch(() => undefined),
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, 250); }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/** `res`'s text, read a chunk at a time and refused past MAX_ANSWER_BYTES instead of buffered whole.
+ * Refusals name their reason: `overCap` past the cap, `unreadable` when the body has no BYOB reader. */
+async function answerText(res: Response): Promise<{ text: string } | { overCap: true } | { unreadable: true }> {
+  const declaredText = res.headers.get('content-length')?.trim() ?? '';
+  const declared = /^\d+$/.test(declaredText) ? BigInt(declaredText) : null;
+  const encoding = res.headers.get('content-encoding')?.trim().toLowerCase();
+  const identity = !encoding || encoding.split(',').every((part) => part.trim() === 'identity');
+  if (identity && declared !== null && declared > BigInt(MAX_ANSWER_BYTES)) {
+    await cancelBounded(() => res.body?.cancel());
+    return { overCap: true };
+  }
+  if (!res.body) return { text: '' };
+  // A BYOB reader bounds each read itself, so one oversized chunk is
+  // never pulled whole. A default reader ignores the view and would
+  // return the next queued chunk whole, so a body without BYOB is
+  // refused unread instead of counted after the pull.
+  let reader: {
+    read(view?: Uint8Array): Promise<ReadableStreamReadResult<Uint8Array>>;
+    cancel(): Promise<void>;
+    releaseLock(): void;
+  };
+  const body = res.body;
+  try {
+    reader = body.getReader({ mode: 'byob' }) as typeof reader;
+  } catch {
+    await cancelBounded(() => body.cancel());
+    return { unreadable: true };
+  }
+  // Decoded as chunks land, so retained memory is the text itself,
+  // not the chunks plus a concatenated copy plus the text.
+  const decoder = new TextDecoder();
+  const parts: string[] = [];
+  let size = 0;
+  let emptyReads = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read(new Uint8Array(Math.min(64 * 1024, MAX_ANSWER_BYTES - size + 1)));
+      if (done) break;
+      if (value.length === 0) {
+        // A body yielding empty chunks forever must not loop unbounded.
+        if (++emptyReads > 100) {
+          await cancelBounded(() => reader.cancel());
+          return { unreadable: true };
+        }
+        continue;
+      }
+      emptyReads = 0;
+      size += value.length;
+      if (size > MAX_ANSWER_BYTES) {
+        await cancelBounded(() => reader.cancel());
+        return { overCap: true };
+      }
+      parts.push(decoder.decode(value, { stream: true }));
+    }
+  } catch {
+    // The body broke or the caller aborted mid-read: the answer is
+    // ambiguous, so name it unreadable instead of throwing the
+    // settled/ambiguous signal away.
+    return { unreadable: true };
+  } finally {
+    // A cancel raced past its 250 ms may leave the lock unreleasable;
+    // that must not turn a refused answer into a thrown call.
+    try { reader.releaseLock(); } catch { /* body already abandoned */ }
+  }
+  parts.push(decoder.decode());
+  // TextDecoder strips a leading BOM, as res.text() did; Buffer.toString keeps it.
+  return { text: parts.join('') };
+}
+
 async function answer(res: Response): Promise<Answer> {
-  const text = await res.text();
+  const read = await answerText(res);
+  if (!('text' in read)) {
+    // The payment receipt lives in the headers, so a refused body
+    // still carries its tx; pay() adds `paid` for a 2xx answer.
+    const out: Answer = { status: res.status, body: null, ...read };
+    const receipt = res.headers.get('payment-response');
+    if (receipt) {
+      try {
+        const d = decodePaymentResponseHeader(receipt);
+        if (d.transaction) out.tx = d.transaction;
+      } catch {
+        // A receipt that does not decode changes nothing.
+      }
+    }
+    return out;
+  }
   let body: any = null;
   try {
-    body = JSON.parse(text);
+    body = JSON.parse(read.text);
   } catch {
     body = null;
   }

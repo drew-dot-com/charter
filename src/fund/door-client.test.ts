@@ -183,3 +183,137 @@ test('pay() reports the exact amount it signed on a 2xx answer, and none on a re
   const { f: free } = fake({}, (u) => (u.endsWith('/v1/free') ? json(200, {}) : undefined));
   assert.equal((await (await mk(free)).pay('/v1/free', {})).paid, undefined, 'nothing asked, nothing paid');
 });
+
+test('pay() keeps paid and tx on an over-cap 2xx answer', async () => {
+  const offer = {
+    x402Version: 2, error: 'payment required', resource: { url: 'https://door.test/v1/rent' },
+    accepts: [{ ...req(), maxTimeoutSeconds: 300, extra: { name: 'USD Coin', version: '2' } }],
+  };
+  const receipt = Buffer.from(JSON.stringify({ success: true, transaction: '0xabc123', network: BASE })).toString('base64');
+  const { f } = fake({}, (u, init) => {
+    if (!u.endsWith('/v1/rent')) return undefined;
+    const signed = init?.headers ? new Headers(init.headers).get('payment-signature') : null;
+    return signed
+      ? json(200, { leaseId: 'x' }, { 'content-length': String(64 * 1024 * 1024), 'payment-response': receipt })
+      : json(402, {}, { 'payment-required': Buffer.from(JSON.stringify(offer)).toString('base64') });
+  });
+  const f2 = (async (input: RequestInfo | URL, init?: RequestInit) =>
+    input instanceof Request ? f(input.url, { method: input.method, headers: input.headers }) : f(input, init)) as typeof fetch;
+  const a = await (await mk(f2)).pay('/v1/rent', { a: 1 });
+  assert.equal(a.status, 200);
+  assert.equal(a.body, null);
+  assert.equal(a.overCap, true);
+  assert.equal(a.paid, 7000n, 'a possibly settled pay still reports what it signed');
+  assert.equal(a.tx, '0xabc123', 'the payment receipt survives the refused body');
+});
+
+test('a door answer past 16 MiB is stopped instead of buffered whole, status kept and body null', async () => {
+  let cancelled = false;
+  const chunk = new TextEncoder().encode(' '.repeat(1024 * 1024));
+  const body = new ReadableStream<Uint8Array>({
+    type: 'bytes',
+    pull(controller) {
+      const view = controller.byobRequest?.view;
+      if (view) {
+        new Uint8Array(view.buffer, view.byteOffset, view.byteLength).fill(0x20);
+        controller.byobRequest.respond(view.byteLength);
+      } else {
+        controller.enqueue(new TextEncoder().encode(' '.repeat(1024 * 1024)));
+      }
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const { f } = fake({}, (u) => (u.endsWith('/v1/big') ? new Response(body) : undefined));
+  const c = await mk(f);
+  const a = await c.get('/v1/big');
+  assert.equal(a.status, 200);
+  assert.equal(a.body, null, 'an over-cap answer parses as no body, like an unparseable one');
+  assert.equal(a.overCap, true, 'past the cap is named overCap');
+  assert.equal(a.unreadable, undefined, 'past the cap is not named unreadable');
+  assert.equal(cancelled, true, 'the reader is cancelled once the cap is crossed');
+  const { f: f2 } = fake({}, (u) =>
+    u.endsWith('/v1/big') ? json(200, { ok: true }, { 'content-length': String(64 * 1024 * 1024) }) : undefined,
+  );
+  assert.equal((await (await mk(f2)).get('/v1/big')).body, null, 'a declared length over the cap is refused before reading');
+  const { f: f3 } = fake({}, (u) =>
+    u.endsWith('/v1/big')
+      ? json(200, { ok: true }, { 'content-length': String(64 * 1024 * 1024), 'content-encoding': 'Identity' })
+      : undefined,
+  );
+  assert.equal((await (await mk(f3)).get('/v1/big')).body, null, 'a respelled Identity encoding is refused before reading too');
+});
+
+test('a door answer in one oversized chunk is pulled in bounded reads, not whole', async () => {
+  let pulled = 0;
+  const body = new ReadableStream<Uint8Array>({
+    type: 'bytes',
+    pull(controller) {
+      const view = controller.byobRequest?.view;
+      if (view) {
+        pulled += view.byteLength;
+        new Uint8Array(view.buffer, view.byteOffset, view.byteLength).fill(0x61);
+        controller.byobRequest.respond(view.byteLength);
+      } else {
+        pulled += 64 * 1024 * 1024;
+        controller.enqueue(new Uint8Array(64 * 1024 * 1024).fill(0x61));
+      }
+    },
+  });
+  const { f } = fake({}, (u) => (u.endsWith('/v1/big') ? new Response(body) : undefined));
+  const a = await (await mk(f)).get('/v1/big');
+  assert.equal(a.body, null);
+  assert.ok(pulled <= 16 * 1024 * 1024 + 64 * 1024, `pulled ${pulled}, bounded by the cap plus one read view`);
+});
+
+test('a declared length with hundreds of digits is refused, and a hanging cancel does not hang the refusal', async () => {
+  const { f } = fake({}, (u) => (u.endsWith('/v1/big') ? json(200, { ok: true }, { 'content-length': '9'.repeat(400) }) : undefined));
+  assert.equal((await (await mk(f)).get('/v1/big')).body, null, 'a 400-digit declared length is over the cap, not Infinity past the check');
+  const hanging = new ReadableStream<Uint8Array>({ cancel: () => new Promise<void>(() => undefined) });
+  const { f: f2 } = fake({}, (u) => (u.endsWith('/v1/big') ? new Response(hanging, { headers: { 'content-length': String(64 * 1024 * 1024) } }) : undefined));
+  assert.equal((await (await mk(f2)).get('/v1/big')).body, null, 'a hanging cancel on the declared-length refusal still returns promptly');
+});
+
+test('a door answer whose body errors mid-read is named unreadable, not thrown', async () => {
+  let pulls = 0;
+  const body = new ReadableStream<Uint8Array>({
+    type: 'bytes',
+    pull(controller) {
+      pulls += 1;
+      const view = controller.byobRequest?.view;
+      if (pulls === 1 && view) {
+        new Uint8Array(view.buffer, view.byteOffset, 2).set([0x7b, 0x22]);
+        controller.byobRequest.respond(2);
+      } else {
+        controller.error(new Error('body broke'));
+      }
+    },
+  });
+  const { f } = fake({}, (u) => (u.endsWith('/v1/big') ? new Response(body) : undefined));
+  const a = await (await mk(f)).get('/v1/big');
+  assert.equal(a.status, 200);
+  assert.equal(a.body, null);
+  assert.equal(a.unreadable, true, 'a mid-read failure keeps the ambiguous refused shape');
+});
+
+test('a door answer without BYOB is refused unread, not pulled whole through a default reader', async () => {
+  let pulls = 0;
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulls += 1;
+      controller.enqueue(new Uint8Array(64 * 1024 * 1024).fill(0x61));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const { f } = fake({}, (u) => (u.endsWith('/v1/big') ? new Response(body) : undefined));
+  const a = await (await mk(f)).get('/v1/big');
+  assert.equal(a.body, null);
+  assert.equal(a.unreadable, true, 'a non-BYOB body is named unreadable');
+  assert.equal(a.overCap, undefined, 'a small non-BYOB body is not misreported as over-cap');
+  assert.equal(cancelled, true, 'the body is cancelled without being read');
+  assert.ok(pulls <= 1, `pulled ${pulls} times, the oversized chunk is never drained`);
+});
