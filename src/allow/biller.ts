@@ -593,7 +593,7 @@ class One {
       this.save();
     }
     if (body.stopped === true) return this.backOff('tick', `the door stopped lease ${short(leaseId)}; no tick until it closes`);
-    if (tick === undefined) return this.backOff('price', `lease ${short(leaseId)} has no usable tick price; nothing paid`);
+    if (tick === undefined || approved === undefined) return this.backOff('price', `lease ${short(leaseId)} has no usable tick price; nothing paid`);
     if (!tickDue(lease as { state: string; paidThrough?: number }, interval, this.t)) {
       // Someone else paid the tick that answered busy: a later busy run starts its own clock.
       delete this.e.busySince;
@@ -609,7 +609,7 @@ class One {
       this.save();
       return;
     }
-    await this.payTick(leaseId, lease.paidIntervals, tick, interval);
+    await this.payTick(leaseId, lease.paidIntervals, tick, interval, approved);
   }
 
   private backOff(key: string, msg: string): void {
@@ -699,13 +699,13 @@ class One {
     return true;
   }
 
-  private async payTick(leaseId: string, index: number, tick: bigint, interval: number): Promise<void> {
+  private async payTick(leaseId: string, index: number, tick: bigint, interval: number, approved: bigint): Promise<void> {
     // Saved before the send: if the answer is lost, the host's count settles it next cycle.
     this.e.tickInFlight = { leaseId, index, micro: tick.toString(), at: this.t };
     this.save();
     let a: Answer;
     try {
-      a = await this.d.door.pay(`/v1/leases/${leaseId}/ticks`, { index });
+      a = await this.d.door.pay(`/v1/leases/${leaseId}/ticks`, { index }, approved);
     } catch (e) {
       this.e.nextReadAt = this.t + BACKOFF_MS;
       this.save();
@@ -775,7 +775,10 @@ class One {
     this.save();
     let a: Answer;
     try {
-      a = await this.d.door.pay('/v1/rent', { offerId, home: { sshKeys: this.a.sshKeys, image: this.a.image } });
+      // Capped at the approved price, not just checked against the listing: the door prices the rent
+      // from its offers as they stand when the call lands, and a price that rose since the listing read
+      // must sign nothing of the person's credit.
+      a = await this.d.door.pay('/v1/rent', { offerId, home: { sshKeys: this.a.sshKeys, image: this.a.image } }, approved);
     } catch (e) {
       this.e.nextReadAt = this.t + BACKOFF_MS;
       this.save();
