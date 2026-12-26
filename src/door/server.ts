@@ -419,7 +419,16 @@ export function doorApp(deps: DoorDeps): express.Express {
     if (payer !== undefined && payer.toLowerCase() === deps.fundAddress?.toLowerCase()) return;
     const fee = BigInt(rec.fee ?? '0');
     const share = shareOf({ paid: BigInt(rec.offer.tickPrice) + fee, fee, bps: r.bps, hostListed: r.hosts.has(rec.offer.hostId) });
-    if (share > 0n) r.store.accrue(earner, share, now());
+    if (share > 0n) {
+      // A legacy/hand-edited snapshot can carry a missing, fractional or over-long
+      // interval. The tick has already settled, so never let the paid-time figure
+      // take the earned share down with it: log it and accrue the money with no
+      // paid time (0 seconds) instead of throwing out of accrual.
+      const iv = rec.offer.intervalSeconds;
+      const usable = Number.isInteger(iv) && iv > 0 && iv <= MAX_INTERVAL_SECONDS;
+      if (!usable) referralFailed(new RangeError(`accrueReferral: unusable intervalSeconds ${iv} on lease ${leaseId}; accruing share with no paid time`));
+      r.store.accrue(earner, share, now(), usable ? iv : 0);
+    }
   };
 
   /** What a referrer earns from one hour of this offer at this fee, as a public offer shows it; 0 when none is earned. */

@@ -27,6 +27,9 @@ export const REFERRALS_FILE = 'referrals.json';
 export interface ReferrerRecord {
   earned: bigint;
   paid: bigint;
+  /** paid seconds, accumulated as a whole number; the stored truth */
+  seconds: number;
+  /** seconds / 3600, derived on read; never accumulated, so it cannot drift */
   hours: number;
   /** why payouts are held */
   held?: string;
@@ -36,18 +39,34 @@ export interface ReferrerRecord {
   lastPayoutId?: string;
 }
 
-interface StoredRecord {
-  earned: string;
-  paid: string;
-  hours: number;
+/** What the store keeps per referrer: ReferrerRecord without the derived hours. */
+interface InternalRecord {
+  earned: bigint;
+  paid: bigint;
+  seconds: number;
   held?: string;
   owedSince?: number;
   lastPayoutId?: string;
 }
 
+interface StoredRecord {
+  earned: string;
+  paid: string;
+  /** authoritative since it exists; absent in files written before it */
+  seconds?: number;
+  /** legacy float total, and still written (derived) so an older build can read the file */
+  hours?: number;
+  held?: string;
+  owedSince?: number;
+  lastPayoutId?: string;
+}
+
+/** Corrupt-total guard: ~31,700 aggregate lease-years, far past any real paid time. */
+const MAX_PAID_SECONDS = 1e12;
+
 /** Per-address earned and paid totals, and which referrer each home is bound to. bigints are decimal strings on disk. */
 export class ReferralStore {
-  private readonly referrers = new Map<string, ReferrerRecord>();
+  private readonly referrers = new Map<string, InternalRecord>();
   private readonly homes = new Map<string, string>();
 
   constructor(private readonly file: string) {
@@ -55,7 +74,31 @@ export class ReferralStore {
     if (raw === undefined) return;
     const j = JSON.parse(raw) as { referrers?: Record<string, StoredRecord>; homes?: Record<string, string> };
     for (const [a, r] of Object.entries(j.referrers ?? {})) {
-      const rec: ReferrerRecord = { earned: BigInt(r.earned), paid: BigInt(r.paid), hours: r.hours };
+      // A file written before `seconds` existed carries only float `hours`; rounding it to
+      // whole seconds migrates the paid time and repairs any drift the float total had
+      // picked up (59.999999999997875 h after 3,600 one-minute ticks becomes 216,000 s).
+      // When both are present take the larger: an older build downgraded onto this file
+      // accrues by incrementing `hours` without touching `seconds`, and preferring the
+      // stale `seconds` would silently drop every tick it accrued. Trade-off: that is
+      // indistinguishable from an operator correcting `seconds` downward while leaving
+      // the stale derived `hours` beside it, so a downward correction must lower (or
+      // remove) `hours` too, or the larger stale total wins. A present but corrupt
+      // value fails loudly instead of migrating to NaN/negative paid time that would
+      // serialize back as `null` and re-migrate: `seconds` must be a whole number
+      // within MAX_PAID_SECONDS (the invariant accrue enforces on write; no silent
+      // rounding of a fractional stored total), `hours` a finite non-negative number
+      // whose implied seconds fit the same bound.
+      const stored = (v: number | undefined, field: string): number | undefined => {
+        if (v === undefined) return undefined;
+        const bad = typeof v !== 'number' || !Number.isFinite(v) || v < 0
+          || (field === 'seconds' ? !Number.isInteger(v) || v > MAX_PAID_SECONDS : v * 3600 > MAX_PAID_SECONDS);
+        if (bad) throw new Error(`referrals file: ${a} has invalid ${field}: ${JSON.stringify(v)}`);
+        return v;
+      };
+      const fromSeconds = stored(r.seconds, 'seconds');
+      const fromHours = stored(r.hours, 'hours');
+      const seconds = Math.max(fromSeconds ?? 0, fromHours === undefined ? 0 : Math.round(fromHours * 3600));
+      const rec: InternalRecord = { earned: BigInt(r.earned), paid: BigInt(r.paid), seconds };
       if (r.held !== undefined) rec.held = r.held;
       if (r.owedSince !== undefined) rec.owedSince = r.owedSince;
       if (r.lastPayoutId !== undefined) rec.lastPayoutId = r.lastPayoutId;
@@ -64,11 +107,24 @@ export class ReferralStore {
     for (const [h, a] of Object.entries(j.homes ?? {})) this.homes.set(h, a);
   }
 
-  accrue(address: string, micro: bigint, at: number): void {
+  /**
+   * Accrues the earner's share of one settled tick. Paid time counts the interval, not
+   * the tick: a tick on an `intervalSeconds` lease adds that many whole seconds, so a
+   * 30-minute lease accrues half an hour per tick. No interval is an hourly tick.
+   * Seconds accumulate as integers and hours are derived on read, so fractional-hour
+   * intervals never pick up float drift (3,600 one-minute ticks read as exactly 60 h).
+   */
+  accrue(address: string, micro: bigint, at: number, intervalSeconds = 3600): void {
+    // Refuse a fractional/negative/NaN interval from an offer snapshot before mutating
+    // anything: it would break the whole-seconds invariant (NaN serializes as `null`).
+    // Zero is allowed: it accrues the money with no paid time, the caller's fallback
+    // when a settled tick's snapshot interval is unusable, so the earned share (real
+    // money) is never lost over the display figure.
+    if (!Number.isInteger(intervalSeconds) || intervalSeconds < 0) throw new RangeError(`accrue: intervalSeconds must be a non-negative integer, got ${intervalSeconds}`);
     const a = address.toLowerCase();
-    const r = this.referrers.get(a) ?? { earned: 0n, paid: 0n, hours: 0 };
+    const r = this.referrers.get(a) ?? { earned: 0n, paid: 0n, seconds: 0 };
     if (r.earned === r.paid) delete r.owedSince;
-    r.hours += 1;
+    r.seconds += intervalSeconds;
     r.earned += micro;
     if (r.earned > r.paid && r.owedSince === undefined) r.owedSince = at;
     this.referrers.set(a, r);
@@ -77,11 +133,11 @@ export class ReferralStore {
 
   get(address: string): ReferrerRecord | undefined {
     const r = this.referrers.get(address.toLowerCase());
-    return r && { ...r };
+    return r && view(r);
   }
 
   all(): Array<{ address: string } & ReferrerRecord> {
-    return [...this.referrers].map(([address, r]) => ({ address, ...r }));
+    return [...this.referrers].map(([address, r]) => ({ address, ...view(r) }));
   }
 
   owed(address: string): bigint {
@@ -111,7 +167,7 @@ export class ReferralStore {
   /** An address never seen gets a record with nothing earned, so an open payout to it is still held. */
   hold(address: string, reason: string): void {
     const a = address.toLowerCase();
-    const r = this.referrers.get(a) ?? { earned: 0n, paid: 0n, hours: 0 };
+    const r = this.referrers.get(a) ?? { earned: 0n, paid: 0n, seconds: 0 };
     r.held = reason;
     this.referrers.set(a, r);
     this.save();
@@ -146,7 +202,10 @@ export class ReferralStore {
   private save(): void {
     const referrers: Record<string, StoredRecord> = {};
     for (const [a, r] of this.referrers) {
-      const s: StoredRecord = { earned: r.earned.toString(), paid: r.paid.toString(), hours: r.hours };
+      // `seconds` is authoritative; `hours` rides along derived so an older build reading
+      // this file still sees the paid time (and a later load takes the larger of the two,
+      // so ticks an older build accrued into `hours` alone are not lost).
+      const s: StoredRecord = { earned: r.earned.toString(), paid: r.paid.toString(), seconds: r.seconds, hours: r.seconds / 3600 };
       if (r.held !== undefined) s.held = r.held;
       if (r.owedSince !== undefined) s.owedSince = r.owedSince;
       if (r.lastPayoutId !== undefined) s.lastPayoutId = r.lastPayoutId;
@@ -164,6 +223,15 @@ export class ReferralStore {
     }
     renameSync(tmp, this.file);
   }
+}
+
+/** The read view of a stored record: hours derived from the whole paid seconds. `seconds` is internal storage, not part of the published referral response (only `hours` is). */
+function view(r: InternalRecord): ReferrerRecord {
+  const rec: ReferrerRecord = { earned: r.earned, paid: r.paid, seconds: r.seconds, hours: r.seconds / 3600 };
+  if (r.held !== undefined) rec.held = r.held;
+  if (r.owedSince !== undefined) rec.owedSince = r.owedSince;
+  if (r.lastPayoutId !== undefined) rec.lastPayoutId = r.lastPayoutId;
+  return rec;
 }
 
 function readIfThere(file: string): string | undefined {
