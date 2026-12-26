@@ -14,7 +14,7 @@ import {
   renameSync, rmSync, statfsSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const TENANT_HOME = '/home/tenant';
@@ -120,10 +120,13 @@ export function homeFolders(uid, env) {
  */
 export function excludesFor(folders, env) {
   const own = ['.charter/x402.key', '.charter/payer.key', '.charter/payer.address', '.charter/backup.env', '.charter/backup', '.ssh/authorized_keys', '.ssh/environment', '.ssh/host', '.cache', '.npm/_cacache', 'lost+found'];
-  const keys = [env.CHARTER_X402_KEY_FILE, env.CHARTER_KEY_FILE].map((f) => f?.trim()).filter((f) => f?.startsWith('/'));
+  const keys = [env.CHARTER_X402_KEY_FILE, env.CHARTER_KEY_FILE].map((f) => f?.trim()).filter(Boolean);
+  // A relative key path is read from the working directory by charter-x402, and may name a wallet inside a
+  // folder being saved: leave out that path, and the same path under each folder, never neither.
+  const keyPaths = keys.flatMap((f) => (f.startsWith('/') ? [resolve(f)] : [resolve(f), ...folders.map((d) => join(d, f))]));
   return [
     ...folders.flatMap((d) => [...own.map((f) => join(d, f)), join(d, `${STAGING}*`)]),
-    ...keys.map((f) => f.replace(/[\\*?[\]]/g, '\\$&')),
+    ...new Set(keyPaths.map((f) => f.replace(/[\\*?[\]]/g, '\\$&'))),
   ];
 }
 
