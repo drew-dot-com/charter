@@ -1021,7 +1021,7 @@ async function grantStatusCommand(rest: string[], env: Env, d: CliDeps): Promise
     if (typeof keep.allowanceId === 'string') d.out(`allowance ${field(keep.allowanceId)}`);
     d.out(`owner token ${field(keep.ownerToken)}`);
     d.out('keep the owner token: this is the only copy');
-    if (typeof keep.message === 'string' && keep.message !== '') d.out(keep.message);
+    if (typeof keep.message === 'string' && keep.message !== '') d.out(field(keep.message));
   }
   return 0;
 }
