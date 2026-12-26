@@ -354,6 +354,29 @@ test('GET /v1/offer and /v1/health match, and an unknown path is not_found on bo
   }
 });
 
+test('no answer carries an ETag, so a conditional GET is answered whole by both', { skip }, async (t) => {
+  // Express gives every JSON answer a weak ETag by default, and answers a GET that sends it back in
+  // If-None-Match with 304 and no body. The Rattle host sends no ETag and always answers whole, and
+  // rattle/README.md lists no such difference. A browser or a cache that read the health or the offer once
+  // really sends the tag back. The TypeScript host is the one that is wrong: nothing here is a file to be
+  // cached, and the offer changes with the homes that are free, so it now sends no tag either.
+  const { theirs, ours } = await startHosts(t);
+  for (const { port } of [theirs, ours]) {
+    for (const path of ['/v1/health', '/v1/offer']) {
+      const first = await fetch(`http://127.0.0.1:${port}${path}`);
+      assert.equal(first.status, 200, path);
+      const tag = first.headers.get('etag');
+      assert.ok((await first.text()).length > 0, path);
+      for (const sent of [tag ?? 'W/"none"', '*']) {
+        const again = await fetch(`http://127.0.0.1:${port}${path}`, { headers: { 'if-none-match': sent } });
+        assert.equal(again.status, 200, `${path} with If-None-Match: ${sent}`);
+        assert.ok((await again.text()).length > 0, path);
+      }
+      assert.equal(tag, null, `${path} carries an ETag`);
+    }
+  }
+});
+
 test('each route of a lease answers the door 404 while there is no lease, and anyone else 401', { skip }, async (t) => {
   const routes: Array<[string, string]> = [
     ['GET', READ], ['HEAD', READ], ['GET', `/v1/leases/${ID}/output/0`], ['GET', '/v1/leases/x'], ['GET', '/v1/leases/a%20b'],
