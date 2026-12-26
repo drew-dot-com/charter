@@ -25,20 +25,36 @@ export interface DoorClient {
   payTo: string;
 }
 
-interface Requirement { scheme?: string; network?: string; asset?: string; payTo?: string; amount?: string }
+interface Requirement { scheme?: string; network?: string; asset?: string; payTo?: string; amount?: string; maxTimeoutSeconds?: unknown; extra?: unknown }
 
-/** Of what a 402 offers, only `exact` USDC on Base, to `payTo`, at a decimal amount no more than `maxTick`. */
+/** The longest `maxTimeoutSeconds` signed: the door's own seller asks 300, as `isTheTick` holds a host to. */
+const MAX_TIMEOUT_SECONDS = 300;
+
+/**
+ * Of what a 402 offers, only `exact` USDC on Base, to `payTo`, at a decimal amount above zero and no
+ * more than `maxTick`, settling by EIP-3009 within MAX_TIMEOUT_SECONDS. The timeout sets the signed
+ * authorization's `validBefore` and `extra.assetTransferMethod` can route signing to Permit2, so both
+ * are terms of what is signed, not decoration: unbounded, a 402 could be settled years later, or by a
+ * transfer method this client never meant to approve.
+ */
 export function onlyDoorExact(payTo: string, maxTick: bigint) {
   return (_version: number, reqs: Requirement[]) =>
-    reqs.filter(
-      (r) =>
+    reqs.filter((r) => {
+      const method = ((r.extra ?? {}) as Record<string, unknown>).assetTransferMethod;
+      const amount = /^\d+$/.test(String(r.amount)) ? BigInt(String(r.amount)) : 0n;
+      return (
         r.scheme === 'exact' &&
         r.network === BASE &&
         String(r.asset).toLowerCase() === BASE_USDC.toLowerCase() &&
         String(r.payTo).toLowerCase() === String(payTo).toLowerCase() &&
-        /^\d+$/.test(String(r.amount)) &&
-        BigInt(String(r.amount)) <= maxTick,
-    );
+        amount > 0n &&
+        amount <= maxTick &&
+        (method === undefined || method === 'eip3009') &&
+        Number.isSafeInteger(r.maxTimeoutSeconds) &&
+        (r.maxTimeoutSeconds as number) > 0 &&
+        (r.maxTimeoutSeconds as number) <= MAX_TIMEOUT_SECONDS
+      );
+    });
 }
 
 /** The amount of the requirement a payment header signed for, or undefined when it names none. */
