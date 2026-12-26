@@ -546,3 +546,17 @@ test('leads.json: defaults, bounds, and a bad file throws', () => {
     assert.throws(() => loadConfigFiles(d), /leads\.json/);
   }
 });
+
+test('a search that left a page unread does not move the cursor past the unreturned posts', async () => {
+  const t = setup();
+  (t.deps.x as { search: unknown }).search = async () => ({
+    posts: [post({ id: '200', createdAt: NOW - HOUR })],
+    newestId: '200',
+    more: true,
+  });
+  await leadsTick(t.deps);
+  // The returned post is still judged and sent; only the cursor stays, so the older
+  // unreturned page is read by a later run instead of being jumped past.
+  assert.equal(t.sent.length, 1);
+  assert.equal(t.state.get().leads.cursors['host my agent'], undefined);
+});
