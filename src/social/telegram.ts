@@ -1,6 +1,69 @@
 import type { StateStore } from './state.js';
 import { XError, type XClient } from './x.js';
 
+/** The most of a Telegram answer read: a batch of updates or one sent message, never megabytes. */
+const MAX_ANSWER_BYTES = 4 * 1024 * 1024;
+
+/** `res`'s text up to `cap` bytes, read a chunk at a time instead of buffered whole; `over` past the cap, reader cancelled. */
+async function answerText(res: Response, cap: number): Promise<{ text: string; over: boolean; unreadable?: boolean }> {
+  const declaredText = res.headers.get('content-length')?.trim() ?? '';
+  const declared = /^\d+$/.test(declaredText) ? BigInt(declaredText) : null;
+  const encoding = res.headers.get('content-encoding')?.trim().toLowerCase();
+  const identity = !encoding || encoding.split(',').every((part) => part.trim() === 'identity');
+  if (identity && declared !== null && declared > BigInt(cap)) {
+    await Promise.race([res.body?.cancel().catch(() => undefined), new Promise((resolve) => { setTimeout(resolve, 250); })]);
+    return { text: '', over: true };
+  }
+  if (!res.body) return { text: '', over: false };
+  // A BYOB reader bounds each read itself, so one oversized chunk is
+  // never pulled whole. A default reader ignores the view and would
+  // return the next queued chunk whole, so a body without BYOB is
+  // refused unread instead of counted after the pull.
+  let reader: {
+    read(view?: Uint8Array): Promise<ReadableStreamReadResult<Uint8Array>>;
+    cancel(): Promise<void>;
+    releaseLock(): void;
+  };
+  try {
+    reader = res.body.getReader({ mode: 'byob' }) as typeof reader;
+  } catch {
+    await Promise.race([res.body.cancel().catch(() => undefined), new Promise((resolve) => { setTimeout(resolve, 250); })]);
+    return { text: '', over: false, unreadable: true };
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  let empty = 0;
+  try {
+  for (;;) {
+    const { done, value } = await reader.read(new Uint8Array(Math.min(64 * 1024, cap - size + 1)));
+    if (done) break;
+    if (value.length === 0) {
+      if (++empty > 100) {
+        await Promise.race([reader.cancel().catch(() => undefined), new Promise((resolve) => { setTimeout(resolve, 250); })]);
+        return { text: '', over: false, unreadable: true };
+      }
+      await new Promise((resolve) => { setTimeout(resolve, 0); });
+      continue;
+    }
+    empty = 0;
+    if (size + value.length > cap) {
+      const keep = Uint8Array.from(value.subarray(0, cap - size));
+      if (keep.length) chunks.push(keep);
+      await Promise.race([reader.cancel().catch(() => undefined), new Promise((resolve) => { setTimeout(resolve, 250); })]);
+      return { text: new TextDecoder().decode(Buffer.concat(chunks)), over: true };
+    }
+    size += value.length;
+    // Copy: retaining the view would pin its whole 64 KiB read buffer,
+    // so many tiny reads would retain far past the cap.
+    chunks.push(Uint8Array.from(value));
+  }
+  } finally {
+    try { reader.releaseLock(); } catch { /* already released */ }
+  }
+  // TextDecoder strips a leading BOM, as res.json() did; Buffer.toString keeps it.
+  return { text: new TextDecoder().decode(Buffer.concat(chunks)), over: false };
+}
+
 export const COMMAND_MAX_AGE_MS = 10 * 60_000;
 export const HEARTBEAT_MAX_AGE_MS = 15 * 60_000;
 
@@ -17,17 +80,37 @@ export function telegramClient(token: string, chatId: string, fetchFn: typeof fe
   if (!token) throw new Error('telegram: token is required');
   if (!chatId) throw new Error('telegram: chatId is required');
   const base = `https://api.telegram.org/bot${token}`;
-  async function call(method: string, init?: RequestInit, query = ''): Promise<unknown> {
+  async function call(method: string, init?: RequestInit, query = '', timeoutMs = 20_000): Promise<unknown> {
     let res: Response;
     try {
-      res = await fetchFn(`${base}/${method}${query}`, init);
-    } catch {
+      const timeout = AbortSignal.timeout(timeoutMs);
+      res = await fetchFn(`${base}/${method}${query}`, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout });
+    } catch (e) {
+      // A timeout before headers arrive is as ambiguous as one during
+      // the body read: keep the same warning instead of a plain
+      // failure a caller might blindly retry into a duplicate.
+      if (e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError'))
+        throw new Error(`telegram ${method}: timed out${method === 'getUpdates' ? '; the offset was not advanced' : '; the message may already have been sent'}`);
       throw new Error(`telegram ${method}: request failed`);
     }
-    if (!res.ok) throw new Error(`telegram ${method}: HTTP ${res.status}`);
+    if (!res.ok) {
+      await Promise.race([res.body?.cancel().catch(() => undefined), new Promise((resolve) => { setTimeout(resolve, 250); })]);
+      throw new Error(`telegram ${method}: HTTP ${res.status}`);
+    }
     try {
-      return await res.json();
-    } catch {
+      const answer = await answerText(res, MAX_ANSWER_BYTES);
+      if (answer.unreadable) throw new Error('unreadable');
+      if (answer.over) throw new Error('over the cap');
+      return JSON.parse(answer.text) as unknown;
+    } catch (e) {
+      if (e instanceof Error && e.message === 'unreadable')
+        throw new Error(`telegram ${method}: answer could not be read within bounds and was refused unread`);
+      if (e instanceof Error && e.message === 'over the cap' && method === 'getUpdates')
+        throw new Error('telegram getUpdates: answer over the cap; the offset was not advanced, so the same batch will be redelivered');
+      if (e instanceof Error && e.message === 'over the cap')
+        throw new Error(`telegram ${method}: answer over the cap; the message may already have been sent`);
+      if (e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError'))
+        throw new Error(`telegram ${method}: timed out${method === 'getUpdates' ? '; the offset was not advanced' : '; the message may already have been sent'}`);
       throw new Error(`telegram ${method}: bad response`);
     }
   }
@@ -39,9 +122,12 @@ export function telegramClient(token: string, chatId: string, fetchFn: typeof fe
       );
     },
     async updates(offset, timeoutS = 30) {
-      const q = new URLSearchParams({ timeout: String(timeoutS) });
+      const waitS = Number.isFinite(timeoutS) && timeoutS >= 0 ? Math.min(Math.floor(timeoutS), 86_400) : 30;
+      const q = new URLSearchParams({ timeout: String(waitS) });
+      // A negative integer offset has defined Telegram meaning (forget pending); a non-integer is a caller bug, said loudly.
+      if (offset !== undefined && !Number.isSafeInteger(offset)) throw new Error('telegram getUpdates: offset must be an integer');
       if (offset !== undefined) q.set('offset', String(offset));
-      const body = (await call('getUpdates', undefined, `?${q}`)) as { ok?: boolean; result?: unknown };
+      const body = (await call('getUpdates', undefined, `?${q}`, (waitS + 15) * 1000)) as { ok?: boolean; result?: unknown };
       if (!body || body.ok !== true || !Array.isArray(body.result)) throw new Error('telegram getUpdates: not ok');
       const out: TgUpdate[] = [];
       for (const u of body.result as Array<Record<string, any>>) {

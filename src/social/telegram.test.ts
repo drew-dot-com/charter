@@ -302,3 +302,115 @@ test('runBot logs one line per failed poll and per failed handler, without the t
   assert.ok(lines.some((l) => l.includes('status broke')));
   assert.ok(lines.every((l) => !l.includes('SECRET')));
 });
+
+test('telegramClient stops an endless answer at the cap instead of buffering it whole', async () => {
+  const flag: { cancelled?: boolean } = {};
+  const endless = (async () =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        type: 'bytes',
+        pull(controller) {
+          const view = controller.byobRequest?.view;
+          if (view) {
+            new Uint8Array(view.buffer, view.byteOffset, view.byteLength).fill(0x20);
+            controller.byobRequest.respond(view.byteLength);
+          } else {
+            controller.enqueue(new TextEncoder().encode(' '.repeat(16 * 1024)));
+          }
+        },
+        cancel() {
+          flag.cancelled = true;
+        },
+      }),
+    )) as unknown as typeof fetch;
+  await assert.rejects(telegramClient('tok', '42', endless).updates(), /telegram getUpdates: answer over the cap; the offset was not advanced/);
+  assert.equal(flag.cancelled, true, 'the reader is cancelled once the cap is crossed');
+  const declared = (async () =>
+    new Response(JSON.stringify({ ok: true, result: [] }), { headers: { 'content-length': String(64 * 1024 * 1024) } })) as unknown as typeof fetch;
+  await assert.rejects(telegramClient('tok', '42', declared).updates(), /telegram getUpdates: answer over the cap/, 'a declared length over the cap is refused before reading');
+  const respelled = (async () =>
+    new Response(JSON.stringify({ ok: true, result: [] }), { headers: { 'content-encoding': 'Identity', 'content-length': String(64 * 1024 * 1024) } })) as unknown as typeof fetch;
+  await assert.rejects(telegramClient('tok', '42', respelled).updates(), /telegram getUpdates: answer over the cap/, 'a respelled Identity encoding still refuses a declared length over the cap before reading');
+});
+
+test('telegramClient clamps a non-finite or negative long-poll timeout instead of throwing', async () => {
+  const urls: string[] = [];
+  const ok = (async (url: string) => {
+    urls.push(url);
+    return new Response(JSON.stringify({ ok: true, result: [] }));
+  }) as unknown as typeof fetch;
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -5]) {
+    assert.deepEqual(await telegramClient('tok', '42', ok).updates(undefined, bad), []);
+  }
+  assert.equal(urls.length, 3);
+  assert.ok(urls.every((u) => u.includes('timeout=30')), 'the stated timeout falls back to the default');
+  assert.deepEqual(await telegramClient('tok', '42', ok).updates(undefined, 0.5), []);
+  assert.ok(urls[3].includes('timeout=0&') || urls[3].endsWith('timeout=0'), 'a fractional timeout floors to integer seconds');
+  assert.deepEqual(await telegramClient('tok', '42', ok).updates(undefined, 30.5), []);
+  assert.ok(urls[4].includes('timeout=30'), '30.5 floors to 30');
+  assert.deepEqual(await telegramClient('tok', '42', ok).updates(-1), []);
+  assert.ok(urls[5].includes('offset=-1'), 'a negative offset keeps its forget-pending meaning');
+  await assert.rejects(telegramClient('tok', '42', ok).updates(Number.NaN), /offset must be an integer/);
+  await assert.rejects(telegramClient('tok', '42', ok).updates(1.5), /offset must be an integer/);
+  assert.deepEqual(await telegramClient('tok', '42', ok).updates(42), []);
+  assert.ok(urls[6].includes('offset=42'), 'a valid offset is sent');
+});
+
+test('telegramClient pulls one oversized chunk in bounded reads, and an identity list refuses a declared length', async () => {
+  let pulled = 0;
+  const body = new ReadableStream<Uint8Array>({
+    type: 'bytes',
+    pull(controller) {
+      const view = controller.byobRequest?.view;
+      if (view) {
+        pulled += view.byteLength;
+        new Uint8Array(view.buffer, view.byteOffset, view.byteLength).fill(0x61);
+        controller.byobRequest.respond(view.byteLength);
+      } else {
+        pulled += 64 * 1024 * 1024;
+        controller.enqueue(new Uint8Array(64 * 1024 * 1024).fill(0x61));
+      }
+    },
+  });
+  const fn = (async () => new Response(body)) as unknown as typeof fetch;
+  await assert.rejects(telegramClient('tok', '42', fn).updates(), /telegram getUpdates: answer over the cap/);
+  assert.ok(pulled <= 4 * 1024 * 1024 + 64 * 1024, `pulled ${pulled}, bounded by the cap plus one read view`);
+  let defaultPulls = 0;
+  let defaultCancelled = false;
+  const defaultBody = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      defaultPulls += 1;
+      controller.enqueue(new Uint8Array(64 * 1024 * 1024).fill(0x61));
+    },
+    cancel() {
+      defaultCancelled = true;
+    },
+  });
+  const defaultFn = (async () => new Response(defaultBody)) as unknown as typeof fetch;
+  await assert.rejects(telegramClient('tok', '42', defaultFn).updates(), /telegram getUpdates: answer could not be read within bounds/, 'a non-BYOB answer is refused unread and not mislabelled over-cap');
+  assert.equal(defaultCancelled, true, 'the non-BYOB body is cancelled without being read');
+  assert.ok(defaultPulls <= 1, `pulled ${defaultPulls} times, the oversized chunk is never drained`);
+  const listed = (async () =>
+    new Response(JSON.stringify({ ok: true, result: [] }), { headers: { 'content-encoding': 'identity, identity', 'content-length': String(64 * 1024 * 1024) } })) as unknown as typeof fetch;
+  await assert.rejects(telegramClient('tok', '42', listed).updates(), /telegram getUpdates: answer over the cap/, 'an identity list still refuses a declared length over the cap before reading');
+});
+
+test('telegramClient keeps the ambiguity warning when the fetch itself times out before headers', async () => {
+  const timedOut = (async () => {
+    const e = new Error('The operation was aborted due to timeout');
+    e.name = 'TimeoutError';
+    throw e;
+  }) as unknown as typeof fetch;
+  await assert.rejects(telegramClient('tok', '42', timedOut).send('hi'), /telegram sendMessage: timed out; the message may already have been sent/);
+  await assert.rejects(telegramClient('tok', '42', timedOut).updates(), /telegram getUpdates: timed out; the offset was not advanced/);
+  const aborted = (async () => {
+    const e = new Error('This operation was aborted');
+    e.name = 'AbortError';
+    throw e;
+  }) as unknown as typeof fetch;
+  await assert.rejects(telegramClient('tok', '42', aborted).send('hi'), /telegram sendMessage: timed out; the message may already have been sent/);
+  const refused = (async () => {
+    throw new TypeError('fetch failed');
+  }) as unknown as typeof fetch;
+  await assert.rejects(telegramClient('tok', '42', refused).send('hi'), /telegram sendMessage: request failed/, 'a plain transport failure keeps the plain wording');
+});
