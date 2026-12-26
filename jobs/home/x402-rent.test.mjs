@@ -137,7 +137,7 @@ test('the payment policy signs only exact USDC on Base to the door payee, at or 
 
 // ---- receipt and pin ----
 
-import { mkdtempSync, mkdirSync as mkdir, readFileSync as readFile, statSync, writeFileSync as writeFile } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync as mkdir, readFileSync as readFile, statSync, writeFileSync as writeFile } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -354,6 +354,16 @@ test('main list refuses an unknown or missing category with 2, before any accoun
   }
   assert.equal(errs.length, 2);
   assert.equal(errs[0], 'category must be one of: inference, data, search, compute, agent, other');
+});
+
+test('main list with no key file refuses and makes no wallet, instead of listing from a fresh one', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'x402-list-nokey-'));
+  const keyFile = join(dir, 'x402.key');
+  await assert.rejects(
+    main(['list', '--category', 'data', '--lease', LEASE], { CHARTER_X402_KEY_FILE: keyFile }),
+    /no key at/,
+  );
+  assert.equal(existsSync(keyFile), false, 'list must not leave a stray key file for renew to pay from');
 });
 
 /** Runs main with a stubbed global fetch, a throwaway key file, and captured console output. */
