@@ -23,7 +23,7 @@ function fake(door: { payTo?: string; network?: string } = {}, extra?: (url: str
 const mk = (f: typeof fetch, over: Record<string, unknown> = {}) =>
   doorClient({ doorUrl: 'https://door.test/', key: KEY, fundToken: 'tok', maxTickMicro: 10000n, fetch: f, ...over } as never);
 
-const req = (o: Record<string, unknown> = {}) => ({ scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAYTO, amount: '7000', ...o });
+const req = (o: Record<string, unknown> = {}) => ({ scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAYTO, amount: '7000', maxTimeoutSeconds: 300, ...o });
 const policy = onlyDoorExact(PAYTO, 10000n);
 const kept = (o: Record<string, unknown>) => (policy(2, [req(o)] as never) as unknown[]).length;
 
@@ -55,6 +55,21 @@ test('the policy drops batch, other payees, other networks, other assets and a p
   assert.equal(kept({ amount: '10001' }), 0, 'cap');
   assert.equal(kept({ amount: '1e3' }), 0, 'not decimal');
   assert.equal(kept({ amount: '-5' }), 0, 'negative');
+});
+
+test('the policy drops a zero amount, a Permit2 transfer, and a timeout outside 1..300 seconds', () => {
+  assert.equal(kept({ amount: '0' }), 0, 'zero amount');
+  assert.equal(kept({ extra: { assetTransferMethod: 'permit2' } }), 0, 'permit2');
+  assert.equal(kept({ extra: { assetTransferMethod: 'eip3009' } }), 1, 'eip3009 named');
+  assert.equal(kept({ extra: { name: 'USD Coin', version: '2' } }), 1, 'no method named');
+  assert.equal(kept({ maxTimeoutSeconds: 315_360_000 }), 0, 'ten years');
+  assert.equal(kept({ maxTimeoutSeconds: 301 }), 0, 'past the door\'s own 300');
+  assert.equal(kept({ maxTimeoutSeconds: 1 }), 1, 'one second');
+  assert.equal(kept({ maxTimeoutSeconds: 0 }), 0, 'zero timeout');
+  assert.equal(kept({ maxTimeoutSeconds: -300 }), 0, 'negative timeout');
+  assert.equal(kept({ maxTimeoutSeconds: '300' }), 0, 'timeout as a string');
+  assert.equal(kept({ maxTimeoutSeconds: 300.5 }), 0, 'fractional timeout');
+  assert.equal(kept({ maxTimeoutSeconds: undefined }), 0, 'no timeout named');
 });
 
 test('get() reads without a bearer, never follows redirects, parses JSON or null', async () => {
