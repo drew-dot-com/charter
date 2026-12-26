@@ -113,6 +113,10 @@ test('the wallet keys, the settings, and what Charter writes for each home are l
     assert.ok(ex.includes(`/root/${f}`), f);
   }
   assert.ok(ex.includes('/home/tenant/keys/a\\[1\\].key'));
+  const relative = excludesFor(['/home/tenant', '/root'], { CHARTER_X402_KEY_FILE: 'keys/wallet.key', CHARTER_KEY_FILE: '/home/tenant/../tenant/keys/payer.key' });
+  assert.ok(relative.includes('/home/tenant/keys/wallet.key'));
+  assert.ok(relative.includes('/root/keys/wallet.key'));
+  assert.ok(relative.includes('/home/tenant/keys/payer.key'));
 });
 
 // --- putting files in place
