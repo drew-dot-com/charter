@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { DoorLease } from './ledger.js';
 import { isRecurring, proofReused, RECURRING_BOUNTIES, recurringRefusal, type Period, type Recurring, type RecurringId } from './recurring.js';
@@ -195,59 +195,372 @@ export function doorChecks(
 
 const sha256 = (s: string): string => createHash('sha256').update(s).digest('hex');
 
+const CLAIM_STATES: ReadonlySet<string> = new Set(['pending', 'paid', 'rejected']);
+/** Merge/latch ranking of claim states: paid outranks rejected outranks pending, so a terminal state is never replaced or restored over by a lower one. */
+const stateRank = (s: string): number => s === 'paid' ? 2 : s === 'rejected' ? 1 : 0;
+const TOKEN_HASH = /^[0-9a-f]{64}$/;
+const CLAIM_ID = /^[0-9a-f]{32}$/;
+/** The shape of a bounty id this store writes (kebab-case). A well-formed id this process does not know -- written by a newer other process, or named only by a custom lookup -- is still a genuine record: dropping it would make a paid claim invisible to the running door, so the shape gate checks the form, not membership in today's list. */
+const BOUNTY_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+/**
+ * The longest suffix salvage will try to parse as a glued record. A record this store writes is
+ * bounded by its proof fields (a report of at most MAX_REPORT characters, JSON-escaped at worst
+ * six bytes each, plus a capped reason and url), well under this; a longer suffix is a torn line
+ * with a long tail, and parsing it at every object start is unbounded work for no record.
+ */
+const MAX_SALVAGE_SUFFIX = 128 * 1024;
+/** Shape-drop lines already logged in this process, so a ledger that keeps failing the gate logs once, not per load. Bounded: at the cap the set clears and a still-failing line may log once more, rather than growing without bound on a ledger full of distinct corrupt lines. */
+const MAX_LOGGED_SHAPE_DROPS = 1024;
+const loggedShapeDrops = new Set<string>();
+
+/**
+ * Whether a salvaged slice has the shape of a record this store writes: every field `add()` always
+ * sets, with a known state and well-formed wallet, lease and token hash. Salvage tries every `{`
+ * after a torn prefix, so without this an inner object that merely carries a string `claimId`
+ * could be accepted as a claim that was never a complete record. Both claim shapes `add()` has
+ * written are accepted: the current `{payoutWallet, leaseId}` and the older rent-cold
+ * `{wallet, url}` (no payoutWallet or leaseId), so a genuine older record is never dropped on load.
+ * Optional fields are checked when present, so a corrupt-but-parseable line cannot smuggle in a
+ * payoutTx, reason or period of the wrong type for a later reader to trip over, and a payoutWallet
+ * or leaseId that is present must be well-formed even beside a legacy wallet. Timestamps are only
+ * required to be finite and non-negative: how far ahead of this process's clock a record may be
+ * is not judged here, because the other process's clock may legitimately be ahead (the merge
+ * rules below, not the shape gate, keep a future-dated pending from resurrecting a terminal claim).
+ */
+function isClaimRecord(c: unknown): c is BountyClaim {
+  if (typeof c !== 'object' || c === null) return false;
+  const r = c as Record<string, unknown>;
+  const optString = (v: unknown): boolean => v === undefined || typeof v === 'string';
+  const optTx = (v: unknown): boolean => v === undefined || (typeof v === 'string' && TX.test(v));
+  const optNonNegative = (v: unknown): boolean => v === undefined || (typeof v === 'number' && Number.isFinite(v) && v >= 0);
+  return (
+    typeof r.claimId === 'string' && CLAIM_ID.test(r.claimId) &&
+    typeof r.bountyId === 'string' && BOUNTY_ID.test(r.bountyId) &&
+    typeof r.state === 'string' && CLAIM_STATES.has(r.state) &&
+    (r.payoutWallet === undefined || (typeof r.payoutWallet === 'string' && ADDRESS.test(r.payoutWallet))) &&
+    (r.leaseId === undefined || (typeof r.leaseId === 'string' && LEASE.test(r.leaseId))) &&
+    (r.wallet === undefined || (typeof r.wallet === 'string' && ADDRESS.test(r.wallet))) &&
+    ((r.payoutWallet !== undefined && r.leaseId !== undefined) || r.wallet !== undefined) &&
+    optString(r.report) && optString(r.url) && optString(r.reason) && optString(r.homeId) &&
+    optTx(r.txHash) && optTx(r.payoutTx) &&
+    (r.payMicro === undefined || (typeof r.payMicro === 'string' && /^\d+$/.test(r.payMicro))
+      || (typeof r.payMicro === 'number' && Number.isSafeInteger(r.payMicro) && r.payMicro >= 0)) &&
+    optNonNegative(r.period) && optNonNegative(r.periodStart) &&
+    typeof r.tokenHash === 'string' && TOKEN_HASH.test(r.tokenHash) &&
+    typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) && r.createdAt >= 0 &&
+    typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) && r.updatedAt >= 0
+  );
+}
+
 export class BountyStore {
   private readonly claims = new Map<string, BountyClaim>();
   /** Bytes of the file read so far. The `bounties` command writes from another process; a longer file is read again. */
   private readBytes = 0;
+  /** Size, mtime and inode at the last load, so a same-size replacement is re-read unless it rewrites in place within one mtime tick. */
+  private readStamp = '';
+  /** The ledger file was read before and then vanished: reads and writes refuse rather than serving or recreating an empty ledger over lost history. */
+  private vanished = false;
+  /** Claim ids and states read before the latch set: a restored ledger holding every one of them at no lower state is the valid ledger back, not a replacement or a stale backup, so the latch clears instead of bricking until restart. */
+  private latchedStates = new Map<string, string>();
 
   constructor(private readonly file: string, private readonly now: () => number, private readonly lookup: (id: string) => Bounty | undefined = bountyById) {
     this.load();
   }
 
+  /** Latch the vanished refusal and say so once, loudly: the refusal otherwise only surfaces on the next add/set/read. */
+  private latchVanished(prevStates: ReadonlyMap<string, string> = new Map()): void {
+    for (const [id, state] of prevStates) {
+      const held = this.latchedStates.get(id);
+      if (held === undefined || stateRank(state) > stateRank(held)) this.latchedStates.set(id, state);
+    }
+    for (const [id, c] of this.claims) {
+      const held = this.latchedStates.get(id);
+      if (held === undefined || stateRank(c.state) > stateRank(held)) this.latchedStates.set(id, c.state);
+    }
+    if (this.vanished) return;
+    this.vanished = true;
+    console.error(`bounty ledger ${this.file}: vanished, shrank, or lost previously read records; reads and writes now refuse until a ledger holding every previously read record is restored (operator recovery: restore the ledger file, or restart on a real ledger)`);
+  }
+
+  private vanishedError(): Error {
+    return new Error(`bounty ledger ${this.file} vanished, shrank, or lost previously read records; refusing to recreate it over lost claim history`);
+  }
+
+  /**
+   * After a load, a latched vanished ledger refuses reads as well as writes: serving the cleared
+   * map as an empty ledger would reopen paid slots and answer "no claim" for claims that were
+   * read before the history was lost. A fresh store that never read a ledger is not latched, so
+   * its empty reads still answer normally.
+   */
+  private assertNotVanished(): void {
+    if (this.vanished) throw this.vanishedError();
+  }
+
   private load(): void {
-    if (!existsSync(this.file)) return;
-    const size = statSync(this.file).size;
-    if (size === this.readBytes) return;
-    const text = readFileSync(this.file, 'utf8');
+    let st;
+    try {
+      st = statSync(this.file);
+    } catch (e) {
+      // No file (or it vanished between checks) means no claims: drop any stale map rather than
+      // keep serving it, and reset the accounting so a file that appears later is read in full.
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+        if (this.readBytes > 0 || this.claims.size > 0) this.latchVanished();
+        this.claims.clear();
+        this.readBytes = 0;
+        this.readStamp = '';
+        return;
+      }
+      throw e;
+    }
+    // A non-regular path (directory, fifo, device) holds no records either: clear instead of
+    // serving stale claims, for the same reason.
+    if (!st.isFile()) {
+      if (this.readBytes > 0 || this.claims.size > 0) this.latchVanished();
+      this.claims.clear();
+      this.readBytes = 0;
+      this.readStamp = '';
+      return;
+    }
+    // An empty or partial file reappearing at the path does not restore the lost history, so
+    // the latch holds; it clears below only when the file again holds every latched record.
+    const stamp = `${st.size}:${st.mtimeMs}:${st.ino}`;
+    if (st.size === this.readBytes && stamp === this.readStamp) return;
+    // The ledger only ever appends, so a regular file that shrank below the bytes already
+    // read, or that no longer holds a claim id read before, lost history just as surely as
+    // a vanished one: latch the same refusal instead of recreating over the lost records.
+    const shrank = this.readBytes > 0 && st.size < this.readBytes;
+    const prevStates = new Map([...this.claims].map(([id, c]) => [id, c.state] as const));
+    const prevIds = [...prevStates.keys()];
+    let buf: Buffer;
+    try {
+      buf = readFileSync(this.file);
+    } catch (e) {
+      // Vanished or replaced by a non-regular path between the stat and the read:
+      // land in the same cleared-and-latched state as the stat-time cases instead
+      // of throwing out of load() and serving pre-race accounting next call.
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'EISDIR' || code === 'ENOTDIR') {
+        if (this.readBytes > 0 || this.claims.size > 0) this.latchVanished();
+        this.claims.clear();
+        this.readBytes = 0;
+        this.readStamp = '';
+        return;
+      }
+      throw e;
+    }
+    const text = buf.toString('utf8');
     this.claims.clear();
     for (const line of text.split('\n')) {
       if (!line.trim()) continue;
       try {
-        const c = JSON.parse(line) as BountyClaim;
-        if (typeof c !== 'object' || c === null || typeof c.claimId !== 'string') continue;
-        this.claims.set(c.claimId, c); // the log appends; the last line for an id is its state
+        const c: unknown = JSON.parse(line);
+        // The same shape check as salvage: a corrupt-but-parseable line must not inject a claim
+        // that a salvaged slice would have been rejected for. Records this store writes always
+        // carry a shape isClaimRecord accepts (current or older rent-cold), so none is dropped.
+        if (!isClaimRecord(c)) {
+          const id = (c as Record<string, unknown> | null)?.claimId;
+          // Log each distinct dropped line once per process: a ledger whose tail never repairs
+          // is re-read whenever it changes, and the same drop must not spam the log every load.
+          const dropKey = `${this.file}\0${typeof id === 'string' ? id : ''}\0${sha256(line)}`;
+          if (!loggedShapeDrops.has(dropKey)) {
+            if (loggedShapeDrops.size >= MAX_LOGGED_SHAPE_DROPS) loggedShapeDrops.clear();
+            loggedShapeDrops.add(dropKey);
+            console.error(`bounty ledger ${this.file}: dropping a line that is not a claim record this store writes${typeof id === 'string' ? ` (claimId ${id.replace(/[\u0000-\u001f\u007f]/g, '?').slice(0, 64)})` : ''}`);
+          }
+          continue;
+        }
+        // The log appends, so the last line for an id is its state, unless it is older than the
+        // state already read: a cross-process interleave must not resurrect pending over paid.
+        // At equal timestamps paid beats rejected and a terminal state beats pending, matching the
+        // salvage path: two processes writing in the same millisecond must not reopen the
+        // double-pay window by appending pending after paid.
+        if (typeof (c as { payMicro?: unknown }).payMicro === 'number') c.payMicro = String((c as { payMicro?: unknown }).payMicro);
+        const existing = this.claims.get(c.claimId);
+        // A terminal state is never replaced by pending, whatever the timestamps: a
+        // future-dated pending line (the other process's clock ahead, or a corrupt but
+        // parseable line) must not resurrect a paid/rejected claim and reopen double-pay.
+        // Paid likewise never yields to rejected. Otherwise the later line wins.
+        const rank = (s: string): number => s === 'paid' ? 2 : s === 'rejected' ? 1 : 0;
+        if (!existing || rank(c.state) > rank(existing.state) ||
+            (rank(c.state) === rank(existing.state) && c.updatedAt >= existing.updatedAt)) {
+          this.claims.set(c.claimId, c);
+        }
       } catch {
-        // a torn line: skip it
+        // A torn prefix with the next record glued onto it (the other process appended before this
+        // load could end the torn line): salvage the record itself instead of losing it. Try every
+        // object start after the torn prefix, so the salvage does not depend on the glued record
+        // serialising claimId first (another writer or version may order its keys differently).
+        let attempts = 0;
+        let unknownAttempts = 0;
+        for (let at = line.indexOf('{', 1); at > 0 && (attempts < 128 || unknownAttempts < 128); at = line.indexOf('{', at + 1)) {
+          // A suffix longer than any record this store writes cannot be the glued record; skip
+          // parsing it and keep looking at later starts, whose suffixes are shorter.
+          if (line.length - at > MAX_SALVAGE_SUFFIX) continue;
+          // Only a start that could open a record this store writes spends an attempt: braces
+          // inside a torn report string (a pasted JSON blob can hold hundreds) must not exhaust
+          // the budget before the glued record itself is reached.
+          const knownKey = /^\{\s*"(?:claimId|bountyId|state|payoutWallet|leaseId|wallet|report|url|reason|homeId|txHash|payoutTx|payMicro|period|periodStart|tokenHash|createdAt|updatedAt)"\s*:/.test(line.slice(at, at + 64));
+          if (knownKey) {
+            if (attempts >= 128) continue;
+            attempts++;
+          } else {
+            if (!/^\{\s*"[^"]+"\s*:/.test(line.slice(at, at + 64)) || unknownAttempts >= 128) continue;
+            unknownAttempts++;
+          }
+          try {
+            const c: unknown = JSON.parse(line.slice(at));
+            // Shape-check before accepting: an inner object with a string claimId is not a
+            // record. A slice that fails the check is not the record start either, so keep
+            // looking at later object starts instead of giving up on the line.
+            if (isClaimRecord(c)) {
+              if (typeof (c as { payMicro?: unknown }).payMicro === 'number') c.payMicro = String((c as { payMicro?: unknown }).payMicro);
+              // A torn line is processed last, so an older glued state must not resurrect over a
+              // newer recorded state (e.g. pending over paid) and reopen a double-pay window.
+              const existing = this.claims.get(c.claimId);
+              const rank = (s: string): number => s === 'paid' ? 2 : s === 'rejected' ? 1 : 0;
+              if (!existing || rank(c.state) > rank(existing.state) ||
+                  (rank(c.state) === rank(existing.state) && c.updatedAt >= existing.updatedAt)) this.claims.set(c.claimId, c);
+              break;
+            }
+          } catch {
+            // not the record start: keep looking
+          }
+        }
       }
     }
-    // A crash mid-write leaves a last line with no newline: end it, so the next record gets a line of its own.
-    if (text.length > 0 && !text.endsWith('\n')) appendFileSync(this.file, '\n');
-    this.readBytes = statSync(this.file).size;
+    // A crash mid-write leaves a last line with no newline: end it only when that tail is a
+    // complete record, so the next record gets a line of its own. A partial tail may be the
+    // other process mid-append; inserting a newline inside its record would split it into a
+    // torn prefix and a suffix that no longer salvages, so leave it and re-read next load.
+    const torn = text.length > 0 && !text.endsWith('\n');
+    const tail = torn ? text.slice(text.lastIndexOf('\n') + 1) : '';
+    let tailComplete = false;
+    if (torn) {
+      try {
+        tailComplete = isClaimRecord(JSON.parse(tail));
+      } catch {
+        tailComplete = false;
+      }
+    }
+    let repaired = false;
+    if (torn && tailComplete) {
+      try {
+        appendFileSync(this.file, '\n');
+        repaired = true;
+      } catch {
+        // A full or read-only filesystem must not make every later load throw: the torn line is
+        // still salvaged above, and the next load retries the repair.
+      }
+    }
+    // A previously read id missing from the loaded claims is lost history however it went
+    // missing -- absent entirely, or present only as a line the shape gate dropped (a record
+    // shape this store does not recognise, already logged above). Serving it as "no claim"
+    // would reopen the slot of a claim that may already be paid, the same outcome the latch
+    // exists to refuse, so both latch the vanished refusal.
+    if (shrank || prevIds.some((id) => !this.claims.has(id))) this.latchVanished(prevStates);
+    // The latch clears only when the restored ledger holds every latched record at no lower
+    // state: restoring an older backup in which a paid claim is still pending (or rejected)
+    // must not resurrect it as payable.
+    if (this.vanished && (this.latchedStates.size > 0
+      ? [...this.latchedStates].every(([id, state]) => {
+        const c = this.claims.get(id);
+        return c !== undefined && stateRank(c.state) >= stateRank(state);
+      })
+      : this.claims.size > 0)) {
+      this.vanished = false;
+      this.latchedStates.clear();
+      console.error(`bounty ledger ${this.file}: restored ledger holds every previously read record; reads and writes resume`);
+    }
+    // Count only the bytes actually read (plus that newline), never a fresh stat: a record the other
+    // process appended while this load ran is then not counted as read, so the next load sees the
+    // size differ and reads it instead of skipping it forever.
+    this.readBytes = buf.length + (repaired ? 1 : 0);
+    // Record only the pre-read stamp, and only if the file still matches it: a same-size
+    // replacement landing between the read and a fresh stat would otherwise lend its stamp
+    // to the old records, and the next load would early-return over the replacement.
+    let after;
+    try {
+      after = statSync(this.file);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+      this.readStamp = '';
+      return;
+    }
+    // An unrepaired torn tail does not force a full re-read of an unchanged file either: the
+    // stamp is size, mtime and inode, so the other process completing its append (or any other
+    // change) moves the stamp and the next load re-reads; only an unchanged file early-returns.
+    this.readStamp = after.size === this.readBytes && `${after.size}:${after.mtimeMs}:${after.ino}` === stamp ? stamp : '';
   }
 
   private append(c: BountyClaim): void {
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
-    appendFileSync(this.file, JSON.stringify(c) + '\n', { mode: 0o600 });
-    this.readBytes = statSync(this.file).size;
+    // A torn partial tail (a crash mid-write by the other process) has no newline: end it
+    // before this record, so the fragment stays a line of its own and this record is not glued
+    // onto it and lost to salvage. The prefix is part of `line`, so the readBytes accounting
+    // below counts it too.
+    let prefix = '';
+    try {
+      const st = statSync(this.file);
+      if (!st.isFile()) throw new Error(`bounty ledger ${this.file} is not a regular file`);
+      // The same refusal when the ledger was truncated or replaced by a shorter file after
+      // the caller's load: appending would record this claim over the lost history.
+      if (st.isFile() && this.readBytes > 0 && st.size < this.readBytes) {
+        this.latchVanished();
+        throw this.vanishedError();
+      }
+      if (st.isFile() && st.size > 0) {
+        const fd = openSync(this.file, 'r');
+        try {
+          const last = Buffer.alloc(1);
+          if (readSync(fd, last, 0, 1, st.size - 1) === 1 && last[0] !== 0x0a) prefix = '\n';
+        } finally {
+          closeSync(fd);
+        }
+      }
+    } catch (e) {
+      // No file yet: no tail to end, unless this store already read history from it -- then
+      // the ledger vanished between the caller's load and this append, and recreating a
+      // one-record file would bury the lost history the latch exists to refuse. Anything
+      // else fails closed here rather than gluing this record onto a tail that could not
+      // be checked.
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+      if (this.readBytes > 0 || this.claims.size > 0 || this.latchedStates.size > 0) {
+        this.latchVanished();
+        throw this.vanishedError();
+      }
+    }
+    const line = prefix + JSON.stringify(c) + '\n';
+    appendFileSync(this.file, line, { mode: 0o600 });
+    // Advance only by the bytes written here, for the same reason: a record the other process
+    // appended after the load that preceded this append stays uncounted and is read next time.
+    // Invariant: readBytes is bytes this process has consumed, and every caller loads before it
+    // appends; reached without a load it would undercount and the next load would re-read (the
+    // safe direction), never skip.
+    this.readBytes += Buffer.byteLength(line);
+    this.readStamp = '';
   }
 
   add(bountyId: BountyId, c: NewClaim, token: string, terms?: ClaimTerms): BountyClaim {
     this.load();
+    this.assertNotVanished();
     const t = this.now();
     const claim: BountyClaim = { claimId: randomBytes(16).toString('hex'), bountyId, state: 'pending', ...c, ...terms, tokenHash: sha256(token), createdAt: t, updatedAt: t };
-    this.claims.set(claim.claimId, claim);
+    // Append first: if the write throws, no phantom claim stays visible in this process.
     this.append(claim);
+    this.claims.set(claim.claimId, claim);
     return { ...claim };
   }
 
   get(id: string): BountyClaim | undefined {
     this.load();
+    this.assertNotVanished();
     const c = this.claims.get(id);
     return c ? { ...c } : undefined;
   }
 
   all(): BountyClaim[] {
     this.load();
+    this.assertNotVanished();
     return [...this.claims.values()].map((c) => ({ ...c }));
   }
 
@@ -267,6 +580,7 @@ export class BountyStore {
 
   tokenOk(id: string, token: string | undefined): boolean {
     this.load();
+    this.assertNotVanished();
     const c = this.claims.get(id);
     if (!c || typeof token !== 'string') return false;
     const a = Buffer.from(sha256(token), 'hex');
@@ -309,6 +623,7 @@ export class BountyStore {
 
   reject(id: string, reason: string): BountyClaim {
     this.load();
+    this.assertNotVanished();
     const c = this.claims.get(id);
     if (!c) throw new Error(`no claim ${id}`);
     if (c.state !== 'pending') throw new Error(`claim ${id} is ${c.state}, not pending`);
@@ -316,9 +631,31 @@ export class BountyStore {
   }
 
   private set(c: BountyClaim): BountyClaim {
-    const next = { ...c, updatedAt: this.now() };
-    this.claims.set(next.claimId, next);
+    this.load();
+    this.assertNotVanished();
+    // The snapshot c was taken before this load: another process may have moved the claim to a
+    // terminal state since, and appending the stale snapshot would overwrite that record (a paid
+    // claim resurrected as rejected, or a rejected one paid). Re-validate pending against the
+    // freshly loaded record, build the transition from it, and check again after now() so a
+    // terminal record landing in between is seen before the append.
+    const fresh = (): BountyClaim => {
+      const current = this.claims.get(c.claimId);
+      if (!current) throw new Error(`no claim ${c.claimId}`);
+      if (current.state !== 'pending') throw new Error(`claim ${c.claimId} is ${current.state}, not pending`);
+      return current;
+    };
+    fresh();
+    const t = this.now();
+    this.load();
+    this.assertNotVanished();
+    const current = fresh();
+    // Never stamp the transition older than the record it replaces: a pending record dated
+    // ahead of this process's clock (the other process's clock ahead) would otherwise win the
+    // merge on the next reload and silently revert this paid/rejected transition to pending.
+    const updatedAt = Math.max(t, current.updatedAt);
+    const next = { ...current, state: c.state, ...(c.payoutTx !== undefined ? { payoutTx: c.payoutTx } : {}), ...(c.reason !== undefined ? { reason: c.reason } : {}), updatedAt };
     this.append(next);
+    this.claims.set(next.claimId, next);
     return { ...next };
   }
 }
