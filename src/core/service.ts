@@ -184,7 +184,7 @@ export class ServiceCore {
     if (said.every((s, i) => s === rules[i]!.check.answer)) {
       this.state.answeredAt = Date.now();
       this.unfit = false;
-    } else if (!said.includes(undefined)) {
+    } else if (said.some((s, i) => s !== undefined && s !== rules[i]!.check.answer)) {
       this.unfit = true;
       this.say(`${this.o.service}: charter-core answered a known question wrongly: ${said.join(', ')}`);
     }

@@ -47,6 +47,21 @@ test('in charge: a program that answers a known question wrongly gives no yes, e
   }
 });
 
+test('in charge: a wrong known answer beside a silent one still gives no yes', async () => {
+  // Kind 6 answers its known question wrongly and kind 5 does not answer its own at all: the wrong
+  // answer alone says the program does not have these rules, so nothing it says is a yes.
+  const wrongAndSilent = nodeProgram(FAKE_CORE.replace('/*heard*/', "if (l.startsWith('5 ') && l.split(' ').slice(2).join(' ') === '0 1 5000 5000') return; if (l.startsWith('6 ')) return process.stdout.write('6 ' + l.split(' ')[1] + ' no cap\\n');"));
+  const { core, state } = make({ CHARTER_CORE_GRANT: 'on' }, { checkMs: 10_000, answerMs: 200, ...wrongAndSilent });
+  try {
+    await new Promise((r) => setTimeout(r, 600));
+    assert.equal(await core!.ruled(DAY_CAP, 'grant g', [0n, 1n, 5000n, 4000n], 'ok', true, 'it is unfit'), false);
+    assert.equal(state().answeredAt, undefined);
+    assert.equal(state().why, 'it is unfit');
+  } finally {
+    core!.stop();
+  }
+});
+
 test('shadow: a number no line can carry is not asked, and the answer is the service\'s own', async () => {
   const { core, dataDir } = make({ CHARTER_CORE_GRANT: 'shadow' });
   try {
