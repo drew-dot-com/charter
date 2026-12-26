@@ -70,6 +70,8 @@ the offer `GET /v1/offer` answers is valid 45 min, and a malformed or unknown le
 a read-only root, no capabilities and `no-new-privileges`.
 With homes, the host also runs `sudo -n losetup` to attach each home's disk image; `deploy/host/install-home.sh`
 installs the sudo rule (`/etc/sudoers.d/charter-home`, that one command only).
+`home.free` counts no more homes than the lease slots left inside `CHARTER_MAX_LEASES`,
+so live job leases filling `CHARTER_MAX_LEASES` leave it 0.
 
 ## charter-door
 
