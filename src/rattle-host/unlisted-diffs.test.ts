@@ -39,7 +39,6 @@ test('unlisted #1: rejected home response head falls back to charter-public on R
     'connection names transfer-encoding': 'HTTP/1.1 200 OK\r\nConnection: transfer-encoding\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n',
     'duplicate chunked': 'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n',
     'non-ascii reason byte': 'HTTP/1.1 200 \xe9\r\nContent-Length: 2\r\n\r\nhi',
-    'status 099': 'HTTP/1.1 099 x\r\nContent-Length: 2\r\n\r\nhi',
     'http 1.0 chunked': 'HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n',
     'leading-zero length': 'HTTP/1.1 200 OK\r\nContent-Length: 00000000000000000002\r\n\r\nhi',
   };
@@ -59,10 +58,37 @@ test('unlisted #1: rejected home response head falls back to charter-public on R
   const ours = await runKind('ours');
   const theirs = await runKind('theirs');
   for (const about of Object.keys(rejectedHeads)) {
-    // TS relays the home response; Rattle serves charter-public/index.html ("<h1>home</h1>") with 200.
+    // TS relays the home response (200 with body "hi"); Rattle serves charter-public/index.html ("<h1>home</h1>") with 200.
     assert.ok(ours[about]!.includes('<h1>home</h1>'), `ours (${about}): expected static fallback, got ${ours[about]}`);
-    assert.ok(!theirs[about]!.includes('<h1>home</h1>'), `theirs (${about}): expected home answer, got ${theirs[about]}`);
+    assert.match(theirs[about]!, /^HTTP\/1\.1 200 /, `theirs (${about}): expected live 200 relay, got ${theirs[about]}`);
+    assert.ok(theirs[about]!.includes('hi'), `theirs (${about}): expected home body, got ${theirs[about]}`);
   }
+});
+
+// 1b. Isolated case for home status 099: Rattle falls back to charter-public/index.html,
+//     while TS passes 99 straight to res.writeHead() (src/host/web.ts:174), throwing an uncaught
+//     ERR_HTTP_INVALID_STATUS_CODE and exiting the TS host process.
+test('unlisted #1b: home status 099 falls back to charter-public on Rattle and crashes TS host', { skip, timeout: 60_000 }, async (t) => {
+  const status099 = 'HTTP/1.1 099 x\r\nContent-Length: 2\r\n\r\nhi';
+  let oursText = '';
+  let theirsText = '';
+  let theirsErrors = '';
+  await t.test('ours', async (st) => {
+    const { port, a } = await upWithSite(st, 'ours');
+    await rawHome(st, a.port, (s) => s.end(status099, 'latin1'));
+    oursText = (await raw(port, `GET / HTTP/1.1\r\nHost: ${a.name}\r\nConnection: close\r\n\r\n`)).text;
+  });
+  await t.test('theirs', async (st) => {
+    const { w, port, a } = await upWithSite(st, 'theirs');
+    await rawHome(st, a.port, (s) => s.end(status099, 'latin1'));
+    const res = await raw(port, `GET / HTTP/1.1\r\nHost: ${a.name}\r\nConnection: close\r\n\r\n`);
+    await w.ended;
+    theirsText = res.text;
+    theirsErrors = w.errors;
+  });
+  assert.ok(oursText.includes('<h1>home</h1>'), `ours (status 099): expected static fallback, got ${oursText}`);
+  assert.equal(theirsText, '', `theirs (status 099): expected dropped socket on host exit, got ${theirsText}`);
+  assert.ok(theirsErrors.includes('ERR_HTTP_INVALID_STATUS_CODE'), `theirs (status 099): expected ERR_HTTP_INVALID_STATUS_CODE, got ${theirsErrors}`);
 });
 
 // 2. Web router connects to the home first and turns rejected client chunked request bodies
