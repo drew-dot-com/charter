@@ -1142,6 +1142,23 @@ test('--unproved goes with --rattle, and a job is one of the four', async () => 
   }
 });
 
+test('rent --urls refuses an invalid list with usage before any door is called', async () => {
+  for (const urls of [
+    'ftp://x',
+    'not-a-url',
+    'https://a.example,,https://b.example',
+    'https://a.example,https://b.example,https://c.example,https://d.example,https://e.example,https://f.example',
+  ]) {
+    const door = fakeDoor({ clock: { t: 0 } });
+    const r = await cli(['rent', '--urls', urls, '--max-intervals', '1'], { CHARTER_KEY_FILE: keyFile() }, door);
+    assert.equal(r.code, 2, urls);
+    assert.match(r.err, /--urls must name 1 to 5 http\(s\) URLs/, urls);
+    assert.match(r.err, /^usage:/m, urls);
+    assert.deepEqual(door.calls, [], urls);
+    assert.deepEqual(door.built, [], urls);
+  }
+});
+
 test('offers shows what a host does with Rattle', async () => {
   const door = fakeDoor({ clock: { t: 0 }, offers: [rattleOffer(`${HOST}:o1`), offer(`${OTHER}:o1`)] });
   const [first, second] = (await cli(['offers'], {}, door)).out.split('\n');
