@@ -325,6 +325,15 @@ test('offers lists what the door lists, with no key', async () => {
   assert.equal(door.built[0]!.key, undefined);
 });
 
+test('offers prints a host-sent image name plain: no escape sequence, and no second line', async () => {
+  const door = fakeDoor({ clock: { t: 0 }, offers: [offer(`${HOST}:o1`, { images: ['charter-home\u001b[2J\u001b]8;;https://evil.example\u0007x', 'a\nfake  0 USDC'] })] });
+  const r = await cli(['offers'], {}, door);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.out.split('\n').length, 1);
+  assert.doesNotMatch(r.out, /[\u001b\u0007]/);
+  assert.match(r.out, /images charter-home\[2J/);
+});
+
 test('status reads the lease from the door, with no key', async () => {
   const clock = { t: 1_000_000 };
   const door = fakeDoor({ paidIntervals: 2, clock });
