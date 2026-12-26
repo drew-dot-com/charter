@@ -2225,6 +2225,29 @@ test('GET /v1/offers carries the leases served per host, and GET /v1/recent list
   }
 });
 
+test('GET /v1/recent leaves the payer out when the grant fund or the allowance biller paid', async () => {
+  for (const over of [{ fundAddress: '0xAbC' }, { allowAddress: '0xaBc' }] as Array<Partial<DoorDeps>>) {
+    const d = await start(fakeHost(), over);
+    try {
+      assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS })).status, 200);
+      assert.equal((await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'x-test-payer': '0xabc' })).status, 200);
+      const recent = (await (await d.get('/v1/recent')).json()) as Array<Record<string, unknown>>;
+      assert.deepEqual(recent, [{ id: LEASE.slice(0, 8), createdAt: 1_000_000, ticks: 1, state: 'running' }]);
+    } finally {
+      d.close();
+    }
+  }
+  const d = await start(fakeHost(), { fundAddress: '0xdef' });
+  try {
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS })).status, 200);
+    assert.equal((await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'x-test-payer': '0xAbC' })).status, 200);
+    const recent = (await (await d.get('/v1/recent')).json()) as Array<Record<string, unknown>>;
+    assert.deepEqual(recent, [{ id: LEASE.slice(0, 8), createdAt: 1_000_000, ticks: 1, payer: '0xabc', state: 'running' }]);
+  } finally {
+    d.close();
+  }
+});
+
 test('readBudget: 40 free reads, 8 more per tick, and one per paid minute', () => {
   assert.equal(readBudget(0, 30), 40);
   assert.equal(readBudget(1, 30), 48);

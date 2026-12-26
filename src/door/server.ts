@@ -978,8 +978,11 @@ export function doorApp(deps: DoorDeps): express.Express {
   });
 
   // The newest leases a renter paid for, from the ledger: a short id (a full id reads the lease), the
-  // payer, and the state and landing the door last saw, never a paid host read.
+  // payer, and the state and landing the door last saw, never a paid host read. The fund's and the
+  // biller's wallets are Charter's, not the renter's, so a lease they paid names no payer (as a receipt
+  // names none).
   app.get('/v1/recent', (_req, res) => {
+    const notRenters = [deps.fundAddress, deps.allowAddress].map((a) => a?.toLowerCase());
     const rows = ledger
       .all()
       .filter((l) => l.ticksPaidByRenter > 0)
@@ -987,11 +990,12 @@ export function doorApp(deps: DoorDeps): express.Express {
       .slice(0, RECENT_LEASES)
       .map((l) => {
         const seen = statuses.get(l.leaseId)?.lease;
+        const payer = l.payer;
         return {
           id: l.leaseId.slice(0, 8),
           createdAt: l.createdAt,
           ticks: l.ticksPaidByRenter,
-          ...(l.payer ? { payer: l.payer } : {}),
+          ...(payer && !notRenters.includes(payer.toLowerCase()) ? { payer } : {}),
           ...(seen ? { state: seen.state } : {}),
           ...(seen?.landing ? { landing: seen.landing } : {}),
         };
