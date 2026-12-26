@@ -342,7 +342,7 @@ async function offersCommand(rest: string[], env: Env, d: CliDeps): Promise<numb
     // One line, plain: the offer id and image names are the host's own text (plain()).
     d.out(
       plain(
-          [
+        [
           o.offerId,
           `${formatUsdc(BigInt(o.tickPrice))} USDC per ${o.intervalSeconds}s tick`,
           `${o.cpu} cpu ${o.memoryMiB} MiB`,
@@ -350,7 +350,7 @@ async function offersCommand(rest: string[], env: Env, d: CliDeps): Promise<numb
           `images ${o.images.join(',')}`,
           ...(o.rattle ? [`rattle ${o.rattle.join(',')}`] : []),
           ...(o.home ? [`home ${o.home.diskGiB} GiB, ${o.home.free ?? '?'} of ${o.home.slots} free`] : []),
-        o.hiddenHost ? 'hidden host' : 'host not hidden',
+          o.hiddenHost ? 'hidden host' : 'host not hidden',
           `expires ${new Date(o.expiresAt).toISOString()}`,
         ].join('  '),
       ).replace(/\n/g, ' '),
