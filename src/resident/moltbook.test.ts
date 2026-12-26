@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MoltbookChallengeMissingError, MoltbookClient, MoltbookError, MoltbookUnknownResultError, MOLTBOOK_API } from './moltbook.js';
 
@@ -258,6 +258,28 @@ test('every fetch passes redirect error', async () => {
   assert.equal(calls[0].init.redirect, 'error');
 });
 
+test('an answer that never sends headers times out instead of hanging', async () => {
+  // The fake models the deadline signal firing: it only settles by
+  // rejecting with the TimeoutError an aborted fetch produces, and it
+  // asserts the client actually passed an abort signal to wait on.
+  let sawSignal = false;
+  const fn = (async (_url: unknown, init?: RequestInit) => {
+    sawSignal = init?.signal instanceof AbortSignal;
+    throw new DOMException('The operation timed out.', 'TimeoutError');
+  }) as unknown as typeof fetch;
+  await assert.rejects(
+    new MoltbookClient('k', fn).home(),
+    (e: unknown) => e instanceof MoltbookError && e.status === 0 && /timed out waiting for an answer/.test(e.message) && !/may already have been processed/.test(e.message),
+    'a pre-headers stall is named as a timeout, not a generic network error',
+  );
+  assert.equal(sawSignal, true, 'the fetch carries the deadline signal');
+  await assert.rejects(
+    new MoltbookClient('k', fn).createPost('agents', 'T', 'B'),
+    (e: unknown) => e instanceof MoltbookError && /timed out waiting for an answer; the request may already have been processed, do not retry it blindly/.test(e.message),
+    'a timed-out mutating call warns against a blind retry',
+  );
+});
+
 test('comment: the live shape (2026-12-13) has no verification_required flag; a pending status with a challenge is a challenge', async () => {
   // What POST /posts/:id/comments answered on 2026-12-13: no flag anywhere, the challenge under comment.verification.
   const live = {
@@ -290,4 +312,184 @@ test('comment: a verified status with no challenge is published', async () => {
 test('a repeat that Moltbook answers with the earlier item is an error, not a missing challenge', async () => {
   const { fn } = fake([{ status: 200, body: { success: true, already_existed: true, post: { id: 'p1', verification_status: 'pending' } } }]);
   await assert.rejects(new MoltbookClient('k', fn).createPost('agents', 'T', 'B'), (e: unknown) => e instanceof MoltbookError && e.status === 409 && /already exists as p1/.test(e.message));
+});
+
+test('an answer past 8 MiB is stopped, not buffered whole', async () => {
+  let cancelled = false;
+  const chunk = new TextEncoder().encode(' '.repeat(64 * 1024));
+  const body = new ReadableStream<Uint8Array>({
+    type: 'bytes',
+    pull(controller) {
+      const view = controller.byobRequest?.view;
+      if (view) {
+        new Uint8Array(view.buffer, view.byteOffset, view.byteLength).fill(0x20);
+        controller.byobRequest.respond(view.byteLength);
+      } else {
+        controller.enqueue(new TextEncoder().encode(' '.repeat(64 * 1024)));
+      }
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const fn = (async () => new Response(body, { headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch;
+  await assert.rejects(new MoltbookClient('k', fn).home(), (e: unknown) => e instanceof MoltbookError && /over the answer cap/.test(e.message), 'an over-cap answer is named as over-cap, not as malformed JSON');
+  assert.equal(cancelled, true, 'the reader is cancelled once the cap is crossed');
+  const declared = (async () =>
+    new Response('{}', { headers: { 'content-type': 'application/json', 'content-length': String(16 * 1024 * 1024) } })) as unknown as typeof fetch;
+  await assert.rejects(new MoltbookClient('k', declared).home(), MoltbookError, 'a declared length over the cap is refused before reading');
+  const respelled = (async () =>
+    new Response('{}', { headers: { 'content-type': 'application/json', 'content-encoding': 'Identity', 'content-length': String(16 * 1024 * 1024) } })) as unknown as typeof fetch;
+  await assert.rejects(new MoltbookClient('k', respelled).home(), MoltbookError, 'a respelled Identity encoding still refuses a declared length over the cap before reading');
+  const hangingDeclared = (async () =>
+    new Response(new ReadableStream<Uint8Array>({ cancel: () => new Promise<void>(() => undefined) }), {
+      headers: { 'content-type': 'application/json', 'content-length': String(16 * 1024 * 1024) },
+    })) as unknown as typeof fetch;
+  await assert.rejects(new MoltbookClient('k', hangingDeclared).home(), MoltbookError, 'a hanging cancel on the declared-length refusal does not hang home()');
+  const broken = (async () => new Response(new ReadableStream<Uint8Array>({ type: 'bytes', pull(controller) { controller.error(new Error('mid-body')); } }), { headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch;
+  await assert.rejects(new MoltbookClient('k', broken).home(), (e: unknown) => e instanceof MoltbookError && /could not be read to the end/.test(e.message), 'a mid-body read error is named as a read failure, not as malformed JSON');
+  const overCapPost = (async () =>
+    new Response('{}', { status: 500, headers: { 'content-type': 'application/json', 'content-length': String(16 * 1024 * 1024) } })) as unknown as typeof fetch;
+  await assert.rejects(
+    new MoltbookClient('k', overCapPost).createPost('agents', 'T', 'B'),
+    (e: unknown) => e instanceof MoltbookError && e.status === 500 && /over the answer cap/.test(e.message) && /may already have been processed, do not retry it blindly/.test(e.message),
+    'an over-cap answer to a mutating call keeps its status and warns against a blind retry',
+  );
+  let pulls = 0;
+  let defaultCancelled = false;
+  const defaultBody = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulls += 1;
+      controller.enqueue(new Uint8Array(64 * 1024 * 1024).fill(0x61));
+    },
+    cancel() {
+      defaultCancelled = true;
+    },
+  });
+  const defaultFn = (async () => new Response(defaultBody, { headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch;
+  await assert.rejects(new MoltbookClient('k', defaultFn).home(), (e: unknown) => e instanceof MoltbookError && /could not be read within bounds/.test(e.message) && !/over the answer cap/.test(e.message), 'a non-BYOB answer is refused unread, named unreadable not over-cap');
+  assert.equal(defaultCancelled, true, 'the non-BYOB body is cancelled without being read');
+  assert.ok(pulls <= 1, `pulled ${pulls} times, the oversized chunk is never drained`);
+  const bom = fake([{ raw: '\uFEFF{}' }]);
+  await new MoltbookClient('k', bom.fn).home(); // a BOM-prefixed answer parses, as it did via res.text()
+});
+
+test('an answer in one oversized chunk is pulled in bounded reads, and a hanging cancel does not hang home()', async () => {
+  let pulled = 0;
+  const body = new ReadableStream<Uint8Array>({
+    type: 'bytes',
+    pull(controller) {
+      const view = controller.byobRequest?.view;
+      if (view) {
+        pulled += view.byteLength;
+        new Uint8Array(view.buffer, view.byteOffset, view.byteLength).fill(0x61);
+        controller.byobRequest.respond(view.byteLength);
+      } else {
+        pulled += 64 * 1024 * 1024;
+        controller.enqueue(new Uint8Array(64 * 1024 * 1024).fill(0x61));
+      }
+    },
+    cancel() {
+      return new Promise<void>(() => undefined); // never settles
+    },
+  });
+  const fn = (async () => new Response(body, { headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch;
+  await assert.rejects(new MoltbookClient('k', fn).home(), (e: unknown) => e instanceof MoltbookError && /over the answer cap/.test(e.message));
+  assert.ok(pulled <= 8 * 1024 * 1024 + 64 * 1024, `pulled ${pulled}, bounded by the cap plus one read view`);
+});
+
+test('an endless empty-chunk answer is refused instead of looping', async () => {
+  // Modelled with a fake reader: a BYOB respond(0) is EOF, so only a
+  // reader resolving empty chunks immediately can spin the loop.
+  let reads = 0;
+  let cancelled = false;
+  const fn = (async () => ({
+    status: 200,
+    ok: true,
+    headers: new Headers({ 'content-type': 'application/json' }),
+    body: {
+      getReader: () => ({
+        read: async () => { reads += 1; return { done: false, value: new Uint8Array(0) }; },
+        cancel: async () => { cancelled = true; },
+        releaseLock: () => undefined,
+      }),
+      cancel: async () => undefined,
+    },
+  })) as unknown as typeof fetch;
+  await assert.rejects(
+    new MoltbookClient('k', fn).home(),
+    (e: unknown) => e instanceof MoltbookError && /could not be read to the end/.test(e.message),
+    'an endless empty-chunk body is named as a read failure, not a hang',
+  );
+  assert.ok(reads <= 1025, `refused after ${reads} empty reads, bounded`);
+  assert.equal(cancelled, true, 'the spinning reader was cancelled');
+});
+
+test('more than a hundred empty chunks before the data still read the answer', async () => {
+  // A BYOB respond(0) is EOF, so empty chunks are modelled with a fake
+  // reader like the interleaved test below.
+  let step = 0;
+  const data = new TextEncoder().encode(JSON.stringify({ activity: [] }));
+  const fn = (async () => ({
+    status: 200,
+    ok: true,
+    headers: new Headers({ 'content-type': 'application/json' }),
+    body: {
+      getReader: () => ({
+        read: async () => {
+          const at = step++;
+          if (at < 150) return { done: false, value: new Uint8Array(0) };
+          if (at === 150) return { done: false, value: data };
+          return { done: true, value: undefined };
+        },
+        cancel: async () => undefined,
+        releaseLock: () => undefined,
+      }),
+      cancel: async () => undefined,
+    },
+  })) as unknown as typeof fetch;
+  assert.deepEqual(await new MoltbookClient('k', fn).home(), { activity: [] });
+});
+
+test('empty chunks interleaved with data are progress, not a stalled read', async () => {
+  const payload = new TextEncoder().encode(JSON.stringify({ activity_on_your_posts: [], pad: 'x'.repeat(200) }));
+  let step = 0;
+  const fn = (async () => ({
+    status: 200,
+    ok: true,
+    headers: new Headers({ 'content-type': 'application/json' }),
+    body: {
+      getReader: () => ({
+        read: async () => {
+          const at = step++;
+          if (at >= payload.length * 2) return { done: true, value: undefined };
+          return at % 2 === 0
+            ? { done: false, value: new Uint8Array(0) }
+            : { done: false, value: payload.subarray(at >> 1, (at >> 1) + 1) };
+        },
+        cancel: async () => undefined,
+        releaseLock: () => undefined,
+      }),
+      cancel: async () => undefined,
+    },
+  })) as unknown as typeof fetch;
+  assert.deepEqual(await new MoltbookClient('k', fn).home(), { activity: [] });
+});
+
+test('a trickling Moltbook answer hits the read deadline instead of hanging home()', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const body = new ReadableStream<Uint8Array>({ type: 'bytes', pull() { /* never delivers */ } });
+    const fn = (async () => new Response(body, { headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch;
+    const pending = assert.rejects(
+      new MoltbookClient('k', fn).home(),
+      (e: unknown) => e instanceof MoltbookError && /could not be read to the end/.test(e.message),
+      'a body that never delivers the next chunk is a read failure at the deadline',
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    mock.timers.tick(20_000);
+    await pending;
+  } finally {
+    mock.timers.reset();
+  }
 });
