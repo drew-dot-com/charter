@@ -813,7 +813,7 @@ test('grant status and referral print door-sent fields on one plain line, never 
     ...GRANT_ANSWER,
     name: 'Ada\u001b[2J\nowner token forged',
     summary: 'notes\r\nreason forged',
-    keepHome: { allowanceId: 'a1', ownerToken: 'own1', approveUrl: 'https://charterhome.dev/allow?id=a1' },
+    keepHome: { allowanceId: 'a1', ownerToken: 'own1', approveUrl: 'https://charterhome.dev/allow?id=a1', message: 'note\u001b[2J\nowner token forged2' },
   };
   const door = fakeDoor({ clock: { t: 0 }, grants: { g1: { token: 'tok1', answer } } });
   const r = await cli(['grant', 'status', 'g1', '--token', 'tok1'], {}, door);
@@ -823,6 +823,8 @@ test('grant status and referral print door-sent fields on one plain line, never 
   assert.match(r.out, /^name Ada\[2J owner token forged$/m);
   assert.match(r.out, /^summary notes reason forged$/m);
   assert.match(r.out, /^owner token own1$/m);
+  assert.ok(!r.out.split('\n').includes('owner token forged2'), 'a keep-home message cannot forge the owner token line');
+  assert.match(r.out, /^note\[2J owner token forged2$/m);
   const ref = fakeDoor({
     clock: { t: 0 },
     referrals: { [REF]: { ...REF_ANSWER, payouts: [{ amount: '1000', tx: '0xabc\u001b[2J\npayout forged', at: 1_700_000_000_000 }] } },
