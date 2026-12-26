@@ -339,18 +339,21 @@ async function offersCommand(rest: string[], env: Env, d: CliDeps): Promise<numb
     return 0;
   }
   for (const o of offers) {
+    // One line, plain: the offer id and image names are the host's own text (plain()).
     d.out(
-      [
-        o.offerId,
-        `${formatUsdc(BigInt(o.tickPrice))} USDC per ${o.intervalSeconds}s tick`,
-        `${o.cpu} cpu ${o.memoryMiB} MiB`,
-        ...(o.job ? [`jobs ${o.job.cpu} cpu ${o.job.memoryMiB} MiB`] : []),
-        `images ${o.images.join(',')}`,
-        ...(o.rattle ? [`rattle ${o.rattle.join(',')}`] : []),
-        ...(o.home ? [`home ${o.home.diskGiB} GiB, ${o.home.free ?? '?'} of ${o.home.slots} free`] : []),
+      plain(
+          [
+          o.offerId,
+          `${formatUsdc(BigInt(o.tickPrice))} USDC per ${o.intervalSeconds}s tick`,
+          `${o.cpu} cpu ${o.memoryMiB} MiB`,
+          ...(o.job ? [`jobs ${o.job.cpu} cpu ${o.job.memoryMiB} MiB`] : []),
+          `images ${o.images.join(',')}`,
+          ...(o.rattle ? [`rattle ${o.rattle.join(',')}`] : []),
+          ...(o.home ? [`home ${o.home.diskGiB} GiB, ${o.home.free ?? '?'} of ${o.home.slots} free`] : []),
         o.hiddenHost ? 'hidden host' : 'host not hidden',
-        `expires ${new Date(o.expiresAt).toISOString()}`,
-      ].join('  '),
+          `expires ${new Date(o.expiresAt).toISOString()}`,
+        ].join('  '),
+      ).replace(/\n/g, ' '),
     );
   }
   return 0;
