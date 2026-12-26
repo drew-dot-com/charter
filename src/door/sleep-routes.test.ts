@@ -284,6 +284,45 @@ test('a host that answers an empty sleep call with a wake that is due leaves nob
   }
 });
 
+test('an older sleep answer that lands after a wake does not put the sleeping lease back in front of reads', async () => {
+  let statuses = 0;
+  let hold = false;
+  let due = false;
+  let release = () => undefined as void;
+  let entered = () => undefined as void;
+  const d = await rig({ api: (real) => ({ ...real,
+    status: async (...a: Parameters<HostApi['status']>) => { statuses++; return real.status(...a); },
+    // The host finished starting the box before it answered the wake.
+    wake: async (id) => { const lease = await real.wake!(id); return { ...lease, sleep: { ...lease.sleep!, phase: 'awake' as const } }; },
+    sleep: async (id, ask) => {
+      const lease = await real.sleep!(id, ask);
+      if (hold) { hold = false; entered(); await new Promise<void>((r) => { release = r; }); }
+      return due ? { ...lease, sleep: { ...lease.sleep!, wakeAt: d.host.clock.t } } : lease;
+    },
+  }) });
+  try {
+    const id = await d.rent(3);
+    // The sleep reaches the host first, but its answer is held; the wake is newer and answers first.
+    for (const waking of [false, true]) {
+      due = waking;
+      hold = true;
+      const atHost = new Promise<void>((r) => { entered = r; });
+      const older = d.req('POST', `/v1/leases/${id}/sleep`, {});
+      await atHost;
+      const w = await d.req('POST', `/v1/leases/${id}/wake`, {});
+      assert.equal(w.status, 200);
+      const before = statuses;
+      release();
+      assert.equal((await older).status, waking ? 409 : 200);
+      const read = await d.req('GET', `/v1/leases/${id}`);
+      assert.equal(read.body.lease.sleep.wakeAt, d.host.clock.t, 'the read shows the wake, not the older sleep');
+      assert.equal(statuses, before, 'and the wake the door already saw is served without another host read');
+    }
+  } finally {
+    d.close();
+  }
+});
+
 test('a sleep whose answer is lost counts nothing until the host says that the home is asleep, two minutes on', async () => {
   let lose = true;
   const d = await rig({ api: (real) => ({ ...real, sleep: async (id, ask) => { const l = await real.sleep!(id, ask); if (lose) throw new Error('lost'); return l; } }) });

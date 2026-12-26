@@ -44,7 +44,7 @@ export interface SleepRoutesDeps {
  */
 export function mountSleep(app: express.Express, d: SleepRoutesDeps): void {
   const allow = slidingLimit(d.now, SLEEP_CALLS_PER_HOUR, HOUR_MS);
-  /** The newest call of a lease: an older one's answer changes no mark or record after it. */
+  /** The newest call of a lease: an older one's answer changes no mark, record or seen lease after it. */
   const newest = new Map<string, symbol>();
   const refused = (e: unknown): boolean => e instanceof HostError && (e.status === 404 || (e.status === 409 && (e.error === 'sleep_off' || REFUSALS.has(e.error))));
 
@@ -52,7 +52,7 @@ export function mountSleep(app: express.Express, d: SleepRoutesDeps): void {
    * Sends one call and keeps the sleep record true whatever becomes of it: it counts no sleep while the call is out, or
    * after an answer that was lost, is put back when the host refuses, and is `done`'s once the host has said yes.
    */
-  const recorded = async (id: string, send: () => Promise<Lease>, done: (before: SleepRecord | undefined, sent: number, lease: Lease) => SleepRecord | undefined, undo: () => void = () => undefined): Promise<Lease> => {
+  const recorded = async (id: string, send: () => Promise<Lease>, done: (before: SleepRecord | undefined, sent: number, lease: Lease) => SleepRecord | undefined, undo: () => void = () => undefined): Promise<{ lease: Lease; current: boolean }> => {
     const before = d.record(id);
     const sent = d.now();
     const call = Symbol(id);
@@ -60,8 +60,9 @@ export function mountSleep(app: express.Express, d: SleepRoutesDeps): void {
     d.setRecord(id, calling(before, sent));
     try {
       const lease = await send();
-      if (newest.get(id) === call && isLeaseOf(id, lease)) d.setRecord(id, done(before, sent, lease));
-      return lease;
+      const current = newest.get(id) === call;
+      if (current && isLeaseOf(id, lease)) d.setRecord(id, done(before, sent, lease));
+      return { lease, current };
     } catch (e) {
       if (newest.get(id) === call && refused(e)) {
         d.setRecord(id, before);
@@ -73,16 +74,16 @@ export function mountSleep(app: express.Express, d: SleepRoutesDeps): void {
     }
   };
 
-  const handle = (call: (api: HostApi, id: string, req: express.Request, res: express.Response) => Promise<Lease> | undefined): express.RequestHandler => async (req, res) => {
+  const handle = (call: (api: HostApi, id: string, req: express.Request, res: express.Response) => Promise<{ lease: Lease; current: boolean }> | undefined): express.RequestHandler => async (req, res) => {
     const id = d.known(req, res);
     if (!id) return;
     if (!allow(id)) return void res.status(429).json({ error: 'rate_limited' });
     try {
       const asked = call(d.api(id), id, req, res);
       if (!asked) return;
-      const lease = await asked;
+      const { lease, current } = await asked;
       if (!isLeaseOf(id, lease)) return void res.status(502).json({ error: 'bad_host_answer' });
-      d.seen(id, lease);
+      if (current) d.seen(id, lease);
       res.json({ lease: d.shown(id, lease) });
     } catch (e) {
       if (!(e instanceof HostError)) return void res.status(502).json({ error: 'host_unreachable' });
@@ -109,10 +110,10 @@ export function mountSleep(app: express.Express, d: SleepRoutesDeps): void {
       // A home that slept before the door kept records may have a schedule that only the host knows.
       (before, sent, lease) => fellAsleep(before ?? (first ? undefined : { slept: 0, unsure: sent }), sent, d.now(), ask, lease.sleep),
       () => { if (first) d.notSlept(id); },
-    ).then((lease) => {
+    ).then(({ lease, current }) => {
       // Nothing is counted for such a home, so its hours may be paid as awake: the renter hears that it wakes, and asks again.
-      if (ask.wakeAt !== undefined || !isLeaseOf(id, lease) || !wakeIsDue(lease.sleep, d.now()) || surelyAsleep(d.record(id), d.now())) return lease;
-      d.seen(id, lease);
+      if (ask.wakeAt !== undefined || !isLeaseOf(id, lease) || !wakeIsDue(lease.sleep, d.now()) || surelyAsleep(d.record(id), d.now())) return { lease, current };
+      if (current) d.seen(id, lease);
       throw new HostError(409, 'waking');
     });
   }));
