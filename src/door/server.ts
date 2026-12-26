@@ -1796,8 +1796,14 @@ export function doorApp(deps: DoorDeps): express.Express {
       if (parsed.payTo !== wallet) return void res.status(422).json({ error: 'card_wallet_mismatch' });
       // Listing again from the same wallet keeps its count and start; a new wallet starts over.
       const prev = residents.store.get(homeId);
-      const same = prev !== undefined && prev.wallet === wallet;
-      residents.store.put({ homeId, leaseId: id, web, category, wallet, listedAt: same ? prev.listedAt : now(), selfPaidHours: same ? prev.selfPaidHours : 0, cardSeenAt: now() });
+      // A legacy persisted listing can carry a mixed-case stored wallet
+      // (countTick and put's sameCard already compare case-insensitively),
+      // so the same-wallet check must too, or a relist wipes its age/count.
+      const same = prev !== undefined && typeof prev.wallet === 'string' && prev.wallet.toLowerCase() === wallet;
+      // The card was just fetched and validated above, so this write
+      // explicitly marks a successful validation: put clears any old
+      // cardFailingSince instead of the verified listing inheriting it.
+      residents.store.put({ homeId, leaseId: id, web, category, wallet, listedAt: same ? prev.listedAt : now(), selfPaidHours: same ? prev.selfPaidHours : 0, cardSeenAt: now() }, { cardVerified: true });
       // An alert that fails, throws or rejects never fails the listing.
       const msg = `resident listed: ${web} (${category})`;
       void Promise.resolve()
@@ -1810,8 +1816,28 @@ export function doorApp(deps: DoorDeps): express.Express {
       const id = known(req, res);
       if (!id) return;
       const homeId = ledger.get(id)?.homeId;
-      if (homeId) residents.store.remove(homeId);
-      res.json({ listed: false });
+      // Only the lease that made the listing unlists it: a home outlives its leases, and an
+      // earlier lease's id must not take down a later lease's listing. The answer is this
+      // lease's own listing state, idempotent whether or not it ever listed. A listing whose
+      // lease has ended is already hidden from GET /v1/residents (leaseLive filter there),
+      // and a successor lease listing the home replaces the entry, so no orphan is served.
+      const removed = homeId ? residents.store.removeIfLease(homeId, id) : false;
+      // `removed: true` necessarily tells this lease's holder its own
+      // listing existed — intentional, it is the lease's own state.
+      // `removed` distinguishes "this lease unlisted its own listing" from
+      // "this lease had no listing to remove"; `listed: false` and
+      // `thisLeaseListed: false` are lease-scoped: they say this lease has
+      // no listing, nothing about the home. `removed: false` deliberately
+      // does not say whether the home is listed under another lease or not
+      // listed at all, so clients must not read it as "the home is
+      // unlisted". Availability trade-off, stated here at the route: the
+      // store lockfile is best-effort — past its short deadline (or on
+      // lock-setup failure) the mutator runs unlocked with a console.warn
+      // rather than failing the unlist, so under contention a stale-lease
+      // DELETE can still race a fresh listing's write; that window is the
+      // accepted price of never making unlisting impossible (see
+      // removeIfLease/withLock in residents.ts).
+      res.json({ listed: false, thisLeaseListed: false, removed });
     });
 
     app.get('/v1/residents', (req, res) => {

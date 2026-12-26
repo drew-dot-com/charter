@@ -394,7 +394,10 @@ export async function main(argv, env) {
   if (cmd === 'unlist') {
     const r = await unlistHome({ door, leaseId: leaseOf() }, { fetch });
     if (r.status === 200) {
-      console.log('unlisted');
+      // `removed: false` is the lease-scoped no-op: this lease made no
+      // listing, so nothing was taken down (another lease's listing can
+      // still stand). Older doors omit the field; keep `unlisted` there.
+      console.log(r.body?.removed === false ? 'no listing by this lease to remove' : 'unlisted');
       return 0;
     }
     console.error(`unlist refused ${r.status}: ${r.body?.error}`);

@@ -417,6 +417,15 @@ test('main unlist: 200 prints unlisted and exits 0 with a DELETE', async () => {
   assert.equal(r.calls[0].init.method, 'DELETE');
 });
 
+test('main unlist: removed false reports the lease-scoped no-op, removed true still prints unlisted', async () => {
+  const noop = await runMain(['unlist', '--lease', LEASE], 200, { listed: false, thisLeaseListed: false, removed: false });
+  assert.equal(noop.code, 0);
+  assert.deepEqual(noop.out, ['no listing by this lease to remove']);
+  const removed = await runMain(['unlist', '--lease', LEASE], 200, { listed: false, thisLeaseListed: false, removed: true });
+  assert.equal(removed.code, 0);
+  assert.deepEqual(removed.out, ['unlisted']);
+});
+
 test('main unlist: a refusal prints it and exits 1', async () => {
   const r = await runMain(['unlist', '--lease', LEASE], 404, { error: 'not_listed' });
   assert.equal(r.code, 1);

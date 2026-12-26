@@ -9,7 +9,7 @@ import type { HostApi, OpenResult, TickResult } from '../tenant/host-api.js';
 import { HOURLY, listedRegistry } from '../tenant/test-host.js';
 import type { Lease, Micro, Offer } from '../types.js';
 import { DoorLedger } from './ledger.js';
-import { ResidentStore } from './residents.js';
+import { CARD_GRACE_MS, ResidentStore, checkResidents } from './residents.js';
 import { doorApp, type DoorDeps } from './server.js';
 import { homeIdOf, normalizeSshKeys } from '../jobs.js';
 
@@ -112,6 +112,8 @@ test('a listed home appears at /v1/residents with the door\'s facts and no lease
     assert.equal(row.firstParty, true);
     assert.equal(row.cardSeenAt, d.clock.t);
     assert.equal(text.includes(id), false);
+    assert.equal('generation' in row, false);
+    assert.equal(text.includes(String(d.store.get(HOME)!.generation)), false);
   });
 });
 
@@ -263,12 +265,47 @@ test('DELETE unlists, and answers 200 whether or not it was listed', async () =>
     const del = () => fetch(d.base + `/v1/leases/${id}/listing`, { method: 'DELETE' });
     let r = await del();
     assert.equal(r.status, 200);
-    assert.deepEqual(await r.json(), { listed: false });
+    assert.deepEqual(await r.json(), { listed: false, thisLeaseListed: false, removed: false });
     assert.equal((await d.list(id)).status, 201);
     r = await del();
     assert.equal(r.status, 200);
+    assert.deepEqual(await r.json(), { listed: false, thisLeaseListed: false, removed: true });
     assert.equal(d.store.all().length, 0);
     assert.equal((await fetch(d.base + '/v1/leases/' + 'f'.repeat(32) + '/listing', { method: 'DELETE' })).status, 404);
+  });
+});
+
+test('DELETE from another lease of the same home leaves the listing lease\'s entry in place', async () => {
+  await withDoor({}, async (d) => {
+    // Only the successor needs 24 paid hours to list; a 24-hour predecessor would
+    // exhaust the frozen clock's 30-tick limit before the successor is rented.
+    const id = await d.home(1);
+    // The first lease ends, and the same home is rented again under a successor lease
+    // (same ssh key): the successor makes the listing. The old lease id is a capability
+    // for that lease only, not for the listing the successor made. (Renting the successor
+    // while the first lease is still active is refused home_in_use on current main, so the
+    // fixture ends the first lease first, through the ledger's normal stop.)
+    d.ledger.stop(id);
+    const other = await d.home();
+    assert.notEqual(other, id);
+    assert.equal((await d.list(other)).status, 201);
+    const r = await fetch(d.base + `/v1/leases/${id}/listing`, { method: 'DELETE' });
+    assert.equal(r.status, 200);
+    assert.deepEqual(await r.json(), { listed: false, thisLeaseListed: false, removed: false });
+    assert.equal(d.store.all().length, 1);
+    assert.equal(d.store.get(HOME)!.leaseId, other);
+    // A lease with no home at all (a plain job) likewise leaves it in place.
+    const j = await d.post('/v1/rent', { offerId: `${OFFER.hostId}:${OFFER.id}`, urls: ['https://example.com/a'] });
+    assert.equal(j.status, 200);
+    const job = ((await j.json()) as { leaseId: string }).leaseId;
+    const rj = await fetch(d.base + `/v1/leases/${job}/listing`, { method: 'DELETE' });
+    assert.equal(rj.status, 200);
+    assert.deepEqual(await rj.json(), { listed: false, thisLeaseListed: false, removed: false });
+    assert.equal(d.store.all().length, 1);
+    assert.equal(d.store.get(HOME)!.leaseId, other);
+    // The listing lease itself still unlists.
+    assert.equal((await fetch(d.base + `/v1/leases/${other}/listing`, { method: 'DELETE' })).status, 200);
+    assert.equal(d.store.all().length, 0);
   });
 });
 
@@ -346,6 +383,23 @@ test('listing again from the same wallet keeps selfPaidHours and listedAt; a new
   });
 });
 
+test('relisting a legacy mixed-case stored wallet from the same wallet keeps listedAt and selfPaidHours', async () => {
+  await withDoor({}, async (d) => {
+    const id = await d.home();
+    assert.equal((await d.list(id)).status, 201);
+    const listedAt = d.store.get(HOME)!.listedAt;
+    assert.equal((await d.tick(id, 24, WALLET)).status, 200);
+    assert.equal(d.store.get(HOME)!.selfPaidHours, 1);
+    // A legacy persisted row can still carry the checksummed spelling.
+    d.store.get(HOME)!.wallet = WALLET;
+    d.clock.t += 6_000;
+    assert.equal((await d.list(id, { category: 'search', wallet: WALLET })).status, 201);
+    assert.equal(d.store.get(HOME)!.listedAt, listedAt);
+    assert.equal(d.store.get(HOME)!.selfPaidHours, 1);
+    assert.equal(d.store.get(HOME)!.wallet, WALLET.toLowerCase());
+  });
+});
+
 test('firstParty holds for a first-party listed wallet after another wallet pays, and for a first-party payer', async () => {
   const firstOf = async (d: Awaited<ReturnType<typeof start>>) => ((await (await d.residents()).json()) as { firstParty: boolean }[])[0]!.firstParty;
   await withDoor({ firstParty: [WALLET.toLowerCase()] }, async (d) => {
@@ -360,5 +414,34 @@ test('firstParty holds for a first-party listed wallet after another wallet pays
     assert.equal(await firstOf(d), false);
     assert.equal((await d.tick(id, 24, OTHER)).status, 200);
     assert.equal(await firstOf(d), true);
+  });
+});
+
+test('a verified card recovery starts a fresh grace window after the next failure', async () => {
+  await withDoor({}, async (d) => {
+    const id = await d.home();
+    assert.equal((await d.list(id)).status, 201);
+    const checkUnreachable = () => checkResidents({
+      store: d.store,
+      lease: (leaseId) => d.ledger.get(leaseId),
+      webOff: () => false,
+      fetchCard: async () => { throw new Error('card temporarily unavailable'); },
+      now: () => d.clock.t,
+    });
+    const firstFailure = d.clock.t;
+    await checkUnreachable();
+    assert.equal(d.store.get(HOME)?.cardFailingSince, firstFailure);
+
+    d.clock.t = firstFailure + CARD_GRACE_MS - 60_000;
+    d.state.paidThrough = d.clock.t + HOUR;
+    assert.equal((await d.list(id)).status, 201);
+    assert.equal(d.store.get(HOME)?.cardSeenAt, d.clock.t);
+    assert.equal(d.store.get(HOME)?.cardFailingSince, undefined, 'a verified re-list clears the old failure start');
+
+    d.clock.t = firstFailure + CARD_GRACE_MS;
+    await checkUnreachable();
+    const rows = await (await d.residents()).json() as unknown[];
+    assert.equal(rows.length, 1, 'one transient failure after verified recovery must not unlist the home');
+    assert.equal(d.store.get(HOME)?.cardFailingSince, d.clock.t);
   });
 });
