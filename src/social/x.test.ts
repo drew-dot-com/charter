@@ -120,3 +120,35 @@ test('search asks recent search for original English posts and maps them like me
   assert.equal(u.searchParams.get('max_results'), '10');
   assert.deepEqual(r, { posts: [{ id: '7', text: 'where do I host my agent', authorId: 'u1', authorHandle: 'ada', conversationId: '7', createdAt: Date.parse('2026-11-26T10:00:00.000Z') }], newestId: '7' });
 });
+
+test('search follows next_token while a full page fits the read budget, and says when more is left', async () => {
+  const page = (ids: string[], meta: Record<string, string>) => ({
+    data: ids.map((id) => ({ id, text: 't', author_id: 'u1', conversation_id: id, created_at: '2026-11-26T10:00:00.000Z' })),
+    includes: { users: [{ id: 'u1', username: 'ada' }] },
+    meta,
+  });
+  const bodies = [
+    page(['20', '19'], { newest_id: '20', next_token: 'tok2' }),
+    page(['18', '17'], { newest_id: '18', next_token: 'tok3' }),
+    page(['16'], { newest_id: '16' }),
+  ];
+  const seen: string[] = [];
+  const fetchFn = (async (url: string | URL) => {
+    seen.push(String(url));
+    return new Response(JSON.stringify(bodies[seen.length - 1]), { status: 200 });
+  }) as typeof fetch;
+  const x = new XClient(keys, fetchFn);
+  // Budget for three pages: all of them, newest id from the first, nothing left.
+  const all = await x.search('host my agent', '5', 30);
+  assert.deepEqual(all.posts.map((p) => p.id), ['20', '19', '18', '17', '16']);
+  assert.equal(all.newestId, '20');
+  assert.equal(all.more, undefined);
+  assert.equal(new URL(seen[1]!).searchParams.get('pagination_token'), 'tok2');
+  assert.equal(new URL(seen[1]!).searchParams.get('since_id'), '5');
+  // Budget for one page only: the rest is reported left, not silently dropped.
+  seen.length = 0;
+  const one = await x.search('host my agent', '5', 10);
+  assert.deepEqual(one.posts.map((p) => p.id), ['20', '19']);
+  assert.equal(one.more, true);
+  assert.equal(seen.length, 1);
+});
