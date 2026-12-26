@@ -289,6 +289,65 @@ test('a home body naming charter-hermes reaches the host as that image; an offer
   }
 });
 
+test('a defaulted home image refuses to re-image a paid home; naming another image, or a dropped holder, opens', async () => {
+  const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl you@host';
+  const fresh = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA other@host';
+  const terms = { diskGiB: 10, retentionDays: 30, slots: 2 };
+  const withHermes: Offer = { ...OFFER, images: ['charter-home', 'charter-hermes'], home: terms };
+  const otherHost = 'cd'.repeat(32);
+  const elsewhere: Offer = { ...OFFER, hostId: otherHost, url: 'https://h2.example', images: ['charter-home', 'charter-hermes'], home: terms };
+  const opened: Array<{ image: string; args: Record<string, string> }> = [];
+  let seq = 0;
+  const host = fakeHost({
+    open: async (job) => (opened.push(job), { leaseId: (seq++).toString(16).padStart(32, '0'), state: 'awaiting_first_tick' }),
+  });
+  const registry = listedRegistry(mkdtempSync(join(tmpdir(), 'reg-')), [OFFER.hostId, otherHost]);
+  const d = await start(host, { offers: async () => [withHermes, elsewhere], registry });
+  try {
+    const homeId = homeIdOf(normalizeSshKeys([key])!);
+    d.ledger.open({ leaseId: 'e'.repeat(32), offerId: OFFER_ID, createdAt: 5, offer: snapshotOffer(withHermes), fee: '100', homeId, image: 'charter-hermes' });
+    d.ledger.renterTick('e'.repeat(32), '0xpayer');
+    registry.setHomeHost(homeId, OFFER.hostId);
+    // The image is omitted, so it defaults to charter-home: refused on both open routes, host never asked.
+    const def = await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: [key] } });
+    assert.equal(def.status, 400);
+    assert.deepEqual(await def.json(), { error: 'image_mismatch' });
+    const rent = await d.post('/v1/rent', { offerId: OFFER_ID, home: { sshKeys: [key] } });
+    assert.equal(rent.status, 400);
+    assert.deepEqual(await rent.json(), { error: 'image_mismatch' });
+    assert.deepEqual(opened, []);
+    // Naming another image is a deliberate image change: it opens, on both routes.
+    const named = await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: [key], image: 'charter-home' } });
+    assert.equal(named.status, 200);
+    assert.equal(opened.at(-1)!.image, 'charter-home');
+    const namedRent = await d.post('/v1/rent', { home: { sshKeys: [key], image: 'charter-home' } });
+    assert.equal(namedRent.status, 200);
+    assert.equal(opened.at(-1)!.image, 'charter-home');
+    // The home's own image, and a home with no paid lease yet, open as before.
+    const ok = await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: [key], image: 'charter-hermes' } });
+    assert.equal(ok.status, 200);
+    assert.equal(opened.at(-1)!.image, 'charter-hermes');
+    const freshOpen = await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: [fresh] } });
+    assert.equal(freshOpen.status, 200);
+    assert.equal(opened.at(-1)!.image, 'charter-home');
+    // Once the holder is dropped, a named offer elsewhere opens a fresh home: the dead lease's image
+    // does not refuse it, even with the image omitted.
+    // The named rent above left this home with a lease paid into the future, and the rent route
+    // answers 409 home_in_use for a home that is still running before it ever looks at the
+    // dropped holder: let that paid time lapse first, as the re-pin test does.
+    d.clock.t += 3_600_000;
+    registry.probeResult(OFFER.hostId, false, d.clock.t);
+    registry.probeResult(OFFER.hostId, false, d.clock.t + 1);
+    registry.probeResult(OFFER.hostId, false, d.clock.t + 2);
+    assert.equal(registry.get(OFFER.hostId)!.state, 'dropped');
+    const rehomed = await d.post('/v1/rent', { offerId: `${otherHost}:${OFFER.id}`, home: { sshKeys: [key] } });
+    assert.equal(rehomed.status, 200);
+    assert.equal(opened.at(-1)!.image, 'charter-home');
+  } finally {
+    d.close();
+  }
+});
+
 test('GET /v1/offers lists in the door\'s ranking: a proven 0.95 host before a cheaper new host, a host below the floor next, one waiting for funding last', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'door-rank-'));
   const record = (hostId: string, finished: number, hostFailed: number) => ({

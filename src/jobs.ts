@@ -134,6 +134,15 @@ export function homeJob(normalized: string[], image: string = HOME_IMAGE): JobSp
 }
 
 /**
+ * True when a request body's home names its image, rather than omitting it and taking the charter-home
+ * default jobFromBody applies. The distinction is intent: naming another image is a deliberate image
+ * change, while an omitted one must not silently re-image a home that already runs under another image.
+ */
+export function homeImageExplicit(home: unknown): boolean {
+  return typeof home === 'object' && home !== null && !Array.isArray(home) && (home as { image?: unknown }).image !== undefined;
+}
+
+/**
  * The job a renter's request body asks for: `{ urls: string[] }` for a fetch, `{ python: { script } }` for a
  * script, `{ rattle: { files, prove? } }` for a Rattle crate, `{ home: { sshKeys: string[], image? } }` for a home (image is one of the home images, default charter-home). Exactly one of the four. Null when none is well formed.
  */
