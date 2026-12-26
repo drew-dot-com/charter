@@ -1,4 +1,5 @@
 // The offers the door lists: each listed host's own `GET /v1/offer`, kept fresh.
+import { HOME_IMAGES } from '../images.js';
 import { FIRST_TICK_GRACE_MS } from '../lease.js';
 import { MAX_INTERVAL_SECONDS, offerFromJson } from '../offer.js';
 import type { Offer } from '../types.js';
@@ -14,13 +15,14 @@ export const LISTED_INTERVAL_SECONDS = 3600;
 export const LISTED_MAX_FIRST_TICK_GRACE_SECONDS = FIRST_TICK_GRACE_MS / 1000;
 
 /** Why the door refuses a host's offer. */
-export type OfferRefusal = `status_${number}` | 'pay_to' | 'unparseable' | 'url_mismatch' | 'open_price' | 'status_price' | 'interval' | 'first_tick_grace';
+export type OfferRefusal = `status_${number}` | 'pay_to' | 'unparseable' | 'url_mismatch' | 'open_price' | 'status_price' | 'interval' | 'first_tick_grace' | 'home_image';
 
 /**
  * A host's offer from `GET {url}/v1/offer`, where `url` is the host's normalized URL, or why it is refused: a
  * non-200 answer, a payTo that is not an address, one that does not parse, one that names another host (its
- * `url` or `hostId`), one that prices an open or a status read (the door pays ticks only), or one whose tick
- * is not one hour (the door prices a tick as an hour everywhere, so a shorter tick is not a cheaper hour).
+ * `url` or `hostId`), one that prices an open or a status read (the door pays ticks only), one whose tick
+ * is not one hour (the door prices a tick as an hour everywhere, so a shorter tick is not a cheaper hour), or one that
+ * promises a home (a `home` block) while listing no home image to run it on.
  * Throws when the fetch does.
  */
 export async function checkHostOffer(url: string, f: typeof fetch): Promise<Offer | { refused: OfferRefusal }> {
@@ -46,6 +48,9 @@ export async function checkHostOffer(url: string, f: typeof fetch): Promise<Offe
   if (o.statusPrice !== 0n) return { refused: 'status_price' };
   if (o.intervalSeconds !== LISTED_INTERVAL_SECONDS) return { refused: 'interval' };
   if (o.firstTickGraceSeconds > LISTED_MAX_FIRST_TICK_GRACE_SECONDS) return { refused: 'first_tick_grace' };
+  // A home block is a promise of a durable home: with no home image listed, no home lease can ever open
+  // on this offer, yet the door would list it as offering homes (slots, disk, retention) to renters.
+  if (o.home && !o.images.some((i) => HOME_IMAGES.includes(i))) return { refused: 'home_image' };
   return o;
 }
 
