@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { isAddress } from 'viem';
 import { BOUNTY_CLAIMS_FILE, BountyStore, bountyById } from './bounties.js';
 import { DoorLedger, LEDGER_FILE, type DoorLease } from './ledger.js';
 import { leaseRefOf, RECEIPT_PREFIX, verifyReceipt, type Receipt, type SignedReceipt } from './receipts.js';
@@ -78,6 +79,74 @@ export async function checkNetworkWeek(doc: unknown, ctx: { periodStart: number;
   return { ok: good.size >= NETWORK_GOOD_DAYS, goodDays: good.size, problems };
 }
 
+/** The most of a door answer read for its receipt signer: one address, never megabytes. */
+const MAX_DOOR_BYTES = 64 * 1024;
+
+/** `res`'s text up to `cap` bytes, read a chunk at a time instead of buffered whole; `over` past the cap, reader cancelled. */
+async function answerText(res: Response, cap: number): Promise<{ text: string; over: boolean; unreadable?: boolean }> {
+  const declaredText = res.headers.get('content-length')?.trim() ?? '';
+  const declared = /^\d+$/.test(declaredText) ? BigInt(declaredText) : null;
+  const encoding = res.headers.get('content-encoding')?.trim().toLowerCase();
+  const identity = !encoding || encoding.split(',').every((part) => part.trim() === 'identity');
+  if (identity && declared !== null && declared > BigInt(cap)) {
+    await Promise.race([
+      res.body?.cancel().catch(() => undefined),
+      new Promise((resolve) => { setTimeout(resolve, 250); }),
+    ]);
+    return { text: '', over: true };
+  }
+  if (!res.body) return { text: '', over: false };
+  // A BYOB reader bounds each read itself, so one oversized chunk is
+  // never pulled whole. A default reader ignores the view and would
+  // return the next queued chunk whole, so a body without BYOB is
+  // refused unread instead of counted after the pull.
+  let reader: {
+    read(view?: Uint8Array): Promise<ReadableStreamReadResult<Uint8Array>>;
+    cancel(): Promise<void>;
+    releaseLock(): void;
+  };
+  try {
+    reader = res.body.getReader({ mode: 'byob' }) as typeof reader;
+  } catch {
+    await Promise.race([res.body.cancel().catch(() => undefined), new Promise((resolve) => { setTimeout(resolve, 250); })]);
+    return { text: '', over: false, unreadable: true };
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  let empty = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read(new Uint8Array(Math.min(64 * 1024, cap - size + 1)));
+      if (done) break;
+      if (value.length === 0) {
+        // Empty reads resolve in microtasks: yield so timers run, and
+        // bound them so an endless-empty body fails instead of spinning.
+        if (++empty > 100) {
+          await Promise.race([reader.cancel().catch(() => undefined), new Promise((resolve) => { setTimeout(resolve, 250); })]);
+          return { text: '', over: false, unreadable: true };
+        }
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+        continue;
+      }
+      empty = 0;
+
+      if (size + value.length > cap) {
+        const keep = Uint8Array.from(value.subarray(0, cap - size));
+        if (keep.length) chunks.push(keep);
+        await Promise.race([reader.cancel().catch(() => undefined), new Promise((resolve) => { setTimeout(resolve, 250); })]);
+        return { text: new TextDecoder().decode(Buffer.concat(chunks)), over: true };
+      }
+      size += value.length;
+      // Copy: retaining the view would pin its whole read buffer.
+      chunks.push(Uint8Array.from(value));
+    }
+  } finally {
+    try { reader.releaseLock(); } catch { /* already released */ }
+  }
+  // TextDecoder strips a leading BOM, as res.json() did; Buffer.toString keeps it.
+  return { text: new TextDecoder().decode(Buffer.concat(chunks)), over: false };
+}
+
 export interface CheckDeps {
   fetchText: (url: string) => Promise<string>;
   /** The address the door signs receipts with. */
@@ -91,10 +160,44 @@ export const liveCheckDeps: CheckDeps = {
     return r.text();
   },
   signer: async () => {
-    const r = await fetch('https://charterhome.dev/v1/door');
-    const { receiptSigner } = (await r.json()) as { receiptSigner?: unknown };
-    if (typeof receiptSigner !== 'string') throw new Error('the door names no receipt signer');
-    return receiptSigner;
+    let r: Response;
+    try {
+      r = await fetch('https://charterhome.dev/v1/door', { signal: AbortSignal.timeout(20_000) });
+    } catch (error) {
+      const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+      throw new Error(timedOut ? 'the door timed out when asked for its receipt signer' : 'the door could not be reached for its receipt signer');
+    }
+    if (!r.ok) {
+      await Promise.race([
+        r.body?.cancel().catch(() => undefined),
+        new Promise((resolve) => { setTimeout(resolve, 250); }),
+      ]);
+      throw new Error(`the door answered ${r.status} when asked for its receipt signer`);
+    }
+    let answer: { text: string; over: boolean; unreadable?: boolean };
+    try {
+      answer = await answerText(r, MAX_DOOR_BYTES);
+    } catch (error) {
+      const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+      throw new Error(timedOut ? 'the door timed out when asked for its receipt signer' : 'the door could not be reached for its receipt signer');
+    }
+    if (answer.unreadable) throw new Error('the door answer could not be read within bounds when asked for its receipt signer');
+    if (answer.over) throw new Error('the door answered past the receipt-signer cap');
+    let receiptSigner: unknown;
+    try {
+      receiptSigner = (JSON.parse(answer.text) as { receiptSigner?: unknown }).receiptSigner;
+    } catch {
+      throw new Error('the door answered with no readable receipt signer');
+    }
+    if (typeof receiptSigner !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(receiptSigner.trim()) || /^0x0{40}$/i.test(receiptSigner.trim()))
+      throw new Error('the door names no receipt signer');
+    // A mixed-case signer must carry a valid EIP-55 checksum; an
+    // all-lower/all-upper spelling carries none and is accepted as before.
+    const spelled = receiptSigner.trim();
+    const hex = spelled.slice(2);
+    const checksummed = hex !== hex.toLowerCase() && hex !== hex.toUpperCase();
+    if (checksummed && !isAddress(spelled, { strict: true })) throw new Error('the door names no receipt signer');
+    return receiptSigner.trim().toLowerCase();
   },
 };
 

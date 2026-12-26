@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { HOURLY } from '../tenant/test-host.js';
 import { BOUNTY_CLAIMS_FILE, BountyStore } from './bounties.js';
-import { bountyCheckCommand, checkNetworkWeek, NETWORK_TARGETS } from './bounty-check.js';
+import { bountyCheckCommand, checkNetworkWeek, liveCheckDeps, NETWORK_TARGETS } from './bounty-check.js';
 import { DoorLedger, LEDGER_FILE, snapshotOffer } from './ledger.js';
 import { buildReceipt, leaseRefOf, signReceipt, type ReceiptSigner } from './receipts.js';
 
@@ -129,4 +129,85 @@ test('bounties check: a home that has slept shows the hours settled in the perio
   const c = s.store.add('network-week', { payoutWallet: ME, leaseId: LEASE, url: URL_ }, 't', s.period);
   await s.run(c.claimId, async () => '{}');
   assert.match(s.out.join('\n'), /: 150 paid hours/);
+});
+
+test('the live signer read stops an endless door answer at the cap instead of buffering it whole', async () => {
+  const real = globalThis.fetch;
+  try {
+    const flag: { cancelled?: boolean } = {};
+    globalThis.fetch = (async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          type: 'bytes',
+          pull(controller) {
+            const view = controller.byobRequest?.view;
+            if (view) {
+              new Uint8Array(view.buffer, view.byteOffset, view.byteLength).fill(0x20);
+              controller.byobRequest.respond(view.byteLength);
+            } else {
+              controller.enqueue(new TextEncoder().encode(' '.repeat(16 * 1024)));
+            }
+          },
+          cancel() {
+            flag.cancelled = true;
+          },
+        }),
+      )) as typeof fetch;
+    await assert.rejects(liveCheckDeps.signer(), /past the receipt-signer cap/);
+    assert.equal(flag.cancelled, true, 'the reader is cancelled once the cap is crossed');
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ receiptSigner: ME }), { headers: { 'content-length': String(64 * 1024 * 1024) } })) as typeof fetch;
+    await assert.rejects(liveCheckDeps.signer(), /past the receipt-signer cap/, 'a declared length over the cap is refused before reading');
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ receiptSigner: ME }), { headers: { 'content-length': String(64 * 1024 * 1024), 'content-encoding': 'Identity' } })) as typeof fetch;
+    await assert.rejects(liveCheckDeps.signer(), /past the receipt-signer cap/, 'a respelled Identity encoding still refuses a declared length over the cap before reading');
+    globalThis.fetch = (async () =>
+      new Response(new ReadableStream<Uint8Array>({ cancel: () => new Promise<void>(() => undefined) }), {
+        headers: { 'content-length': String(64 * 1024 * 1024) },
+      })) as typeof fetch;
+    await assert.rejects(liveCheckDeps.signer(), /past the receipt-signer cap/, 'a hanging cancel on the declared-length refusal does not hang signer()');
+    globalThis.fetch = (async () => new Response(JSON.stringify({ receiptSigner: ME }))) as typeof fetch;
+    assert.equal(await liveCheckDeps.signer(), ME);
+    globalThis.fetch = (async () => new Response(JSON.stringify({ receiptSigner: ` ${ME} ` }))) as typeof fetch;
+    assert.equal(await liveCheckDeps.signer(), ME, 'a padded signer reads as the address it names');
+    globalThis.fetch = (async () => new Response(JSON.stringify({ receiptSigner: '0xabc' }))) as typeof fetch;
+    await assert.rejects(liveCheckDeps.signer(), /names no receipt signer/, 'a non-address signer is refused here, not downstream');
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ receiptSigner: '0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe' }))) as typeof fetch;
+    assert.equal(await liveCheckDeps.signer(), '0xde0b295669a9fd93d5f28d9ec85e40f4cb697bae', 'a valid EIP-55 signer reads lowercase');
+    globalThis.fetch = (async () => new Response(JSON.stringify({ receiptSigner: '0xABCDEFABCDEFABCDEFABCDEFABCDEFABCDEFABCD' }))) as typeof fetch;
+    assert.equal(await liveCheckDeps.signer(), '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd', 'an all-uppercase signer reads lowercase');
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ receiptSigner: '0xde0b295669a9FD93d5F28D9Ec85E40f4cb697BAe' }))) as typeof fetch;
+    await assert.rejects(liveCheckDeps.signer(), /names no receipt signer/, 'a broken EIP-55 checksum is refused');
+    globalThis.fetch = (async () => { throw new TypeError('fetch failed'); }) as typeof fetch;
+    await assert.rejects(liveCheckDeps.signer(), /could not be reached/, 'a transport failure is named, not raw');
+    globalThis.fetch = (async () => { throw new DOMException('The operation timed out', 'TimeoutError'); }) as typeof fetch;
+    await assert.rejects(liveCheckDeps.signer(), /timed out/, 'a timeout is named, not raw');
+    globalThis.fetch = (async () => new Response(JSON.stringify({ receiptSigner: ME }), { status: 503 })) as typeof fetch;
+    await assert.rejects(liveCheckDeps.signer(), /answered 503/, 'a non-2xx answer is named by status');
+    globalThis.fetch = (async () => new Response('null')) as typeof fetch;
+    await assert.rejects(liveCheckDeps.signer(), /no readable receipt signer/, 'a JSON null body names no signer');
+    globalThis.fetch = (async () => new Response('[]')) as typeof fetch;
+    await assert.rejects(liveCheckDeps.signer(), /names no receipt signer/, 'a JSON array body names no signer');
+    let pulls = 0;
+    let cancelled = false;
+    globalThis.fetch = (async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            pulls += 1;
+            controller.enqueue(new Uint8Array(64 * 1024 * 1024).fill(0x61));
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+      )) as typeof fetch;
+    await assert.rejects(liveCheckDeps.signer(), /could not be read within bounds/, 'a non-BYOB answer is refused unread and not mislabelled over-cap');
+    assert.equal(cancelled, true, 'the non-BYOB body is cancelled without being read');
+    assert.ok(pulls <= 1, `pulled ${pulls} times, the oversized chunk is never drained`);
+  } finally {
+    globalThis.fetch = real;
+  }
 });
