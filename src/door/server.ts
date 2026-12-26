@@ -11,6 +11,7 @@ import { ALLOWED_MOVES as ALLOWANCE_MOVES, KEEP_HOME_FROM_HOURS, BadMove as Allo
 import { mountMcp } from './mcp.js';
 import { claimPeriod, isRecurring, nextPeriodOpensAt, proofReused, publicRecurring, RECURRING_BOUNTIES, recurringChecks, recurringRefusal, type RecurringId } from './recurring.js';
 import { BOUNTY_DAYS, bountyById, doorChecks, ownerClaim, PENDING_CAP, publicBounty, validateClaim, BOUNTIES, type BountyClaim, type BountyStore } from './bounties.js';
+import { cleanAccess } from '../access.js';
 import { ALLOWED_MOVES, BadMove, ownerView, publicView, readFundPublic, validatePitch, type Grant, type GrantState, type GrantStore } from './grants.js';
 import type { JobSpec, Lease, Micro, Offer } from '../types.js';
 import { DeadlinePassedError, SendTimeoutError } from '../errors.js';
@@ -1499,12 +1500,17 @@ export function doorApp(deps: DoorDeps): express.Express {
     if (!id) return;
     try {
       const said = await hostLease(id);
-      const lease = shown(id, said);
+      const read = shown(id, said);
       const rec = ledger.get(id);
       const asked = rec && floorQuestion(said, rec, now());
       if (!(await timeChecked(id, asked))) return void res.status(503).json({ error: 'retry_later' });
       const offer = rec && offerOfSnapshot(rec.offer);
       const by = paidBy(id);
+      // The host sent the access and this read hands it to whoever holds the lease id, so only a way
+      // in that checks out is repeated (src/access.ts, as the door's MCP tool does); a refused one is
+      // dropped, never forwarded.
+      const access = cleanAccess(read.access);
+      const lease = { ...read, ...(access === undefined ? {} : { access }) };
       res.json({
         lease,
         stopped: rec?.stopped ?? false,

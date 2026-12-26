@@ -270,6 +270,30 @@ test('a home body reaches the host and its access comes back through the door', 
   }
 });
 
+test('the REST lease read repeats only a host-sent way in that checks out', async () => {
+  const home: Offer = { ...OFFER, images: ['charter-job-python', 'charter-home'], home: { diskGiB: 10, retentionDays: 30, slots: 2 } };
+  const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl you@host';
+  const onion = `${'a'.repeat(56)}.anyone`;
+  const access = {
+    ssh: { host: '127.0.0.1', port: 2222, user: 'tenant' },
+    onion: { host: onion, port: 22, user: 'tenant' },
+    http: { url: 'https://169.254.169.254', port: 8080 },
+  };
+  const host = fakeHost({
+    status: async () => lease({ job: { image: 'charter-home', args: { SSH_KEYS: key.split(' ').slice(0, 2).join(' ') } }, homeId: '0123456789abcdef', access }),
+  });
+  const d = await start(host, { offers: async () => [home] });
+  try {
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: [key] } })).status, 200);
+    const body = await (await d.get(`/v1/leases/${LEASE}`)).text();
+    const st = JSON.parse(body) as { lease: Lease };
+    assert.deepEqual(st.lease.access, { onion: { host: onion, port: 22, user: 'tenant' } });
+    assert.ok(!body.includes('127.0.0.1') && !body.includes('169.254.169.254'), 'a refused way in is not repeated anywhere in the answer');
+  } finally {
+    d.close();
+  }
+});
+
 test('a home body naming charter-hermes reaches the host as that image; an offer without it is image_not_offered', async () => {
   const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl you@host';
   const terms = { diskGiB: 10, retentionDays: 30, slots: 2 };

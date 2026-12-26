@@ -16,6 +16,9 @@ import { tickLeadMs } from './lease.js';
 import { asleep, parseSleep, type SleepRequest } from './sleep.js';
 import { checkJob, getFile, homeProblem, putFile, runCommand, startJob, type HomeAt, type HomeSsh, type JobResult, type UseOpts } from './home-ssh.js';
 import { publishIo, publishSite, SITE_DIR, type Published, type PublishTarget } from './publish.js';
+import { ONION, extraAccess, sshLine, validAccess } from './access.js';
+
+export { sshLine };
 import { DoorOfferMovedError, doorHostApi, leaseOfferOf, type DoorOffer } from './tenant/door-host-api.js';
 import { FromMismatchError, continueLease, runLease, type LeaseEvent, type RunLeaseOpts, type RunLeaseResult } from './tenant/run-lease.js';
 
@@ -145,81 +148,6 @@ function keyFrom(env: Env): `0x${string}` {
   const m = /^(?:0x)?([0-9a-fA-F]{64})$/.exec(text.trim());
   if (!m) throw new Error(`CHARTER_KEY_FILE ${file} must hold one hex private key (64 hex, 0x optional)`);
   return `0x${m[1]!.toLowerCase()}`;
-}
-
-const ONION = /^[a-z2-7]{56}\.anyone$/;
-const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
-const HOSTNAME = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
-
-/**
- * Whether a shape-checked dotted quad is a public IPv4 address: the ranges that are never a rented home on
- * the public internet — this network, private, CGNAT, loopback, link-local, documentation, benchmarking,
- * multicast and reserved. The same list as the other sshLine copies (web/keys.ts, mcp/src/core.ts) and the
- * host config's publicIPv4 (src/host/config.ts), which enforces it at publish.
- */
-function isPublicIPv4(host: string): boolean {
-  const o = host.split('.').map(Number);
-  const a = o[0]!;
-  const b = o[1]!;
-  const c = o[2]!;
-  if (a === 0 || a === 10 || a === 127) return false;
-  if (a === 100 && b >= 64 && b <= 127) return false;
-  if (a === 169 && b === 254) return false;
-  if (a === 172 && b >= 16 && b <= 31) return false;
-  if (a === 192 && b === 168) return false;
-  if (a === 192 && b === 0 && (c === 0 || c === 2)) return false;
-  if (a === 198 && b >= 18 && b <= 19) return false;
-  if (a === 198 && b === 51 && c === 100) return false;
-  if (a === 203 && b === 0 && c === 113) return false;
-  if (a >= 224) return false;
-  return true;
-}
-
-/**
- * Whether a shape-checked hostname can be a public DNS name: dotted, not localhost/.localhost/.local, and
- * not all-numeric-or-hex (an abbreviated IP such as 127.1, or a hex form such as 0x7f.0.0.1, which
- * inet_aton reads as 127.0.0.1). A hex label beside a real name (0x7f.example.com) is still a DNS name. A
- * public name can still resolve to a private address; only the literal cases are visible here.
- */
-function isPublicHostname(host: string): boolean {
-  const lower = host.toLowerCase();
-  if (lower === 'localhost' || lower.endsWith('.localhost') || lower.endsWith('.local')) return false;
-  const labels = lower.split('.');
-  if (labels.length < 2) return false;
-  if (labels.every((l) => /^\d+$/.test(l) || /^0x[0-9a-f]+$/.test(l))) return false;
-  return true;
-}
-
-/**
- * How a tenant reaches its home: plain ssh to a public host, or through Anyone for an onion host (the port is
- * the tenant's own SOCKS port). The line is meant to be pasted into a shell and is built from what the host
- * sent, so it is given only for a public host (the same rules as web/keys.ts); anything else is undefined.
- */
-export function sshLine(a: HomeAccess): string | undefined {
-  const { host, port, user } = (a?.ssh ?? {}) as Partial<HomeAccess['ssh']>;
-  if (typeof host !== 'string' || user !== 'tenant') return undefined;
-  if (ONION.test(host)) {
-    if (port !== 22) return undefined;
-    return `ssh -o ProxyCommand="nc -x 127.0.0.1:<your Anyone SOCKS port> %h %p" tenant@${host}`;
-  }
-  if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) return undefined;
-  const plain = IPV4.test(host)
-    ? isPublicIPv4(host)
-    : HOSTNAME.test(host) && !host.startsWith('-') && isPublicHostname(host);
-  if (host.toLowerCase().endsWith('.anyone') || host.startsWith('-') || !plain) return undefined;
-  return `ssh -p ${port} tenant@${host}`;
-}
-
-/**
- * The access the JSON path may repeat: the ssh login the text path would print (same rules as sshLine),
- * normalized to exactly its three fields, plus the onion login and https address it prints beside it
- * (extraAccess). A host-sent shape the text path refuses — a bad host, a non-tenant user, an out-of-range
- * port, or no ssh login at all — is omitted rather than handed through verbatim.
- */
-export function validAccess(a: HomeAccess | null | undefined): HomeAccess | undefined {
-  if (!a || sshLine(a) === undefined) return undefined;
-  const { host, port, user } = a.ssh;
-  return { ssh: { host, port, user }, ...extraAccess(a) };
 }
 
 /**
@@ -534,28 +462,6 @@ async function renewCommand(rest: string[], env: Env, d: CliDeps): Promise<numbe
     return 2;
   }
   return printResult(d, r, values.json);
-}
-
-/**
- * The other ways into a home the host published beside `access.ssh`: the onion login (only for a real onion
- * name, through sshLine) and the public https address (only https://<name>, as the MCP server keeps it),
- * each normalized to its fields. A shape outside those rules is host-sent text and is left out.
- */
-function extraAccess(a: HomeAccess): Pick<HomeAccess, 'onion' | 'http'> {
-  const out: Pick<HomeAccess, 'onion' | 'http'> = {};
-  const onion = a.onion;
-  if (typeof onion?.host === 'string' && ONION.test(onion.host) && sshLine({ ssh: onion }) !== undefined) {
-    out.onion = { host: onion.host, port: onion.port, user: onion.user };
-  }
-  const url = a.http?.url;
-  if (typeof url === 'string' && url.startsWith('https://')) {
-    const name = url.slice('https://'.length);
-    if (HOSTNAME.test(name) && name.includes('.') && !name.toLowerCase().endsWith('.anyone')) {
-      const port = a.http?.port;
-      out.http = { url, port: typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 8080, ...(a.http?.static === true ? { static: true as const } : {}) };
-    }
-  }
-  return out;
 }
 
 /** The text lines for extraAccess: the onion ssh line and the https address. */
