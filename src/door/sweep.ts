@@ -4,6 +4,7 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { base } from 'viem/chains';
 import { BUILDER_CODE_SUFFIX } from '../x402/builder-code.js';
 import { BASE_USDC } from '../x402/seller.js';
+import { receiptSucceeded } from '../tx-receipt.js';
 import type { SweepCore } from './core-shadow.js';
 import { errorReason } from './redact.js';
 
@@ -127,7 +128,7 @@ export function baseUsdcWallet(rpcUrl: string, key: `0x${string}`): Pick<SweepDe
     async transfer(to, amount) {
       const hash = await wallet.writeContract({ address: BASE_USDC, abi: ERC20, functionName: 'transfer', args: [to, amount] });
       const receipt = await pub.waitForTransactionReceipt({ hash });
-      if (receipt.status !== 'success') throw new Error(`transaction ${hash} reverted`);
+      if (!receiptSucceeded(hash, receipt)) throw new Error(`transaction ${hash} reverted`);
       return hash;
     },
   };

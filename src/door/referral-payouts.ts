@@ -8,6 +8,7 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { base } from 'viem/chains';
 import { BUILDER_CODE_SUFFIX } from '../x402/builder-code.js';
 import { BASE_USDC } from '../x402/seller.js';
+import { receiptSucceeded } from '../tx-receipt.js';
 import type { ReferralConfig } from './config.js';
 import type { PayoutCore } from './core-shadow.js';
 import { utcDay } from './ledger.js';
@@ -393,8 +394,11 @@ async function quietly(alert: (s: string) => Promise<void>, m: string): Promise<
  * the transaction was replaced at the same nonce: that is unknown, never a payout of this intent.
  */
 export function resultOfReceipt(hash: `0x${string}`, receipt: { transactionHash: `0x${string}`; status: 'success' | 'reverted' }): SendResult {
-  if (receipt.transactionHash !== hash) return { status: 'unknown', reason: `${hash} replaced by ${receipt.transactionHash}` };
-  return receipt.status === 'success' ? { status: 'sent', tx: hash } : { status: 'reverted' };
+  try {
+    return receiptSucceeded(hash, receipt) ? { status: 'sent', tx: hash } : { status: 'reverted' };
+  } catch (e) {
+    return { status: 'unknown', reason: e instanceof Error ? e.message : String(e) };
+  }
 }
 
 /** Waits, in `step` ms sleeps, while `busy()` is true, for at most `maxMs`. True when it cleared, false on timeout. */

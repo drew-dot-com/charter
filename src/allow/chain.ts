@@ -8,6 +8,7 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { base } from 'viem/chains';
 import type { SignedPermission } from '../door/allowances.js';
 import { BASE_USDC } from '../fund/door-client.js';
+import { receiptSucceeded } from '../tx-receipt.js';
 import { withBuilderCode } from '../x402/builder-code.js';
 
 /**
@@ -110,6 +111,16 @@ export function judgeRevert(data: Hex): CanPull {
   if (BAD_PERMISSION.includes(name)) return { ok: false, why: 'invalid', detail: `the contract refused the permission: ${name}` };
   return { ok: false, why: 'unknown', detail: `the contract refused the pull for a reason the biller does not know (${text ? text.slice(0, 120) : data.length > 2 ? data.slice(0, 74) : 'no revert data'}); kept and tried again next cycle` };
 }
+
+/**
+ * The send outcome a receipt proves, at the biller's seam: our own revert is NotSent (safe to retry);
+ * a replacement receipt throws the helper's plain Error, never NotSent — the outcome of our send is
+ * unknown, so a retry-as-if-unsent would be wrong.
+ */
+export function receiptOrNotSent(hash: `0x${string}`, receipt: { transactionHash: `0x${string}`; status: 'success' | 'reverted' }): void {
+  if (!receiptSucceeded(hash, receipt)) throw new NotSent(`transaction ${hash} reverted`);
+}
+
 const RECEIPT_MS = 120_000;
 const MANAGER = '0xf85210B21cC50302F477BA56686d2019dC9b67Ad';
 const MANAGER_ABI = parseAbi([
@@ -166,7 +177,7 @@ export function baseChain(o: { key: `0x${string}`; rpcUrl: string }): Chain {
     }
     const hash = await wallet.sendRawTransaction({ serializedTransaction: raw });
     const r = await pub.waitForTransactionReceipt({ hash, timeout: RECEIPT_MS });
-    if (r.status !== 'success') throw new NotSent(`transaction ${hash} reverted`);
+    receiptOrNotSent(hash, r);
     return hash;
   };
 
