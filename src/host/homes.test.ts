@@ -269,6 +269,32 @@ test('webNameOf: a home\'s public name is h + its id under the host\'s web domai
 test('homeIdOfWebName: reads the home id back from a Host header, whatever its case or port', () => {
   assert.equal(homeIdOfWebName('h0123456789abcdef.homes.example.net', 'homes.example.net'), '0123456789abcdef');
   assert.equal(homeIdOfWebName('H0123456789ABCDEF.Homes.Example.Net:443', 'homes.example.net'), '0123456789abcdef');
+  // A trailing dot is the DNS root label: the same name, spelled fully qualified.
+  assert.equal(homeIdOfWebName('h0123456789abcdef.homes.example.net.', 'homes.example.net'), '0123456789abcdef');
+  assert.equal(homeIdOfWebName('h0123456789abcdef.homes.example.net.:443', 'homes.example.net'), '0123456789abcdef');
+  assert.equal(homeIdOfWebName('h0123456789abcdef.homes.example.net', 'homes.example.net.'), '0123456789abcdef');
+  assert.equal(homeIdOfWebName(webNameOf('0123456789abcdef', 'homes.example.net.'), 'homes.example.net.'), '0123456789abcdef');
+  // A domain spelled with a doubled or leading dot, surrounding space, or a port is the same domain:
+  // the name webNameOf publishes must read back through homeIdOfWebName, never publish a name the router refuses.
+  for (const domain of ['homes.example.net..', '.homes.example.net', ' homes.example.net ', 'homes.example.net:8443', 'homes.example.net:8443.', 'homes.example.net.:8443', 'homes.example.net:8443:9999', 'homes.example.net:8443.:9999', 'homes.example.net.:8443:9999.']) {
+    assert.equal(webNameOf('0123456789abcdef', domain), 'h0123456789abcdef.homes.example.net', domain);
+    assert.equal(homeIdOfWebName(webNameOf('0123456789abcdef', domain), domain), '0123456789abcdef', domain);
+  }
+  // The Host side accepts the same port spellings as the domain side:
+  // a root dot after the port is the same name as one before it.
+  assert.equal(homeIdOfWebName('h0123456789abcdef.homes.example.net:443.', 'homes.example.net'), '0123456789abcdef');
+  // A degenerate domain names no home, however the Host is spelled, and
+  // webNameOf publishes no name for one either: the two sides agree.
+  for (const domain of ['homes.example.net:abc', 'homes .example.net', 'homes_example.net', '-homes.example.net', 'homes-.example.net']) {
+    assert.equal(webNameOf('0123456789abcdef', domain), '', domain);
+    assert.equal(homeIdOfWebName(webNameOf('0123456789abcdef', domain), domain), undefined, domain);
+  }
+  for (const domain of ['.', '...', '']) {
+    assert.equal(homeIdOfWebName('h0123456789abcdef..', domain), undefined, domain);
+    assert.equal(homeIdOfWebName('h0123456789abcdef.', domain), undefined, domain);
+    assert.equal(webNameOf('0123456789abcdef', domain), '', domain);
+    assert.equal(homeIdOfWebName(webNameOf('0123456789abcdef', domain), domain), undefined, domain);
+  }
 });
 
 test('homeIdOfWebName: any other name is no home', () => {
@@ -278,6 +304,7 @@ test('homeIdOfWebName: any other name is no home', () => {
     'homes.example.net',
     'h0123456789abcdef.example.net',
     'h0123456789abcdef.homes.example.net.evil.com',
+    'h0123456789abcdef.homes.example.net..',
     'x.h0123456789abcdef.homes.example.net',
     'h0123456789abcde.homes.example.net',
     'h0123456789abcdeg.homes.example.net',

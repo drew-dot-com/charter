@@ -113,16 +113,39 @@ export function webPortOf(rec: HomeRecord): number {
   return rec.port + HOME_WEB_PORT_OFFSET;
 }
 
-/** A home's public name under the host's web domain: fixed for the home, like its port. */
+/** The host's web domain as a name is spelled under it: case, surrounding space, a leading or repeated dot, and a port name no different domain. */
+function normalizeDomain(domain: string): string {
+  // Strip trailing root dots and port segments, in either order and however
+  // often they repeat: "homes.example.net:8443.", "homes.example.net.:8443"
+  // and "homes.example.net:8443:9999" are the same domain, and publishing a
+  // leftover port in the name would make a name homeIdOfWebName then refuses.
+  let normalized = domain.trim().toLowerCase();
+  for (;;) {
+    const stripped = normalized.replace(/\.+$/, '').replace(/:\d+$/, '');
+    if (stripped === normalized) break;
+    normalized = stripped;
+  }
+  const collapsed = normalized.replace(/\.{2,}/g, '.').replace(/^\.+|\.+$/g, '');
+  // A spelling that is still not a hostname (a non-numeric port, internal
+  // space, an underscore) names no domain either: publish nothing for it
+  // rather than a name homeIdOfWebName would refuse.
+  return /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/.test(collapsed) ? collapsed : '';
+}
+
+/** A home's public name under the host's web domain: fixed for the home, like its port. Empty when the domain is degenerate ('.', '...'): no name is published that homeIdOfWebName would refuse. */
 export function webNameOf(homeId: string, domain: string): string {
-  return `h${homeId}.${domain}`;
+  const normalized = normalizeDomain(domain);
+  return normalized ? `h${homeId}.${normalized}` : '';
 }
 
 /** The home a Host header names, or undefined when it is not exactly one home's name under `domain`. */
 export function homeIdOfWebName(host: string | undefined, domain: string): string | undefined {
   if (!host) return undefined;
-  const name = host.toLowerCase().replace(/:\d+$/, '');
-  const suffix = `.${domain.toLowerCase()}`;
+  // A trailing dot is the DNS root label: the same name, spelled fully qualified.
+  const name = host.toLowerCase().replace(/:(\d+)\.$/, ':$1').replace(/:\d+$/, '').replace(/\.$/, '');
+  const normalized = normalizeDomain(domain);
+  if (!normalized) return undefined;   // a degenerate domain ('.', '...') names no home
+  const suffix = `.${normalized}`;
   if (!name.endsWith(suffix)) return undefined;
   const m = /^h([0-9a-f]{16})$/.exec(name.slice(0, -suffix.length));
   return m ? m[1] : undefined;
