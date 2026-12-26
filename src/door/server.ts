@@ -1239,6 +1239,15 @@ export function doorApp(deps: DoorDeps): express.Express {
         ledger.stop(id);
         return void res.status(409).json({ error: 'duplicate', ...extra });
       }
+      // A 200 OK whose spend jumped past this tick's price stole the excess from the door's channel.
+      // `spent()` already excludes an unacknowledged voucher an earlier tick booked as a loss, so a
+      // recovery that merely settles that voucher lands here at exactly the price and books nothing:
+      // one steal plus its recovery is one host failure, not two.
+      const paid = api.spent() - before;
+      if (paid > offer.tickPrice) {
+        hostRefused(id, paid - offer.tickPrice, payer);
+        outcome(id, 'host_failed');
+      }
       const unpaidRec = ledger.get(id)!;
       const counted = { ...unpaidRec, ticksPaidToHost: unpaidRec.ticksPaidToHost + 1 };
       const last = statuses.get(id)?.lease;
@@ -1261,12 +1270,15 @@ export function doorApp(deps: DoorDeps): express.Express {
       // The door's own capital refused the deposit: nothing was sent, the host did nothing wrong, the renter may retry.
       if (e instanceof CapitalCapError || e instanceof DepositPendingError) return void res.status(503).json({ error: 'capacity', ...extra });
       const over = e instanceof HostError && e.status === 409 && (e.error === 'lease_done' || e.error === 'not_running');
+      // A host that answered, even with an error, took the door's money. It will not be paid again.
+      // A send that timed out may have been paid: at least the price, and more when the signed
+      // vouchers it left claimable exceed one price.
+      const spentDelta = api.spent() - before;
+      const lost = e instanceof SendTimeoutError && spentDelta < offer.tickPrice ? offer.tickPrice : spentDelta;
       // A refused, failed or unanswered tick (a 402 the door will not pay included) counts against the host,
       // except one that timed out while its deposit was landing on chain: that wait is the door's own.
-      if (!over && !(e instanceof DepositTimeoutError)) outcome(id, 'host_failed');
-      // A host that answered, even with an error, took the door's money. It will not be paid again.
-      // A send that timed out may have been paid, though nothing was counted.
-      const lost = e instanceof SendTimeoutError ? offer.tickPrice : api.spent() - before;
+      // A 409 lease_done/not_running that took a signed voucher or payment is a host failure too.
+      if ((!over || lost > 0n) && !(e instanceof DepositTimeoutError)) outcome(id, 'host_failed');
       if (lost > 0n) {
         // A host's first deposit timeout in a UTC day is the door's own wait: door spend, credited back if the
         // deposit lapses unlanded, while all hosts' such spend that day stays within its sub-cap. A second one that

@@ -139,6 +139,8 @@ export async function testHost(opts: TestHostOpts = {}): Promise<TestHost> {
     channels: async () => [],
     resync: async () => undefined,
     chargedNow: () => charged,
+    countedUnacked: () => new Map(),
+    noteCountedUnacked: () => undefined,
   };
   // The door signs with the host's clock, so a skewed host still takes its signature.
   host.api = httpHostApi({ ...offer, url: origin }, { payer, queue: new HostQueue(), fetch: counted, now: hostNow });

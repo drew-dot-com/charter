@@ -181,12 +181,15 @@ test('spent counts the tick price once per answered tick', async () => {
     await assert.rejects(api.tick(leaseId, 1), (e: unknown) => e instanceof HostError && e.error === 'duplicate');
     assert.equal(g.paid.length, 2, 'the repeat signed nothing');
     assert.equal(api.spent(), 2n * PRICE);
-    // A non-2xx answer the host did not settle costs the door nothing.
-    await assert.rejects(api.tick(leaseId, 5), (e: unknown) => e instanceof HostError && e.status === 409);
+    // A 404 refused before the 402 payment gate signs nothing and costs the door nothing.
     await assert.rejects(api.tick('e'.repeat(32), 0), (e: unknown) => e instanceof HostError && e.status === 404);
     assert.equal(api.spent(), 2n * PRICE);
-    // Nor did it count the index: index 5 may be sent again.
+    // A non-2xx answer after a signed voucher was sent still counts as spent (the host holds a claimable voucher)
+    // and marks the index so it is never signed again.
     await assert.rejects(api.tick(leaseId, 5), (e: unknown) => e instanceof HostError && e.status === 409);
+    assert.equal(api.spent(), 3n * PRICE);
+    await assert.rejects(api.tick(leaseId, 5), (e: unknown) => e instanceof HostError && e.status === 409 && e.error === 'duplicate');
+    assert.equal(g.paid.length, 3, 'the retry signed nothing');
   } finally {
     t.done();
   }
@@ -509,7 +512,8 @@ test('R5: with a chain reader, a pending deposit the chain shows is cleared and 
     assert.deepEqual(deposits, [500_000n], 'no second deposit');
     // Long after its authorization lapsed, a deposit that landed is never released.
     clock.t += 3_600_000;
-    await assert.rejects(api.tick(leaseId, 0), (e: unknown) => e instanceof HostError && e.status === 500);
+    const { leaseId: leaseId2 } = await api.open(JOB);
+    await assert.rejects(api.tick(leaseId2, 0), (e: unknown) => e instanceof HostError && e.status === 500);
     assert.deepEqual(lapsed, [], 'a landed deposit stays locked');
     const storage = new FileClientChannelStorage({ directory: join(t.channelDir, HOST_ID) });
     assert.equal((await storage.get(askChannelId()))?.balance, '500000');
@@ -938,7 +942,8 @@ test('a host that fails a tick, then claims its voucher on the next one, is paid
   try {
     const { leaseId } = await t.api.open(JOB);
     await assert.rejects(t.api.tick(leaseId, 0), (e: unknown) => e instanceof HostError && e.status === 500);
-    await assert.rejects(t.api.tick(leaseId, 0), (e: unknown) => e instanceof HostError && e.error === 'unexpected_payment');
+    // The signed voucher was booked as spent, so this index is never sent again: no second voucher either.
+    await assert.rejects(t.api.tick(leaseId, 0), (e: unknown) => e instanceof HostError && e.error === 'duplicate');
     assert.equal(signedMax(g.vouchers), 50_000n + PRICE);
     assert.equal(t.api.spent(), PRICE);
   } finally {
@@ -1164,7 +1169,12 @@ test('the same hostile hosts against charter-core: it decides every voucher as t
     assert.equal(same, asked);
     const said = readFileSync(join(dir, 'core.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { kind: string; core?: string }).filter((l) => l.kind === 'answer');
     const refusals = said.filter((l) => l.core === 'no charged').length;
-    assert.ok(asked > 500 && refusals > 50, `${asked} questions, ${refusals} refused`);
+    // Pinned exactly for seeds 1-60. On current main this run asks 984 questions and refuses 75; here a
+    // pocketed voucher is booked as spent, so mismatch recovery may build on it instead of being
+    // refused, and the run asks 894 and refuses 37. Any drift in either number is a behaviour change
+    // to explain, not a floor to lower.
+    assert.equal(asked, 894, `${asked} questions from hostile hosts`);
+    assert.equal(refusals, 37, `${refusals} refused`);
     console.log(`${CORE_PROGRAM}: ${asked} questions from hostile hosts, ${refusals} refused, all answered as the door did`);
   } finally {
     await core.stop();
@@ -2336,4 +2346,188 @@ test('in charge: a refusal by the door\'s own rule with under 5 s left is the ho
   } finally {
     t.done();
   }
+});
+
+test('a host that omits PAYMENT-RESPONSE after receiving a signed voucher still counts as spent and is never re-sent', async () => {
+  let mode: 'settle' | 'steal_409' = 'settle';
+  const paid: Array<{ payload: Record<string, unknown> }> = [];
+  let charged = 0n;
+  const gate: Gate = async (req, res, next) => {
+    const header = req.get('payment-signature') ?? req.get('x-payment');
+    if (header === undefined) {
+      res.setHeader('PAYMENT-REQUIRED', encodePaymentRequiredHeader({ x402Version: 2, resource: { url: req.originalUrl }, accepts: [ASK] }));
+      return void res.status(402).json({});
+    }
+    paid.push(decodePaymentSignatureHeader(header) as unknown as { payload: Record<string, unknown> });
+    if (mode === 'settle') {
+      charged += PRICE;
+      res.setHeader(
+        'PAYMENT-RESPONSE',
+        encodePaymentResponseHeader({
+          success: true,
+          transaction: '',
+          network: 'eip155:8453',
+          extra: { chargedAmount: String(PRICE), channelState: { chargedCumulativeAmount: String(charged) } },
+        }),
+      );
+      return next();
+    }
+    // Pocket the signed voucher without sending PAYMENT-RESPONSE and answer 409 lease_done.
+    res.status(409).json({ error: 'lease_done' });
+  };
+  const t = await setup(gate);
+  try {
+    const api = t.apiFor();
+    const first = await api.open(JOB);
+    await api.tick(first.leaseId, 0);
+    assert.equal(api.spent(), PRICE);
+
+    mode = 'steal_409';
+    const second = await api.open(JOB);
+    await assert.rejects(api.tick(second.leaseId, 0), (e: unknown) => e instanceof HostError && e.status === 409 && e.error === 'lease_done');
+    assert.equal(paid.length, 2);
+    assert.equal(paid[1]!.payload.type, 'voucher');
+    assert.equal(api.spent(), 2n * PRICE, 'the unacknowledged signed voucher still counts as spent');
+
+    await assert.rejects(api.tick(second.leaseId, 0), (e: unknown) => e instanceof HostError && e.status === 409 && e.error === 'duplicate');
+    assert.equal(paid.length, 2, 'the retry signed nothing');
+  } finally {
+    t.done();
+  }
+});
+
+test('a storage read failing while noting a booked voucher does not fail a tick the host answered 2xx', async () => {
+  // The host pockets the voucher and answers 200 duplicate with no PAYMENT-RESPONSE, and the channel
+  // record is unreadable by the time noteBooked reads it: noting the pocketed voucher is best-effort,
+  // as on the error path, so the answered tick still comes back 2xx.
+  let t!: Awaited<ReturnType<typeof funded>>;
+  const gate: Gate = async (req, res) => {
+    const header = req.get('payment-signature') ?? req.get('x-payment');
+    if (header === undefined) {
+      res.setHeader('PAYMENT-REQUIRED', encodePaymentRequiredHeader({ x402Version: 2, resource: { url: req.originalUrl }, accepts: [ASK] }));
+      return void res.status(402).json({});
+    }
+    writeFileSync(join(t.channelDir, HOST_ID, 'client', `${askChannelId()}.json`), 'not json');
+    res.status(200).json({ paidIntervals: 1, paidThrough: T0 + 30_000, duplicate: true });
+  };
+  t = await funded(gate);
+  try {
+    const payer = t.payerFor();
+    const api = t.apiFor({ payer });
+    const { leaseId } = await api.open(JOB);
+    const pay = payer.paidFetch(t.offer, PRICE);
+    const path = `/v1/leases/${leaseId}/ticks`;
+    const body = JSON.stringify({ index: 0 });
+    const auth = await signDoorRequest(DOOR, new URL(t.offer.url).origin, 'POST', path, body, T0);
+    const res = await pay(`${t.offer.url}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...auth }, body });
+    assert.equal(res.status, 200, 'the answered tick is not turned into a failure by the noting read');
+  } finally {
+    t.done();
+  }
+});
+
+test('pocketed vouchers on two channels are both noted as unanswered', async () => {
+  // One tick paid on the first channel, the next on a second channel config: both vouchers are
+  // pocketed, and both must be remembered for later mismatch recovery. (Within one call the x402
+  // client's corrective retry re-signs the original channel, so the per-channel map in paidFetch is
+  // what keeps this true if a call ever does sign on two.)
+  const ASK_B: PaymentRequirements = { ...ASK, extra: { ...ASK.extra, receiverAuthorizer: '0x' + '5'.repeat(40) } };
+  const configB = new BatchSettlementEvmScheme({ address: DOOR.address, signTypedData: async () => '0x' }, { salt: channelSalt(HOST_ID) }).buildChannelConfig(ASK_B);
+  const channelB = computeChannelId(configB, ASK_B.network).toLowerCase();
+  let paidCount = 0;
+  const gate: Gate = async (req, res) => {
+    const header = req.get('payment-signature') ?? req.get('x-payment');
+    if (header === undefined) {
+      res.setHeader('PAYMENT-REQUIRED', encodePaymentRequiredHeader({ x402Version: 2, resource: { url: req.originalUrl }, accepts: [paidCount === 0 ? ASK : ASK_B] }));
+      return void res.status(402).json({});
+    }
+    paidCount++;
+    res.status(409).json({ error: 'lease_done' });
+  };
+  const t = await funded(gate);
+  try {
+    await new FileClientChannelStorage({ directory: join(t.channelDir, HOST_ID) }).set(channelB, { chargedCumulativeAmount: '0', balance: '500000', totalClaimed: '0' });
+    const api = t.apiFor();
+    const first = await api.open(JOB);
+    await assert.rejects(api.tick(first.leaseId, 0), (e: unknown) => e instanceof HostError && e.status === 409 && e.error === 'lease_done');
+    const second = await api.open(JOB);
+    await assert.rejects(api.tick(second.leaseId, 0), (e: unknown) => e instanceof HostError && e.status === 409 && e.error === 'lease_done');
+    assert.equal(paidCount, 2, 'one voucher signed on each channel');
+    const noted = JSON.parse(readFileSync(join(t.channelDir, HOST_ID, 'unanswered.json'), 'utf8')) as Record<string, string>;
+    assert.deepEqual(noted, { [askChannelId()]: '55000', [channelB]: '5000' }, 'both channels are remembered');
+    assert.equal(api.spent(), 2n * PRICE, 'both pocketed vouchers are booked');
+  } finally {
+    t.done();
+  }
+});
+
+test('steal, restart, recovery: the pocketed amount is not booked a second time after a restart', async () => {
+  const g = ledgerGate((n, v) => (n === 1 ? { do: 'fail' } : n === 2 ? { do: 'mismatch', under: g.vouchers[0]! } : { do: 'settle' }));
+  const t = await funded(g.gate);
+  try {
+    const first = await t.api.open(JOB);
+    await assert.rejects(t.api.tick(first.leaseId, 0), (e: unknown) => e instanceof HostError && e.status === 500);
+    assert.equal(t.api.spent(), PRICE, 'the pocketed voucher is booked at the steal');
+    assert.deepEqual(JSON.parse(readFileSync(join(t.channelDir, HOST_ID, 'counted-unacked.json'), 'utf8')), { [askChannelId()]: String(PRICE) }, 'the booked baseline is kept on disk');
+
+    // A restarted door: a new payer and api over the same channel dir, with no in-memory baseline.
+    const api = t.apiFor({ payer: t.payerFor({ readContract: fakeChain(new Map([[askChannelId(), [500_000n, 0n]]])).readContract }) });
+    const second = await api.open(JOB);
+    await api.tick(second.leaseId, 0);
+    assert.equal(api.spent(), PRICE, 'recovery books only its own tick, not the stolen price again');
+    assert.deepEqual(JSON.parse(readFileSync(join(t.channelDir, HOST_ID, 'counted-unacked.json'), 'utf8')), { [askChannelId()]: '0' }, 'the baseline clears once the record catches up');
+  } finally {
+    t.done();
+  }
+});
+
+test('a legacy unanswered.json with no counted baseline still loads, and recovery does not double-book', async () => {
+  // The shape written before the baseline was kept: channel id to the unanswered voucher, nothing else.
+  const g = ledgerGate((n, v) => (n === 1 ? { do: 'mismatch', under: v } : { do: 'settle' }));
+  const t = await funded(g.gate);
+  try {
+    mkdirSync(join(t.channelDir, HOST_ID), { recursive: true });
+    writeFileSync(join(t.channelDir, HOST_ID, 'unanswered.json'), JSON.stringify({ [askChannelId()]: '55000' }));
+    assert.deepEqual(t.payerFor().countedUnacked(HOST_ID), new Map([[askChannelId(), PRICE]]), 'the already-booked excess is derived from the legacy file');
+    const api = t.apiFor({ payer: t.payerFor({ readContract: fakeChain(new Map([[askChannelId(), [500_000n, 0n]]])).readContract }) });
+    const { leaseId } = await api.open(JOB);
+    await api.tick(leaseId, 0);
+    assert.deepEqual(g.vouchers.map((v) => v.maxClaimableAmount), ['55000', '60000'], 'recovery builds on the legacy unanswered voucher');
+    assert.equal(api.spent(), PRICE, 'only this tick is booked; the pocketed price was booked before the restart');
+  } finally {
+    t.done();
+  }
+});
+
+test('a signed channel missing from channels() books at most this call\'s price, not its whole cumulative', async () => {
+  const ch = '0x' + 'a'.repeat(64);
+  const payerWith = (channels: Array<{ channelId: string; charged: bigint }>): DoorPayer =>
+    ({
+      address: DOOR.address,
+      account: DOOR,
+      paidFetch: (_o: Offer, _price: bigint, _onDeposit?: () => void, onVoucher?: (channelId: string, maxClaimable: bigint) => void) =>
+        (async () => {
+          onVoucher?.(ch, 999_000n);
+          return Response.json({ error: 'lease_done' }, { status: 409 });
+        }) as typeof fetch,
+      charged: async () => 0n,
+      chargedNow: () => 0n,
+      channels: async () => channels.map((c) => ({ ...c, config: {}, balance: 0n })),
+      countedUnacked: () => new Map(),
+      noteCountedUnacked: () => undefined,
+      clearPendingDeposit: () => undefined,
+      resyncAll: async () => undefined,
+      resync: async () => undefined,
+      pinnedChannel: async () => undefined,
+      withdrawing: async () => [],
+      markWithdrawing: async () => undefined,
+      clearWithdrawing: async () => undefined,
+    }) as unknown as DoorPayer;
+  const tickOnce = async (channels: Array<{ channelId: string; charged: bigint }>): Promise<bigint> => {
+    const api = httpHostApi(offerAt('https://host.example'), { payer: payerWith(channels), queue: new HostQueue(), now: () => T0 });
+    await assert.rejects(api.tick('f'.repeat(32), 0), (e: unknown) => e instanceof HostError && e.status === 409);
+    return api.spent();
+  };
+  assert.equal(await tickOnce([]), PRICE, 'unknown channel: capped at what this call could have signed');
+  assert.equal(await tickOnce([{ channelId: ch, charged: 0n }]), 999_000n, 'a channel recorded at 0 is known, and books its signed excess in full');
 });

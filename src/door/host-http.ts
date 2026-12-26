@@ -148,9 +148,20 @@ export interface DoorPayer {
   account: LocalAccount;
   /**
    * fetch that pays one host's 402 for one tick at most `tickPrice`, from that host's channel, and nothing else.
-   * `onDeposit` is called when a payment it signs carries a deposit.
+   * `onDeposit` is called when a payment it signs carries a deposit; `onVoucher` is called with the channel id and
+   * cumulative `maxClaimableAmount` whenever a voucher is signed, before the paid request is sent; `onUnanswered`
+   * is called when a signed payment was sent and no answer came back. A caller that books spend from `onVoucher`
+   * must treat a signed voucher as possibly delivered: a transport failure after signing is indistinguishable
+   * from the host pocketing the voucher and then dropping the connection.
    */
-  paidFetch(offer: Offer, tickPrice: Micro, onDeposit?: () => void, onUnanswered?: () => void, call?: TickCall): typeof fetch;
+  paidFetch(
+    offer: Offer,
+    tickPrice: Micro,
+    onDeposit?: () => void,
+    onVoucher?: (channelId: string, maxClaimable: bigint) => void,
+    onUnanswered?: () => void,
+    call?: TickCall,
+  ): typeof fetch;
   /** What the door's channel records say this host has charged so far, summed over its channels. */
   charged(hostId: string): Promise<bigint>;
   /** `charged`, read synchronously: for the capital allocator, which answers at once. */
@@ -175,6 +186,15 @@ export interface DoorPayer {
   clearWithdrawing(hostId: string, channelId: string): Promise<void>;
   /** Brings one channel record up to the chain, as resyncAll does. Nothing without a chain reader. */
   resync(hostId: string, channelId: string): Promise<void>;
+  /**
+   * Per channel, the signed-but-unacknowledged excess already booked as spent (`counted-unacked.json` in the
+   * host's dir), read synchronously so a restarted door does not book a pocketed voucher a second time when a
+   * later recovery settles it. A host dir from before that file existed derives it from `unanswered.json`:
+   * the unanswered voucher less what the channel record shows charged is what its tick already booked.
+   */
+  countedUnacked(hostId: string): Map<string, bigint>;
+  /** Writes one channel's booked unacknowledged excess down, as `countedUnacked` reads it back. Synchronous, like `noteUnanswered`. */
+  noteCountedUnacked(hostId: string, channelId: string, excess: bigint): void;
 }
 
 /** Reads a channel's `[balance, totalClaimed]` on chain (x402BatchSettlement `channels(channelId)`). */
@@ -337,8 +357,9 @@ async function writePin(dir: string, pin: Pin): Promise<void> {
 }
 
 /**
- * Per channel, the highest voucher the door sent and got no answer to (`unanswered.json` in the host's dir). Its
- * tick was booked as spent then, so the host may say later that it charged it (see `paidFetch`).
+ * Per channel, the highest voucher the door sent and the host never acknowledged in its channel record
+ * (`unanswered.json` in the host's dir): no answer at all, or an answer that pocketed it. Its tick was booked
+ * as spent then, so the host may say later that it charged it (see `paidFetch`).
  */
 const unansweredFile = (dir: string): string => join(dir, 'unanswered.json');
 
@@ -361,6 +382,30 @@ function noteUnanswered(dir: string, channelId: string, max: bigint): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   writeFileSync(`${unansweredFile(dir)}.tmp`, JSON.stringify({ ...all, [channelId]: max.toString() }), { mode: 0o600 });
   renameSync(`${unansweredFile(dir)}.tmp`, unansweredFile(dir));
+}
+
+const countedUnackedFile = (dir: string): string => join(dir, 'counted-unacked.json');
+
+/** The booked unacknowledged excess per channel, or undefined when none was ever written (a pre-existing host dir). */
+function readCountedUnacked(dir: string): Map<string, bigint> | undefined {
+  let v: unknown;
+  try {
+    v = JSON.parse(readFileSync(countedUnackedFile(dir), 'utf8')) as unknown;
+  } catch {
+    return undefined;
+  }
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return undefined;
+  return new Map(Object.entries(v as Record<string, string>).map(([ch, excess]) => [ch.toLowerCase(), amountOf(excess)]));
+}
+
+function noteCountedUnacked(dir: string, channelId: string, excess: bigint): void {
+  const all = readCountedUnacked(dir) ?? new Map<string, bigint>();
+  if (all.get(channelId) === excess) return;
+  all.set(channelId, excess);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const body = JSON.stringify(Object.fromEntries([...all].map(([ch, e]) => [ch, e.toString()])));
+  writeFileSync(`${countedUnackedFile(dir)}.tmp`, body, { mode: 0o600 });
+  renameSync(`${countedUnackedFile(dir)}.tmp`, countedUnackedFile(dir));
 }
 
 /** Keeps a channel's config the first time a payment carries it. */
@@ -571,7 +616,30 @@ export function doorPayer(o: {
       for (const key of await channelKeys(hostChannelDir(o.channelDir, hostId))) sum += amountOf((await storage.get(key))?.chargedCumulativeAmount);
       return sum;
     },
-    paidFetch(offer, tickPrice, onDepositSigned, onUnanswered, call = {}) {
+    countedUnacked(hostId) {
+      const dir = hostChannelDir(o.channelDir, hostId);
+      // A dir written before the baseline was kept has no entry for a channel whose pocketed voucher was
+      // booked then. What an unanswered voucher exceeds the channel record by is what the tick that
+      // signed it already booked, so a recovery after a restart books only its own tick, not the
+      // pocketed amount again. A kept entry, even 0, wins over the derivation for its channel.
+      const out = new Map<string, bigint>();
+      for (const [ch, max] of Object.entries(readUnanswered(dir))) {
+        let charged = 0n;
+        try {
+          charged = amountOf((JSON.parse(readFileSync(join(dir, 'client', `${ch.toLowerCase()}.json`), 'utf8')) as { chargedCumulativeAmount?: string }).chargedCumulativeAmount);
+        } catch {
+          // No record to read: the whole unanswered amount stands as already booked.
+        }
+        const excess = amountOf(max) - charged;
+        if (excess > 0n) out.set(ch.toLowerCase(), excess);
+      }
+      for (const [ch, excess] of readCountedUnacked(dir) ?? []) out.set(ch, excess);
+      return out;
+    },
+    noteCountedUnacked(hostId, channelId, excess) {
+      noteCountedUnacked(hostChannelDir(o.channelDir, hostId), channelId.toLowerCase(), excess);
+    },
+    paidFetch(offer, tickPrice, onDepositSigned, onVoucherSigned, onUnanswered, call = {}) {
       const dir = hostChannelDir(o.channelDir, offer.hostId);
       const ranges = new TickRanges(rangesFile(dir), { strict: o.ranges?.inCharge === true });
       const inCharge = o.core?.inCharge === true;
@@ -613,21 +681,35 @@ export function doorPayer(o: {
         const gone = (): boolean => (init?.signal ?? (input instanceof Request ? input.signal : undefined))?.aborted === true;
         /** What the channel had charged when this call first signed; undefined before. */
         let chargedAtStart: bigint | undefined;
-        /** The voucher sent and not answered yet. */
-        let unanswered: { channelId: string; max: bigint } | undefined;
-        /** The last voucher this call sent, answered or not: the host holds it, whatever it answered. */
-        let sent: { channelId: string; max: bigint } | undefined;
+        /** The vouchers sent and not answered yet, by channel. */
+        const unanswered = new Map<string, bigint>();
+        /** Every voucher this call sent, by channel, answered or not: the host holds them, whatever it answered. */
+        const sent = new Map<string, bigint>();
         /** What the rule last said, for `core` to compare with the voucher that is then signed. */
         let ruled: TickAnswer | undefined;
         /** The question `ruled` answers, and its channel. */
         let asked: { id: string; amount: bigint; unanswered: bigint } | undefined;
         /** charter-core in charge: the one voucher it allowed, until that is signed. */
         let approved: { id: string; voucher: bigint } | undefined;
+        /** Every non-deposit voucher signed by this call, by channel, answered or not: a call may sign on two. */
+        const signedVouchers = new Map<string, bigint>();
+        /**
+         * A signed voucher the channel record still does not show at the end of the call was pocketed (or its
+         * answer was lost) and booked as spent by the caller: remember it like an unanswered one, so a later
+         * tick's mismatch recovery may build on it instead of being refused as an overcharge. Every channel
+         * this call signed on is remembered, not only the last.
+         */
+        const noteBooked = async (): Promise<void> => {
+          for (const [channelId, max] of signedVouchers) {
+            const recorded = amountOf((await storage.get(channelId))?.chargedCumulativeAmount);
+            if (max > recorded) noteUnanswered(dir, channelId, max);
+          }
+        };
         /**
          * The x402 client signs a second voucher when the host answers the first with a "mismatch" 402, on top of
          * whatever the host says it charged: a host that names the voucher just sent is paid twice for one tick
          * (done to the door on 2026-12-15). So a later signature of one call may build only on what was charged
-         * before the call, or on a voucher that went unanswered and was booked as spent (`tickVoucher`).
+         * before the call, or on a voucher that went unacknowledged and was booked as spent (`tickVoucher`).
          */
         const mayPay = async (r: PaymentRequirements): Promise<boolean> => {
           approved = undefined;
@@ -879,9 +961,26 @@ export function doorPayer(o: {
               deposit?: { amount?: unknown; authorization?: { erc3009Authorization?: { validBefore?: unknown } } };
               voucher?: { channelId?: unknown; maxClaimableAmount?: unknown };
             };
-            if (typeof p.voucher?.channelId === 'string') unanswered = { channelId: p.voucher.channelId.toLowerCase(), max: amountOf(String(p.voucher.maxClaimableAmount)) };
-            if (ruled) o.core?.signed(offer.hostId, ruled, amountOf(String(p.voucher?.maxClaimableAmount)));
-            if (typeof p.voucher?.channelId === 'string') await keepConfig(dir, p.voucher.channelId.toLowerCase(), p.channelConfig);
+            if (typeof p.voucher?.channelId === 'string') {
+              const ch = p.voucher.channelId.toLowerCase();
+              const max = amountOf(String(p.voucher.maxClaimableAmount));
+              if (max > (unanswered.get(ch) ?? 0n)) unanswered.set(ch, max);
+              if (ruled) o.core?.signed(offer.hostId, ruled, amountOf(String(p.voucher?.maxClaimableAmount)));
+              await keepConfig(dir, ch, p.channelConfig);
+              // Only count non-deposit vouchers as immediate tick spend: a failed deposit tick is already
+              // held pending by `pending` (and cannot be claimed on chain unless the deposit itself lands).
+              // This fires at signing, before the paid request is sent, so the counting is deliberately
+              // conservative: if the connection then drops, the door cannot tell whether the host received
+              // (and can claim) the voucher or never saw it, and books it as spent either way rather than
+              // risk signing the same amount again uncounted. The per-channel baseline in `httpHostApi`
+              // keeps a later recovery that settles this voucher from booking it a second time.
+              if (p.type === 'voucher' && typeof p.voucher.maxClaimableAmount === 'string' && /^\d+$/.test(p.voucher.maxClaimableAmount)) {
+                const max = BigInt(p.voucher.maxClaimableAmount);
+                const prev = signedVouchers.get(ch);
+                if (prev === undefined || max > prev) signedVouchers.set(ch, max);
+                onVoucherSigned?.(ch, max);
+              }
+            }
             if (p.type !== 'deposit' || typeof p.deposit?.amount !== 'string' || typeof p.voucher?.channelId !== 'string') return;
             const channelId = p.voucher.channelId.toLowerCase();
             // Funding pins the config: the first deposit, or the first into a new config once nothing was at risk.
@@ -899,12 +998,12 @@ export function doorPayer(o: {
           });
         // The 402 itself is read first: when it asks for nothing the door pays, the client never sees it.
         const watched: typeof fetch = async (req, reqInit) => {
-          if (unanswered) {
-            sent = unanswered;
+          if (unanswered.size > 0) {
+            for (const [ch, max] of unanswered) if (max > (sent.get(ch) ?? 0n)) sent.set(ch, max);
             call.onSent?.(tick);
           }
           const res = await base(req, reqInit);
-          unanswered = undefined;
+          unanswered.clear();
           const accepts = res.status === 402 && !carriesPayment(req, reqInit) ? acceptsOf(res) : undefined;
           if (accepts && !accepts.some(pays)) {
             await res.body?.cancel().catch(() => undefined);
@@ -914,24 +1013,27 @@ export function doorPayer(o: {
           return res;
         };
         try {
-          return await wrapFetchWithPayment(watched, client)(input, init);
+          const res = await wrapFetchWithPayment(watched, client)(input, init);
+          // Best-effort, as on the error path: the host settled and answered, so a storage read failing
+          // here must not turn a paid tick into a failure the lease never advances for.
+          await noteBooked().catch(() => undefined);
+          return res;
         } catch (e) {
-          // `unanswered` is set only between signing and an answer: past a refusal nothing was sent.
-          const lost = unanswered as { channelId: string; max: bigint } | undefined;
-          if (lost && !Object.values(refused).includes(true)) {
-            noteUnanswered(dir, lost.channelId, lost.max);
+          await noteBooked().catch(() => undefined);
+          // `unanswered` holds only vouchers between signing and an answer: past a refusal nothing was sent.
+          if (unanswered.size > 0 && !Object.values(refused).includes(true)) {
+            for (const [ch, max] of unanswered) noteUnanswered(dir, ch, max);
             onUnanswered?.();
           }
-          const out = sent as { channelId: string; max: bigint } | undefined;
           if (refused.notChecked) {
             // Not when a voucher went out before the check: that one is booked. With nothing in charge, as it always was.
-            if (!out || !(inCharge || o.ranges?.inCharge || depositsCharged)) throw new NotCheckedError();
-            noteUnanswered(dir, out.channelId, out.max);
+            if (sent.size === 0 || !(inCharge || o.ranges?.inCharge || depositsCharged)) throw new NotCheckedError();
+            for (const [ch, max] of sent) noteUnanswered(dir, ch, max);
             throw new SentUncheckedError();
           }
           if (refused.spent) throw new TickAlreadyPaidError();
           // A refusal after a voucher left is not "nothing was sent": not the door's lack of capital, and not a free no.
-          if (out && (refused.pending || refused.capped || refused.unexpected)) throw new VoucherKeptError();
+          if (sent.size > 0 && (refused.pending || refused.capped || refused.unexpected)) throw new VoucherKeptError();
           if (refused.pending) throw new DepositPendingError(offer.hostId);
           if (refused.capped) throw new CapitalCapError(offer.hostId);
           if (refused.unexpected) throw new UnexpectedPaymentError();
@@ -1043,8 +1145,10 @@ const ok = (a: Answer): boolean => a.status >= 200 && a.status < 300;
  * through `payer.paidFetch` at `tickPrice` (default the offer's), one per host at a time through `queue`.
  *
  * `spent()` is measured from the door's channel record, not the status: a tick costs what the record's
- * charged amount moved during it (a host may settle and answer non-2xx), or its full price when it times out
- * (it may have been paid). A tick index that cost anything is never sent again. Non-2xx throws HostError; a 402 the door will not pay throws
+ * charged amount moved during it (a host may settle and answer non-2xx), plus any signed voucher the host
+ * never acknowledged in PAYMENT-RESPONSE and the door has not already counted for that channel, or at
+ * least its full price when it times out (it may have been paid). A tick index that cost anything, or
+ * signed a voucher, is never sent again. Non-2xx throws HostError; a 402 the door will not pay throws
  * HostError(402, 'unexpected_payment'), which costs the tick's whole price when the host had already been sent a
  * voucher in that call (VoucherKeptError). A tick that carries a deposit may run `depositTimeoutMs` (default
  * DEPOSIT_TICK_TIMEOUT_MS) instead of `timeoutMs`, and times out as DepositTimeoutError. NotCheckedError: the door
@@ -1060,7 +1164,7 @@ export function httpHostApi(
   const price = d.tickPrice ?? o.tickPrice;
   const base = o.url.replace(/\/+$/, '');
   const free = d.fetch ?? fetch;
-  // Ticks run one at a time per host (the queue), so one flag serves the tick in flight.
+  // Ticks run one at a time per host (the queue), so one flag and map serve the tick in flight.
   let depositing = false;
   let clock: Clock | undefined;
   let unanswered = false;
@@ -1069,9 +1173,19 @@ export function httpHostApi(
   /** The tick whose voucher is being checked. A call that timed out may still end after the next one began: it speaks for its own tick only. */
   let checking: TickId | undefined;
   let current: TickId = { lease: '', index: 0 };
+  const signedByChannel = new Map<string, bigint>();
+  // Per channel, the signed-but-unacknowledged excess already included in `spent`. It survives the tick
+  // that signed it: when a later tick's recovery settles that voucher, the channel record jumps by the
+  // stolen amount plus the new tick, and only the part above this baseline is new spend. Without it the
+  // same stolen amount is booked twice, once at the steal and once as recovery over-spend.
+  // Kept on disk by the payer, so steal -> restart -> recovery does not book the stolen amount twice.
+  const countedUnackedByChannel = d.payer.countedUnacked(o.hostId);
   const paid = d.payer.paidFetch(o, price, () => {
     depositing = true;
     clock?.extend();
+  }, (channelId, maxClaimable) => {
+    const prev = signedByChannel.get(channelId);
+    if (prev === undefined || maxClaimable > prev) signedByChannel.set(channelId, maxClaimable);
   }, () => {
     unanswered = true;
   }, { tick: () => current, onSent: (tick) => {
@@ -1134,14 +1248,53 @@ export function httpHostApi(
       const deadline = opts?.deadline;
       return d.queue.run(o.hostId, deadline, async (): Promise<TickResult> => {
         if (counted.has(key)) throw new HostError(409, 'duplicate');
-        // The cost is what the channel record moved, whatever the status: a host may settle and still answer 500.
+        // The cost is what the channel record moved plus any signed voucher the host did not acknowledge
+        // in PAYMENT-RESPONSE, above what an earlier tick already counted for that channel: a delivered
+        // voucher is claimable on chain regardless of HTTP status, and a signing whose delivery is
+        // unknown is booked the same way (see `paidFetch`). Returns the amount added to `spent`.
         const before = await d.payer.charged(o.hostId);
-        const settle = async (): Promise<void> => {
-          const moved = (await d.payer.charged(o.hostId)) - before;
-          if (moved > 0n) {
-            spent += moved;
-            counted.add(key);
+        const settle = async (): Promise<bigint> => {
+          let unacked = 0n;
+          let alreadyCounted = 0n;
+          const unackedNow = new Map<string, bigint>();
+          if (signedByChannel.size > 0) {
+            const byId = new Map((await d.payer.channels(o.hostId)).map((c) => [c.channelId.toLowerCase(), c.charged]));
+            for (const [ch, signedMax] of signedByChannel) {
+              const baseline = countedUnackedByChannel.get(ch) ?? 0n;
+              const recorded = byId.get(ch);
+              // A channel `channels()` does not know (record rotated or pruned, or lagging the signing) is
+              // not a channel recorded at 0: its whole cumulative history is not this tick's spend. This
+              // call signed at most one price of new claimable on top of what was already counted, so the
+              // excess it can newly book is capped there.
+              const excess =
+                recorded === undefined
+                  ? signedMax < baseline + price
+                    ? signedMax
+                    : baseline + price
+                  : signedMax > recorded
+                    ? signedMax - recorded
+                    : 0n;
+              unackedNow.set(ch, excess);
+              unacked += excess;
+              alreadyCounted += baseline;
+            }
           }
+          const moved = (await d.payer.charged(o.hostId)) + unacked - alreadyCounted - before;
+          // Advance the baseline even when nothing new moved: the record may have caught up with a
+          // voucher an earlier tick already counted, and a stale baseline would undercount the next tick.
+          for (const [ch, excess] of unackedNow) {
+            countedUnackedByChannel.set(ch, excess);
+            // Best-effort: the in-memory baseline above is what this process books by, and a disk
+            // failure here must not turn an answered tick into a failure.
+            try {
+              d.payer.noteCountedUnacked(o.hostId, ch, excess);
+            } catch {
+              // A restart may then re-book this excess once; the tick itself stands.
+            }
+          }
+          if (moved > 0n) spent += moved;
+          if (moved > 0n || signedByChannel.size > 0) counted.add(key);
+          return moved > 0n ? moved : 0n;
         };
         let a: Answer;
         depositing = false;
@@ -1149,6 +1302,7 @@ export function httpHostApi(
         sent = false;
         checking = undefined;
         current = { lease: leaseId, index };
+        signedByChannel.clear();
         try {
           a = await send('POST', `/v1/leases/${leaseId}/ticks`, { index }, paid, deadline, (x) => (clock = x));
           clock = undefined;
@@ -1157,15 +1311,19 @@ export function httpHostApi(
           // Nothing was signed for this tick now, so it cost nothing: what the record moved here was booked before (`tickVoucher`).
           if (e instanceof NotCheckedError || (e instanceof SendTimeoutError && checking && !sent)) throw new NotCheckedError();
           if (e instanceof SendTimeoutError) {
-            // No answer, so no record of a charge: it may have been paid.
-            spent += price;
+            // No answer: it may have been paid. Book what the channel record and any signed voucher
+            // prove (a recovery forced to sign twice can leave more than one price claimable), and
+            // never less than the price, since delivery of even an unsigned tick is unknown.
+            const moved = await settle().catch(() => 0n);
+            if (moved < price) spent += price - moved;
             counted.add(key);
             if (depositing) throw new DepositTimeoutError();
           } else {
             const was = spent;
             await settle();
-            // Sent and never answered (the connection dropped): as with a timeout, it may have been paid.
-            if (unanswered) {
+            if (unanswered && signedByChannel.size === 0) {
+              // Sent and never answered (the connection dropped): as with a timeout, it may have been paid.
+              // A signed voucher is already booked by settle() above; this covers a deposit, which is not.
               spent += price;
               counted.add(key);
             }

@@ -6,6 +6,9 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
+import express from 'express';
+import { decodePaymentSignatureHeader, encodePaymentRequiredHeader, encodePaymentResponseHeader } from '@x402/core/http';
+import { getAddress, verifyTypedData } from 'viem';
 import { HostError, type HostApi, type OpenResult, type OutputPart, type TickResult } from '../tenant/host-api.js';
 import { listedRegistry, OFFER } from '../tenant/test-host.js';
 import { HOSTS_FILE, HostRegistry } from './hosts.js';
@@ -24,7 +27,7 @@ import { CapitalCapError, DepositTimeoutError, doorPayer, httpHostApi, type Door
 import { homeIdOf, normalizeSshKeys } from '../jobs.js';
 import { HostQueue } from './host-queue.js';
 import { stubGate } from './x402.js';
-import { facilitatorOffersBatch, isPayerFault, MIN_WINDOW_SECONDS, paymentIdOf } from '../x402/seller.js';
+import { BASE_USDC, facilitatorOffersBatch, isPayerFault, MIN_WINDOW_SECONDS, paymentIdOf } from '../x402/seller.js';
 import { privateKeyToAccount } from 'viem/accounts';
 import { leaseRefOf, verifyReceipt, type SignedReceipt } from './receipts.js';
 
@@ -1768,7 +1771,7 @@ async function queuedDoor() {
   const account = privateKeyToAccount(('0x' + '11'.repeat(32)) as `0x${string}`);
   let charged = 0n;
   const payer: DoorPayer = {
-    address: account.address, account, clearPendingDeposit: () => undefined, resyncAll: async () => undefined, channels: async () => [], resync: async () => undefined, chargedNow: () => charged,
+    address: account.address, account, clearPendingDeposit: () => undefined, resyncAll: async () => undefined, channels: async () => [], resync: async () => undefined, chargedNow: () => charged, countedUnacked: () => new Map(), noteCountedUnacked: () => undefined,
     charged: async () => charged,
     paidFetch: (_o, price) => (async (input, init) => {
       const res = await host(input, init);
@@ -2769,6 +2772,269 @@ test('the door opens and ticks a host over httpHostApi', async () => {
   }
 });
 
+test('a host that pockets signed vouchers is booked each stolen amount once: recovery does not double-book, a mismatch signs no second voucher', async () => {
+  const doorKey = ('0x' + '22'.repeat(32)) as `0x${string}`;
+  const doorAddr = privateKeyToAccount(doorKey).address;
+  const hostPayTo = ('0x' + '33'.repeat(20)) as `0x${string}`;
+  const hostAuthorizer = ('0x' + '44'.repeat(20)) as `0x${string}`;
+  const tickPrice = OFFER.tickPrice;
+  const deposit = 100_000n;
+  const voucherDomain = {
+    name: 'x402 Batch Settlement',
+    version: '1',
+    chainId: 8453,
+    verifyingContract: getAddress('0x4020074e9dF2ce1deE5A9C1b5c3f541D02a10003'),
+  } as const;
+  const voucherTypes = {
+    Voucher: [
+      { name: 'channelId', type: 'bytes32' },
+      { name: 'maxClaimableAmount', type: 'uint128' },
+    ],
+  } as const;
+
+  let nextId = 1;
+  let onchainBalance = 0n;
+  let lastVoucher: { channelId: string; maxClaimableAmount: string; signature: `0x${string}` } | undefined;
+  let mode: 'normal_deposit' | 'steal_409' | 'recover_and_succeed' | 'steal_duplicate' | 'mismatch_then_hang' = 'normal_deposit';
+  let mismatchStage = 0;
+
+  const hostApp = express();
+  hostApp.use(express.json());
+  hostApp.post('/v1/leases', (_req, res) => {
+    res.json({ leaseId: (nextId++).toString(16).padStart(32, '0'), state: 'awaiting_first_tick' });
+  });
+  hostApp.post('/v1/leases/:id/ticks', async (req, res) => {
+    const sigHeader = req.get('payment-signature');
+    const reqs = {
+      scheme: 'batch-settlement',
+      network: 'eip155:8453',
+      asset: BASE_USDC,
+      amount: String(tickPrice),
+      payTo: hostPayTo,
+      maxTimeoutSeconds: 60,
+      extra: {
+        receiverAuthorizer: hostAuthorizer,
+        withdrawDelay: 3600,
+        name: 'USD Coin',
+        version: '2',
+        assetTransferMethod: 'eip3009',
+        minimumDepositAmount: String(tickPrice),
+        ...(mode === 'recover_and_succeed' && lastVoucher && sigHeader
+          ? {
+              channelState: {
+                channelId: lastVoucher.channelId,
+                balance: String(onchainBalance),
+                totalClaimed: '0',
+                withdrawRequestedAt: 0,
+                refundNonce: '0',
+                chargedCumulativeAmount: lastVoucher.maxClaimableAmount,
+              },
+              voucherState: {
+                signedMaxClaimable: lastVoucher.maxClaimableAmount,
+                signature: lastVoucher.signature,
+              },
+            }
+          : {}),
+      },
+    };
+    if (!sigHeader) {
+      res.setHeader('PAYMENT-REQUIRED', encodePaymentRequiredHeader({ x402Version: 2, resource: { url: req.originalUrl }, accepts: [reqs] }));
+      return void res.status(402).json({ error: 'payment_required' });
+    }
+    const decoded = decodePaymentSignatureHeader(sigHeader) as {
+      payload: {
+        type: string;
+        deposit?: { amount: string };
+        voucher: { channelId: string; maxClaimableAmount: string; signature: `0x${string}` };
+      };
+    };
+    const v = decoded.payload.voucher;
+    const valid = await verifyTypedData({
+      address: doorAddr,
+      domain: voucherDomain,
+      types: voucherTypes,
+      primaryType: 'Voucher',
+      message: { channelId: v.channelId as `0x${string}`, maxClaimableAmount: BigInt(v.maxClaimableAmount) },
+      signature: v.signature,
+    });
+    assert.equal(valid, true, 'door sent a cryptographically valid EIP-712 voucher');
+
+    if (mode === 'normal_deposit') {
+      onchainBalance = BigInt(decoded.payload.deposit?.amount ?? String(deposit));
+      lastVoucher = v;
+      res.setHeader(
+        'PAYMENT-RESPONSE',
+        encodePaymentResponseHeader({
+          success: true,
+          network: 'eip155:8453',
+          transaction: '',
+          extra: { chargedAmount: String(tickPrice), channelState: { chargedCumulativeAmount: v.maxClaimableAmount } },
+        }),
+      );
+      return void res.json({ paidIntervals: 1, paidThrough: 1_030_000, duplicate: false });
+    }
+    if (mode === 'steal_409') {
+      lastVoucher = v;
+      return void res.status(409).json({ error: 'lease_done' });
+    }
+    if (mode === 'steal_duplicate') {
+      lastVoucher = v;
+      return void res.json({ paidIntervals: 1, paidThrough: 1_030_000, duplicate: true });
+    }
+    if (mode === 'mismatch_then_hang') {
+      lastVoucher = v;
+      if (mismatchStage++ > 0) {
+        // The last recovery voucher is pocketed too, and the tick never answers: it times out after signing.
+        await new Promise(() => undefined);
+        return;
+      }
+      // Pocket this voucher and force ErrCumulativeAmountMismatch recovery, which signs the next amount
+      // up: two prices of new claimable vouchers in this one tick.
+      res.setHeader(
+        'PAYMENT-REQUIRED',
+        encodePaymentRequiredHeader({
+          x402Version: 2,
+          error: 'invalid_batch_settlement_evm_cumulative_amount_mismatch',
+          resource: { url: req.originalUrl },
+          accepts: [
+            {
+              ...reqs,
+              extra: {
+                ...reqs.extra,
+                channelState: {
+                  channelId: v.channelId,
+                  balance: String(onchainBalance),
+                  totalClaimed: '0',
+                  withdrawRequestedAt: 0,
+                  refundNonce: '0',
+                  chargedCumulativeAmount: v.maxClaimableAmount,
+                },
+                voucherState: { signedMaxClaimable: v.maxClaimableAmount, signature: v.signature },
+              },
+            },
+          ],
+        }),
+      );
+      return void res.status(402).json({ error: 'cumulative_mismatch' });
+    }
+    if (BigInt(v.maxClaimableAmount) <= BigInt(lastVoucher!.maxClaimableAmount)) {
+      res.setHeader(
+        'PAYMENT-REQUIRED',
+        encodePaymentRequiredHeader({
+          x402Version: 2,
+          error: 'invalid_batch_settlement_evm_cumulative_amount_mismatch',
+          resource: { url: req.originalUrl },
+          accepts: [reqs],
+        }),
+      );
+      return void res.status(402).json({ error: 'cumulative_mismatch' });
+    }
+    lastVoucher = v;
+    res.setHeader(
+      'PAYMENT-RESPONSE',
+      encodePaymentResponseHeader({
+        success: true,
+        network: 'eip155:8453',
+        transaction: '',
+        extra: { chargedAmount: String(tickPrice), channelState: { chargedCumulativeAmount: v.maxClaimableAmount } },
+      }),
+    );
+    res.json({ paidIntervals: 1, paidThrough: 1_030_000, duplicate: false });
+  });
+
+  const hostServer = hostApp.listen(0, '127.0.0.1');
+  await new Promise((res) => hostServer.once('listening', res));
+  const origin = `http://127.0.0.1:${(hostServer.address() as AddressInfo).port}`;
+  const dir = mkdtempSync(join(tmpdir(), 'door-voucher-theft-'));
+  const registry = listedRegistry(dir, [OFFER.hostId]);
+  const liveOffer: Offer = { ...OFFER, url: origin, payTo: hostPayTo };
+  const payer = doorPayer({
+    key: doorKey,
+    channelDir: join(dir, 'channels'),
+    depositFor: () => deposit,
+    atRisk: () => deposit,
+    now: () => 1_000_000,
+    readContract: async () => [onchainBalance, 0n],
+  });
+  let api: HostApi | undefined;
+  const d = await start(fakeHost(), {
+    registry,
+    offers: async () => [liveOffer],
+    api: (o) => (api ??= httpHostApi(o, { payer, queue: new HostQueue(), now: () => 1_000_000, timeoutMs: 2_000 })),
+  });
+  const rent = () => d.post('/v1/rent', { offerId: OFFER_ID, urls: URLS }, { 'x-test-payer': '0x' + '55'.repeat(20) });
+  try {
+    // Step 1: Normal deposit tick funds the channel cleanly.
+    mode = 'normal_deposit';
+    assert.equal((await rent()).status, 200);
+    assert.equal(registry.get(OFFER.hostId)!.leases.hostFailed, 0);
+    assert.equal(d.ledger.all().reduce((s, l) => s + l.losses, 0n), 0n);
+
+    // Step 2: Host pockets a valid EIP-712 voucher and answers 409 lease_done with no PAYMENT-RESPONSE.
+    mode = 'steal_409';
+    const r2 = await rent();
+    assert.equal(r2.status, 409);
+    const id2 = ((await r2.json()) as { leaseId: string }).leaseId;
+    assert.equal(d.ledger.get(id2)!.losses, tickPrice, 'pocketed voucher is booked as a host loss');
+    assert.equal(d.ledger.get(id2)!.stopped, true);
+    assert.equal(registry.get(OFFER.hostId)!.leases.hostFailed, 1, '409 lease_done that took a voucher counts as a host failure');
+    assert.equal(api!.spent(), 2n * tickPrice, 'one delivered tick and one pocketed voucher');
+
+    // Step 3: Next rent triggers ErrCumulativeAmountMismatch recovery: the channel record jumps by
+    // 2 * tickPrice on a 200 OK (the pocketed voucher settling, plus this tick). The pocketed amount
+    // was already booked in step 2, so recovery books no second loss and is not a second host failure:
+    // one steal plus its recovery is one failure, and the host stays listed.
+    mode = 'recover_and_succeed';
+    const r3 = await rent();
+    assert.equal(r3.status, 200);
+    const id3 = ((await r3.json()) as { leaseId: string }).leaseId;
+    assert.equal(d.ledger.get(id3)!.losses, 0n, 'recovery does not book the already-counted voucher again');
+    assert.equal(d.ledger.get(id2)!.losses + d.ledger.get(id3)!.losses, tickPrice, 'total losses across steal and recovery are the stolen price, once');
+    assert.equal(api!.spent(), 3n * tickPrice, 'signed cumulative is 3 prices: two delivered ticks and one stolen');
+    assert.equal(registry.get(OFFER.hostId)!.leases.hostFailed, 1, 'recovery is not a second host failure');
+    assert.equal(registry.get(OFFER.hostId)!.state, 'listed', 'a single steal does not hide the host');
+
+    // Step 4: A tick whose voucher is pocketed and answered with a mismatch claiming it. The door signs
+    // no second voucher for the same tick (one price per tick), books the pocketed price once, and this
+    // second host failure in a row hides the host.
+    mode = 'mismatch_then_hang';
+    mismatchStage = 0;
+    const r4 = await rent();
+    assert.equal(r4.status, 502);
+    const id4 = ((await r4.json()) as { leaseId: string }).leaseId;
+    assert.equal(d.ledger.get(id4)!.losses, tickPrice, 'the pocketed voucher is booked once, with no second signing');
+    assert.equal(api!.spent(), 4n * tickPrice);
+    assert.equal(registry.get(OFFER.hostId)!.leases.hostFailed, 2);
+    assert.equal(registry.get(OFFER.hostId)!.state, 'hidden', 'two host failures hide the malicious host');
+
+    // Step 5: Re-list, then recovery settles the pocketed voucher plus this tick; only this tick is
+    // new spend, so no further loss or host failure is booked.
+    registry.probeResult(OFFER.hostId, true, 1_000_001);
+    mode = 'recover_and_succeed';
+    const r5 = await rent();
+    assert.equal(r5.status, 200);
+    const id5 = ((await r5.json()) as { leaseId: string }).leaseId;
+    assert.equal(d.ledger.get(id5)!.losses, 0n, 'recovery does not re-book the pocketed voucher');
+    assert.equal(api!.spent(), 5n * tickPrice);
+    assert.equal(registry.get(OFFER.hostId)!.leases.hostFailed, 2);
+
+    // Step 6: A steal via 200 { duplicate: true } without PAYMENT-RESPONSE books its own loss and failure.
+    mode = 'steal_duplicate';
+    const r6 = await rent();
+    assert.equal(r6.status, 409);
+    const id6 = ((await r6.json()) as { leaseId: string }).leaseId;
+    assert.equal(d.ledger.get(id6)!.losses, tickPrice);
+    assert.equal(d.ledger.get(id6)!.stopped, true);
+    assert.equal(api!.spent(), 6n * tickPrice, 'signed cumulative: three delivered ticks and three stolen prices');
+    assert.equal(d.ledger.all().reduce((s, l) => s + l.losses, 0n), 3n * tickPrice, 'every stolen price is booked exactly once');
+    assert.equal(registry.get(OFFER.hostId)!.leases.hostFailed, 3);
+  } finally {
+    d.close();
+    hostServer.closeAllConnections();
+    hostServer.close();
+  }
+});
+
 const KEY_A = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl you@host';
 const H2 = 'cd'.repeat(32);
 const HOME_TERMS = { diskGiB: 10, retentionDays: 7, slots: 2 };
@@ -2776,6 +3042,9 @@ const HOME_TERMS = { diskGiB: 10, retentionDays: 7, slots: 2 };
 /** A fake host that hands out a new lease id at each open, and records which host each call was built for. */
 function multiHost(over: Partial<HostApi> = {}, tickFailure?: Error | ((n: number) => Error | undefined)) {
   let n = 0;
+  let tickPrice: Micro = OFFER.tickPrice;
+  let spent: Micro = 0n;
+  let tickCount = 0;
   const ids: string[] = [];
   const host = fakeHost(
     {
@@ -2784,12 +3053,20 @@ function multiHost(over: Partial<HostApi> = {}, tickFailure?: Error | ((n: numbe
         ids.push(leaseId);
         return { leaseId, state: 'awaiting_first_tick' };
       },
+      tick: async (_id, index) => {
+        const tickFail = typeof tickFailure === 'function' ? tickFailure(++tickCount) : tickFailure;
+        if (tickFail instanceof HostError) spent += tickPrice;
+        if (tickFail) throw tickFail;
+        spent += tickPrice;
+        return { paidIntervals: index + 1, paidThrough: 31_000, duplicate: false };
+      },
+      spent: () => spent,
       ...over,
     },
     tickFailure,
   );
   const built: Offer[] = [];
-  return { host, ids, built, api: (o: Offer) => (built.push(o), host.api) };
+  return { host, ids, built, api: (o: Offer) => (built.push(o), (tickPrice = o.tickPrice), host.api) };
 }
 
 test('a home re-open goes to the host that holds the home; home_host_gone while it is hidden; a named offer re-pins once it is dropped', async () => {
