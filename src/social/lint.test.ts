@@ -150,6 +150,22 @@ test('rejects inflected banned words: plural, past and -ing forms', () => {
   for (const ok of ['tokenizer', 'cartoon', 'cartoons']) assert.deepEqual(run(`a ${ok} here`, all), [], ok);
 });
 
+test('rejects stem-changed inflections of banned words', () => {
+  const all = { rules: { banned: [...DEFAULT_BANNED, 'party', 'stop'] } };
+  // A final silent e drops before -ing; consonant + y becomes i; a final consonant doubles after a short vowel.
+  for (const t of ['escaping', 'parties', 'partied', 'partying', 'stopping', 'stopped', 'airdrops', 'airdropping', 'airdropped']) {
+    rej(`a ${t} here`, 'banned word', all);
+  }
+  // Agent and adverb forms: -er/-ers/-est/-ly, including the bare -r an e-final word takes.
+  for (const t of ['guaranteer', 'escaper', 'escapers', 'stopper', 'stoppers', 'partier', 'escapely', 'tokenly']) {
+    rej(`a ${t} here`, 'banned word', all);
+  }
+  // Unrelated words that merely contain the letters still pass, as does the bare changed stem.
+  for (const ok of ['escapement', 'tokenize', 'tokenizer', 'partisan', 'stopwatch', 'cartoon']) {
+    assert.deepEqual(run(`a ${ok} here`, all), [], ok);
+  }
+});
+
 test('rejects spaced-out and split banned words', () => {
   const forms = ['t o k e n', 't.o.k.e.n', 't  o  k  e  n', 't-o-k-e-n', 't_o_k_e_n', 't/o/k/e/n', 't*o*k*e*n',
     't,o,k,e,n', 't+o+k+e+n', 't~o~k~e~n', "t'o'k'e'n", 't:o:k:e:n', 't;o;k;e;n', 't=o=k=e=n', 't!o!k!e!n',
