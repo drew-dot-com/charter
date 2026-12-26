@@ -148,7 +148,7 @@ async function life(w: World, kind: Kind) {
 
   // Sleep
   const day = 24 * 60 * MINUTE;
-  for (const [about, body] of Object.entries({ 'a name with a slip': { wakeat: 1 }, 'a repeat with no wake': { everyMinutes: 60, awakeMinutes: 5 }, 'too short a repeat': { wakeAt: 1, everyMinutes: 5, awakeMinutes: 1 }, 'a list': [] })) await post(`A: sleep, ${about}`, on(a, 'sleep'), body);
+  for (const [about, body] of Object.entries({ 'a name with a slip': { wakeat: 1 }, 'a repeat with no wake': { everyMinutes: 60, awakeMinutes: 5 }, 'too short a repeat': { wakeAt: 1, everyMinutes: 5, awakeMinutes: 1 }, 'a list': [], 'a list with a schedule in it': [{ wakeAt: 1 }] })) await post(`A: sleep, ${about}`, on(a, 'sleep'), body);
   paid.delete(a);
   await post('A: sleep until a time that is not paid for', on(a, 'sleep'), { wakeAt: Math.floor(Date.now() / 1e6) * 1e6 + 1e6 + day });
   await post('A: sleep', on(a, 'sleep'), {});
