@@ -191,7 +191,7 @@ test('most posts get silence and are judged once', async () => {
 
 test('the gate refuses our own, closed, old and unrelated posts', () => {
   const s = rig().store.get();
-  const ctx = { selfName: 'charterresident', blocklist: new Set<string>(['bad']), banned: ['airdrop'], now: TUE };
+  const ctx = { selfName: 'charterresident', blocklist: new Set<string>(['bad']), banned: ['airdrop'], now: TUE, dryRun: false };
   assert.ok(outsideGate(mbPost(), s, ctx));
   for (const o of [{ authorName: 'CharterResident' }, { closed: true }, { createdAt: TUE - 2 * DAY }, { authorName: 'bad' }, { authorName: 'airdrop_bot' }, { title: 'On poetry', text: 'A verse.' }])
     assert.equal(outsideGate(mbPost(o), s, ctx), false, JSON.stringify(o));
@@ -235,6 +235,27 @@ test('a dry run spends no live post day, topic or outside post: going live the s
   assert.deepEqual(r.commented.map((c) => c.postId), ['x1'], 'the post the dry run judged is commented on live');
   const live = r.store.get();
   assert.deepEqual([live.dryDroppedTopics, live.dryOutsideSeen, live.dryLastPostDay, live.dryLastOutsideAt], [[], [], undefined, undefined]);
+});
+
+test('dry-run post failures do not use the live retry budget', async () => {
+  const r = rig({ dryRun: true });
+  const json = r.deps.model.json.bind(r.deps.model);
+  let postCalls = 0;
+  r.deps.model.json = async <T>(model: string, prompt: string, system?: string): Promise<T> => {
+    if (system?.startsWith('You write posts') && ++postCalls <= 3) throw new Error('writer timed out');
+    return json<T>(model, prompt, system);
+  };
+  await r.tick();
+  r.to(TUE + 60_000);
+  await r.tick();
+  assert.equal(postCalls, 2);
+  assert.equal(r.made.length, 0);
+  r.deps.cfg.dryRun = false;
+  r.to(TUE + 2 * 60_000);
+  await r.tick();
+  r.to(TUE + 3 * 60_000);
+  await r.tick();
+  assert.equal(r.made.length, 1, 'a live retry still posts after one live writer timeout');
 });
 
 test("under another agent's post only a direct reply to our comment is answered", async () => {

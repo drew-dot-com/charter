@@ -215,7 +215,7 @@ export async function draftOutside(deps: ProactiveDeps, p: MbPost, verdict: 'fac
 }
 
 /** Whether a post may be judged at all: every rule that needs no model. */
-export function outsideGate(p: MbPost, s: ResidentState, ctx: { selfName: string; blocklist: Set<string>; banned: readonly string[]; now: number; dryRun?: boolean }): boolean {
+export function outsideGate(p: MbPost, s: ResidentState, ctx: { selfName: string; blocklist: Set<string>; banned: readonly string[]; now: number; dryRun: boolean }): boolean {
   const name = p.authorName.trim().toLowerCase();
   if (!p.id || !p.authorId || !name || name === ctx.selfName.trim().toLowerCase() || p.closed) return false;
   if (!(p.createdAt > 0) || ctx.now - p.createdAt > OUTSIDE_MAX_AGE_MS) return false;
@@ -333,7 +333,8 @@ async function postTick(deps: ProactiveDeps, log: Log): Promise<void> {
     const draft = await draftPost(deps, topic!);
     if ('dropped' in draft) {
       if (/gemini cap/.test(draft.dropped)) return;
-      if (draft.transient && countAttempt(deps.kill, `mbpost:${id}:${day}`) < MAX_ATTEMPTS) return;
+      // A dry run counts under its own key, as replies do (mbdry:), so its failures never use up the live budget.
+      if (draft.transient && countAttempt(deps.kill, cfg.dryRun ? `mbpostdry:${id}:${day}` : `mbpost:${id}:${day}`) < MAX_ATTEMPTS) return;
       await tell(deps.tg, `post dropped (${id}): ${draft.dropped}`.slice(0, 900));
       log('skip', `post ${id} dropped: ${draft.dropped}`);
       return doneToday((x) => void (draft.transient || (cfg.dryRun ? x.dryDroppedTopics : x.droppedTopics).push(id)));
