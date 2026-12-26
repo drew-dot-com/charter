@@ -302,7 +302,12 @@ export async function rent(d: Deps, job: Job, referral?: string | null): Promise
 const iso = (ms: unknown): string => (typeof ms === 'number' && Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 19) + 'Z' : 'unknown');
 const cut = (s: unknown): string => {
   const t = typeof s === 'string' ? s : '';
-  return t.length > MAX_TEXT ? `${t.slice(0, MAX_TEXT)}\n[cut: ${t.length - MAX_TEXT} more characters]` : t;
+  if (t.length <= MAX_TEXT) return t;
+  let kept = t.slice(0, MAX_TEXT);
+  const last = kept.charCodeAt(kept.length - 1);
+  // Never leave the high half of a surrogate pair behind: the answer would carry a lone surrogate.
+  if (last >= 0xd800 && last <= 0xdbff) kept = kept.slice(0, -1);
+  return `${kept}\n[cut: ${t.length - kept.length} more characters]`;
 };
 
 export interface LeaseView {

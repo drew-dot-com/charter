@@ -520,6 +520,17 @@ test('fetch output drops the screenshots and long text is cut', async () => {
   ]);
 });
 
+test('a page text cut between the halves of an astral character drops it whole, not a lone surrogate', async () => {
+  // MAX_TEXT - 1 code units, then a two-unit emoji that straddles the cap, then ten more.
+  const body = 'z'.repeat(MAX_TEXT - 1) + '\u{1F600}' + 'z'.repeat(10);
+  const buf = Buffer.from(JSON.stringify({ pages: [{ url: 'https://a.example', text: body }] }));
+  const d = fake({ [`/v1/leases/${ID}/output/0`]: { status: 200, body: { part: 0, parts: 1, data: buf.toString('base64') } } });
+  const out = (await output(d, ID, 1)) as { pages: any[] };
+  const text = out.pages[0].text as string;
+  assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text), 'the answer carries a lone surrogate');
+  assert.equal(text, 'z'.repeat(MAX_TEXT - 1) + '\n[cut: 12 more characters]');
+});
+
 test('an output the host may store whole, past 3 MiB, is read in every part the door serves', async () => {
   // The host keeps result.json up to 8 MiB in 48 KiB parts, and the door serves up to 171 of them.
   const PART = 48 * 1024;
