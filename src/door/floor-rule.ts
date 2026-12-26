@@ -57,6 +57,9 @@ function stretch(q: FloorQuestion): bigint {
 
 /** Kind 13: the later of what the host says and what the paid ticks and the sleep come to at the least. */
 export function floorVerdict(q: FloorQuestion): FloorAnswer {
+  // A field no line can carry is too_big, however it nets away (a negative slept, a said past 64 bits):
+  // charter-core reads that question as unreadable, so no shown time may rest on it.
+  if (![q.opened, q.interval, q.ticks, q.slept, q.since, q.wake, q.every, q.awake, q.now, q.resting, q.said].every((n) => n >= 0n && n <= TOP)) return { no: 'too_big' };
   const saved = (q.slept + stretch(q)) * (RATE - 1n);
   if (saved > TOP) return { no: 'too_big' };
   const end = q.opened + q.interval * q.ticks + saved / RATE;
