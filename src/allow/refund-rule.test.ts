@@ -15,6 +15,9 @@ test('kind 12: the whole credit, once the permission is closed and nothing is un
   assert.equal(refundAnswerText({ refund: 161_000n }), 'refund 161000');
   assert.equal(refundAnswerText({ no: 'sent' }), 'no sent');
   assert.deepEqual(refundFields({ credit: 5n, closed: true, sent: false }), [5n, 1n, 0n]);
+  assert.deepEqual(refundVerdict({ credit: -5n, closed: true, sent: false }), { no: 'too_big' });
+  assert.deepEqual(refundVerdict({ credit: TOP + 1n, closed: true, sent: false }), { no: 'too_big' });
+  assert.equal(refundAnswerText({ no: 'too_big' }), 'no too_big');
 });
 
 const ask = (input: string): string => {
