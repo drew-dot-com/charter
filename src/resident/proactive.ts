@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { compose, type Channel, type MentionInput } from '../social/compose.js';
 import { buildFactSheet, type Fact, type FactSheet } from '../social/facts.js';
 import { countAttempt, hasLink, MAX_ATTEMPTS, tell } from '../social/publish.js';
+import { GeminiCapError } from '../social/model.js';
 import { preFilter } from '../social/replies.js';
 import { StateStore, type LogRow } from '../social/state.js';
 import { MoltbookChallengeMissingError, MoltbookError, type MbPost, type MbPosted } from './moltbook.js';
@@ -392,7 +393,19 @@ export async function outsidePass(deps: ProactiveDeps, log: Log, onDraft?: (p: M
       continue;
     }
     judged++;
-    const verdict = await judge(deps, p, facts);
+    let verdict: Verdict;
+    try {
+      verdict = await judge(deps, p, facts);
+    } catch (e) {
+      // A spent Gemini budget waits for the next day, post unseen. Any other
+      // model failure is this post's (a prompt the model blocks, say): mark
+      // it seen and go on, or every later pass hits the same post first and
+      // nothing behind it is ever judged while it stays in the feed.
+      if (e instanceof GeminiCapError) return;
+      log('error', `outside ${p.id}: judge failed, skipped: ${errText(e)}`);
+      store.update((s) => void s.outsideSeen.push(p.id));
+      continue;
+    }
     store.update((s) => void s.outsideSeen.push(p.id));
     if (verdict === 'none') {
       onDraft?.(p, verdict, '');

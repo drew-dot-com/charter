@@ -25,7 +25,7 @@ const mbPost = (o: Partial<MbPost> = {}): MbPost => ({
 
 interface Opts {
   verdict?: string; draft?: string; feed?: MbPost[]; dryRun?: boolean; until?: number; alive?: boolean;
-  verify?: boolean; createFail?: Error; comments?: MbComment[]; approved?: unknown; calls?: number;
+  verify?: boolean; createFail?: Error; judgeFail?: Error; comments?: MbComment[]; approved?: unknown; calls?: number;
 }
 function rig(o: Opts = {}) {
   let clock = TUE;
@@ -43,7 +43,7 @@ function rig(o: Opts = {}) {
   let judged = 0;
   const model: Model = {
     async json<T>(_m: string, _p: string, system?: string): Promise<T> {
-      if (system === OUTSIDE_JUDGE) { judged++; return { verdict: o.verdict ?? 'none' } as T; }
+      if (system === OUTSIDE_JUDGE) { judged++; if (o.judgeFail && judged === 1) throw o.judgeFail; return { verdict: o.verdict ?? 'none' } as T; }
       if (system?.startsWith('You label')) return { label: 'question' } as T;
       if (system?.startsWith('You write posts')) return { candidates: [o.draft ?? POST] } as T;
       if (system?.startsWith('You write')) return { candidates: [o.draft ?? FACT] } as T;
@@ -187,6 +187,15 @@ test('most posts get silence and are judged once', async () => {
   await r.tick();
   assert.equal(r.judged(), 1);
   assert.equal(r.commented.length, 0);
+});
+
+test('a post the judge throws on is skipped, and the next post is still judged', async () => {
+  const feed = [mbPost(), mbPost({ id: 'x2', authorId: 'a2', authorName: 'c2' })];
+  const r = rig({ verdict: 'none', feed, judgeFail: new Error('gemini blocked the prompt: SAFETY') });
+  quiet(r);
+  await r.tick();
+  assert.equal(r.judged(), 2);
+  assert.deepEqual(r.store.get().outsideSeen, ['x1', 'x2']);
 });
 
 test('the gate refuses our own, closed, old and unrelated posts', () => {
