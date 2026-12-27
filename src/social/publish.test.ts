@@ -169,9 +169,25 @@ test('DRY_RUN never calls x.post', async () => {
   assert.ok(tg.sent.some((m) => m.startsWith('would post: Two leases are running.')));
   assert.ok(tg.sent.some((m) => m.startsWith('would reply: A home is 0.007 USDC an hour.')));
   const s = state.get();
-  assert.equal(s.postsToday, 1, 'a dry-run post counts as done');
-  assert.equal(s.repliesToday, 1);
+  assert.equal(s.postsToday, 0, 'a dry-run post reserves nothing');
+  assert.equal(s.repliesToday, 0);
+  assert.deepEqual(s.repliedConversations, []);
+  assert.deepEqual(s.authorRepliesToday, {});
   assert.equal(s.spendUsdToday, 0);
+});
+
+test('a dry-run preview does not block the live post or reply that follows it', async () => {
+  const { deps, state } = setup({ dryRun: true });
+  for (let i = 1; i <= MAX_EVENT_POSTS_DAY; i++) {
+    assert.equal(await publish(deps, event(`e${i}`)), 'dry_run');
+  }
+  assert.equal(await publish(deps, reply(1)), 'dry_run');
+  const live = { ...deps, cfg: { ...deps.cfg, dryRun: false } };
+  assert.equal(await publish(live, event('e-live')), 'posted');
+  assert.equal(await publish(live, reply(1)), 'posted');
+  const s = state.get();
+  assert.equal(s.postsToday, 1);
+  assert.equal(s.repliesToday, 1);
 });
 
 test('only dryRun === false posts live', async () => {
