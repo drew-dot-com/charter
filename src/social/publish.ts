@@ -132,13 +132,17 @@ export async function publish(deps: PublishDeps, item: PublishItem): Promise<Pub
         }
         return;
       }
-      // Reserve. Spend is taken now (so a concurrent publish sees it) and given back if the call fails.
-      if (live) s.spendUsdToday += cost;
-      if (item.kind === 'event') s.postsToday += 1;
-      if (isReply) {
-        s.repliedConversations.push(item.conversationId!);
-        s.repliesToday += 1;
-        s.authorRepliesToday[item.author!] = (s.authorRepliesToday[item.author!] ?? 0) + 1;
+      // Reserve, live only: a dry run previews against the real state file, so taking the counters or the
+      // conversation here would spend the day's caps (and the conversation, for good) on a post that never
+      // happened. Spend is taken now (so a concurrent publish sees it) and given back if the call fails.
+      if (live) {
+        s.spendUsdToday += cost;
+        if (item.kind === 'event') s.postsToday += 1;
+        if (isReply) {
+          s.repliedConversations.push(item.conversationId!);
+          s.repliesToday += 1;
+          s.authorRepliesToday[item.author!] = (s.authorRepliesToday[item.author!] ?? 0) + 1;
+        }
       }
     });
   } catch (e) {
