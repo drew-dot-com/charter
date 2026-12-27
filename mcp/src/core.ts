@@ -815,6 +815,21 @@ function allowanceRefusal(r: Answer): Error {
   return new Error(`${ALLOWANCE_ERRORS[code] ?? 'the door refused the allowance request'} (${code}). Nothing was paid.`);
 }
 
+/** Whether an approve link is https on a public hostname or public IPv4 address, with no credential in it. */
+function isApproveUrl(v: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(v);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'https:' || u.username !== '' || u.password !== '') return false;
+  const host = u.hostname;
+  return IPV4.test(host)
+    ? isPublicIPv4(host)
+    : HOSTNAME.test(host) && isPublicHostname(host) && !host.toLowerCase().endsWith('.anyone');
+}
+
 function allowanceArgs(allowanceId: string, ownerToken: string): string {
   if (typeof allowanceId !== 'string' || !ALLOWANCE_ID.test(allowanceId)) throw new Error('an allowanceId is 32 lowercase hex digits');
   if (typeof ownerToken !== 'string' || ownerToken.trim().length < 1) throw new Error('the ownerToken is the one charter_allowance_link returned');
@@ -830,7 +845,18 @@ export async function allowanceLink(d: Pick<Deps, 'post'>, p: AllowanceRequest):
   if (p.image !== undefined && p.image !== 'charter-home' && p.image !== 'charter-hermes') throw new Error('the image is charter-home or charter-hermes');
   const r = await d.post('/v1/allowances', { sshKeys: keys, ...(p.image ? { image: p.image } : {}) });
   const b = r.body;
-  if (r.status !== 201 || typeof b?.allowanceId !== 'string' || typeof b?.ownerToken !== 'string' || typeof b?.approveUrl !== 'string') throw allowanceRefusal(r);
+  if (r.status !== 201) throw allowanceRefusal(r);
+  // The id is the only handle the status and stop tools accept, and the approve link is forwarded to
+  // the person as it is, so an answer that does not check out is refused whole and none of it repeated:
+  // an id of the shape those tools take, a token that is there, and an https link on a public name or
+  // public IPv4 address with no credential in it, as sshHow and httpAccess judge the addresses they repeat.
+  if (
+    typeof b?.allowanceId !== 'string' || !ALLOWANCE_ID.test(b.allowanceId)
+    || typeof b?.ownerToken !== 'string' || b.ownerToken.trim().length < 1
+    || typeof b?.approveUrl !== 'string' || !isApproveUrl(b.approveUrl)
+  ) {
+    throw new Error('the door answered an allowance link that does not check out, so none of it is repeated. Nothing was paid; ask for the link again.');
+  }
   return {
     allowanceId: b.allowanceId,
     ownerToken: b.ownerToken,

@@ -733,6 +733,31 @@ test('allowanceLink checks keys before any request, refuses private keys, and ma
   await assert.rejects(allowanceLink(d, { sshKeys: [KEY] }), /rate_limited/);
 });
 
+test('allowanceLink repeats no id, token or approve link that does not check out', async () => {
+  const d = fake({});
+  const bad = [
+    { ...LINK, allowanceId: 'not-an-id' },
+    { ...LINK, allowanceId: AID.toUpperCase() },
+    { ...LINK, ownerToken: '  ' },
+    { ...LINK, approveUrl: 'http://charterhome.dev/allow/' + AID },
+    { ...LINK, approveUrl: 'https://user:pass@charterhome.dev/allow/' + AID },
+    { ...LINK, approveUrl: 'https://router.local/allow/' + AID },
+    { ...LINK, approveUrl: 'https://127.0.0.1/allow/' + AID },
+    { ...LINK, approveUrl: 'https://0x7f.0.0.1/allow/' + AID },
+    { ...LINK, approveUrl: 'not a url' },
+  ];
+  for (const body of bad) {
+    d.postAnswer = { status: 201, body };
+    await assert.rejects(allowanceLink(d, { sshKeys: [KEY] }), (e: unknown) => {
+      const m = (e as Error).message;
+      assert.match(m, /does not check out/);
+      assert.ok(!m.includes(body.approveUrl), 'the unchecked link is not repeated');
+      assert.ok(!m.includes('owner-tok'), 'the token is not repeated');
+      return true;
+    });
+  }
+});
+
 test('allowanceStatus reads the owner view with the token header', async () => {
   const d = fake({ [`/v1/allowances/${AID}`]: { status: 200, body: { allowanceId: AID, state: 'active' } } });
   const r = await allowanceStatus(d, AID, 'owner-tok');
