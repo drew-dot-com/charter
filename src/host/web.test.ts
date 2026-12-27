@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, request, type IncomingMessage, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createServer as createTcpServer, type AddressInfo, type Socket } from 'node:net';
 import type { Lease } from '../types.js';
 import type { Site } from './site.js';
 import { HomeStore } from './homes.js';
@@ -132,6 +132,36 @@ test('a running home with nothing listening on its web port answers 502', async 
     assert.match(res.body, /8080/);
   } finally {
     await r.close();
+  }
+});
+
+test('a home that answers with a status under 100 or over 599 answers 502, and the router goes on', async () => {
+  // A home's own server can write any three digits. One under 100, passed to writeHead, threw
+  // ERR_HTTP_INVALID_STATUS_CODE and ended the host; the Rattle host refuses both ends as no answer.
+  let status = '099';
+  const sockets = new Set<Socket>();
+  const home = createTcpServer((socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.end(`HTTP/1.1 ${status} x\r\nContent-Length: 2\r\n\r\nhi`);
+  });
+  await new Promise<void>((resolve) => home.listen(0, '127.0.0.1', resolve));
+  const r = await router(() => ({ port: (home.address() as AddressInfo).port }));
+  try {
+    for (status of ['099', '600', '999']) {
+      const res = await call(r.port, NAME);
+      assert.equal(res.status, 502, status);
+      assert.match(res.body, /8080/, status);
+    }
+    status = '099';
+    assert.equal((await call(r.port, NAME, { method: 'POST', body: 'x' })).status, 502, '099 by POST');
+    status = '200';
+    const res = await call(r.port, NAME);
+    assert.deepEqual([res.status, res.body], [200, 'hi'], 'the next answer is passed on as before');
+  } finally {
+    await r.close();
+    for (const socket of sockets) socket.destroy();
+    await new Promise((x) => home.close(x));
   }
 });
 

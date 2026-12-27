@@ -165,13 +165,32 @@ export function homeWebHandler(deps: HomeWebDeps): RequestListener {
       req.resume();
       return void serve();
     }
+    let timedOut = false;
+    let failedOnce = false;
+    /** The home did not answer in a way that can be passed on: the published files, or 502. */
+    const failed = (): void => {
+      if (failedOnce) return;
+      failedOnce = true;
+      if (res.headersSent || res.destroyed) return void res.destroy();
+      const nothing = () => note(res, 502, `Nothing in this home is answering on port ${HOME_WEB_PORT}.`);
+      if (timedOut || (req.method !== 'GET' && req.method !== 'HEAD')) return nothing();
+      void serve(nothing);
+    };
     const up = request(
       { host: '127.0.0.1', port: home.port, method: req.method, path: req.url, headers: passed(req.headers), timeout: deps.timeoutMs ?? 60_000 },
       (answer) => {
         // The timeout is for starting to answer: a stream already under way (SSE, a slow
         // download) may idle far longer than that between chunks and must not be cut.
         up.setTimeout(0);
-        res.writeHead(answer.statusCode ?? 502, passed(answer.headers));
+        // A status under 100 or over 599 is no answer, as the Rattle host has it: passed to
+        // writeHead, one under 100 throws and ends the host, for every home on it.
+        const status = answer.statusCode ?? 502;
+        if (status < 100 || status > 599) {
+          answer.destroy();
+          up.destroy();
+          return failed();
+        }
+        res.writeHead(status, passed(answer.headers));
         answer.pipe(res);
         answer.on('error', () => res.destroy());
       },
@@ -180,13 +199,7 @@ export function homeWebHandler(deps: HomeWebDeps): RequestListener {
       timedOut = true;
       up.destroy(new Error('timeout'));
     });
-    let timedOut = false;
-    up.on('error', () => {
-      if (res.headersSent || res.destroyed) return void res.destroy();
-      const nothing = () => note(res, 502, `Nothing in this home is answering on port ${HOME_WEB_PORT}.`);
-      if (timedOut || (req.method !== 'GET' && req.method !== 'HEAD')) return nothing();
-      void serve(nothing);
-    });
+    up.on('error', failed);
     req.on('aborted', () => up.destroy());
     // Once answering starts there is no socket timeout left to reap an abandoned stream, and
     // 'aborted' does not fire for a completed GET: if the caller goes away mid-answer, release
