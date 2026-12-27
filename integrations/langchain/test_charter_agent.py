@@ -153,6 +153,47 @@ class CharterAgentTest(unittest.TestCase):
         self.assertEqual(calls[2][1], {"leaseId": LEASE_ID})
         self.assertEqual(json.loads(out)["output"], OUTPUT)
 
+    def test_lease_output_over_read_cap_says_do_not_retry(self):
+        # charter_lease finished the lease but the output is over the read
+        # cap: its next says do not retry. The agent must pass that on, not
+        # report a paid job as ended with no output.
+        lease_result = {
+            "lease": {"leaseId": LEASE_ID, "state": "done", "outputParts": 999},
+            "outputError": "the lease names 999 output parts; at most 171 are read",
+            "next": (
+                "The lease finished but its output cannot be read (the lease "
+                "names 999 output parts; at most 171 are read). Do not retry: "
+                "the output exceeds what charter_lease ever reads."
+            ),
+        }
+        tools, calls = make_tools(run_result=RUN_RUNNING, lease_result=lease_result)
+        code, _, err = run_main([str(self.script)], tools)
+        self.assertEqual(code, 1)
+        self.assertIn("Do not retry", err)
+        self.assertNotIn("ended (done) with no output", err)
+        self.assertEqual(
+            [c[0] for c in calls],
+            ["charter_offers", "charter_run_python", "charter_lease"],
+        )
+
+    def test_lease_output_unreadable_transient_says_retry_free(self):
+        # A transient read failure: charter_lease says call it again, it
+        # costs nothing. That guidance must reach the user.
+        lease_result = {
+            "lease": {"leaseId": LEASE_ID, "state": "done", "outputParts": 1},
+            "outputError": "the host did not answer",
+            "next": (
+                "The lease finished but its output could not be read (the "
+                "host did not answer). Call charter_lease again; it costs "
+                "nothing."
+            ),
+        }
+        tools, _ = make_tools(run_result=RUN_RUNNING, lease_result=lease_result)
+        code, _, err = run_main([str(self.script)], tools)
+        self.assertEqual(code, 1)
+        self.assertIn("Call charter_lease again; it costs nothing", err)
+        self.assertNotIn("ended (done) with no output", err)
+
     def test_missing_script_file_exits_2_with_no_calls(self):
         tools, calls = make_tools()
         code, _, err = run_main([str(Path(self.tmp.name) / "nope.py")], tools)

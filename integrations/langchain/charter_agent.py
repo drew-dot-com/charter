@@ -141,6 +141,21 @@ def build_graph(tools: Sequence[BaseTool] | Mapping[str, BaseTool]):
         if isinstance(result, dict) and "output" in result:
             update["output"] = result["output"]
             return update
+        if isinstance(result, dict) and isinstance(result.get("outputError"), str):
+            # charter_lease finished the lease but could not read its output,
+            # and says what to do next: retry the free read when the failure
+            # is transient, or do not retry when the output is over the read
+            # cap. Dropping that here would report a paid job as having no
+            # output at all, which invites paying for the same job again.
+            nxt = result.get("next")
+            update["error"] = (
+                nxt
+                if isinstance(nxt, str) and nxt
+                else f"lease {state['lease_id']} finished but its output could not "
+                f"be read ({result['outputError']}); collect it later with "
+                "charter_lease (free, the interval is already paid)"
+            )
+            return update
         lease = result.get("lease") or {} if isinstance(result, dict) else {}
         lease_state = lease.get("state", "unknown")
         if lease_state in ("done", "closed"):
