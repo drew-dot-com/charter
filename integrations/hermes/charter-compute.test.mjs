@@ -188,6 +188,14 @@ test('the README installs the skill on a stock Hermes and in the Hermes home ima
   assert.match(readme, /CHARTER_ALLOW_IMAGES/);
 });
 
+test('the root test script runs this file, so a CLI rename cannot drift the skill green', () => {
+  const root = JSON.parse(read('../../package.json'));
+  assert.ok(
+    root.scripts.test.includes("'integrations/**/*.test.mjs'"),
+    'npm test (and CI, which runs it) includes the Hermes skill test',
+  );
+});
+
 test('no key or credential is committed under integrations/hermes', () => {
   for (const file of filesUnder(here)) {
     const text = readFileSync(file, 'utf8');
