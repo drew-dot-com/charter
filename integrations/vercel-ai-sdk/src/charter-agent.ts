@@ -292,7 +292,7 @@ export async function runCharterAgent(opts: AgentOptions): Promise<RentResult | 
         execute: async ({ leaseId }) => {
           if (!s.leaseId) return 'Refused by the example: rent the home first.';
           if (leaseId !== s.leaseId) return `Refused by the example: this run's lease is ${s.leaseId}.`;
-          if (s.leaseReads >= maxLeaseReads) return stopRun(`the SSH address was not published after ${s.leaseReads} reads; the extension was not paid`);
+          if (!s.ssh && s.leaseReads >= maxLeaseReads) return stopRun(`the SSH address was not published after ${s.leaseReads} reads; the extension was not paid`);
           if (s.leaseReads > 0 && !s.ssh) await sleep(pollIntervalMs);
           s.leaseReads += 1;
           const r = await call('charter_lease', { leaseId: s.leaseId });

@@ -298,6 +298,22 @@ test('an SSH address that never appears stops after the rent, without paying the
   assert.equal(ev.receiptCheck.ok, false);
 });
 
+test('lease reads after the SSH address appears do not trip the polling cap', async () => {
+  // Default poll flags in run(): interval 5 s, timeout 15 s, so maxLeaseReads is 4.
+  // The model reads the lease five times (SSH is there from the first read) before extending.
+  const policy = (results: Results): Call[] => {
+    const last = results.at(-1);
+    if (!results.some((r) => r.toolName === 'charter_rent_home')) return [{ toolName: 'charter_rent_home', input: {} }];
+    if (last?.toolName === 'charter_extend' || last?.text.startsWith('Stopped')) return [];
+    if (results.filter((r) => r.toolName === 'charter_lease').length >= 5) return [{ toolName: 'charter_extend', input: { leaseId: LEASE, hours: 1 } }];
+    return [{ toolName: 'charter_lease', input: { leaseId: LEASE } }];
+  };
+  const r = await run({ policy });
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(paidCalls(r).map((c) => c.tool), ['charter_rent_home', 'charter_extend']);
+  assert.doesNotMatch(r.err, /SSH address was not published/);
+});
+
 test('a refused rent stops the run and pays nothing more', async () => {
   const r = await run({ scenario: 'rent-refused' });
   assert.equal(r.code, 1);
