@@ -38,16 +38,19 @@ function world({ forks = [{ did: FORK, owner: account.did }], state = 'open', pu
     if (method === refuse) return Response.json({ error: 'Forbidden' }, { status: 403 });
     return Response.json(answers[method](url));
   };
-  const git = (command) =>
-    ({
+  const gitCalls = [];
+  const git = (command, ...args) => {
+    gitCalls.push([command, ...args]);
+    return {
       branch,
       'rev-parse': HEAD,
       'ls-remote': pushed ? `${pushed}\trefs/heads/${branch}` : '',
       fetch: '',
       'merge-base': BASE,
       diff: files,
-    })[command];
-  return { api: tangled({ fetcher, git, account }), writes, sentPasswordTo };
+    }[command];
+  };
+  return { api: tangled({ fetcher, git, account }), writes, sentPasswordTo, gitCalls };
 }
 
 const refusal = (pattern) => (error) => error instanceof Refused && pattern.test(error.message);
@@ -64,6 +67,12 @@ test('open files the ticket, then the round from the fork, each with its own tok
   assert.deepEqual(sentPasswordTo, ['https://pds.example']);
 });
 
+test('open reads the changed files with --no-renames, so a rename out of .github/ cannot hide', async () => {
+  const { api, gitCalls } = world();
+  await api.open('fix: a', body);
+  assert.deepEqual(gitCalls.find(([command]) => command === 'diff'), ['diff', '--name-only', '--no-renames', '-z', BASE, HEAD]);
+});
+
 for (const [name, setup, title, text, pattern] of [
   ['the body names no issue', {}, 'fix: a', 'Closes #5', /full address/],
   ['there is no fork', { forks: [{ did: FORK, owner: 'did:plc:bob' }] }, 'fix: a', body, /press Fork/],
@@ -72,6 +81,8 @@ for (const [name, setup, title, text, pattern] of [
   ['the branch is main', { branch: 'main' }, 'fix: a', body, /branch of your own/],
   ['nothing changed', { files: '' }, 'fix: a', body, /changes nothing/],
   ['a workflow changed', { files: 'src/a.ts\0.github/workflows/ci.yml\0' }, 'fix: a', body, /ci\.yml/],
+  // With --no-renames a workflow renamed out of .github/ lists both names, so the old one is refused.
+  ['a workflow renamed out of .github', { files: '.github/workflows/ci.yml\0ci.yml\0' }, 'fix: a', body, /ci\.yml/],
   // git quotes non-ASCII paths in plain --name-only output, hiding the .github/ prefix;
   // -z output is raw and NUL-separated, so this name must still be refused.
   ['a workflow with a non-ASCII name changed', { files: 'src/a.ts\0.github/workflows/ci-\u00e9.yml\0' }, 'fix: a', body, /ci-\u00e9\.yml/],
