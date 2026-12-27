@@ -206,6 +206,13 @@ function leaseProgress(d: CliDeps, json: boolean | undefined): (e: LeaseEvent) =
 /** Text a host sent, for a terminal: no control characters but tabs and newlines, so it cannot move the cursor or hide a line. */
 const plain = (s: string): string => s.replace(/\r\n/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
 
+/**
+ * One door-sent field on one printed line: plain(), with tabs and newlines folded to spaces. A grant
+ * name is pitch text the door only trims, so it can carry an escape or a newline; printed raw it could
+ * clear the terminal or forge the next line (an owner token line, say).
+ */
+const field = (s: string): string => plain(s).replace(/[\t\n]+/g, ' ');
+
 /** A Rattle result as text: what Rattle reported and its message, then the program's output and how it ended. */
 function rattleLines(r: RattleResult, leaseId: string): string[] {
   const block = (name: string, text: string, cut: boolean): string[] => [`--- ${name}${cut ? ' (first part only)' : ''}`, text === '' ? '(nothing)' : plain(text).replace(/\n$/, '')];
@@ -745,7 +752,7 @@ async function referralCommand(rest: string[], env: Env, d: CliDeps): Promise<nu
     d.out(JSON.stringify(a));
     return 0;
   }
-  d.out(`referral ${a.address}`);
+  d.out(`referral ${field(a.address)}`);
   d.out(`rate ${a.bps} bps`);
   d.out(`hours ${a.hours}`);
   d.out(`earned ${formatUsdc(BigInt(a.earned))} USDC`);
@@ -754,7 +761,7 @@ async function referralCommand(rest: string[], env: Env, d: CliDeps): Promise<nu
   d.out(a.held ? 'payouts held' : 'payouts not held');
   if (a.payouts.length === 0) d.out('no payouts');
   for (const p of a.payouts) {
-    d.out(`payout ${formatUsdc(BigInt(p.amount))} USDC ${p.tx} ${new Date(p.at).toISOString()}`);
+    d.out(`payout ${formatUsdc(BigInt(p.amount))} USDC ${field(p.tx)} ${new Date(p.at).toISOString()}`);
   }
   return 0;
 }
@@ -849,11 +856,11 @@ async function grantPitchCommand(rest: string[], env: Env, d: CliDeps): Promise<
     d.out(JSON.stringify({ grantId, grantToken, ...(state ? { state } : {}), ...(next ? { next } : {}) }));
     return 0;
   }
-  d.out(`grant ${grantId}`);
-  if (state) d.out(`state ${state}`);
-  d.out(`grant token ${grantToken}`);
+  d.out(`grant ${field(grantId)}`);
+  if (state) d.out(`state ${field(state)}`);
+  d.out(`grant token ${field(grantToken)}`);
   d.out('keep the grant token: it is the only way to read your lease id later');
-  d.out(`read it with: charter grant status ${grantId} --token <grantToken>`);
+  d.out(`read it with: charter grant status ${field(grantId)} --token <grantToken>`);
   return 0;
 }
 
@@ -902,25 +909,25 @@ async function grantStatusCommand(rest: string[], env: Env, d: CliDeps): Promise
     return 0;
   }
   const g = a.body as GrantAnswer;
-  d.out(`grant ${g.grantId}`);
-  d.out(`state ${g.state}`);
-  d.out(`name ${g.name}`);
-  d.out(`image ${g.image}`);
-  if (typeof g.link === 'string') d.out(`link ${g.link}`);
-  if (typeof g.leaseId === 'string') d.out(`lease ${g.leaseId}`);
+  d.out(`grant ${field(g.grantId)}`);
+  d.out(`state ${field(g.state)}`);
+  d.out(`name ${field(g.name)}`);
+  d.out(`image ${field(g.image)}`);
+  if (typeof g.link === 'string') d.out(`link ${field(g.link)}`);
+  if (typeof g.leaseId === 'string') d.out(`lease ${field(g.leaseId)}`);
   d.out(`paid hours ${g.paidHours}`);
   if (g.renewedByGrantee === true) d.out('renewed by grantee');
-  if (typeof g.summary === 'string' && g.summary !== '') d.out(`summary ${g.summary}`);
-  if (typeof g.reason === 'string' && g.reason !== '') d.out(`reason ${g.reason}`);
+  if (typeof g.summary === 'string' && g.summary !== '') d.out(`summary ${field(g.summary)}`);
+  if (typeof g.reason === 'string' && g.reason !== '') d.out(`reason ${field(g.reason)}`);
   d.out(`created ${new Date(g.createdAt).toISOString()}`);
   if (typeof g.decidedAt === 'number') d.out(`decided ${new Date(g.decidedAt).toISOString()}`);
   const keep = g.keepHome;
   if (keep && typeof keep.approveUrl === 'string' && typeof keep.ownerToken === 'string') {
-    d.out(`keep home ${keep.approveUrl}`);
-    if (typeof keep.allowanceId === 'string') d.out(`allowance ${keep.allowanceId}`);
-    d.out(`owner token ${keep.ownerToken}`);
+    d.out(`keep home ${field(keep.approveUrl)}`);
+    if (typeof keep.allowanceId === 'string') d.out(`allowance ${field(keep.allowanceId)}`);
+    d.out(`owner token ${field(keep.ownerToken)}`);
     d.out('keep the owner token: this is the only copy');
-    if (typeof keep.message === 'string' && keep.message !== '') d.out(keep.message);
+    if (typeof keep.message === 'string' && keep.message !== '') d.out(field(keep.message));
   }
   return 0;
 }
