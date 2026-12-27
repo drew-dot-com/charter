@@ -4,13 +4,13 @@ import { join } from 'node:path';
 import { compose, type Channel, type MentionInput } from '../social/compose.js';
 import { buildFactSheet, type Fact, type FactSheet } from '../social/facts.js';
 import { countAttempt, hasLink, MAX_ATTEMPTS, tell } from '../social/publish.js';
-import { GeminiCapError } from '../social/model.js';
 import { preFilter } from '../social/replies.js';
 import { StateStore, type LogRow } from '../social/state.js';
 import { MoltbookChallengeMissingError, MoltbookError, type MbPost, type MbPosted } from './moltbook.js';
 import type { ResidentConfig } from './config.js';
 import { commentUrl, halt, REMOVED_HALT, RESIDENT_CHANNEL, scrubber, secretsOf, VERIFY_HALT, type ResidentDeps } from './replies.js';
 import { ResidentStore, type ResidentState } from './store.js';
+import { GeminiCapError } from '../social/model.js';
 import { SEND_GAP_MS, stopped } from './tick.js';
 import { solveChallenge } from './verify.js';
 
