@@ -88,14 +88,19 @@ alert=0
 # A read that fails says nothing about any home: no state changes.
 [ -r "$DATA/leases.json" ] && [ -r "$DATA/homes.json" ] || { echo "home-watch: cannot read $DATA/leases.json or homes.json"; exit 1; }
 now=$(date +%s)
-rows=$(jq -r --slurpfile homes "$DATA/homes.json" '
+# The retention column mirrors retentionMsOf in src/host/homes.ts: a shortHold home that has
+# paid under 24 hours in all is swept after 1 day, not HOME_RETENTION_DAYS; an unknown paidMs
+# keeps the long hold.
+rows=$(jq -r --slurpfile homes "$DATA/homes.json" --arg retentionDays "$RETENTION_DAYS" '
   ($homes[0] | map({key: .homeId, value: .}) | from_entries) as $kept
   | [ .[] | select(.homeId != null and (.paidIntervals // 0) > 0 and $kept[.homeId] != null) ]
   | group_by(.homeId)[] | max_by(.createdAt)
   | [ .homeId, .id, .state, (.closedReason // "-"), ((.paidThrough // 0) / 1000 | floor), (.paidIntervals // 0), (.job.image // "-"),
       (($kept[.homeId].lastClosedAt // 0) / 1000 | floor), ((.startedAt // .createdAt // 0) / 1000 | floor),
       (.access.ssh.host // "-"), (.access.ssh.port // 0),
-      (if .sleep != null and .sleep.phase != "awake" then "asleep" else "-" end) ] | @tsv' "$DATA/leases.json") || { echo "home-watch: leases.json did not parse"; exit 1; }
+      (if .sleep != null and .sleep.phase != "awake" then "asleep" else "-" end),
+      (if $kept[.homeId].shortHold == true and ($kept[.homeId].paidMs // 86400000) < 86400000
+       then 1 else ($retentionDays | tonumber? // 7) end) ] | @tsv' "$DATA/leases.json") || { echo "home-watch: leases.json did not parse"; exit 1; }
 
 utc() { date -u -d "@$1" +%Y-%m-%dT%H:%MZ; }
 say() { # say <key> ok|fail <title> <detail> [realert minutes]
@@ -166,7 +171,7 @@ reach_check() {
 }
 
 seen=""
-while IFS=$'\t' read -r home lease state reason through paid image closed started sshhost sshport sleep; do
+while IFS=$'\t' read -r home lease state reason through paid image closed started sshhost sshport sleep retention; do
   [ -n "$home" ] || continue
   short="${home:0:8}"
   # Skipped homes stay out of $seen, so the cleanup below drops their state silently.
@@ -193,7 +198,7 @@ while IFS=$'\t' read -r home lease state reason through paid image closed starte
       reach_check "$home" "$short" "${started:-0}" "${sshhost:--}" "${sshport:-0}" ;;
     closed)
       if [ "$reason" = missed_tick ]; then
-        kept=$(( closed + RETENTION_DAYS * 86400 ))
+        kept=$(( closed + retention * 86400 ))
         if ! pages "$home"; then
           # A lapse already alerted under lapsed- (before HOME_WATCH_PAGE was set) is not said twice.
           [ -e "$CHARTER_OPS_STATE/lapsed-$home.state" ] && { echo "quiet left-$home: already alerted as lapsed"; continue; }

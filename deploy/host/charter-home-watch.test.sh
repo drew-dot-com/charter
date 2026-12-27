@@ -9,7 +9,9 @@
 # 127.0.0.1:22 and against a closed port.
 # Part 3 sets HOME_WATCH_PAGE with a fake charter-alert.sh: a listed home's late tick and lapse
 # alert, an unlisted home's late tick says nothing and its lapse is one plain note, once, and a
-# lapse already alerted before the list was set is not said again. Exits non-zero at the end
+# lapse already alerted before the list was set is not said again.
+# Part 4 checks the kept-until date in a lapse: a shortHold home paid under 24 hours is kept
+# 1 day (retentionMsOf in src/host/homes.ts), the others 7. Exits non-zero at the end
 # if any line was wrong.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -121,6 +123,25 @@ want "$out" '^quiet left-llll2222llll2222: already alerted as lapsed$' "a lapse 
 if printf '%s\n' "$a" | grep -qE 'iiii9999|llll2222|^lapsed-kkkk'; then echo "  FAIL: an unlisted home alerted"; fails=$((fails + 1)); else echo "  pass: no alert for unlisted homes"; fi
 : > "$T/alerts"; out=$(run3)
 if printf '%s\n' "$(cat "$T/alerts")" | grep -q '^left-'; then echo "  FAIL: the note was sent twice"; fails=$((fails + 1)); else echo "  pass: the note is sent once"; fi
+
+echo "== part 4: the lapse message keeps a short stay for 1 day, not 7"
+# retentionMsOf (src/host/homes.ts): a shortHold home paid under 24 hours in all is swept
+# after 1 day; paid 24 hours or more, or an older home with no shortHold, keeps 7 days.
+D=$T/data4; mkdir -p "$D"
+{
+  echo '['
+  closedlease q1 mmmm3333mmmm3333; echo ,
+  closedlease q2 nnnn4444nnnn4444; echo ,
+  closedlease q3 oooo5555oooo5555
+  echo ']'
+} > "$D/leases.json"
+echo "[{\"homeId\":\"mmmm3333mmmm3333\",\"lastClosedAt\":$closedAt,\"shortHold\":true,\"paidMs\":7200000},{\"homeId\":\"nnnn4444nnnn4444\",\"lastClosedAt\":$closedAt,\"shortHold\":true,\"paidMs\":172800000},{\"homeId\":\"oooo5555oooo5555\",\"lastClosedAt\":$closedAt}]" > "$D/homes.json"
+out=$(CHARTER_OPS_ENV=/nonexistent CHARTER_DATA_DIR="$D" CHARTER_OPS_STATE="$T/state4" HOME_ONION_RESTART=0 bash "$watch"); echo "$out"
+short=$(date -u -d "@$(( closedAt / 1000 + 86400 ))" +%Y-%m-%dT%H:%MZ)
+long=$(date -u -d "@$(( closedAt / 1000 + 604800 ))" +%Y-%m-%dT%H:%MZ)
+want "$out" "^fail lapsed-mmmm3333mmmm3333 .* Disk and onion kept until $short;" "a short stay is kept 1 day"
+want "$out" "^fail lapsed-nnnn4444nnnn4444 .* Disk and onion kept until $long;" "a shortHold home paid 24 hours or more is kept 7 days"
+want "$out" "^fail lapsed-oooo5555oooo5555 .* Disk and onion kept until $long;" "an older home with no shortHold is kept 7 days"
 
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED: $fails"; exit 1; fi
