@@ -22,6 +22,16 @@ export interface HostHttpDeps extends HostDeps {
 export function hostHttpApp(deps: HostHttpDeps): express.Express {
   const app = express();
   app.disable('x-powered-by');
+  // No answer is a file to be cached: the offer changes with the homes that are free, and a lease's
+  // standing changes as ticks land. Express would tag every JSON answer and answer a conditional
+  // GET 304; the Rattle host sends no ETag and answers whole, and so does this one. Dropping the
+  // header matters as well as the tag: `res.send` still asks `req.fresh`, which is true for
+  // `If-None-Match: *` whether or not the answer carries a tag.
+  app.disable('etag');
+  app.use((req, _res, next) => {
+    delete req.headers['if-none-match'];
+    next();
+  });
   // rawJson is the only body parser: the door signature covers the raw body, which it records.
   const door = [rawJson, requireDoor(deps.door, deps.origin, deps.now)];
 

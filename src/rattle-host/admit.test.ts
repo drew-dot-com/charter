@@ -354,6 +354,30 @@ test('GET /v1/offer and /v1/health match, and an unknown path is not_found on bo
   }
 });
 
+test('no answer carries an ETag, and a conditional GET is answered whole by both', { skip }, async (t) => {
+  const { theirs, ours } = await startHosts(t);
+  for (const { port } of [theirs, ours]) {
+    for (const path of ['/v1/health', '/v1/offer']) {
+      const first = await fetch(`http://127.0.0.1:${port}${path}`);
+      assert.equal(first.status, 200, path);
+      assert.equal(first.headers.get('etag'), null, `${path} carries an ETag`);
+      assert.ok((await first.text()).length > 0, path);
+      // A cache that read the answer once sends the tag back; `*` and a tag nobody sent are the
+      // two forms that need no tag from the first answer. Neither may turn the answer into a 304:
+      // the offer and a lease's standing change, so a conditional answer can only be a stale one.
+      // Raw bytes, not fetch: fetch does not pass a conditional header through as it was sent.
+      for (const tag of ['*', '"never-sent"']) {
+        const again = await exchange(port, wire({ method: 'GET', path, headers: [`If-None-Match: ${tag}`], body: Buffer.from('') }));
+        assert.equal(again.status, 200, `${path} with If-None-Match: ${tag}`);
+        assert.ok(again.json !== undefined, `${path} with If-None-Match: ${tag} has no body`);
+      }
+    }
+    const head = await fetch(`http://127.0.0.1:${port}/v1/health`, { method: 'HEAD' });
+    assert.equal(head.status, 200, 'HEAD /v1/health');
+    assert.equal(head.headers.get('etag'), null, 'HEAD /v1/health carries an ETag');
+  }
+});
+
 test('each route of a lease answers the door 404 while there is no lease, and anyone else 401', { skip }, async (t) => {
   const routes: Array<[string, string]> = [
     ['GET', READ], ['HEAD', READ], ['GET', `/v1/leases/${ID}/output/0`], ['GET', '/v1/leases/x'], ['GET', '/v1/leases/a%20b'],
