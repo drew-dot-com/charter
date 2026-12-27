@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, request, type IncomingMessage, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createServer as tcpServer, type AddressInfo } from 'node:net';
 import type { Lease } from '../types.js';
 import type { Site } from './site.js';
 import { HomeStore } from './homes.js';
@@ -328,6 +328,42 @@ test('headers named in Connection are stripped as hop-by-hop in both directions'
   } finally {
     await r.close();
     await new Promise<void>((resolve) => up.close(() => resolve()));
+  }
+});
+
+test('a 204 or 304 answer that says a length is passed on without it, as the Rattle host does (#3171)', async () => {
+  // No body follows either status, whatever the head says. The Rattle host drops the length and
+  // passes the answer on; this host used to hand the length to Node with the status, and the
+  // client got no answer at all, only a cut connection.
+  const answers = [
+    'HTTP/1.1 204 No Content\r\nContent-Length: 2\r\nX-A: 1\r\n\r\nab',
+    'HTTP/1.1 204 No Content\r\nTransfer-Encoding: chunked\r\nX-A: 1\r\n\r\n2\r\nab\r\n0\r\n\r\n',
+    'HTTP/1.1 304 Not Modified\r\nContent-Length: 2\r\nX-A: 1\r\n\r\nab',
+    'HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\nX-A: 1\r\n\r\n2\r\nab\r\n0\r\n\r\n',
+    // An answer to HEAD has no body either, though its length is the point and stays.
+    'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nX-A: 1\r\n\r\nab',
+  ];
+  let next = 0;
+  const home = tcpServer((socket) => {
+    socket.on('error', () => undefined);
+    socket.on('data', () => socket.end(answers[next++]));
+  });
+  await new Promise<void>((resolve) => home.listen(0, '127.0.0.1', resolve));
+  const r = await router(() => ({ port: (home.address() as AddressInfo).port }));
+  try {
+    for (const status of [204, 204, 304, 304]) {
+      const res = await call(r.port, NAME);
+      assert.equal(res.status, status);
+      assert.equal(res.headers['x-a'], '1');
+      assert.equal(res.headers['content-length'], undefined);
+      assert.equal(res.headers['transfer-encoding'], undefined);
+      assert.equal(res.body, '');
+    }
+    const head = await call(r.port, NAME, { method: 'HEAD' });
+    assert.deepEqual([head.status, head.headers['content-length'], head.body], [200, '2', '']);
+  } finally {
+    await r.close();
+    await new Promise<void>((resolve) => home.close(() => resolve()));
   }
 });
 
