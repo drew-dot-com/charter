@@ -1148,3 +1148,18 @@ test('offers shows what a host does with Rattle', async () => {
   assert.match(first!, /rattle run,prove/);
   assert.doesNotMatch(second!, /rattle/);
 });
+
+test('text output prints a host-sent close reason and boot error on one plain line', async () => {
+  const clock = { t: 1_000_000 };
+  const door = fakeDoor({
+    clock,
+    open: { leaseId: LEASE, state: 'closed', closedReason: 'boot_failed\u001b[2J\nlease ffff state running', error: 'arg_not_allowed\u001b[2J\nstate running' },
+  });
+  const r = await cli(['rent', '--urls', 'https://e.com', '--max-intervals', '1'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+  assert.equal(r.code, 1, r.err);
+  assert.equal(r.out.includes('\u001b'), false, 'no escape sequence reaches the terminal');
+  assert.equal(r.out.split('\n').some((line) => line.startsWith('lease ffff')), false, 'a close reason cannot forge a lease line');
+  assert.equal(r.out.split('\n').some((line) => line === 'state running' || line.startsWith('state running')), false, 'a boot error cannot forge a state line');
+  assert.match(r.out, /state closed \(boot_failed\[2J lease ffff state running\)/);
+  assert.match(r.out, /boot error arg_not_allowed\[2J state running/);
+});
