@@ -38,7 +38,8 @@ function world({ forks = [{ did: FORK, owner: account.did }], state = 'open', pu
     if (method === refuse) return Response.json({ error: 'Forbidden' }, { status: 403 });
     return Response.json(answers[method](url));
   };
-  const git = (command) =>
+  const gitCalls = [];
+  const git = (...args) =>
     ({
       branch,
       'rev-parse': HEAD,
@@ -46,8 +47,12 @@ function world({ forks = [{ did: FORK, owner: account.did }], state = 'open', pu
       fetch: '',
       'merge-base': BASE,
       diff: files,
-    })[command];
-  return { api: tangled({ fetcher, git, account }), writes, sentPasswordTo };
+    })[args[0]];
+  const gitRecorded = (...args) => {
+    gitCalls.push(args);
+    return git(...args);
+  };
+  return { api: tangled({ fetcher, git: gitRecorded, account }), writes, sentPasswordTo, gitCalls };
 }
 
 const refusal = (pattern) => (error) => error instanceof Refused && pattern.test(error.message);
@@ -88,6 +93,13 @@ for (const [name, setup, title, text, pattern] of [
     await assert.rejects(api.open(title, text), refusal(pattern));
     assert.deepEqual(writes, []);
   });
+
+test('a rename out of .github/ is refused and the diff is read with --no-renames', async () => {
+  const { api, writes, gitCalls } = world({ files: '.github/workflows/ci.yml\0ci.yml\0' });
+  await assert.rejects(api.open('fix: a', body), refusal(/\.github\/workflows\/ci\.yml/));
+  assert.deepEqual(writes, []);
+  assert.ok(gitCalls.some((args) => args[0] === 'diff' && args.includes('--no-renames')));
+});
 
 test('a refused round names the pull request to update', async () => {
   const { api } = world({ refuse: 'org.tangled.review.submitPatch' });
