@@ -39,6 +39,29 @@ const RETRY_MS = 60_000;
 const RETRY_MAX_MS = 10 * 60_000;
 /** The longest one sleep: the paid time is read again after it, so a tick paid by someone else is seen. */
 const NAP_MS = 10 * 60_000;
+/** Every door or Pinata answer carries this deadline, and no answer body may exceed this many bytes. */
+const ANSWER_DEADLINE_MS = 60_000;
+const MAX_ANSWER_BYTES = 1 << 20;
+const deadline = () => AbortSignal.timeout(ANSWER_DEADLINE_MS);
+
+/** Reads an answer body as it streams, refusing more than MAX_ANSWER_BYTES instead of buffering it whole. */
+async function answerText(res) {
+  const reader = res.body?.getReader?.();
+  if (!reader) return res.text();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_ANSWER_BYTES) {
+      await reader.cancel().catch(() => {});
+      throw new Error(`answer body is over ${MAX_ANSWER_BYTES} bytes: refused`);
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
 
 /**
  * The payment policy: of what a 402 offers, only `exact` in USDC on Base, to the door's own payee, at no
@@ -107,14 +130,14 @@ export function fileToPin(path) {
  */
 export async function pinFile({ bytes, name, base = PINATA_402, max }, deps) {
   const door = `${base.replace(/\/$/, '')}/v1/pin/public?fileSize=${bytes.length}`;
-  const probe = await deps.fetch(door, { method: 'POST' });
+  const probe = await deps.fetch(door, { method: 'POST', signal: deadline() });
   if (probe.status !== 402) throw new Error(`Pinata's price probe answered ${probe.status}, not 402: nothing signed`);
   const price = pinPrice(probe.headers.get('payment-required'));
   if (price.amount > max) {
     throw new Error(`pinning ${bytes.length} bytes costs ${usdc(price.amount)} USDC, over the cap of ${usdc(max)} (CHARTER_X402_MAX_PIN, micro-USDC): nothing signed`);
   }
   // The paid leg may sign the quoted price and no more, even when the cap would allow it.
-  const paid = await deps.paidFetchFor(price.payTo, price.amount)(door, { method: 'POST' });
+  const paid = await deps.paidFetchFor(price.payTo, price.amount)(door, { method: 'POST', signal: deadline() });
   if (paid.status === 402) throw new Error(`payment refused by Pinata, nothing settled: does the wallet ${deps.address} hold ${usdc(price.amount)} USDC on Base?`);
   if (!paid.ok) throw new Error(`Pinata's door answered ${paid.status}: ${JSON.stringify(await body(paid)).slice(0, 200)}`);
   const signed = await body(paid);
@@ -137,6 +160,7 @@ export async function pinFile({ bytes, name, base = PINATA_402, max }, deps) {
 export async function declareReceipt({ door, leaseId, sha256, bytes, cid }, deps) {
   const res = await deps.fetch(`${door}/v1/leases/${leaseId}/receipt`, {
     method: 'POST',
+    signal: deadline(),
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ sha256, ...(bytes !== undefined ? { bytes } : {}), ...(cid ? { cid } : {}) }),
   });
@@ -155,7 +179,7 @@ export const RESIDENT_CATEGORIES = ['inference', 'data', 'search', 'compute', 'a
 
 async function bodyOrUndefined(res) {
   try {
-    return JSON.parse(await res.text());
+    return JSON.parse(await answerText(res));
   } catch {
     return undefined;
   }
@@ -165,6 +189,7 @@ async function bodyOrUndefined(res) {
 export async function listHome({ door, leaseId, category, wallet }, deps) {
   const res = await deps.fetch(`${door}/v1/leases/${leaseId}/listing`, {
     method: 'POST',
+    signal: deadline(),
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ category, wallet }),
   });
@@ -173,12 +198,12 @@ export async function listHome({ door, leaseId, category, wallet }, deps) {
 
 /** Asks the door to take the home out of its resident directory. deps: `fetch`. Returns `{ status, body }`. */
 export async function unlistHome({ door, leaseId }, deps) {
-  const res = await deps.fetch(`${door}/v1/leases/${leaseId}/listing`, { method: 'DELETE' });
+  const res = await deps.fetch(`${door}/v1/leases/${leaseId}/listing`, { method: 'DELETE', signal: deadline() });
   return { status: res.status, body: await bodyOrUndefined(res) };
 }
 
 async function body(res) {
-  const text = await res.text();
+  const text = await answerText(res);
   try {
     return JSON.parse(text);
   } catch {
@@ -360,7 +385,7 @@ export async function main(argv, env) {
   const door = (f.door ?? env.CHARTER_DOOR_URL ?? DEFAULT_DOOR).replace(/\/$/, '');
   const log = (line) => console.log(`${utc(Date.now())} ${line}`);
   const get = async (path) => {
-    const res = await fetch(`${door}${path}`);
+    const res = await fetch(`${door}${path}`, { signal: deadline() });
     return { status: res.status, body: await body(res) };
   };
   const leaseOf = () => {

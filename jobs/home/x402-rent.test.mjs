@@ -443,3 +443,34 @@ test('backup and restore are commands with flags of their own, refused by name w
   await assert.rejects(main(['restore', '--from'], {}), /--from needs a value/);
   await assert.rejects(main(['restore', '--keep', '2'], {}), /unknown option --keep/);
 });
+
+
+test('door and Pinata reads carry a deadline signal and refuse an answer over 1 MiB', async () => {
+  const calls = [];
+  const fetched = async (url, init) => {
+    calls.push({ url: String(url), signal: init?.signal });
+    return new Response(JSON.stringify({ listed: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  await listHome({ door: 'https://d', leaseId: LEASE, category: 'data', wallet: WALLET }, { fetch: fetched });
+  assert.ok(calls[0].signal instanceof AbortSignal, 'listHome passes a deadline signal');
+
+  const big = 'x'.repeat(2 * 1024 * 1024);
+  const dir = mkdtempSync(join(tmpdir(), 'big-answer-'));
+  await assert.rejects(
+    declareReceipt({ door: 'https://d', leaseId: LEASE, sha256: 'ab'.repeat(32) }, { fetch: async () => new Response(big, { status: 200 }), saveDir: dir }),
+    /over 1048576 bytes/,
+  );
+
+  const signals = [];
+  const pinFetch = async (url, init) => {
+    signals.push(`${init?.method} ${String(url).startsWith(PINATA_402) ? 'pinata' : 'upload'}:${init?.signal instanceof AbortSignal ? 'signal' : 'none'}`);
+    if (String(url).startsWith(PINATA_402)) return json(402, {}, { 'payment-required': header([offer()]) });
+    return json(200, { data: { cid: CID } });
+  };
+  const paidFetch = async (url, init) => {
+    signals.push(`PAID pinata:${init?.signal instanceof AbortSignal ? 'signal' : 'none'}`);
+    return json(200, { url: 'https://uploads.example/signed' });
+  };
+  await pinFile({ bytes: Buffer.from('hello'), name: 'a.txt', max: 10_000n }, { fetch: pinFetch, paidFetchFor: () => paidFetch, address: WALLET });
+  assert.deepEqual(signals, ['POST pinata:signal', 'PAID pinata:signal', 'POST upload:none']);
+});
