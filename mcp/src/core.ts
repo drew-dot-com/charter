@@ -608,7 +608,14 @@ export interface Extended {
   stopped?: string;
 }
 
-/** Pays the next `hours` intervals of a running lease, one payment each, in order. Stops at the first refusal. */
+/**
+ * Pays the next `hours` intervals of a running lease, one payment each, in order. Stops at the first
+ * refusal. A lease is multi-payer by design (a biller, a grant fund, the web ticker, another agent), so
+ * another payer can take the next tick between the lease read and this payment: the door then answers
+ * 409 out_of_order naming the index it expects, before any payment is admitted, and this resyncs to
+ * that index and still pays the hours this wallet was asked for — the adopted tick is not one of them,
+ * as in runLease (src/tenant/run-lease.ts). A few resyncs at most, so a broken door cannot loop it.
+ */
 export async function extend(d: Deps, leaseId: string, hours: number): Promise<Extended> {
   const pay = needWallet(d);
   const first = await lease(d, leaseId);
@@ -619,10 +626,11 @@ export async function extend(d: Deps, leaseId: string, hours: number): Promise<E
   if (cost > d.maxHour) throw new CapError(`one interval costs ${microToUsdc(cost)} USDC, over this server's cap of ${microToUsdc(d.maxHour)}. Nothing was paid.`);
   let index = first.view.paidIntervals;
   let paid = 0;
+  let resyncs = 0;
   let through = first.view.paidThrough;
   const txs: string[] = [];
   let stopped: string | undefined;
-  for (; paid < hours; paid++, index++) {
+  while (paid < hours) {
     let r: Answer;
     try {
       ({ answer: r } = await capped(d, cost, (limit) => pay(`/v1/leases/${leaseId}/ticks`, { index }, limit)));
@@ -632,12 +640,20 @@ export async function extend(d: Deps, leaseId: string, hours: number): Promise<E
       break;
     }
     if (r.status !== 200) {
+      const expected = r.body?.expected;
+      if (r.status === 409 && r.body?.error === 'out_of_order' && Number.isSafeInteger(expected) && expected >= 0 && expected !== index && resyncs < 3) {
+        index = expected;
+        resyncs++;
+        continue;
+      }
       if (paid === 0) throw refusal('the payment', r);
       stopped = refusal('the next payment', r).message;
       break;
     }
     if (r.tx) txs.push(r.tx);
     through = iso(r.body?.paidThrough);
+    paid++;
+    index++;
   }
   return { leaseId, hoursPaid: paid, paidUsdc: microToUsdc(cost * BigInt(paid)), paidThrough: through, txs, ...(stopped ? { stopped } : {}) };
 }

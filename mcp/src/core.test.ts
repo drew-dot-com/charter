@@ -555,6 +555,49 @@ test('extend pays the next intervals in order from the host\'s own count', async
   assert.equal(d.spend.spent('2026-11-18'), 21_000n);
 });
 
+test('extend resyncs when another payer took the next tick first', async () => {
+  // The lease read says 5 intervals paid, but another payer (biller, fund, web ticker) pays index 5
+  // before this wallet's tick lands: the door answers 409 out_of_order naming the index it expects,
+  // before any payment is admitted. Extend must pay index 6 for its one hour, not refuse outright —
+  // and a retry by hand would then buy a second hour the caller never asked for.
+  const d = fake(
+    { [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals: 5, paidThrough: 0 }, offer: OFFER } } },
+    (_path, json) =>
+      json.index === 5
+        ? { status: 409, body: { error: 'out_of_order', expected: 6 }, signed: false }
+        : { status: 200, body: { paidIntervals: json.index + 1, paidThrough: Date.UTC(2026, 10, 18, 12 + json.index + 1) }, tx: `0x${json.index + 1}` },
+  );
+  const r = await extend(d, ID, 1);
+  assert.deepEqual(d.paid.map((p) => p.json.index), [5, 6]);
+  assert.equal(r.hoursPaid, 1);
+  assert.equal(r.paidUsdc, '0.007');
+  assert.deepEqual(r.txs, ['0x7']);
+  // The refused tick was never signed, so only the hour actually bought counts against the day.
+  assert.equal(d.spend.spent('2026-11-18'), 7000n);
+});
+
+test('extend resyncs mid-run and gives up after a few stale indexes', async () => {
+  let races = 0;
+  const d = fake(
+    { [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals: 1, paidThrough: 0 }, offer: OFFER } } },
+    (_path, json) => {
+      if (json.index === 2 && races++ < 1) return { status: 409, body: { error: 'out_of_order', expected: 3 }, signed: false };
+      return { status: 200, body: { paidIntervals: json.index + 1, paidThrough: Date.UTC(2026, 10, 18, 12 + json.index + 1) } };
+    },
+  );
+  const r = await extend(d, ID, 3);
+  assert.deepEqual(d.paid.map((p) => p.json.index), [1, 2, 3, 4]);
+  assert.equal(r.hoursPaid, 3);
+  // A door that keeps moving the expected index cannot loop extend for ever.
+  let expected = 5;
+  const broken = fake(
+    { [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals: 5, paidThrough: 0 }, offer: OFFER } } },
+    () => ({ status: 409, body: { error: 'out_of_order', expected: ++expected }, signed: false }),
+  );
+  await assert.rejects(extend(broken, ID, 1), /out_of_order/);
+  assert.equal(broken.paid.length, 4);
+});
+
 test('extend stops at the first refusal and reports what it did pay', async () => {
   let n = 0;
   const d = fake(
