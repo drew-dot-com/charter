@@ -163,7 +163,9 @@ export interface Offer {
   offerId: string;
   usdcPerInterval: string;
   intervalSeconds: number;
-  home: { slots: number; free: number } | null;
+  images?: string[];
+  record?: { funding?: string } | null;
+  home: { slots: number; free?: number } | null;
   [key: string]: unknown;
 }
 
@@ -174,7 +176,12 @@ export interface OffersView {
 }
 
 /**
- * The cheapest offer that can take a home, or null when none can. With
+ * The cheapest offer charter-mcp could rent a home on, or null when none
+ * can: it runs charter-home, its host is not waiting for the door's
+ * funding, and it has a free slot (a host that omits home.free is not
+ * full; charter-mcp's pick only refuses free === 0). Counting an offer
+ * rent-home would skip would name its price as the ceiling handed to
+ * charter-mcp, refusing a rent the operator's cap allows. With
  * hourlyOnly, only one-hour intervals count: the paid actions buy one
  * hour, and a shorter interval at the same per-interval price would cost
  * more per hour than the caps were checked against.
@@ -182,9 +189,12 @@ export interface OffersView {
 export function cheapestHomeOffer(view: OffersView, hourlyOnly = false): Offer | null {
   const homes = view.offers.filter(
     (o) =>
+      Array.isArray(o.images) &&
+      o.images.includes("charter-home") &&
+      o.record?.funding !== "waiting" &&
       o.home !== null &&
       typeof o.home === "object" &&
-      (o.home.free ?? 0) > 0 &&
+      o.home.free !== 0 &&
       (!hourlyOnly || o.intervalSeconds === 3600) &&
       usdcToMicro(o.usdcPerInterval) !== null,
   );

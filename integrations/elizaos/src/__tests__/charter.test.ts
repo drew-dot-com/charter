@@ -29,7 +29,7 @@ function fakeRunner(overrides: Record<string, Record<string, unknown>> = {}) {
           offerId: "host:main",
           usdcPerInterval: "0.012",
           intervalSeconds: 3600,
-          home: { slots: 6, free: 3 },
+          images: ["charter-home"], home: { slots: 6, free: 3 },
         },
       ],
       spentTodayUsdc: "0",
@@ -83,6 +83,23 @@ test("read offers is free and reports the cheapest home", async () => {
   assert.deepEqual(calls.map((c) => c.args), [["offers"]]);
 });
 
+test("rent ceiling skips offers rent-home cannot pick: funding waiting, no charter-home image", async () => {
+  const { runner, calls } = fakeRunner({
+    offers: {
+      offers: [
+        { offerId: "host:waiting", usdcPerInterval: "0.010", intervalSeconds: 3600, images: ["charter-home"], record: { funding: "waiting" }, home: { slots: 6, free: 3 } },
+        { offerId: "host:hermes", usdcPerInterval: "0.011", intervalSeconds: 3600, images: ["charter-hermes"], home: { slots: 6, free: 3 } },
+        // A host that omits home.free is not full; charter-mcp only refuses free === 0.
+        { offerId: "host:real", usdcPerInterval: "0.012", intervalSeconds: 3600, images: ["charter-home"], home: { slots: 6 } },
+      ],
+      spentTodayUsdc: "0",
+    },
+  });
+  const result = await action("CHARTER_RENT_HOME", runner).handler(fakeRuntime(CAPS), message);
+  assert.equal(result.success, true);
+  assert.equal(calls[1]?.env.CHARTER_MAX_USDC_PER_HOUR, "0.012");
+});
+
 test("rent refuses before payment when no cap is set", async () => {
   const { runner, calls } = fakeRunner();
   const result = await action("CHARTER_RENT_HOME", runner).handler(
@@ -112,7 +129,7 @@ test("rent refuses before payment when the daily cap would break", async () => {
           offerId: "host:main",
           usdcPerInterval: "0.012",
           intervalSeconds: 3600,
-          home: { slots: 6, free: 3 },
+          images: ["charter-home"], home: { slots: 6, free: 3 },
         },
       ],
       spentTodayUsdc: "0.495",
@@ -134,7 +151,7 @@ test("rent allows the third hour under a daily cap of exactly three hours", asyn
         offerId: "host:main",
         usdcPerInterval: "0.012",
         intervalSeconds: 3600,
-        home: { slots: 6, free: 3 },
+        images: ["charter-home"], home: { slots: 6, free: 3 },
       },
     ],
     spentTodayUsdc: "0.024",
@@ -169,7 +186,7 @@ test("extend delegates exact caps to charter-mcp even with no slots free", async
         offerId: "host:main",
         usdcPerInterval: "0.012",
         intervalSeconds: 3600,
-        home: { slots: 6, free: 0 },
+        images: ["charter-home"], home: { slots: 6, free: 0 },
       }],
       spentTodayUsdc: "0.024",
     },
@@ -197,7 +214,7 @@ test("one micro-USDC under the exact daily total still refuses", async () => {
           offerId: "host:main",
           usdcPerInterval: "0.012",
           intervalSeconds: 3600,
-          home: { slots: 6, free: 3 },
+          images: ["charter-home"], home: { slots: 6, free: 3 },
         },
       ],
       spentTodayUsdc: "0.024",
@@ -298,7 +315,7 @@ test("rent refuses a non-hour interval instead of treating it as one hour", asyn
           offerId: "host:short",
           usdcPerInterval: "0.012",
           intervalSeconds: 60,
-          home: { slots: 6, free: 3 },
+          images: ["charter-home"], home: { slots: 6, free: 3 },
         },
       ],
       spentTodayUsdc: "0",
@@ -381,7 +398,7 @@ test("parallel paid actions run one at a time", async () => {
               offerId: "host:main",
               usdcPerInterval: "0.012",
               intervalSeconds: 3600,
-              home: { slots: 6, free: 3 },
+              images: ["charter-home"], home: { slots: 6, free: 3 },
             },
           ],
           spentTodayUsdc: "0",
