@@ -185,9 +185,25 @@ export function recurringRefusal(
 }
 
 const plain = (report: string): string => report.trim().replace(/\s+/g, ' ').toLowerCase();
+/**
+ * The file a proof address names, as the home's site serves it (namesOf in src/host/site.ts): each path
+ * name decoded, a folder answered with its index.html, the query aside. A name that does not decode is
+ * kept as written; the site refuses it, so it is no other file. Names are compared as a list, so an
+ * encoded slash stays one name and is not the two names it spells. A trailing dot on the host is the
+ * same host.
+ */
 const place = (url: string): string => {
   const u = new URL(url);
-  return u.origin + u.pathname;
+  const names = u.pathname.slice(1).split('/').map((n) => {
+    try {
+      return decodeURIComponent(n);
+    } catch {
+      return n;
+    }
+  });
+  if (names.at(-1) === '') names[names.length - 1] = 'index.html';
+  const host = u.hostname.endsWith('.') ? u.hostname.slice(0, -1) : u.hostname;
+  return `${u.protocol}//${host}${u.port ? `:${u.port}` : ''} ${JSON.stringify(names)}`;
 };
 
 /** Whether one of `claims` already used this transaction, web address (its query aside) or report (its spacing and case aside). */
