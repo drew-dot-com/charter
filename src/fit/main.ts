@@ -48,17 +48,66 @@ export function priceMicro(price: string): number {
   return micro;
 }
 
-/** True when some home offer has two or more free homes, so a run never takes the last one. */
-export async function homeFree(door: string, fetcher: typeof fetch = fetch): Promise<boolean> {
+/** The most one tick may cost before `charter-x402 open` refuses to sign: its DEFAULT_MAX_TICK. */
+export const DEFAULT_MAX_TICK_MICRO = 20_000n;
+
+interface PublicHomeOffer {
+  free: number;
+  tickPrice: bigint;
+  tested: boolean;
+  isNew: boolean;
+  successRate: number;
+}
+
+/**
+ * True when a run sold now can actually open its home, and never takes the last one.
+ *
+ * The run opens with no offer named, so the door picks for it: among listed `charter-home`
+ * offers not waiting for funding, a tested home first, then a host with a record, then the
+ * lower price (rankOffers with `home: true`), dropping hosts under the success floor while
+ * one at or above it fits. There is no fallthrough: when that pick is full the open is
+ * refused, and when its tick is over the rent tool's cap the tool will not sign for it.
+ * So the gate mirrors the pick and needs it to have a free home at a signable price, on
+ * top of some offer having two or more free homes. Checking only the last part sold runs
+ * whose pick was full or over the cap while a dearer or later offer had room: the buyer
+ * paid, the open failed, and every free retry hit the same gate.
+ */
+export async function homeFree(door: string, fetcher: typeof fetch = fetch, maxTickMicro: bigint = DEFAULT_MAX_TICK_MICRO): Promise<boolean> {
   try {
     const res = await fetcher(`${door}/v1/offers`, { signal: AbortSignal.timeout(20_000) });
     if (!res.ok) return false;
     const offers: unknown = await res.json();
     if (!Array.isArray(offers)) return false;
-    return offers.some((o) => {
-      const home = (o as { home?: { free?: unknown } } | null)?.home;
-      return typeof home?.free === 'number' && home.free >= 2;
-    });
+    const candidates: PublicHomeOffer[] = [];
+    for (const o of offers) {
+      const offer = o as {
+        images?: unknown;
+        tickPrice?: unknown;
+        home?: { free?: unknown; tested?: unknown };
+        record?: { new?: unknown; successRate?: unknown; funding?: unknown };
+      } | null;
+      if (!Array.isArray(offer?.images) || !offer.images.includes('charter-home')) continue;
+      if (offer.record?.funding === 'waiting') continue;
+      const free = offer.home?.free;
+      if (typeof free !== 'number') continue;
+      candidates.push({
+        free,
+        tickPrice: typeof offer.tickPrice === 'string' && /^\d+$/.test(offer.tickPrice) ? BigInt(offer.tickPrice) : maxTickMicro + 1n,
+        tested: offer.home?.tested === true,
+        isNew: offer.record?.new === true,
+        successRate: typeof offer.record?.successRate === 'number' ? offer.record.successRate : 0,
+      });
+    }
+    if (!candidates.some((c) => c.free >= 2)) return false;
+    const floorMet = candidates.some((c) => c.successRate >= 0.8);
+    const kept = floorMet ? candidates.filter((c) => c.successRate >= 0.8) : candidates;
+    const pick = [...kept].sort(
+      (x, y) =>
+        Number(y.tested) - Number(x.tested) ||
+        Number(x.isNew) - Number(y.isNew) ||
+        (x.tickPrice < y.tickPrice ? -1 : x.tickPrice > y.tickPrice ? 1 : 0),
+    )[0];
+    return pick !== undefined && pick.free >= 1 && pick.tickPrice <= maxTickMicro;
   } catch {
     return false;
   }
@@ -101,7 +150,9 @@ async function serve(env: NodeJS.ProcessEnv): Promise<void> {
   };
 
   const handler = fitHandler({
-    store, payments, run, homeFree: () => homeFree(door),
+    store, payments, run,
+    // The rent tool signs no tick over CHARTER_X402_MAX_TICK; the gate must not sell past it.
+    homeFree: () => homeFree(door, fetch, /^\d+$/.test(env.CHARTER_X402_MAX_TICK?.trim() ?? '') ? BigInt(env.CHARTER_X402_MAX_TICK!.trim()) : DEFAULT_MAX_TICK_MICRO),
     cardFile: env.FIT_CARD_FILE?.trim() || join(charter, 'resident', 'card.json'),
     aboutFile: env.FIT_ABOUT_FILE?.trim() || join(charter, 'resident', 'config', 'resident-facts.md'),
     priceMicro: priceMicro(price), now: Date.now, log,
