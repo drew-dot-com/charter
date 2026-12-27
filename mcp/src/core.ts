@@ -14,6 +14,7 @@
  * by the wallet's balance, not by this book. Keep the wallet small.
  */
 
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { verifyMessage } from 'viem';
 import { rattleView } from './rattle-crate.js';
@@ -886,8 +887,9 @@ export const RECEIPT_PREFIX = 'Charter receipt v1\n';
 /**
  * A finished job's receipt (free): the door's signed statement of the SHA-256 and size of the lease's whole
  * output. Checked here before it is handed on: the signer must be the address the door names as `receiptSigner`,
- * the signature must be that signer's over `message`, and the receipt must be the one inside `message`. A
- * receipt that fails any of the three is refused, never returned.
+ * the signature must be that signer's over `message`, the receipt must be the one inside `message`, and it must
+ * be a job receipt for the lease asked about (its `leaseRef` is the SHA-256 of `charter-lease:<leaseId>`, as the
+ * door writes it in src/door/receipts.ts). A receipt that fails any check is refused, never returned.
  */
 export async function receipt(d: Pick<Deps, 'get'>, leaseId: string): Promise<unknown> {
   if (!LEASE_ID.test(leaseId)) throw new Error('a leaseId is 32 lowercase hex characters');
@@ -910,6 +912,8 @@ export async function receipt(d: Pick<Deps, 'get'>, leaseId: string): Promise<un
     inside = undefined;
   }
   if (inside === undefined || !isDeepStrictEqual(inside, b.receipt)) throw new Error('the receipt the door answered does not match what was signed; it was not returned');
+  const wantRef = createHash('sha256').update(`charter-lease:${leaseId}`).digest('hex');
+  if (b.receipt?.kind !== 'job' || b.receipt?.leaseRef !== wantRef) throw new Error("the receipt the door answered is not this lease's job receipt; it was not returned");
   let good = false;
   try {
     good = await verifyMessage({ address: b.signer as `0x${string}`, message: b.message, signature: b.signature as `0x${string}` });
