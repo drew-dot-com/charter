@@ -187,6 +187,14 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express reads a type with an empty parameter, or with space around the = of its charset', 400, [
+    ['a semicolon with no parameter after it', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE};`] })],
+    ['a semicolon with no parameter after the charset', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8;`] })],
+    ['an empty parameter before the charset', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE};; charset=utf-8`] })],
+    ['space around the = of the charset', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset = utf-8`] })],
+    ['tabs around the = of the charset', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset\t=\tutf-8`] })],
+    ['space before a quoted charset', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset= "utf-8"`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
