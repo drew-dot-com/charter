@@ -354,6 +354,32 @@ test('GET /v1/offer and /v1/health match, and an unknown path is not_found on bo
   }
 });
 
+test('no answer carries an ETag, and a conditional GET is answered whole by both', { skip }, async (t) => {
+  const { theirs, ours } = await startHosts(t);
+  for (const { port } of [theirs, ours]) {
+    for (const path of ['/v1/health', '/v1/offer']) {
+      const first = await fetch(`http://127.0.0.1:${port}${path}`);
+      assert.equal(first.status, 200, path);
+      assert.equal(first.headers.get('etag'), null, path);
+      const body = await first.text();
+      assert.ok(body.length > 0, path);
+      if (path === '/v1/health') assert.deepEqual(JSON.parse(body), { ok: true });
+      // `*` is the case Express answers 304 even with its ETag off; a tag nobody sent is the control.
+      for (const tag of ['*', 'W/"nobody-sent-this"']) {
+        const again = await fetch(`http://127.0.0.1:${port}${path}`, { headers: { 'if-none-match': tag } });
+        assert.equal(again.status, 200, `${path} If-None-Match: ${tag}`);
+        assert.equal(again.headers.get('etag'), null, path);
+        const whole = await again.text();
+        assert.ok(whole.length > 0, path);
+        if (path === '/v1/health') assert.deepEqual(JSON.parse(whole), { ok: true });
+      }
+    }
+    const head = await fetch(`http://127.0.0.1:${port}/v1/health`, { method: 'HEAD', headers: { 'if-none-match': '*' } });
+    assert.equal(head.status, 200, 'HEAD /v1/health If-None-Match: *');
+    assert.equal(head.headers.get('etag'), null, 'HEAD /v1/health');
+  }
+});
+
 test('each route of a lease answers the door 404 while there is no lease, and anyone else 401', { skip }, async (t) => {
   const routes: Array<[string, string]> = [
     ['GET', READ], ['HEAD', READ], ['GET', `/v1/leases/${ID}/output/0`], ['GET', '/v1/leases/x'], ['GET', '/v1/leases/a%20b'],
