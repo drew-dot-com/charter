@@ -172,6 +172,8 @@ export function homeWebHandler(deps: HomeWebDeps): RequestListener {
         // download) may idle far longer than that between chunks and must not be cut.
         up.setTimeout(0);
         res.writeHead(answer.statusCode ?? 502, passed(answer.headers));
+        // Send the head before the first event. flushHeaders() can re-encode a home's header bytes as UTF-8.
+        res.write('', 'latin1');
         answer.pipe(res);
         answer.on('error', () => res.destroy());
       },

@@ -12,6 +12,7 @@ import { request as secure } from 'node:https';
 import { connect, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { text } from 'node:stream/consumers';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { coreRunsHere } from '../door/test-core.js';
 import { homeJob } from '../jobs.js';
@@ -271,6 +272,26 @@ test('a home taken down mid-download is cut within 5 seconds', { skip, timeout: 
   await w.until('it is cut', () => isOver, 500);
   assert.ok(got < 19 * 1024 * 1024, `${got} bytes`);
 });
+
+for (const kind of KINDS) {
+  test(`an event stream opens before the first event (${kind === 'ours' ? 'Rattle' : 'TypeScript'})`, { skip, timeout: 60_000 }, async (t) => {
+    const { w, port } = await webHost(t, kind);
+    const a = await up(w, 0);
+    let send!: () => void;
+    await serveAt(t, a.port, (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.flushHeaders();
+      send = () => res.end('data: hello\n\n');
+    });
+    // The client waits for the stream to open before doing anything that would cause an event.
+    const req = request({ host: '127.0.0.1', port, path: '/events', headers: { host: a.name }, agent: false, signal: AbortSignal.timeout(5_000) });
+    req.end();
+    const [res] = await once(req, 'response');
+    assert.deepEqual([res.statusCode, res.headers['content-type']], [200, 'text/event-stream']);
+    send();
+    assert.equal(await text(res), 'data: hello\n\n');
+  });
+}
 
 test('how long a home may take: to start its answer, and not between two parts of it', { skip, timeout: 60_000 }, async (t) => {
   const { w, port } = await webHost(t, 'ours', times({ answer: 500, request: 4_000, taken: 1_500 }));
