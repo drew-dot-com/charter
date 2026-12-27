@@ -392,6 +392,7 @@ fn pass(web: &Web, stream: &TcpStream, buffer: &mut Vec<u8>, request: &Request, 
             let _ = stream.shutdown(Shutdown::Both);
             return Then::Close;
         }
+        Relayed::BadRequest => return say(stream, &note(400, "Bad request."), request.method.as_str() == "HEAD", true),
         Relayed::NoAnswer { is_late } => is_late,
     };
     let closes = is_last || relay::has_body(request);

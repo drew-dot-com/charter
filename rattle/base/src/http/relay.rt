@@ -66,6 +66,8 @@ pub enum Relayed {
     Cut,
     /// The client was sent nothing of an answer. It `is_late` if the other side was there, or may have been, and gave none in time, or `still` said no.
     NoAnswer { is_late: bool },
+    /// The client's own request body was refused, as a request head that is refused is, and it was sent nothing of an answer.
+    BadRequest,
 }
 
 /// Whether a request may be passed on: its length is said in one way, or not at all, and `Connection` does not name what says where it goes or where it ends.
@@ -451,7 +453,7 @@ impl<'a> Relay<'a> {
         loop {
             // What came with the head goes first.
             if self.home.waiting.len() < PIECE && self.request.pass(buffer, &mut self.home.waiting).is_err() {
-                return self.broken();
+                return if self.answer.is_some() { Relayed::Cut } else { Relayed::BadRequest };
             }
             let is_answered = self.answer.is_some();
             if self.is_answer_over() && self.client.waiting.len() == 0 {

@@ -476,6 +476,24 @@ test('a body in chunks is written anew for the home, and one that is wrong is cu
   }
 });
 
+test('a request body in chunks that are wrong is a bad request, not no answer (#3171)', { skip, timeout: 60_000 }, async (t) => {
+  const { w, port } = await webHost(t, 'ours');
+  const a = await up(w, 0);
+  w.town.published.set(`charter-${a.id}`, archive(FILES));
+  const home = await rawHome(t, a.port, (socket) => setTimeout(() => socket.end('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok'), 100));
+  // The client's own framing is refused, so neither the 502 for a home that does not answer nor the
+  // published files for a GET: 400, as for a request head that is refused, and the connection ends.
+  for (const method of ['POST', 'GET']) {
+    const { text, isClosed } = await raw(port, `${method} /x HTTP/1.1\r\nHost: ${a.name}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nzz\r\n`);
+    assert.match(text, /^HTTP\/1\.1 400 /, `${method}: ${text}`);
+    assert.ok(isClosed, method);
+  }
+  // A body in chunks that are right still goes on and is answered as before.
+  const good = await raw(port, `POST /x HTTP/1.1\r\nHost: ${a.name}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n`);
+  assert.match(good.text, /^HTTP\/1\.1 200 [^]*ok$/);
+  assert.ok(home.got.length >= 1);
+});
+
 test('requests one after another on a connection, each to its own home', { skip, timeout: 60_000 }, async (t) => {
   const { w, port } = await webHost(t, 'ours');
   const [a, b] = [await up(w, 0), await up(w, 1)];
