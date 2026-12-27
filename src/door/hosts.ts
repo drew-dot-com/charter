@@ -450,6 +450,8 @@ export function hostFundingWaiting(o: { registry: HostRegistry; locked: (hostId:
 export const IDLE_WITHDRAW_MS = 7 * 86_400_000;
 /** How often the reaper looks. */
 export const REAP_EVERY_MS = 3_600_000;
+/** How long one payer or chain read may take before the reaper treats it as failed and moves on. */
+export const REAP_CALL_TIMEOUT_MS = 30_000;
 
 export interface ReaperDeps {
   registry: HostRegistry;
@@ -462,7 +464,19 @@ export interface ReaperDeps {
     withdrawing(hostId: string): Promise<string[]>;
     markWithdrawing(hostId: string, channelId: string): Promise<void>;
     clearWithdrawing(hostId: string, channelId: string): Promise<void>;
+    /**
+     * A deposit the door signed for this host has not landed yet: its amount is already counted in capital.
+     * False only means no pending entry is known: the real payer keeps pending deposits in memory, so a
+     * deposit signed before a restart and still unlanded answers false. The caller must therefore run
+     * the payer's resyncAll before the first round (main does), so a deposit that landed before the
+     * restart is on the record and the chain reads below see it; one still unlanded at the first round
+     * stays invisible until it lands or lapses, a window its authorization's validBefore bounds
+     * (DOOR_MAX_TIMEOUT_SECONDS).
+     */
+    depositPending(hostId: string): Promise<boolean>;
   };
+  /** Bound on one payer or chain read (REAP_CALL_TIMEOUT_MS); a read past it fails that host's round, not the reaper. */
+  callTimeoutMs?: number;
   chain: ChannelChain;
   capital: Pick<CapitalBook, 'locked' | 'withdrawn'>;
   /** Epoch ms of the host's newest lease or probe; undefined when it never had one. */
@@ -504,19 +518,66 @@ export function leasesTicking(leases: DoorLease[], hostId: string, now: number):
  * long since its last tick. Every channel: a withdrawal past its delay is finalized, whatever the host's
  * state. A due host's channel with funds the door does not owe the host (balance less the larger of claimed and
  * the door's own charged amount) and no withdrawal pending gets one asked for those funds. Once every channel of a
- * due host holds nothing of the door's (withdrawn, or refunded by the host itself), what `capital.locked` counts
- * for it is released. A channel that is not the one the host's pinned config names (an old config's) is withdrawn
+ * host holds nothing of the door's (withdrawn, or refunded by the host itself after a quiet week — a listed host
+ * whose lease paid several ticks ahead, or whose probes found it full, is refunded the same way), what
+ * `capital.locked` counts for it is released: that money is back in the door's wallet, and counting it still
+ * would refuse the host's next deposit as over its capital cap. A host keeps its counted capital, due or not,
+ * while a deposit the door signed has not landed yet: the chain can read empty before it lands, and releasing then
+ * would undercount the host once it does (or subtract it a second time if it lapses). The same holds for a deposit
+ * that lands during the round, after the loop read its channel empty but before the pending check clears it, so the
+ * host's channels are read again after that check — the same channel ids as a multiset, quiet channels' records
+ * resynced to the chain first (a busy one's is not: its record may be ahead of the chain by a deposit still
+ * landing, and a resync rewrites its balance down to the chain's; its charged amount is trusted against the
+ * chain's claimed amount, as the loop trusts it), the same empty predicate as the loop's, shared-channel
+ * condition included, checked against a fresh registry read so a host registered mid-round counts — and
+ * nothing is released unless they still hold nothing of the door's; and no more is released than was counted
+ * before the check, so a deposit signed mid-round stays counted. Every payer or chain read is bounded
+ * (REAP_CALL_TIMEOUT_MS): one hung read fails that host's round and keeps its capital counted, instead of
+ * stalling the reaper behind its busy guard.
+ * A channel that is not the one the host's pinned config names (an old config's) is withdrawn
  * the same way even while its host is active, and what its withdrawal brings back is released as it lands. A
  * channel the reaper asked to withdraw is marked (the door pays nothing through it) until its withdrawal is
  * finalized and its record resynced. The door's record of a channel follows the chain after its balance moved. A channel id kept
  * under more than one host is never touched: whose it is cannot be told.
  */
 export async function reapChannels(d: ReaperDeps): Promise<void> {
+  const timeoutMs = d.callTimeoutMs ?? REAP_CALL_TIMEOUT_MS;
+  // A read that never answers must not stall the round (and, behind startChannelReaper's busy guard,
+  // every later round): past the bound it fails, and the caller keeps that host's capital counted.
+  // The underlying call is not cancelled; a late answer is ignored, which is safe for reads.
+  const bounded = async <T>(call: Promise<T>): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([call, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`no answer in ${timeoutMs}ms`)), timeoutMs);
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  // Channel owners for the release re-verification, built once per round from a fresh registry read
+  // and topped up with hosts registered since: rebuilding it from every host's channels for every
+  // empty host is O(hosts x channels) of disk reads, while the round-start snapshot misses a host
+  // that registers (or takes a copied channel record) during a pending check. A channel list of a
+  // host already counted changing mid-round is not re-read; a stale count only ever keeps capital
+  // counted, never releases it.
+  let ownerCache: { counts: Map<string, number>; seen: Set<string> } | undefined;
+  const freshOwners = async (): Promise<Map<string, number>> => {
+    ownerCache ??= { counts: new Map(), seen: new Set() };
+    for (const h of d.registry.all()) {
+      if (ownerCache.seen.has(h.hostId)) continue;
+      for (const c of await bounded(d.payer.channels(h.hostId))) {
+        ownerCache.counts.set(c.channelId, (ownerCache.counts.get(c.channelId) ?? 0) + 1);
+      }
+      ownerCache.seen.add(h.hostId);
+    }
+    return ownerCache.counts;
+  };
   const hosts = d.registry.all();
   const byHost = new Map<string, DoorChannel[]>();
   const owners = new Map<string, number>();
   for (const r of hosts) {
-    const channels = await d.payer.channels(r.hostId);
+    const channels = await bounded(d.payer.channels(r.hostId));
     byHost.set(r.hostId, channels);
     for (const c of channels) owners.set(c.channelId, (owners.get(c.channelId) ?? 0) + 1);
   }
@@ -526,34 +587,39 @@ export async function reapChannels(d: ReaperDeps): Promise<void> {
     const last = d.lastLeaseAt(r.hostId) ?? r.registeredAt;
     const idle = d.now() - last >= IDLE_WITHDRAW_MS;
     const due = (r.state === 'dropped' || idle) && !d.ticking(r.hostId);
-    const pinned = await d.payer.pinnedChannel(r.hostId);
-    const marked = new Set(await d.payer.withdrawing(r.hostId));
+    const pinned = await bounded(d.payer.pinnedChannel(r.hostId));
+    const marked = new Set(await bounded(d.payer.withdrawing(r.hostId)));
+    // Channels the loop may resync: due or stale (withdraw), or just finalized. A busy channel's
+    // record may be ahead of the chain, so neither the loop nor the re-verification resyncs it.
+    const quiet = new Set<string>();
     let empty = true;
     for (const c of channels) {
       // Not the channel the door pays this host through now: nothing will be paid into it again.
       const stale = pinned !== undefined && c.channelId !== pinned;
       const withdraw = due || stale;
+      if (withdraw) quiet.add(c.channelId);
       if (owners.get(c.channelId)! > 1) {
         empty = false;
         d.log(`channel ${c.channelId} is kept under more than one host; left alone`);
         continue;
       }
       try {
-        let s = await d.chain.state(c.channelId);
+        let s = await bounded(d.chain.state(c.channelId));
         let finalized = false;
         if (s.withdrawInitiatedAt > 0 && d.now() / 1000 >= s.withdrawInitiatedAt + c.config.withdrawDelay) {
           await d.chain.finalizeWithdraw(c);
-          const after = await d.chain.state(c.channelId);
+          const after = await bounded(d.chain.state(c.channelId));
           d.log(`channel ${c.channelId} of host ${r.url}: withdrawal finalized, ${s.balance - after.balance} micro-USDC back`);
           // A due host's capital is released below, once all its channels are empty; an active host's as it lands.
           if (stale && !due && s.balance > after.balance) d.capital.withdrawn(r.hostId, s.balance - after.balance);
           s = after;
           finalized = true;
+          quiet.add(c.channelId);
         }
         // Only on a quiet channel: a busy one's record may be ahead of the chain by a deposit still landing.
         let resynced = false;
         if (s.balance !== c.balance && (withdraw || finalized)) {
-          await d.payer.resync(r.hostId, c.channelId);
+          await bounded(d.payer.resync(r.hostId, c.channelId));
           resynced = true;
         }
         // What the door's vouchers already owe the host stays in the channel for it to claim.
@@ -566,7 +632,7 @@ export async function reapChannels(d: ReaperDeps): Promise<void> {
           marked.add(c.channelId);
         }
         if (s.withdrawInitiatedAt === 0 && !initiating && marked.has(c.channelId)) {
-          if (!resynced) await d.payer.resync(r.hostId, c.channelId);
+          if (!resynced) await bounded(d.payer.resync(r.hostId, c.channelId));
           await d.payer.clearWithdrawing(r.hostId, c.channelId);
         }
         if (free <= 0n && s.withdrawInitiatedAt === 0) continue;
@@ -580,10 +646,77 @@ export async function reapChannels(d: ReaperDeps): Promise<void> {
         d.log(`channel ${c.channelId} of host ${r.url}: ${errorReason(e)}`);
       }
     }
-    const locked = d.capital.locked(r.hostId);
-    if (due && empty && locked > 0n) {
-      d.capital.withdrawn(r.hostId, locked);
-      d.log(`host ${r.url}: channels empty, ${locked} micro-USDC of door capital released`);
+    let locked = d.capital.locked(r.hostId);
+    // Any host, due or not, may have a signed deposit still landing that the chain does not show yet,
+    // and its amount is already in `locked`: releasing now would undercount the host when it lands. If
+    // whether one is pending cannot be told, keep the capital counted and look again next round. The
+    // check can itself move the book (a deposit found lapsed is subtracted by onDepositLapsed), so
+    // `locked` is read again after it: only what is still counted is released. A deposit that lands
+    // during the round is the mirror case: the loop read its channel empty, then it lands and the
+    // pending check clears it and answers "nothing pending" without moving the book, so the loop's
+    // `empty` is stale. The channels are therefore read again after the check and re-verified with
+    // exactly the loop's predicate — the same ids as a multiset (a repeated id omitting another is not
+    // the same list), a quiet channel's record resynced to the chain before its charged amount is
+    // trusted (a busy one's is not resynced, as in the loop), no channel kept under more than one
+    // host on a fresh registry read, no free balance, no withdrawal pending — and nothing is
+    // released unless they still hold nothing of the door's. The release is also capped at what was
+    // counted before the check: a deposit signed while the round runs is booked at signing, before it
+    // lands, and must stay counted however the re-reads interleave with it.
+    let pending = false;
+    let release = locked;
+    if (empty && locked > 0n) {
+      const counted = locked;
+      try {
+        pending = await bounded(d.payer.depositPending(r.hostId));
+      } catch (e) {
+        pending = true;
+        d.log(`host ${r.url}: deposit pending check failed, capital kept counted: ${errorReason(e)}`);
+      }
+      if (!pending) {
+        try {
+          const sameIds = (list: DoorChannel[]): boolean => {
+            if (list.length !== channels.length) return false;
+            const counts = new Map<string, number>();
+            for (const c of channels) counts.set(c.channelId, (counts.get(c.channelId) ?? 0) + 1);
+            for (const c of list) {
+              const left = counts.get(c.channelId) ?? 0;
+              if (left === 0) return false;
+              counts.set(c.channelId, left - 1);
+            }
+            return true;
+          };
+          const fresh = await bounded(d.payer.channels(r.hostId));
+          if (!sameIds(fresh)) {
+            empty = false;
+          } else {
+            for (const c of fresh) if (quiet.has(c.channelId)) await bounded(d.payer.resync(r.hostId, c.channelId));
+            const records = await bounded(d.payer.channels(r.hostId));
+            if (!sameIds(records)) {
+              empty = false;
+            } else {
+              const ownersNow = await freshOwners();
+              for (const c of records) {
+                if ((ownersNow.get(c.channelId) ?? 0) > 1) {
+                  empty = false;
+                  d.log(`channel ${c.channelId} is kept under more than one host; left alone`);
+                  continue;
+                }
+                const s = await bounded(d.chain.state(c.channelId));
+                if (s.balance - bigMax(s.totalClaimed, c.charged) > 0n || s.withdrawInitiatedAt > 0) empty = false;
+              }
+            }
+          }
+        } catch (e) {
+          empty = false;
+          d.log(`host ${r.url}: channels could not be re-read after the deposit pending check, capital kept counted: ${errorReason(e)}`);
+        }
+      }
+      locked = d.capital.locked(r.hostId);
+      release = locked < counted ? locked : counted;
+    }
+    if (empty && release > 0n && !pending) {
+      d.capital.withdrawn(r.hostId, release);
+      d.log(`host ${r.url}: channels empty, ${release} micro-USDC of door capital released`);
     }
   }
 }

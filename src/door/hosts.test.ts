@@ -421,6 +421,8 @@ function fakeChannels() {
   const pins = new Map<string, string>();
   /** `<hostId> <channelId>` of channels the reaper marked withdrawing. */
   const marked = new Set<string>();
+  /** Hosts with a deposit the door signed that has not landed yet. */
+  const pendingDeposits = new Set<string>();
   let n = 0;
   /** A channel the door holds to `hostId`; `charged` is the door's record of what its vouchers owe (default: all claimed). */
   const open = (hostId: string, balance: bigint, totalClaimed = 0n, charged = totalClaimed): `0x${string}` => {
@@ -457,11 +459,12 @@ function fakeChannels() {
     withdrawing: async (hostId: string) => [...marked].filter((x) => x.startsWith(`${hostId} `)).map((x) => x.split(' ')[1]!),
     markWithdrawing: async (hostId: string, channelId: string) => void marked.add(`${hostId} ${channelId}`),
     clearWithdrawing: async (hostId: string, channelId: string) => void marked.delete(`${hostId} ${channelId}`),
+    depositPending: async (hostId: string) => pendingDeposits.has(hostId),
   };
-  return { chain, payer, open, share, state, writes, resynced, clock, pins, marked };
+  return { chain, payer, open, share, state, writes, resynced, clock, pins, marked, pendingDeposits };
 }
 
-function reaperFor(reg: HostRegistry, f: ReturnType<typeof fakeChannels>, lastLeaseAt: Map<string, number>, locked: Map<string, bigint>, ticking = new Set<string>()) {
+function reaperFor(reg: HostRegistry, f: ReturnType<typeof fakeChannels>, lastLeaseAt: Map<string, number>, locked: Map<string, bigint>, ticking = new Set<string>(), callTimeoutMs?: number) {
   const logs: string[] = [];
   const capital = {
     locked: (h: string) => locked.get(h) ?? 0n,
@@ -471,7 +474,7 @@ function reaperFor(reg: HostRegistry, f: ReturnType<typeof fakeChannels>, lastLe
     logs,
     run: () => reapChannels({
       registry: reg, payer: f.payer, chain: f.chain, capital, lastLeaseAt: (h) => lastLeaseAt.get(h), ticking: (h) => ticking.has(h),
-      now: () => f.clock.t, log: (m) => void logs.push(m),
+      now: () => f.clock.t, log: (m) => void logs.push(m), ...(callTimeoutMs === undefined ? {} : { callTimeoutMs }),
     }),
   };
 }
@@ -516,7 +519,8 @@ test('the reaper finalizes a withdrawal past its delay, and an emptied host\'s c
   assert.deepEqual(f.writes, [`initiate ${c} 380000`, `finalize ${c}`]);
   assert.equal(f.state.get(c)!.balance, 120_000n);
   assert.equal(locked.get(id), 0n, 'the channel holds nothing of the door\'s: its capital is free');
-  assert.deepEqual(f.resynced, [`${id.slice(0, 4)} ${c}`], 'the door\'s record follows the chain');
+  // Once after the finalize, once again when the release re-verifies the resynced record.
+  assert.deepEqual(f.resynced, [`${id.slice(0, 4)} ${c}`, `${id.slice(0, 4)} ${c}`], 'the door\'s record follows the chain');
   assert.ok(r.logs.some((l) => l.includes('380000')), r.logs.join('\n'));
   await r.run();
   assert.equal(f.writes.length, 2, 'an empty channel is not withdrawn again');
@@ -535,6 +539,314 @@ test('the reaper frees an idle host\'s capital once the host refunded its channe
   await r.run();
   assert.deepEqual(f.writes, [], 'nothing left to withdraw');
   assert.equal(locked.get(id), 0n);
+});
+
+test('the reaper frees a listed host\'s capital once the host refunded its channel itself', async () => {
+  const { reg } = registry();
+  const f = fakeChannels();
+  const id = withRecord(reg, 'a', 1, 0);
+  const c = f.open(id, 500_000n, 70_000n);
+  const locked = new Map([[id, 430_000n]]);
+  // The host refunded the unspent 430000 back to the door after a quiet week (a lease that paid
+  // several ticks ahead, or probes that found the host full): the channel holds only what its
+  // vouchers owe. The host is listed and its last lease is recent, so it is not due a withdrawal,
+  // but the refunded capital is back in the door's wallet and must not stay counted as locked.
+  f.state.get(c)!.balance = 70_000n;
+  f.clock.t = T0 + 8 * DAY;
+  const r = reaperFor(reg, f, new Map([[id, f.clock.t - 60_000]]), locked);
+  await r.run();
+  assert.deepEqual(f.writes, [], 'nothing left to withdraw');
+  assert.equal(locked.get(id), 0n, 'the refunded capital is free for the next deposit');
+});
+
+test('the reaper does not free a listed host\'s capital while a signed deposit has not landed', async () => {
+  const { reg } = registry();
+  const f = fakeChannels();
+  const id = withRecord(reg, 'a', 1, 0);
+  const c = f.open(id, 500_000n, 70_000n);
+  const locked = new Map([[id, 430_000n]]);
+  // On chain the channel holds only what its vouchers owe, so it reads empty — but the door has
+  // signed the next deposit and it has not landed yet: the counted capital includes that deposit,
+  // and releasing it would leave the book undercounting the host once it lands (or subtracting it
+  // a second time if it lapses).
+  f.state.get(c)!.balance = 70_000n;
+  f.pendingDeposits.add(id);
+  f.clock.t = T0 + 8 * DAY;
+  const r = reaperFor(reg, f, new Map([[id, f.clock.t - 60_000]]), locked);
+  await r.run();
+  assert.deepEqual(f.writes, [], 'nothing left to withdraw');
+  assert.equal(locked.get(id), 430_000n, 'capital stays counted while the deposit is in flight');
+  // Once nothing is pending, the refunded capital is released as before.
+  f.pendingDeposits.delete(id);
+  await r.run();
+  assert.equal(locked.get(id), 0n, 'the refunded capital is free once no deposit is pending');
+});
+
+test('the reaper releases only what is still counted after a pending deposit lapses during the check', async () => {
+  const { reg } = registry();
+  const f = fakeChannels();
+  const id = withRecord(reg, 'a', 1, 0);
+  const c = f.open(id, 500_000n, 70_000n);
+  const locked = new Map([[id, 430_000n]]);
+  f.state.get(c)!.balance = 70_000n;
+  // The pending check finds the signed deposit's authorization lapsed unlanded: onDepositLapsed
+  // already subtracts its 100000 from the book before the check answers "nothing pending".
+  f.payer.depositPending = async () => {
+    locked.set(id, 330_000n);
+    return false;
+  };
+  f.clock.t = T0 + 8 * DAY;
+  const r = reaperFor(reg, f, new Map([[id, f.clock.t - 60_000]]), locked);
+  await r.run();
+  assert.equal(locked.get(id), 0n);
+  assert.ok(r.logs.some((l) => l.includes('330000 micro-USDC of door capital released')), r.logs.join('\n'));
+});
+
+test('the reaper does not free capital a deposit landed into during the pending check', async () => {
+  const { reg } = registry();
+  const f = fakeChannels();
+  const id = withRecord(reg, 'a', 1, 0);
+  const c = f.open(id, 500_000n, 70_000n);
+  // The host refunded 430000 (still counted as locked), so the allocator allowed the next
+  // 500000 deposit while locked < deposit: signing booked it, locked 930000. The reaper's
+  // loop reads the channel before it lands (balance 70000, all owed, so empty), then the
+  // deposit lands before the pending check's resync read, which clears it and answers
+  // "nothing pending" — landing does not move the book, so locked is still 930000 while
+  // 500000 of door funds now sits in the channel. Releasing on the loop's stale `empty`
+  // would undercount the host by a whole deposit.
+  const locked = new Map([[id, 930_000n]]);
+  f.state.get(c)!.balance = 70_000n;
+  f.payer.depositPending = async () => {
+    f.state.get(c)!.balance = 570_000n;
+    return false;
+  };
+  f.clock.t = T0 + 8 * DAY;
+  const r = reaperFor(reg, f, new Map([[id, f.clock.t - 60_000]]), locked);
+  await r.run();
+  assert.deepEqual(f.writes, [], 'nothing is withdrawn from a listed host');
+  assert.equal(locked.get(id), 930_000n, 'nothing is released the round a deposit lands; the 500000 in the channel stays counted');
+});
+
+test('the reaper releases no more than was counted before the pending check', async () => {
+  const { reg } = registry();
+  const f = fakeChannels();
+  const id = withRecord(reg, 'a', 1, 0);
+  const c = f.open(id, 500_000n, 70_000n);
+  const locked = new Map([[id, 430_000n]]);
+  f.state.get(c)!.balance = 70_000n;
+  // A new lease signs its 500000 deposit while the reaper is re-verifying the channel
+  // after the pending check: signing books it (locked 930000) before it lands, so the
+  // chain still reads empty. Only the 430000 counted before the check may be released.
+  const state = f.chain.state;
+  let reads = 0;
+  f.chain.state = async (channelId) => {
+    if (++reads === 2) locked.set(id, 930_000n);
+    return state(channelId);
+  };
+  f.clock.t = T0 + 8 * DAY;
+  const r = reaperFor(reg, f, new Map([[id, f.clock.t - 60_000]]), locked);
+  await r.run();
+  assert.equal(locked.get(id), 500_000n, 'the deposit signed mid-round stays counted');
+});
+
+test('the reaper keeps an idle-but-ticking host\'s capital counted while a deposit is pending, then frees it', async () => {
+  const { reg } = registry();
+  const f = fakeChannels();
+  const id = withRecord(reg, 'ahead', 1, 0);
+  const c = f.open(id, 500_000n, 70_000n);
+  const locked = new Map([[id, 430_000n]]);
+  // The host refunded the unspent 430000 itself, so on chain the channel holds only what
+  // its vouchers owe and reads empty. Its last lease is 8 days old, but that lease paid
+  // ahead and still ticks on its paid time, so the host is not due a withdrawal — the
+  // non-due release path is the only one that can free the refunded capital. The door
+  // has signed the next deposit and it has not landed yet: releasing the counted capital
+  // now would undercount the host once that deposit lands.
+  f.state.get(c)!.balance = 70_000n;
+  f.pendingDeposits.add(id);
+  f.clock.t = T0 + 8 * DAY;
+  const r = reaperFor(reg, f, new Map([[id, T0]]), locked, new Set([id]));
+  await r.run();
+  assert.deepEqual(f.writes, [], 'a ticking lease keeps its channel, however long since its last tick');
+  assert.equal(locked.get(id), 430_000n, 'capital stays counted while the signed deposit is in flight');
+  // Once nothing is pending, the refunded capital is released even though the lease
+  // still ticks: the money is back in the door\'s wallet, not in the channel.
+  f.pendingDeposits.delete(id);
+  await r.run();
+  assert.deepEqual(f.writes, [], 'still nothing to withdraw from a ticking host');
+  assert.equal(locked.get(id), 0n, 'the refunded capital is free once no deposit is pending');
+});
+
+test('the reaper does not free a due host\'s capital while a signed deposit has not landed', async () => {
+  const { reg } = registry();
+  const f = fakeChannels();
+  const id = withRecord(reg, 'a', 1, 0);
+  const c = f.open(id, 500_000n, 70_000n);
+  const locked = new Map([[id, 430_000n]]);
+  // Due (idle 8 days) and refunded by the host itself, so the channel reads empty — but a
+  // deposit signed just before the host went idle has not landed yet. Releasing the counted
+  // capital now undercounts the host once that deposit lands, due or not.
+  f.state.get(c)!.balance = 70_000n;
+  f.pendingDeposits.add(id);
+  f.clock.t = T0 + 8 * DAY;
+  const r = reaperFor(reg, f, new Map([[id, T0]]), locked);
+  await r.run();
+  assert.deepEqual(f.writes, [], 'nothing left to withdraw');
+  assert.equal(locked.get(id), 430_000n, 'capital stays counted while the deposit is in flight, due or not');
+  f.pendingDeposits.delete(id);
+  await r.run();
+  assert.equal(locked.get(id), 0n, 'the refunded capital is free once no deposit is pending');
+});
+
+test('the reaper re-verifies a channel that became shared during the pending check', async () => {
+  const { reg } = registry();
+  const f = fakeChannels();
+  const id = withRecord(reg, 'a', 1, 0);
+  const other = withRecord(reg, 'b', 1, 0);
+  const c = f.open(id, 500_000n, 70_000n);
+  const locked = new Map([[id, 430_000n]]);
+  f.state.get(c)!.balance = 70_000n;
+  // The loop reads the channel empty and solely this host's; during the pending check the
+  // same channel id turns up under another host too. Whose it is cannot be told, so the
+  // re-verification must apply the loop's shared-channel condition again, on fresh reads.
+  f.payer.depositPending = async () => {
+    f.share(other, c);
+    return false;
+  };
+  f.clock.t = T0 + 8 * DAY;
+  const r = reaperFor(reg, f, new Map([[id, f.clock.t - 60_000], [other, f.clock.t - 60_000]]), locked);
+  await r.run();
+  assert.equal(locked.get(id), 430_000n, 'a channel kept under more than one host releases nothing');
+});
+
+test('the reaper does not resync a busy listed host\'s record on re-verification', async () => {
+  const { reg } = registry();
+  const f = fakeChannels();
+  const id = withRecord(reg, 'a', 1, 0);
+  const c = f.open(id, 500_000n, 70_000n);
+  const locked = new Map([[id, 430_000n]]);
+  // The host refunded the unspent 430000, so on chain the channel holds only what its
+  // vouchers owe and reads empty; the host is listed and recently leased, so its channel
+  // is busy, not quiet. The main loop resyncs only a quiet channel because a busy one's
+  // record may be ahead of the chain by a deposit still landing, and the real resync
+  // rewrites the record's balance to the chain's: re-verification must not resync it
+  // either. It trusts the fresh record's charged amount against the chain's claimed
+  // amount, exactly as the loop did.
+  f.state.get(c)!.balance = 70_000n;
+  f.clock.t = T0 + 8 * DAY;
+  const r = reaperFor(reg, f, new Map([[id, f.clock.t - 60_000]]), locked);
+  await r.run();
+  assert.deepEqual(f.resynced, [], 'a busy channel is not resynced, in the loop or on re-verification');
+  assert.equal(locked.get(id), 0n, 'the refunded capital is still released on the loop\'s predicate');
+});
+
+test('the reaper re-verifies against a host registered during the pending check', async () => {
+  const { reg } = registry();
+  const f = fakeChannels();
+  const id = withRecord(reg, 'a', 1, 0);
+  const c = f.open(id, 500_000n, 70_000n);
+  const locked = new Map([[id, 430_000n]]);
+  f.state.get(c)!.balance = 70_000n;
+  // The loop reads the channel empty and solely this host's; during the pending check a
+  // new host registers and the same channel id turns up under it too. The owner map must
+  // be built from a fresh registry read, not the round-start snapshot.
+  f.payer.depositPending = async () => {
+    const other = withRecord(reg, 'b', 1, 0);
+    f.share(other, c);
+    return false;
+  };
+  f.clock.t = T0 + 8 * DAY;
+  const r = reaperFor(reg, f, new Map([[id, f.clock.t - 60_000]]), locked);
+  await r.run();
+  assert.equal(locked.get(id), 430_000n, 'a channel kept under a host registered mid-round releases nothing');
+});
+
+test('a hung deposit pending check does not stall the reaper round', async () => {
+  const { reg } = registry();
+  const f = fakeChannels();
+  const id = withRecord(reg, 'a', 1, 0);
+  const c = f.open(id, 500_000n, 70_000n);
+  const locked = new Map([[id, 430_000n]]);
+  f.state.get(c)!.balance = 70_000n;
+  f.payer.depositPending = () => new Promise<boolean>(() => undefined);
+  f.clock.t = T0 + 8 * DAY;
+  const r = reaperFor(reg, f, new Map([[id, f.clock.t - 60_000]]), locked, new Set(), 20);
+  await r.run();
+  assert.equal(locked.get(id), 430_000n, 'capital stays counted when the check cannot answer in time');
+  assert.ok(r.logs.some((l) => l.includes('deposit pending check failed')), r.logs.join('\n'));
+});
+
+test('a hung resync on re-verification does not stall the reaper round', async () => {
+  const { reg } = registry();
+  const f = fakeChannels();
+  const id = withRecord(reg, 'a', 1, 0);
+  const c = f.open(id, 500_000n, 70_000n);
+  const locked = new Map([[id, 430_000n]]);
+  // Due (idle 8 days) and refunded, so the channel is quiet and re-verification resyncs
+  // it; that resync hangs. The round must finish and keep the capital counted.
+  f.state.get(c)!.balance = 70_000n;
+  f.payer.resync = () => new Promise<void>(() => undefined);
+  f.clock.t = T0 + 8 * DAY;
+  const r = reaperFor(reg, f, new Map([[id, T0]]), locked, new Set(), 20);
+  await r.run();
+  assert.equal(locked.get(id), 430_000n, 'capital stays counted when the resync cannot answer in time');
+});
+
+test('the reaper releases refunded capital exactly once, due and lapsed paths included', async () => {
+  const { reg } = registry();
+  const f = fakeChannels();
+  const id = withRecord(reg, 'a', 1, 0);
+  const c = f.open(id, 500_000n, 70_000n);
+  const locked = new Map([[id, 430_000n]]);
+  // Due (idle 8 days) and refunded by the host itself, so the due path and the refund
+  // path both see the same empty channel; a signed deposit also lapses during the first
+  // pending check, subtracting its 100000 once (onDepositLapsed). Across two rounds the
+  // book must give up 430000 in total, never more: 100000 lapsed + 330000 released.
+  f.state.get(c)!.balance = 70_000n;
+  let lapsed = false;
+  f.payer.depositPending = async () => {
+    if (!lapsed) {
+      lapsed = true;
+      locked.set(id, 330_000n);
+    }
+    return false;
+  };
+  f.clock.t = T0 + 8 * DAY;
+  const r = reaperFor(reg, f, new Map([[id, T0]]), locked);
+  await r.run();
+  assert.equal(locked.get(id), 0n);
+  await r.run();
+  assert.equal(locked.get(id), 0n, 'a second round releases nothing again');
+  const releases = r.logs.filter((l) => l.includes('of door capital released'));
+  assert.deepEqual(releases.length, 1, r.logs.join('\n'));
+  assert.ok(releases[0]!.includes('330000'), releases.join('\n'));
+});
+
+test('the reaper does not release on a fresh channel list that repeats one id and omits another', async () => {
+  const { reg } = registry();
+  const f = fakeChannels();
+  const id = withRecord(reg, 'a', 1, 0);
+  const c1 = f.open(id, 500_000n, 70_000n);
+  const c2 = f.open(id, 500_000n, 70_000n);
+  const locked = new Map([[id, 930_000n]]);
+  f.state.get(c1)!.balance = 70_000n;
+  f.state.get(c2)!.balance = 70_000n;
+  // A deposit lands in the second channel during the pending check, and the fresh list
+  // repeats the first channel and omits the second: same length, every id known, yet the
+  // channel holding the door's funds is never re-read. Compare as multisets.
+  f.payer.depositPending = async () => {
+    f.state.get(c2)!.balance = 570_000n;
+    return false;
+  };
+  const channels = f.payer.channels;
+  let reads = 0;
+  f.payer.channels = async (hostId: string) => {
+    const list = await channels(hostId);
+    return ++reads === 1 ? list : [list[0]!, list[0]!];
+  };
+  f.clock.t = T0 + 8 * DAY;
+  const r = reaperFor(reg, f, new Map([[id, f.clock.t - 60_000]]), locked);
+  await r.run();
+  assert.equal(locked.get(id), 930_000n, 'an omitted channel is not re-verified, so nothing is released');
 });
 
 test('startChannelReaper runs a round at once and stops', async () => {
@@ -689,7 +1001,8 @@ test('I4: the reaper marks a channel it asked to withdraw, and clears the mark o
   f.clock.t += 3600 * 1000;
   await r.run();
   assert.deepEqual([...f.marked], []);
-  assert.deepEqual(f.resynced, [`${id.slice(0, 4)} ${c}`]);
+  // Once after the finalize, once again when the release re-verifies the resynced record.
+  assert.deepEqual(f.resynced, [`${id.slice(0, 4)} ${c}`, `${id.slice(0, 4)} ${c}`]);
   // A withdrawal asked before a crash (on chain, not marked) is marked at the next round.
   const d = f.open(id, 100_000n);
   f.state.get(d)!.initiatedAt = Math.floor(f.clock.t / 1000);

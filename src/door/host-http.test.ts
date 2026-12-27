@@ -549,6 +549,43 @@ test('R5/R8: a pending deposit the chain never shows is cleared once its authori
   }
 });
 
+test('depositPending on the real payer: true while a signed deposit can land, false once it lapses, capital released once', async () => {
+  const g = challengeGate([ASK], { answer: 500 });
+  const t = await setup(g.gate);
+  try {
+    const c = fakeChain(new Map());
+    const clock = { t: Date.now() };
+    const lapsed: bigint[] = [];
+    const book = new CapitalBook(join(t.channelDir, 'capital.json'));
+    const payer = t.payerFor({
+      readContract: c.readContract, now: () => clock.t,
+      onDeposit: (h, _c, a) => book.deposited(h, a),
+      onDepositLapsed: (h, _c, a) => (lapsed.push(a), book.withdrawn(h, a)),
+    });
+    const api = t.apiFor({ payer });
+    const { leaseId } = await api.open(JOB);
+    await assert.rejects(api.tick(leaseId, 0), (e: unknown) => e instanceof HostError && e.status === 500);
+    assert.equal(book.locked(HOST_ID), 500_000n, 'the signed deposit is counted');
+    // The exported check the channel reaper relies on, against the real payer: the chain
+    // does not show the deposit and its authorization has not lapsed, so it is pending.
+    assert.equal(await payer.depositPending(HOST_ID), true);
+    const validBefore = Number(((g.paid[0]!.payload.deposit as { authorization: { erc3009Authorization: { validBefore: string } } }).authorization.erc3009Authorization.validBefore));
+    clock.t = validBefore * 1000 - 1000;
+    assert.equal(await payer.depositPending(HOST_ID), true, 'still able to land');
+    assert.deepEqual(lapsed, []);
+    // Past validBefore with the chain still not showing it, it can never land: the check
+    // answers false and releases its capital through onDepositLapsed, exactly once.
+    clock.t = validBefore * 1000 + PENDING_CHECK_MS;
+    assert.equal(await payer.depositPending(HOST_ID), false);
+    assert.deepEqual(lapsed, [500_000n]);
+    assert.equal(book.locked(HOST_ID), 0n, 'the lapsed deposit no longer counts');
+    assert.equal(await payer.depositPending(HOST_ID), false);
+    assert.deepEqual(lapsed, [500_000n], 'not released a second time');
+  } finally {
+    t.done();
+  }
+});
+
 test('R5: resyncAll brings every record up to the chain; charged may jump several ticks, never back', async () => {
   const t = await setup();
   try {
