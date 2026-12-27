@@ -180,8 +180,8 @@ test('the model is shown only charter_offers, charter_rent_home, charter_lease a
   assert.ok(!r.calls.some((c) => ['charter_run_python', 'charter_fetch_pages', 'charter_pitch', 'charter_wallet_extra'].includes(c.tool)));
 });
 
-test('charter-mcp gets only CHARTER_* and the runtime allowlist; API and cloud keys are stripped', async () => {
-  const secrets = { OPENAI_API_KEY: 'sk-o', DEEPSEEK_API_KEY: 'sk-d', ANTHROPIC_API_KEY: 'sk-a', AWS_SECRET_ACCESS_KEY: 'aws', GITHUB_TOKEN: 'ghp', NPM_CONFIG_REGISTRY: 'x' };
+test('charter-mcp gets only its own CHARTER_* settings and the runtime allowlist; API, cloud and other Charter secrets are stripped', async () => {
+  const secrets = { OPENAI_API_KEY: 'sk-o', DEEPSEEK_API_KEY: 'sk-d', ANTHROPIC_API_KEY: 'sk-a', AWS_SECRET_ACCESS_KEY: 'aws', GITHUB_TOKEN: 'ghp', NPM_CONFIG_REGISTRY: 'x' , CHARTER_BACKUP_PASSWORD: 'x', CHARTER_FUND_TOKEN: 'x' };
   const allowed = { PATH: '/bin', HOME: '/h', NODE_EXTRA_CA_CERTS: '/ca', SSL_CERT_FILE: '/c', HTTP_PROXY: 'h', HTTPS_PROXY: 'hs', NO_PROXY: 'n', http_proxy: 'h', https_proxy: 'hs', no_proxy: 'n', CHARTER_DOOR_URL: 'https://door' };
   const env = charterMcpEnv({ ...secrets, ...allowed });
   for (const k of Object.keys(secrets)) assert.equal(k in env, false, k);

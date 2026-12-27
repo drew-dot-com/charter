@@ -163,6 +163,10 @@ def build_charter_server(
 ) -> MCPServerStdio:
     """Build the real Charter MCP server connection used by the example."""
 
+    # Only runtime basics plus the CHARTER_* names charter-mcp itself reads.
+    # Forwarding whole prefixes would hand the npx subprocess unrelated
+    # secrets that happen to share them (CHARTER_BACKUP_PASSWORD,
+    # CHARTER_FUND_TOKEN, NODE_AUTH_TOKEN, npm registry tokens).
     forwarded = {
         "PATH",
         "HOME",
@@ -178,11 +182,17 @@ def build_charter_server(
         "https_proxy",
         "all_proxy",
         "no_proxy",
+        "CHARTER_BASE_RPC",
+        "CHARTER_DOOR_URL",
+        "CHARTER_MAX_USDC_PER_DAY",
+        "CHARTER_MAX_USDC_PER_HOUR",
+        "CHARTER_MCP_KEY_FILE",
+        "CHARTER_MCP_NO_NEW_KEY",
+        "CHARTER_MCP_SPEND_FILE",
+        "CHARTER_SSH_KEY_FILE",
     }
     env = {
-        key: value
-        for key, value in os.environ.items()
-        if key in forwarded or key.startswith(("CHARTER_", "NODE_", "npm_"))
+        key: value for key, value in os.environ.items() if key in forwarded
     }
     if max_usdc_per_hour is not None:
         env["CHARTER_MAX_USDC_PER_HOUR"] = max_usdc_per_hour

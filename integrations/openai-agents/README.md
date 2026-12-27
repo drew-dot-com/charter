@@ -67,8 +67,8 @@ through Charter.
 ## Spend caps
 
 `charter-mcp` enforces the caps; the example passes the runtime, proxy, CA,
-and `CHARTER_*` environment variables it needs through to it and can override
-the two money caps:
+and the `CHARTER_*` environment variables `charter-mcp` itself reads through
+to it and can override the two money caps:
 
 ```bash
 python rent_home.py \

@@ -231,13 +231,15 @@ class CharterAgentTest(unittest.TestCase):
 
 
 class ServerEnvTest(unittest.TestCase):
-    def test_only_charter_and_runtime_vars_are_forwarded(self):
+    def test_only_charter_mcp_and_runtime_vars_are_forwarded(self):
         with mock.patch.dict(
             os.environ,
             {
                 "PATH": "/usr/bin",
                 "HOME": "/home/operator",
                 "CHARTER_MAX_USDC_PER_DAY": "5",
+                "CHARTER_BACKUP_PASSWORD": "not-forwarded",
+                "CHARTER_FUND_TOKEN": "not-forwarded",
                 "AWS_SECRET_ACCESS_KEY": "not-forwarded",
                 "OPENAI_API_KEY": "not-forwarded",
             },

@@ -204,8 +204,11 @@ def run_crew(urls: list[str], tools: list[Any], record: dict[str, Any]) -> str:
     return str(crew.kickoff())
 
 
-# Only these variables, plus every CHARTER_* setting, reach the charter-mcp
-# subprocess; the rest of the operator's environment stays in this process.
+# Only these variables reach the charter-mcp subprocess; the rest of the
+# operator's environment stays in this process. The CHARTER_* names are the
+# ones charter-mcp itself reads: forwarding the whole prefix would hand the
+# npx subprocess unrelated Charter secrets that happen to share it (for
+# example CHARTER_BACKUP_PASSWORD or CHARTER_FUND_TOKEN).
 _FORWARDED_ENV_VARS = frozenset(
     {
         "PATH",
@@ -219,18 +222,26 @@ _FORWARDED_ENV_VARS = frozenset(
         "NODE_EXTRA_CA_CERTS",
         "SSL_CERT_FILE",
         "SSL_CERT_DIR",
+        "CHARTER_BASE_RPC",
+        "CHARTER_DOOR_URL",
+        "CHARTER_MAX_USDC_PER_DAY",
+        "CHARTER_MAX_USDC_PER_HOUR",
+        "CHARTER_MCP_KEY_FILE",
+        "CHARTER_MCP_NO_NEW_KEY",
+        "CHARTER_MCP_SPEND_FILE",
+        "CHARTER_SSH_KEY_FILE",
     }
 )
 
 
 def _server_env() -> dict[str, str]:
-    """The charter-mcp subprocess environment: PATH/HOME and the proxy/CA
-    settings npx needs, plus every CHARTER_* setting (the spend caps among
-    them). Unrelated shell variables are not forwarded."""
+    """The charter-mcp subprocess environment: PATH/HOME, the proxy/CA
+    settings npx needs, and the CHARTER_* settings charter-mcp itself reads
+    (the spend caps among them). Unrelated shell variables are not forwarded."""
     return {
         key: value
         for key, value in os.environ.items()
-        if key.startswith("CHARTER_") or key in _FORWARDED_ENV_VARS
+        if key in _FORWARDED_ENV_VARS
     }
 
 
@@ -240,7 +251,8 @@ def charter_tools(record: dict[str, Any]):
     Only `charter_fetch_pages` is handed to the agent: it is the one paid
     tool this example uses, and a short tool list keeps the agent from
     picking a different paid tool. The subprocess env forwards only
-    PATH/HOME, the proxy/CA settings npx needs, and CHARTER_* settings.
+    PATH/HOME, the proxy/CA settings npx needs, and the CHARTER_* settings
+    charter-mcp itself reads.
     """
     from crewai_tools import MCPServerAdapter
     from mcp import StdioServerParameters

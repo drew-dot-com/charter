@@ -214,6 +214,10 @@ class CharterOpenAIAgentsExampleTests(unittest.IsolatedAsyncioTestCase):
                 "PATH": "/usr/bin",
                 "HOME": "/home/tester",
                 "HTTPS_PROXY": "http://proxy.example:8080",
+                "CHARTER_BACKUP_PASSWORD": "must-not-forward",
+                "CHARTER_FUND_TOKEN": "must-not-forward",
+                "NODE_AUTH_TOKEN": "must-not-forward",
+                "npm_config__authToken": "must-not-forward",
                 "UNRELATED_SECRET": "must-not-forward",
             },
             clear=True,
@@ -226,6 +230,10 @@ class CharterOpenAIAgentsExampleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(server.params.env["PATH"], "/usr/bin")
         self.assertEqual(server.params.env["HOME"], "/home/tester")
         self.assertEqual(server.params.env["HTTPS_PROXY"], "http://proxy.example:8080")
+        self.assertNotIn("CHARTER_BACKUP_PASSWORD", server.params.env)
+        self.assertNotIn("CHARTER_FUND_TOKEN", server.params.env)
+        self.assertNotIn("NODE_AUTH_TOKEN", server.params.env)
+        self.assertNotIn("npm_config__authToken", server.params.env)
         self.assertNotIn("UNRELATED_SECRET", server.params.env)
 
 

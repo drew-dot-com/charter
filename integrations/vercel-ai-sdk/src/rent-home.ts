@@ -21,9 +21,14 @@ export const CHARTER_MCP = ['-y', `charter-mcp@${CHARTER_MCP_VERSION}`];
 export const DEFAULT_BASE_RPC = 'https://mainnet.base.org';
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_EVIDENCE = join(HERE, '..', 'evidence', 'last-run.json');
-/** The only variables charter-mcp is started with, besides CHARTER_*. Never process.env wholesale. */
-export const RUNTIME_VARS = ['PATH', 'HOME', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy'] as const;
-const passes = (k: string) => k.startsWith('CHARTER_') || (RUNTIME_VARS as readonly string[]).includes(k);
+/**
+ * The only variables charter-mcp is started with. Never process.env wholesale, and never the whole
+ * CHARTER_* prefix: that would hand the npx subprocess unrelated Charter secrets that happen to share
+ * it (for example CHARTER_BACKUP_PASSWORD or CHARTER_FUND_TOKEN). The CHARTER_* names here are the
+ * ones charter-mcp itself reads.
+ */
+export const RUNTIME_VARS = ['PATH', 'HOME', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'CHARTER_BASE_RPC', 'CHARTER_DOOR_URL', 'CHARTER_MAX_USDC_PER_DAY', 'CHARTER_MAX_USDC_PER_HOUR', 'CHARTER_MCP_KEY_FILE', 'CHARTER_MCP_NO_NEW_KEY', 'CHARTER_MCP_SPEND_FILE', 'CHARTER_SSH_KEY_FILE'] as const;
+const passes = (k: string) => (RUNTIME_VARS as readonly string[]).includes(k);
 
 class UsageError extends Error {}
 
@@ -58,7 +63,7 @@ export function checkKeyFile(env: NodeJS.ProcessEnv, required: boolean): string 
   return p;
 }
 
-/** The environment charter-mcp runs with: CHARTER_* plus RUNTIME_VARS, never a model or cloud key. */
+/** The environment charter-mcp runs with: RUNTIME_VARS only, never a model or cloud key. */
 export function charterMcpEnv(env: NodeJS.ProcessEnv): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(env)) if (v !== undefined && passes(k)) out[k] = v;

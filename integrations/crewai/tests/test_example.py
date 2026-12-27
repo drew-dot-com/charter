@@ -116,13 +116,14 @@ def test_summarize_still_running_result_names_the_lease():
     )
 
 
-def test_server_env_forwards_only_charter_and_runtime_vars(monkeypatch):
+def test_server_env_forwards_only_charter_mcp_and_runtime_vars(monkeypatch):
     monkeypatch.setenv("CHARTER_MAX_USDC_PER_DAY", "5")
+    monkeypatch.setenv("CHARTER_BACKUP_PASSWORD", "not-forwarded")
+    monkeypatch.setenv("CHARTER_FUND_TOKEN", "not-forwarded")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "not-forwarded")
     env = example._server_env()
     assert env["CHARTER_MAX_USDC_PER_DAY"] == "5"
+    assert "CHARTER_BACKUP_PASSWORD" not in env
+    assert "CHARTER_FUND_TOKEN" not in env
     assert "AWS_SECRET_ACCESS_KEY" not in env
-    assert all(
-        key.startswith("CHARTER_") or key in example._FORWARDED_ENV_VARS
-        for key in env
-    )
+    assert all(key in example._FORWARDED_ENV_VARS for key in env)

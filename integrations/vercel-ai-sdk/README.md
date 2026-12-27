@@ -40,7 +40,7 @@ Set the model's API key:
 | `openai` | `OPENAI_API_KEY` | `gpt-5-mini` |
 
 The model's key is never passed to `charter-mcp`. `charter-mcp` is started with an allowlisted
-environment only: every `CHARTER_*` variable, plus `PATH`, `HOME`, `NODE_EXTRA_CA_CERTS`,
+environment only: the `CHARTER_*` variables `charter-mcp` itself reads, plus `PATH`, `HOME`, `NODE_EXTRA_CA_CERTS`,
 `SSL_CERT_FILE`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and their lowercase forms. Anything else in
 your shell (`OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY`, `AWS_SECRET_ACCESS_KEY`, ...)
 stays in this process. (The AI SDK's stdio transport also inherits a few non-secret defaults such as
