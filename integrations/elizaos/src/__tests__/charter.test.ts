@@ -100,6 +100,21 @@ test("rent ceiling skips offers rent-home cannot pick: funding waiting, no chart
   assert.equal(calls[1]?.env.CHARTER_MAX_USDC_PER_HOUR, "0.012");
 });
 
+test("read offers does not print undefined slots when the host omits home.free", async () => {
+  const { runner } = fakeRunner({
+    offers: {
+      offers: [
+        { offerId: "host:real", usdcPerInterval: "0.012", intervalSeconds: 3600, images: ["charter-home"], home: { slots: 6 } },
+      ],
+      spentTodayUsdc: "0",
+    },
+  });
+  const result = await action("CHARTER_READ_OFFERS", runner).handler(fakeRuntime(CAPS), message);
+  assert.equal(result.success, true);
+  assert.match(result.text ?? "", /0\.012 USDC/);
+  assert.doesNotMatch(result.text ?? "", /undefined/);
+});
+
 test("rent refuses before payment when no cap is set", async () => {
   const { runner, calls } = fakeRunner();
   const result = await action("CHARTER_RENT_HOME", runner).handler(

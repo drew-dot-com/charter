@@ -173,7 +173,7 @@ export function createCharterPlugin(runner: CharterRunner = cliRunner): Plugin {
         const view = (await runner.run(["offers"], keyFileEnv(runtime))) as unknown as OffersView;
         const cheapest = cheapestHomeOffer(view);
         const text = cheapest
-          ? `${view.offers.length} offer(s) on sale; cheapest home ${cheapest.usdcPerInterval} USDC per ${cheapest.intervalSeconds / 3600} hour interval, ${cheapest.home?.free} slot(s) free. Spent today: ${view.spentTodayUsdc} USDC.`
+          ? `${view.offers.length} offer(s) on sale; cheapest home ${cheapest.usdcPerInterval} USDC per ${cheapest.intervalSeconds / 3600} hour interval${cheapest.home?.free === undefined ? ", free slots not reported" : `, ${cheapest.home.free} slot(s) free`}. Spent today: ${view.spentTodayUsdc} USDC.`
           : `No home offer with a free slot right now. Spent today: ${view.spentTodayUsdc} USDC.`;
         return done(callback, "CHARTER_READ_OFFERS", text, { offers: view.offers, spentTodayUsdc: view.spentTodayUsdc });
       } catch (e) {
