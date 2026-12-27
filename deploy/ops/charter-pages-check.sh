@@ -103,6 +103,12 @@ else up 2 "charter-pages is $status. $stands"; fi
 seen=1
 read -r seenId seenStart < <(cat "$SEEN" 2>/dev/null)
 if [ "${seenId:-}" = "$id" ] && [ "$seenStart" != "$started" ]; then
+  # A second start before a look without one: the key is still at fail from the
+  # first, so charter-alert.sh would call this "still down" and send nothing
+  # until REALERT_MINUTES, while the .alerted left by the first message would
+  # let pages.seen advance past a start nobody was told of. Clearing it makes
+  # this start send, and pages.seen advances only once it has.
+  [ "$alert" = 1 ] && rm -f "$STATE/pages-restart.state.alerted"
   restart 1 "charter-pages has started again, at $started ($restarts times by Docker itself). Why: docker logs charter-pages, and dmesg for its memory. $DOCS"
   # charter-alert.sh leaves this file once a message went out.
   [ -e "$STATE/pages-restart.state.alerted" ] || seen=0

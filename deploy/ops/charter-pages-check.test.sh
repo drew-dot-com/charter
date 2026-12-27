@@ -95,6 +95,7 @@ is b running healthy t6; out="$(run)"; if [ $? = 1 ] && grep -q 'started again' 
 expect 1 'started again' ok/fail/ok 'and the timer still alerts'
 expect 0 'is healthy' ok/ok/ok 'over'; sent pages-restart 3 3
 
+
 # Any file, not only the one that is asked for.
 files charter-door 'a2  ./app.js' 'bb  ./home.html' 'cc  ./llms.txt' 'dd  ./fonts/a'
 expect 1 'not the website of the door: ./app.js.' ok/ok/ok 'one script is older, once: a deploy may be under way'
@@ -149,6 +150,13 @@ if [ -e "$T/telegram" ]; then fail 'something was sent'; else pass 'nothing was 
 rm "$T/no-telegram"; expect 1 'started again' ok/fail/ok 'now it is taken'
 if grep -q 'with the token' "$T/telegram" && grep -q 'chat_id=7' "$T/telegram" && grep -q 'has started again' "$T/telegram"; then pass 'the message went out, with the token in the address'; else fail "sent: $(cat "$T/telegram" 2>&1)"; fi
 expect 0 'is healthy' ok/ok/ok 'and once: over'
+# A second start before a look without one is told too, not swallowed as still down.
+is b running healthy t8; expect 1 'started again' ok/fail/ok 'started again once more'
+told=$(grep -c 'has started again' "$T/telegram")
+is b running healthy t9; expect 1 'started again' ok/fail/ok 'and again before a look without one: at once again'
+if [ "$(grep -c 'has started again' "$T/telegram")" = $((told + 1)) ]; then pass 'the second start was sent, not only logged'; else fail 'the second start was not sent'; fi
+sent pages-restart 5 4
+expect 0 'is healthy' ok/ok/ok 'over'; sent pages-restart 5 5
 # The token was read for these. It is nowhere but in the address.
 all="$(run; run --alert)"
 if grep -q secret-token <<<"$all$out" || grep -rq secret-token "$T/state" "$T/telegram"; then fail 'the token is written somewhere'; else pass 'the token is written nowhere'; fi
