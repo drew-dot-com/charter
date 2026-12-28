@@ -912,8 +912,13 @@ async function grantStatusCommand(rest: string[], env: Env, d: CliDeps): Promise
   if (g.renewedByGrantee === true) d.out('renewed by grantee');
   if (typeof g.summary === 'string' && g.summary !== '') d.out(`summary ${g.summary}`);
   if (typeof g.reason === 'string' && g.reason !== '') d.out(`reason ${g.reason}`);
-  d.out(`created ${new Date(g.createdAt).toISOString()}`);
-  if (typeof g.decidedAt === 'number') d.out(`decided ${new Date(g.decidedAt).toISOString()}`);
+  // A date that is not a real time is skipped, never a crash before the keep-home owner token below.
+  const iso = (v: unknown): string | undefined =>
+    typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 8.64e15 ? new Date(v).toISOString() : undefined;
+  const created = iso(g.createdAt);
+  if (created) d.out(`created ${created}`);
+  const decided = iso(g.decidedAt);
+  if (decided) d.out(`decided ${decided}`);
   const keep = g.keepHome;
   if (keep && typeof keep.approveUrl === 'string' && typeof keep.ownerToken === 'string') {
     d.out(`keep home ${keep.approveUrl}`);

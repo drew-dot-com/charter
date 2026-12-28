@@ -808,6 +808,18 @@ test('grant status --json prints the door\'s answer as is, keep-home link includ
   assert.match(text.out, /^keep the owner token: this is the only copy$/m);
 });
 
+test('grant status skips a created/decided date that is not a real time, and still prints the owner token', async () => {
+  const keepHome = { allowanceId: 'a1', ownerToken: 'own1', approveUrl: 'https://charterhome.dev/allow?id=a1' };
+  for (const over of [{ createdAt: 'soon' }, { createdAt: 1e20 }, { decidedAt: 1e20 }, { decidedAt: -1e20 }]) {
+    const answer = { ...GRANT_ANSWER, ...over, keepHome };
+    const door = fakeDoor({ clock: { t: 0 }, grants: { g1: { token: 'tok1', answer } } });
+    const r = await cli(['grant', 'status', 'g1', '--token', 'tok1'], {}, door);
+    assert.equal(r.code, 0, r.err);
+    assert.doesNotMatch(r.out, /Invalid Date/);
+    assert.match(r.out, /^owner token own1$/m);
+  }
+});
+
 test('grant status prints the door\'s error code and exits 1 on a wrong token or an unknown grant', async () => {
   const door = fakeDoor({ clock: { t: 0 }, grants: { g1: { token: 'tok1', answer: GRANT_ANSWER } } });
   const wrong = await cli(['grant', 'status', 'g1', '--token', 'nope'], {}, door);
