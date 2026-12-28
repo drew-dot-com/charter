@@ -308,3 +308,10 @@ test("the card is served unpaid, with CORS, naming the paid route and payTo", as
   assert.equal((await fetch(`${base}/.well-known/charter-card.json`, { method: "POST" })).status, 404);
   assert.equal(fac.calls.filter((c) => c.url === "/verify").length, verifiesBefore);
 });
+
+test("boot.sh restarts a seller that exits, bounded, instead of leaving rent paying for a dead seller", async () => {
+  const boot = await readFile(join(dirname(fileURLToPath(import.meta.url)), "boot.sh"), "utf8");
+  assert.match(boot, /while \[ "\$tries" -lt 20 \]/);
+  assert.match(boot, /node server\.mjs/);
+  assert.match(boot, /seller exited 20 times in a row; not restarting/);
+});

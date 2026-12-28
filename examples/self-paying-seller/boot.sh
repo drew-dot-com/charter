@@ -10,8 +10,25 @@ cd "$HOME/self-paying-seller"
 [ -d node_modules ] || npm install --no-audit --no-fund
 
 # Earns while the lease runs. Port 8080 is reachable from outside only through the home's
-# https://<name>.homes... address (plain HTTP on localhost).
-nohup node server.mjs >> "$HOME/.charter/seller.log" 2>&1 &
+# https://<name>.homes... address (plain HTTP on localhost). Restart it when it exits: its
+# startup checks the facilitator over the network, so one transient failure at boot (egress
+# not up yet, facilitator hiccup) otherwise leaves the seller dead while the renewal loop
+# below keeps paying rent. Bounded: 20 quick exits in a row give up (a second boot.sh run
+# by hand, whose seller cannot take the port, stops instead of spinning); a run that lasted
+# five minutes resets the count.
+nohup sh -c '
+  tries=0
+  while [ "$tries" -lt 20 ]; do
+    started=$(date +%s)
+    node server.mjs
+    code=$?
+    [ $(( $(date +%s) - started )) -ge 300 ] && tries=0
+    tries=$((tries + 1))
+    echo "seller exited ($code), restart $tries of 20 in 30 s"
+    sleep 30
+  done
+  echo "seller exited 20 times in a row; not restarting"
+' >> "$HOME/.charter/seller.log" 2>&1 &
 
 # --max-intervals N: stop after N renewals, so the loop can never spend more than N * the
 # offer's tickPrice. Drop the flag for an open-ended loop. The monthly allowance is deliberately
