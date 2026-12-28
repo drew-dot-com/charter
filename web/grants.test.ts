@@ -65,6 +65,14 @@ test('renderGrants never shows a homeId', () => {
   assert.ok(!html.includes('deadbeefcafe0123'));
 });
 
+test('renderGrants does not claim every pitch at the door list cap', () => {
+  const many = Array.from({ length: 200 }, (_, i) => ({ ...base, grantId: `g${i}` }));
+  const html = renderGrants(data(many));
+  assert.ok(html.includes('<h2>Latest 200 pitches</h2>'));
+  assert.ok(!html.includes('Every pitch'));
+  assert.ok(renderGrants(data([base])).includes('<h2>Every pitch</h2>'));
+});
+
 test('formatBalance is exact', () => {
   assert.equal(formatBalance('0'), '0.00');
   assert.equal(formatBalance('7000'), '0.007');

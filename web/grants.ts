@@ -62,7 +62,10 @@ export function renderGrants(data: GrantsData): string {
   const rows = data.grants.length
     ? `<table class="recent"><tr><th>date</th><th>grant</th><th>state</th></tr>${data.grants.map(row).join('')}</table>`
     : '<p>No pitches yet.</p>';
-  return `<h2>The fund</h2>${fund}<h2>Every pitch</h2>${rows}`;
+  // The door lists at most 200, newest first (LIST_CAP in src/door/server.ts,
+  // and the openapi description): at the cap this page cannot claim "every".
+  const heading = data.grants.length >= 200 ? 'Latest 200 pitches' : 'Every pitch';
+  return `<h2>The fund</h2>${fund}<h2>${heading}</h2>${rows}`;
 }
 
 if (typeof document !== 'undefined') {
