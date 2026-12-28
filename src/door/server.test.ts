@@ -291,6 +291,7 @@ test('the REST lease read repeats only a host-sent way in that checks out', asyn
   const d = await start(host, { offers: async () => [home] });
   try {
     assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: [key] } })).status, 200);
+    assert.equal((await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 })).status, 200);
     const body = await (await d.get(`/v1/leases/${LEASE}`)).text();
     const st = JSON.parse(body) as { lease: Lease };
     assert.deepEqual(st.lease.access, { onion: { host: onion, port: 22, user: 'tenant' } });
@@ -500,7 +501,7 @@ test('settlement fails on tick 0: output parts answer 409 unpaid and status hide
   const homeOffer: Offer = { ...OFFER, images: ['charter-job-python', 'charter-home'], home: { diskGiB: 10, retentionDays: 30, slots: 2, http: true } };
   const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl you@host';
   const access = {
-    ssh: { host: '203.0.113.10', port: 22000, user: 'tenant' },
+    ssh: { host: 'host.example.com', port: 22000, user: 'tenant' },
     http: { url: 'https://h0123456789abcdef.example.com', port: 8080 },
   };
   let homeTicked = false;
@@ -535,7 +536,7 @@ test('in-flight tick 0 settlement hides access and refuses output until settleme
   const settleStarted = new Promise<void>((r) => (enteredSettle = r));
   let releaseSettle!: () => void;
   const settleGate = new Promise<void>((r) => (releaseSettle = r));
-  const access = { ssh: { host: '203.0.113.10', port: 22000, user: 'tenant' } };
+  const access = { ssh: { host: 'host.example.com', port: 22000, user: 'tenant' } };
   let ticked = false;
   const host = fakeHost({
     tick: async () => {
