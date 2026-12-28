@@ -12,7 +12,7 @@ import { HOSTS_FILE, HostRegistry } from './hosts.js';
 import type { Lease, Micro, Offer } from '../types.js';
 import { DoorLedger, offerOfSnapshot, snapshotOffer } from './ledger.js';
 import { OPTIN_CODES_FILE, OptinCodes, optinCodeOf, optinHash, optinKey } from './optin-codes.js';
-import { DAILY_UNPAID_CAP, RENTER_TERMS, doorApp, readBudget, type DoorDeps } from './server.js';
+import { DAILY_UNPAID_CAP, RENTER_TERMS, TICKING_TTL_MS, doorApp, readBudget, type DoorDeps } from './server.js';
 import type { TimeoutCore } from './core-shadow.js';
 import type { TimeoutAnswer } from './deposit-rule.js';
 import type { RequestEntry } from './reqlog.js';
@@ -2581,6 +2581,48 @@ test('tickGuard releases ticking when withdrawing() rejects so subsequent ticks 
     // Lease must not be wedged in `ticking` (409 busy): retry succeeds.
     const retry = await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'payment-signature': voucher('0xab', '5000') });
     assert.equal(retry.status, 200);
+  } finally {
+    d.close();
+  }
+});
+
+test('a tick whose gate never returns stops holding the lease at 409 busy once its claim is stale (#3569)', async () => {
+  let hangFirst = true;
+  const d = await start(fakeHost(), {
+    testHooks: {
+      onGate: () => undefined,
+      // The handler answers, but the gate's settle never returns: the answer is held and the lease stays claimed.
+      settle: async () => {
+        if (hangFirst) {
+          hangFirst = false;
+          await new Promise(() => undefined);
+        }
+      },
+    },
+  });
+  try {
+    await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    const aborter = new AbortController();
+    const held = fetch(d.base + `/v1/leases/${LEASE}/ticks`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ index: 0 }),
+      signal: aborter.signal,
+    }).catch(() => undefined);
+    // The host has counted tick 0; the gate holds the answer (the renter has not seen it).
+    for (let i = 0; i < 200 && (d.ledger.get(LEASE)?.ticksPaidToHost ?? 0) < 1; i++) await new Promise((r) => setTimeout(r, 5));
+    assert.equal(d.ledger.get(LEASE)?.ticksPaidToHost, 1);
+    // A live claim still holds the lease: the next tick is 409 busy.
+    const busy = await d.post(`/v1/leases/${LEASE}/ticks`, { index: 1 });
+    assert.equal(busy.status, 409);
+    assert.deepEqual(await busy.json(), { error: 'busy' });
+    // Past the TTL the claim is stale, not a live tick: the lease can be extended again.
+    d.clock.t += TICKING_TTL_MS;
+    const retry = await d.post(`/v1/leases/${LEASE}/ticks`, { index: 1 });
+    assert.equal(retry.status, 200);
+    assert.equal(((await retry.json()) as { paidIntervals: number }).paidIntervals, 2);
+    aborter.abort();
+    await held;
   } finally {
     d.close();
   }
