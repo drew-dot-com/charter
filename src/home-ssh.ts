@@ -703,7 +703,10 @@ export async function putFile(d: HomeSsh, at: HomeAt, a: PutAsk, o: UseOpts = {}
   if ((a.localPath === undefined) === (a.content === undefined)) throw new Error('give localPath or content, one of the two; nothing was sent');
   const { data, executable } = a.localPath !== undefined ? readLocal(localPath(d, a.localPath)) : { data: Buffer.from(a.content!, 'utf8'), executable: false };
   if (data.length > MAX_FILE_BYTES) throw new Error('the content is over the 20 MiB one copy may hold; nothing was sent');
-  const r = await use(d, at, o, { script: PUT, args: [path, String(data.length), a.executable ?? executable ? 'x' : a.executable === false ? 'n' : '-'], limitS: COPY_TIMEOUT_S, stdin: data });
+  // As the tool promises: an explicit executable wins; else a local file's own mode, runnable
+  // or not; else (content) the mode of the file it replaces ('-' keeps it).
+  const mode = a.executable !== undefined ? (a.executable ? 'x' : 'n') : a.localPath !== undefined ? (executable ? 'x' : 'n') : '-';
+  const r = await use(d, at, o, { script: PUT, args: [path, String(data.length), mode], limitS: COPY_TIMEOUT_S, stdin: data });
   if (r.code !== 0) throw refused(r, 'the file was not copied');
   return { path: r.out.bytes().toString('utf8'), bytes: data.length, sha256: createHash('sha256').update(data).digest('hex'), hostKey: r.hostKey };
 }

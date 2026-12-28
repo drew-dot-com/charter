@@ -246,6 +246,14 @@ test('put takes text, replaces the file whole, and keeps an old one when it cann
   chmodSync(path, 0o600);
   await putFile(u, at(), { path, content: 'y' });
   assert.equal(statSync(path).mode & 0o777, 0o600, 'a private file stays private');
+  // A local file that is not runnable, put over a runnable one with no executable field,
+  // lands not runnable: by default it is as the local file is.
+  chmodSync(path, 0o755);
+  const plain = join(u.userHome, `plain${n++}.sh`);
+  writeFileSync(plain, 'echo plain');
+  chmodSync(plain, 0o644);
+  await putFile(u, at(), { path, localPath: plain });
+  assert.equal(statSync(path).mode & 0o111, 0, 'as the local file is: not runnable');
 });
 
 test('a cut upload leaves the old file', { skip }, async () => {
