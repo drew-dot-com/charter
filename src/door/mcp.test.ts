@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -91,6 +91,14 @@ test('POST /mcp speaks MCP: it initializes and lists exactly the free tools', as
   } finally {
     await d.close();
   }
+});
+
+test('llms.txt and the agents page name every free tool the remote MCP server has', () => {
+  const pages: Array<[string, string]> = [
+    ['llms.txt', readFileSync(new URL('../../web/llms.txt', import.meta.url), 'utf8').split('\n').find((l) => l.includes('Remote MCP server')) ?? ''],
+    ['agents.html', readFileSync(new URL('../../web/agents.html', import.meta.url), 'utf8').split('\n').find((l) => l.includes('free tools only')) ?? ''],
+  ];
+  for (const [page, line] of pages) for (const tool of MCP_TOOLS) assert.ok(line.includes(tool), `${page} does not name ${tool}`);
 });
 
 test('charter_offers returns what GET /v1/offers returns', async () => {

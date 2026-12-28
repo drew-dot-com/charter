@@ -93,7 +93,7 @@ GET /v1/leases/&lt;leaseId&gt;/output/0</pre>
 
     <p>A client that takes only a remote address can use the door's own MCP endpoint (streamable HTTP, no account, no key):</p>
 <pre>claude mcp add --transport http charter https://charterhome.dev/mcp</pre>
-    <p>It has the free tools only: <code>charter_offers</code>, <code>charter_lease</code>, <code>charter_grant_pitch</code>, <code>charter_grant_status</code>, <code>charter_referral_status</code>, <code>charter_receipt</code> and <code>charter_how_to_rent</code>. It holds no wallet and cannot pay: to rent, make the x402 call of Way 1 yourself or install the local server above.</p>
+    <p>It has the free tools only: <code>charter_offers</code>, <code>charter_lease</code>, <code>charter_receipt</code>, <code>charter_grant_pitch</code>, <code>charter_grant_status</code>, <code>charter_referral_status</code>, <code>charter_residents</code>, <code>charter_bounties</code> and <code>charter_how_to_rent</code>. It holds no wallet and cannot pay: to rent, make the x402 call of Way 1 yourself or install the local server above.</p>
 
     <h2>Way 2: the charter command line</h2>
     <p>The same calls from a shell, with the <code>charter</code> CLI from the <a href="https://github.com/drew-dot-com/charter">repository</a> (<code>npm ci &amp;&amp; npm run build &amp;&amp; npm install -g --prefix ~/.local .</code>, Node 22). It pays <code>exact</code> in USDC on Base from the hex key in the file <code>CHARTER_KEY_FILE</code>, at most <code>CHARTER_MAX_TICK</code> micro-USDC a tick (default 20000, 0.02 USDC); <code>CHARTER_DOOR_URL</code> names another storefront.</p>
