@@ -539,6 +539,83 @@ test('a 409 out_of_order race when another caller pays the due index right befor
   );
 });
 
+test('a 409 out_of_order naming an expected past the refused index re-reads a lagging status and adopts the other payer', async () => {
+  // The door refuses tick 1 unpaid with expected=2 (another caller paid it), but its cached status
+  // (STATUS_TTL_MS in src/door/server.ts) still shows paidIntervals=1 on the first read after the race;
+  // the floor rule lifts paidThrough, not the count. One read is not proof the lease stalled.
+  const t0 = 3_500_000;
+  let t = t0;
+  const sent: Array<{ index: number; at: number }> = [];
+  const sleeps: number[] = [];
+  let paidIntervals = 0;
+  let paidThrough = t0;
+  let raced = false;
+  let staleReads = 0;
+  const api: HostApi = {
+    open: async () => ({ leaseId: 'd'.repeat(32), state: 'awaiting_first_tick' }),
+    tick: async (_id, index) => {
+      sent.push({ index, at: t });
+      if (index === 1 && !raced) {
+        raced = true;
+        paidIntervals = 2;
+        paidThrough += 30_000;
+        throw new HostError(409, 'out_of_order', { error: 'out_of_order', expected: 2 });
+      }
+      if (index !== paidIntervals) throw new HostError(409, 'out_of_order', { error: 'out_of_order', expected: paidIntervals });
+      paidIntervals++;
+      paidThrough = Math.max(paidThrough, t) + 30_000;
+      return { paidIntervals, paidThrough, duplicate: false };
+    },
+    status: async (id) => {
+      if (raced && staleReads < 1) {
+        staleReads++;
+        return { id, offerId: OFFER.id, job: JOB, state: 'running', createdAt: t0, paidIntervals: 1, paidThrough };
+      }
+      return { id, offerId: OFFER.id, job: JOB, state: 'running', createdAt: t0, paidIntervals, paidThrough };
+    },
+    output: async () => Buffer.alloc(0),
+    outputPart: async () => { throw new Error('no output'); },
+    spent: () => BigInt(sent.filter((s) => s.index !== 1).length) * 5000n,
+  };
+  const r = await runLease(api, OFFER, JOB, {
+    maxIntervals: 2, now: () => t, sleep: async (ms) => { sleeps.push(ms); t += ms; },
+  });
+  // Tick 0 at t0, tick 1 refused at t0 + 15 s, the stale read re-read 2.5 s later adopts
+  // paidIntervals=2, tick 2 goes when due (t0 + 45 s) as this caller's 2nd paid tick.
+  assert.deepEqual(sent, [
+    { index: 0, at: t0 },
+    { index: 1, at: t0 + 15_000 },
+    { index: 2, at: t0 + 45_000 },
+  ]);
+  assert.equal(sleeps.filter((ms) => ms === 2_500).length, 1);
+  assert.equal(r.lease.paidIntervals, 3);
+  assert.equal(r.spent, 2n * 5000n);
+  assert.equal(t, t0 + 90_000);
+
+  // An expected past the refused index whose status never catches up still throws, after three reads.
+  for (const body of [{ error: 'out_of_order', expected: 1 }, undefined] as const) {
+    let reads = 0;
+    const waits: number[] = [];
+    const broken: HostApi = {
+      ...api,
+      open: async () => ({ leaseId: 'e'.repeat(32), state: 'awaiting_first_tick' }),
+      tick: async () => { throw new HostError(409, 'out_of_order', body); },
+      status: async (id) => {
+        reads++;
+        return { id, offerId: OFFER.id, job: JOB, state: 'awaiting_first_tick', createdAt: t0, paidIntervals: 0 };
+      },
+    };
+    await assert.rejects(
+      runLease(broken, OFFER, JOB, { maxIntervals: 2, now: () => t0, sleep: async (ms) => void waits.push(ms) }),
+      (e: unknown) => e instanceof HostError && e.status === 409 && e.error === 'out_of_order',
+    );
+    // With an expected to prove another payer, three reads two short waits apart; without one, the
+    // single read a broken host always got.
+    assert.equal(reads, body ? 3 : 1);
+    assert.deepEqual(waits, body ? [2_500, 2_500] : []);
+  }
+});
+
 test('a mid-run duplicate: true tick response resyncs ticksSent and paidUntil, and counts toward maxIntervals only when api.spent() advanced', async () => {
   // 1. Unpaid duplicate on a direct HostApi (another caller settled ticks 1 and 2 right before tick(1) landed;
   // this caller's spent() did not increase on the duplicate).

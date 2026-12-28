@@ -133,7 +133,13 @@ test('the door\'s error answers become HostError; a refused tick costs nothing',
     const api = doorHostApi(plainClient(d.base), OFFER_ID);
     await assert.rejects(api.status('f'.repeat(32)), (e: unknown) => e instanceof HostError && e.status === 404 && e.error === 'not_found');
     const { leaseId } = await api.open(JOB);
-    await assert.rejects(api.tick(leaseId, 5), (e: unknown) => e instanceof HostError && e.status === 409 && e.error === 'out_of_order');
+    // The whole answer rides on the HostError, as httpHostApi keeps it: runLease resyncs by `expected`.
+    await assert.rejects(
+      api.tick(leaseId, 5),
+      (e: unknown) =>
+        e instanceof HostError && e.status === 409 && e.error === 'out_of_order' &&
+        JSON.stringify(e.body) === JSON.stringify({ error: 'out_of_order', expected: 0 }),
+    );
     assert.equal(api.spent(), 0n);
   } finally {
     d.close();

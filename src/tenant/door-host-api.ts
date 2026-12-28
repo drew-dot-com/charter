@@ -63,7 +63,9 @@ function ok(a: Answer): boolean {
 
 function hostErrorOf(a: Answer): HostError {
   const error = typeof a.body?.error === 'string' ? (a.body.error as string) : `http_${a.status}`;
-  return new HostError(a.status, error);
+  // The whole answer rides along, as httpHostApi's hostErrorOf (src/door/pay/tick.ts) keeps it: a 409
+  // out_of_order names the index the door expects next in `expected`, and runLease resyncs by it.
+  return new HostError(a.status, error, a.body);
 }
 
 const leasePath = (leaseId: string) => `/v1/leases/${encodeURIComponent(leaseId)}`;

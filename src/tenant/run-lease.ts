@@ -25,6 +25,14 @@ export interface RunLeaseOpts {
 /** A sleeping lease is read at least this often: it can wake, and its paid time then runs twelve times faster. */
 const ASLEEP_READ_MS = 10 * 60_000;
 
+/**
+ * After a 409 out_of_order that names an expected index past the one refused, the lease is read at most
+ * this many times, this long apart, before the refusal is thrown: the door serves a cached status for
+ * a few seconds (STATUS_TTL_MS in src/door/server.ts), so the first read can still lag the other payer.
+ */
+const OUT_OF_ORDER_READS = 3;
+const OUT_OF_ORDER_REREAD_MS = 2_500;
+
 export interface RunLeaseResult {
   lease: Lease;
   output?: Buffer;
@@ -186,12 +194,23 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
       }
       if (e instanceof HostError && e.status === 409 && e.error === 'out_of_order' && races < opts.maxIntervals) {
         races++;
-        const s = await settle();
-        if (s.finished) return { ended: result(s.lease, s.output ? { output: s.output } : {}) };
-        if (s.lease.paidIntervals > index) {
-          ticksSent = s.lease.paidIntervals;
-          paidUntil = awakeUntil(s.lease);
-          return { advanced: s.lease };
+        // The door names the index it expects next (`expected` in the answer body). Past the index just
+        // refused, another payer has paid it and the refusal cost nothing; the status read that proves
+        // it can lag, though: the door's cached lease (STATUS_TTL_MS) still shows the old paidIntervals,
+        // and its floor rule lifts paidThrough, not the count. Re-read a few times before giving up.
+        // Without an expected past the refused index nothing proves another payer paid it, so a broken
+        // host gets the one read it always got and still throws.
+        const expected = (e.body as { expected?: unknown } | null | undefined)?.expected;
+        const proven = typeof expected === 'number' && Number.isSafeInteger(expected) && expected > index;
+        for (let read = 0; read < (proven ? OUT_OF_ORDER_READS : 1); read++) {
+          if (read > 0) await sleep(OUT_OF_ORDER_REREAD_MS);
+          const s = await settle();
+          if (s.finished) return { ended: result(s.lease, s.output ? { output: s.output } : {}) };
+          if (s.lease.paidIntervals > index) {
+            ticksSent = s.lease.paidIntervals;
+            paidUntil = awakeUntil(s.lease);
+            return { advanced: s.lease };
+          }
         }
       }
       throw e;
