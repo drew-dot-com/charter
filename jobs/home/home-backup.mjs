@@ -439,7 +439,8 @@ export async function backupLoop({ every, keep, takeOver, rounds = Infinity }, m
       return { code: 1 };
     });
     if (r.stop || deps.stopped?.()) return 1;
-    failures = r.code === 1 ? failures + 1 : 0;
+    // A partial backup (3) is not the complete one the period counts from, so it retries like a failure.
+    failures = r.code === 0 ? 0 : failures + 1;
     due = failures ? deps.now() + Math.min(RETRY_MS * 2 ** (failures - 1), HOUR, every) : began + every;
   }
   return 0;

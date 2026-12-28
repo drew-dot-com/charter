@@ -422,6 +422,18 @@ test('the loop counts from the last complete backup, retries a failure soon, and
   assert.ok(w.slept.every((ms) => ms <= 3_600_000));
 });
 
+test('the loop retries a partial backup soon: it is not the complete one the count runs from', async (t) => {
+  const w = world(t);
+  await backupOnce({}, w.deps);
+  const first = w.t;
+  w.t += 3_600_000;
+  w.answers.backup = [(go) => ({ code: 3, messages: go().messages }), undefined];
+  await backupLoop({ every: 6 * 3_600_000, rounds: 2 }, async () => w.deps);
+  const at = w.complete().map((s) => Date.parse(s.time) - first);
+  // Due at 6 h; partial there, so the next try is after 10 minutes, not another whole period.
+  assert.deepEqual(at, [0, 6 * 3_600_000 + 10 * 60_000]);
+});
+
 test('the loop ends when trying again cannot help', async (t) => {
   const w = world(t);
   w.answers.snapshots = [{ code: 12, messages: [] }];
