@@ -255,6 +255,9 @@ test('recordLabel says what a renter can check about a host', () => {
   assert.equal(recordLabel({ probesPassed: 1, leasesFinished: 0, successRate: 1, new: true }), 'New host: passed 1 probe, no finished leases yet');
   assert.equal(recordLabel({ probesPassed: 4, leasesFinished: 12, successRate: 0.917, new: false }), '12 leases finished, 92% success, 4 probes passed');
   assert.equal(recordLabel({ probesPassed: 2, leasesFinished: 1, successRate: 1, new: false }), '1 lease finished, 100% success, 2 probes passed');
+  assert.equal(recordLabel({ probesPassed: 1, leasesFinished: 199, successRate: 0.995, new: false }), '199 leases finished, 99% success, 1 probe passed');
+  assert.equal(recordLabel({ probesPassed: 1, leasesFinished: 1, successRate: 0.001, new: false }), '1 lease finished, 1% success, 1 probe passed');
+  assert.equal(recordLabel({ probesPassed: 0, leasesFinished: 3, successRate: 0, new: false }), '3 leases finished, 0% success, 0 probes passed');
 });
 
 test('decodeOutput reads a Rattle result, and refuses a malformed one', () => {

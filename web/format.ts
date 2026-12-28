@@ -271,7 +271,11 @@ const plural = (n: number, one: string): string => `${n} ${one}${n === 1 ? '' : 
 /** "12 leases finished, 92% success, 4 probes passed", or for a host with no finished lease, "New host: ...". */
 export function recordLabel(r: HostRecord): string {
   if (r.new) return `New host: passed ${plural(r.probesPassed, 'probe')}, no finished leases yet`;
-  return `${plural(r.leasesFinished, 'lease')} finished, ${Math.round(r.successRate * 100)}% success, ${plural(r.probesPassed, 'probe')} passed`;
+  const pct = Math.round(r.successRate * 100);
+  // Never claim 0% or 100% unless the rate is exactly 0 or 1: a host with
+  // one failure in 200 leases is 99%, not 100%, and 1 success in 1000 is 1%.
+  const shown = r.successRate > 0 && r.successRate < 1 ? Math.min(99, Math.max(1, pct)) : pct;
+  return `${plural(r.leasesFinished, 'lease')} finished, ${shown}% success, ${plural(r.probesPassed, 'probe')} passed`;
 }
 
 export function parseOffer(o: unknown): PublicOffer | undefined {
