@@ -24,6 +24,35 @@ test('doorWatch reads the payer from GET {door}/v1/door, keeps the last good one
   w.stop();
 });
 
+test('doorWatch stops reading an answer past the cap and keeps the last payer', async () => {
+  let pulls = 0;
+  let cancelled = false;
+  const logs: string[] = [];
+  let answer: () => Response = () => Response.json({ payer: PAYER });
+  const w = doorWatch({ doorUrl: DOOR_URL, log: (m) => void logs.push(m), fetch: (async () => answer()) as typeof fetch });
+  await w.refresh();
+  assert.equal(w.door(), PAYER);
+  answer = () =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pulls++;
+          controller.enqueue(new TextEncoder().encode(' '.repeat(16 * 1024)));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      }),
+      { headers: { 'content-type': 'application/json' } },
+    );
+  await w.refresh();
+  assert.equal(w.door(), PAYER, 'an over-cap answer keeps the address');
+  assert.equal(cancelled, true, 'the answer is cut off once the cap is crossed');
+  assert.ok(pulls <= 8, `pulled ${pulls} chunks of 16 KiB for a 64 KiB cap`);
+  assert.match(logs.at(-1)!, /gave no payer address/);
+  w.stop();
+});
+
 test('hostRegistrar POSTs {url} to /v1/hosts and retries every minute until a 202', async () => {
   const sent: Array<{ url: string; body: unknown }> = [];
   const statuses = [404, 500, 202];

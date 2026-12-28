@@ -8,6 +8,8 @@ export const REGISTER_RETRY_MS = 60_000;
 export const REGISTER_LIMITED_RETRY_MS = 10 * 60_000;
 /** Time limit on one GET /v1/door or POST /v1/hosts call, so an unresponsive door cannot hang boot or retries. */
 export const DOOR_LINK_TIMEOUT_MS = 20_000;
+/** The most of a `GET /v1/door` answer read: it is one small JSON object. */
+export const DOOR_MAX_ANSWER_BYTES = 64 * 1024;
 
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 
@@ -29,7 +31,25 @@ export function doorWatch(o: { doorUrl: string; fetch?: typeof fetch; timeoutMs?
     const signal = AbortSignal.timeout(timeoutMs);
     try {
       const res = await f(`${o.doorUrl}/v1/door`, { headers: { accept: 'application/json' }, signal });
-      const body = (await res.json().catch((e) => {
+      // Read no more than the cap: an answer that streams past it is cut off
+      // there, not buffered whole however fast it arrives inside the timeout.
+      const body = (await (async (): Promise<unknown> => {
+        const reader = res.body?.getReader();
+        if (!reader) return null;
+        const chunks: Uint8Array[] = [];
+        let size = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          size += value.byteLength;
+          if (size > DOOR_MAX_ANSWER_BYTES) {
+            await reader.cancel().catch(() => undefined);
+            return null;
+          }
+          chunks.push(value);
+        }
+        return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+      })().catch((e) => {
         if (signal.aborted) throw signal.reason ?? e;
         return null;
       })) as { payer?: unknown } | null;
