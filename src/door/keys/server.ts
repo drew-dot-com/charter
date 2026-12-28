@@ -210,8 +210,11 @@ function receiptOf(v: unknown, facts: KeyFacts, now: number): Receipt {
   if (r.cid !== undefined && (r.kind !== 'declared' || !isCid(r.cid) || !r.cid.startsWith('f'))) throw bad();
   const lease = facts.leases().find((l) => leaseRefOf(l.leaseId) === leaseRef);
   if (!lease) throw new Refusal(404, 'unknown_lease');
+  // As the door's own receipt routes: a job receipt is for a lease that is no home, a declared one for a home,
+  // and neither is signed for a lease no tick was paid for.
   const same = r.hostId === lease.offer.hostId && r.intervalSeconds === lease.offer.intervalSeconds && r.image === lease.image
-    && whole(r.ticksPaid) <= lease.ticksPaidByRenter && (r.payer === undefined || r.payer === lease.payer);
+    && whole(r.ticksPaid) >= 1 && whole(r.ticksPaid) <= lease.ticksPaidByRenter && (r.kind === 'declared') === (lease.homeId !== undefined)
+    && (r.payer === undefined || r.payer === lease.payer);
   if (!same) throw new Refusal(409, 'not_as_recorded');
   return buildReceipt({
     kind: r.kind, door, leaseRef, hostId: lease.offer.hostId, ...(lease.image === undefined ? {} : { image: lease.image }), ticksPaid: whole(r.ticksPaid),

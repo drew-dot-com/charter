@@ -299,7 +299,7 @@ test('it signs a request to a host that the records know, and to no other', asyn
 });
 
 test('it signs a receipt that says what the ledger says', async (t) => {
-  const d = await side(t, (x) => x.writeLeases([{ leaseId: LEASE, nextIndex: 2, paid: 2 }]));
+  const d = await side(t, (x) => x.writeLeases([{ leaseId: LEASE, nextIndex: 2, paid: 2, home: true }, { leaseId: '2'.repeat(32), nextIndex: 2, paid: 2 }]));
   const receipt = {
     v: 1, kind: 'declared', door: 'https://door.example', leaseRef: leaseRefOf(LEASE), hostId: HOST, image: 'charter-job-fetch', ticksPaid: 2, intervalSeconds: 3600, payer: `0x${'9'.repeat(40)}`,
     sha256: 'a'.repeat(64), bytes: 5, at: Date.now(),
@@ -308,7 +308,7 @@ test('it signs a receipt that says what the ledger says', async (t) => {
   assert.equal(status, 200);
   assert.equal(await verifyReceipt(body as unknown as SignedReceipt), true);
   assert.equal(body.signer, PAYER);
-  for (const [other, word] of [[{ ticksPaid: 3 }, 'not_as_recorded'], [{ hostId: 'cd'.repeat(32) }, 'not_as_recorded'], [{ payer: A }, 'not_as_recorded'], [{ leaseRef: 'b'.repeat(64) }, 'unknown_lease'], [{ at: 1 }, 'bad_request'], [{ note: 'x' }, 'bad_request'], [{ door: 'https://a.example/x y' }, 'bad_request']] as const) {
+  for (const [other, word] of [[{ ticksPaid: 3 }, 'not_as_recorded'], [{ ticksPaid: 0 }, 'not_as_recorded'], [{ kind: 'job' }, 'not_as_recorded'], [{ leaseRef: leaseRefOf('2'.repeat(32)) }, 'not_as_recorded'], [{ hostId: 'cd'.repeat(32) }, 'not_as_recorded'], [{ payer: A }, 'not_as_recorded'], [{ leaseRef: 'b'.repeat(64) }, 'unknown_lease'], [{ at: 1 }, 'bad_request'], [{ note: 'x' }, 'bad_request'], [{ door: 'https://a.example/x y' }, 'bad_request']] as const) {
     assert.equal((await d.post('/v1/receipt', { receipt: { ...receipt, ...other } })).body.error, word, JSON.stringify(other));
   }
 });

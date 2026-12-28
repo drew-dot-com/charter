@@ -39,7 +39,7 @@ export function ask(socket: string, method: string, path: string, body?: unknown
   });
 }
 
-export interface LeaseFacts { leaseId: string; hostId?: string; nextIndex?: number; stopped?: boolean; offer?: Offer; paid?: number; at?: number }
+export interface LeaseFacts { leaseId: string; hostId?: string; nextIndex?: number; stopped?: boolean; offer?: Offer; paid?: number; at?: number; home?: boolean }
 export interface ReferrerFacts { earned: bigint; paid?: bigint; held?: string; lastPayoutId?: string }
 
 /** The door's folder, a Base of its own, and one host for each id. */
@@ -82,7 +82,7 @@ export async function doorSide() {
         const at = l.at ?? Date.now();
         return {
           leaseId: l.leaseId, offerId: `${hostId}:o1`, ticksPaidByRenter: l.paid ?? 0, ticksPaidToHost: l.nextIndex ?? 0, losses: '0', stopped: l.stopped ?? false, createdAt: at, nextIndex: l.nextIndex ?? 0,
-          hostReads: 0, offer: snapshotOffer(l.offer ?? offerFor(hostId, `https://${hostId.slice(0, 8)}.example`)), image: 'charter-job-fetch', payer: `0x${'9'.repeat(40)}`,
+          hostReads: 0, offer: snapshotOffer(l.offer ?? offerFor(hostId, `https://${hostId.slice(0, 8)}.example`)), image: 'charter-job-fetch', payer: `0x${'9'.repeat(40)}`, ...(l.home ? { homeId: 'home-1' } : {}),
           ...(l.nextIndex ? { lastTickAt: at } : {}),
         };
       });
