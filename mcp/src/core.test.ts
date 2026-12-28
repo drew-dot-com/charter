@@ -114,7 +114,7 @@ test('USDC amounts convert both ways and refuse anything that is not a plain dec
 });
 
 test('the policy signs only exact USDC on Base to the door payee, within the hourly cap', () => {
-  const ok = { scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAY_TO, amount: '7000' };
+  const ok = { scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAY_TO, amount: '7000', maxTimeoutSeconds: 300 };
   const pick = onlyDoorExact(PAY_TO.toLowerCase(), 10_000n);
   assert.deepEqual(pick(2, [ok]), [ok]);
   const refused = [
@@ -126,6 +126,11 @@ test('the policy signs only exact USDC on Base to the door payee, within the hou
     { ...ok, amount: '-1' },
     { ...ok, amount: '7e3' },
     { ...ok, amount: undefined },
+    { ...ok, amount: '0' },
+    { ...ok, maxTimeoutSeconds: 315360000 },
+    { ...ok, maxTimeoutSeconds: '300' },
+    { ...ok, maxTimeoutSeconds: undefined },
+    { ...ok, extra: { assetTransferMethod: 'permit2' } },
   ];
   assert.deepEqual(pick(2, refused), []);
   assert.deepEqual(pick(2, [...refused, ok]), [ok]);
