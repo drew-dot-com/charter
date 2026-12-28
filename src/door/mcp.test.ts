@@ -16,6 +16,7 @@ import { MCP_POSTS_PER_MINUTE, MCP_TOOLS } from './mcp.js';
 import { doorApp, type DoorDeps } from './server.js';
 import { privateKeyToAccount } from 'viem/accounts';
 import { leaseRefOf, verifyReceipt, type SignedReceipt } from './receipts.js';
+const isWellFormed = (s: string): boolean => !/[\ud800-\udfff]/.test(s.replace(/[\ud800-\udbff][\udc00-\udfff]/g, ''));
 
 const LEASE = 'ab'.repeat(16);
 const OFFER_ID = `${OFFER.hostId}:${OFFER.id}`;
@@ -156,6 +157,150 @@ test('charter_lease reads a lease the door knows, with a finished job\'s output 
     assert.match(textOf(unknown), /does not know this lease/);
   } finally {
     await d.close();
+  }
+});
+
+test('charter_lease output cut at the cap never splits a surrogate pair', async () => {
+  const done: Lease = { leaseId: LEASE, state: 'done', createdAt: 1_000, paidIntervals: 1, paidThrough: 31_000, outputParts: 1 } as Lease;
+  // The emoji straddles the 20,000 cap: its high surrogate would be the last kept code unit.
+  const stdout = 'y'.repeat(19_999) + '\u{1f600}' + 'z'.repeat(10);
+  const api = host({
+    status: async () => done,
+    outputPart: async (_id, part) => ({ part, parts: 1, data: Buffer.from(JSON.stringify({ stdout, stderr: '', exitCode: 0 })).toString('base64') }),
+  });
+  const d = await start({}, api);
+  try {
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
+    const c = await d.client();
+    const r = await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } });
+    assert.equal(isError(r), false, textOf(r));
+    const body = JSON.parse(textOf(r));
+    assert.equal(body.output.stdout, 'y'.repeat(19_999) + '\n[cut: 12 more UTF-16 code units; the whole output is at /v1/leases/<leaseId>/output/<part>]');
+    assert.equal(isWellFormed(body.output.stdout), true);
+  } finally {
+    await d.close();
+  }
+});
+
+test('charter_lease output cut at the cap replaces a lone low surrogate at the cap, keeping its length', async () => {
+  const done: Lease = { leaseId: LEASE, state: 'done', createdAt: 1_000, paidIntervals: 1, paidThrough: 31_000, outputParts: 1 } as Lease;
+  // A lone low surrogate (a JSON escape can carry one) sits exactly at the 20,000 cap.
+  const stdout = 'y'.repeat(19_999) + '\udc00' + 'z'.repeat(10);
+  const api = host({
+    status: async () => done,
+    outputPart: async (_id, part) => ({ part, parts: 1, data: Buffer.from(JSON.stringify({ stdout, stderr: '', exitCode: 0 })).toString('base64') }),
+  });
+  const d = await start({}, api);
+  try {
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
+    const c = await d.client();
+    const r = await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } });
+    assert.equal(isError(r), false, textOf(r));
+    const body = JSON.parse(textOf(r));
+    assert.equal(body.output.stdout, 'y'.repeat(19_999) + '\ufffd\n[cut: 10 more characters; the whole output is at /v1/leases/<leaseId>/output/<part>]');
+    assert.equal(isWellFormed(body.output.stdout), true);
+  } finally {
+    await d.close();
+  }
+});
+
+test('charter_lease output cut at the cap replaces two lone low surrogates at the cap', async () => {
+  const done: Lease = { leaseId: LEASE, state: 'done', createdAt: 1_000, paidIntervals: 1, paidThrough: 31_000, outputParts: 1 } as Lease;
+  const stdout = 'y'.repeat(19_998) + '\udc00\udc00' + 'z'.repeat(10);
+  const api = host({
+    status: async () => done,
+    outputPart: async (_id, part) => ({ part, parts: 1, data: Buffer.from(JSON.stringify({ stdout, stderr: '', exitCode: 0 })).toString('base64') }),
+  });
+  const d = await start({}, api);
+  try {
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
+    const c = await d.client();
+    const r = await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } });
+    assert.equal(isError(r), false, textOf(r));
+    const body = JSON.parse(textOf(r));
+    assert.equal(body.output.stdout, 'y'.repeat(19_998) + '\ufffd\ufffd\n[cut: 10 more characters; the whole output is at /v1/leases/<leaseId>/output/<part>]');
+    assert.equal(isWellFormed(body.output.stdout), true);
+  } finally {
+    await d.close();
+  }
+});
+
+test('charter_lease output cut at the cap keeps a lone high surrogate inside the cap well-formed', async () => {
+  const done: Lease = { leaseId: LEASE, state: 'done', createdAt: 1_000, paidIntervals: 1, paidThrough: 31_000, outputParts: 1 } as Lease;
+  for (const [stdout, kept] of [
+    ['y'.repeat(19_999) + '\ud800' + 'z'.repeat(10), 'y'.repeat(19_999) + '\ufffd'],
+    ['y'.repeat(19_998) + '\ud800z' + 'z'.repeat(10), 'y'.repeat(19_998) + '\ufffdz'],
+    ['y'.repeat(19_997) + '\ud800\ud800\udc00' + 'z'.repeat(10), 'y'.repeat(19_997) + '\ufffd\ud800\udc00'],
+  ] as const) {
+    const api = host({
+      status: async () => done,
+      outputPart: async (_id, part) => ({ part, parts: 1, data: Buffer.from(JSON.stringify({ stdout, stderr: '', exitCode: 0 })).toString('base64') }),
+    });
+    const d = await start({}, api);
+    try {
+      assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
+      const c = await d.client();
+      const r = await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } });
+      assert.equal(isError(r), false, textOf(r));
+      const body = JSON.parse(textOf(r));
+      assert.equal(body.output.stdout, kept + '\n[cut: 10 more characters; the whole output is at /v1/leases/<leaseId>/output/<part>]');
+      assert.equal(isWellFormed(body.output.stdout), true);
+    } finally {
+      await d.close();
+    }
+  }
+});
+
+test('charter_lease output pair ending exactly at the cap is kept whole, and one plain character over cuts one', async () => {
+  const done: Lease = { leaseId: LEASE, state: 'done', createdAt: 1_000, paidIntervals: 1, paidThrough: 31_000, outputParts: 1 } as Lease;
+  for (const [stdout, kept, cut] of [
+    ['y'.repeat(19_998) + '\u{1f600}' + 'z'.repeat(10), 'y'.repeat(19_998) + '\u{1f600}', 10],
+    ['y'.repeat(20_001), 'y'.repeat(20_000), 1],
+  ] as const) {
+    const api = host({
+      status: async () => done,
+      outputPart: async (_id, part) => ({ part, parts: 1, data: Buffer.from(JSON.stringify({ stdout, stderr: '', exitCode: 0 })).toString('base64') }),
+    });
+    const d = await start({}, api);
+    try {
+      assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
+      const c = await d.client();
+      const r = await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } });
+      assert.equal(isError(r), false, textOf(r));
+      const body = JSON.parse(textOf(r));
+      assert.equal(body.output.stdout, kept + `\n[cut: ${cut} more character${cut === 1 ? '' : 's'}; the whole output is at /v1/leases/<leaseId>/output/<part>]`);
+      assert.equal(isWellFormed(body.output.stdout), true);
+    } finally {
+      await d.close();
+    }
+  }
+});
+
+test('charter_lease short output under the cap is handed back well-formed, with no cut note', async () => {
+  const done: Lease = { leaseId: LEASE, state: 'done', createdAt: 1_000, paidIntervals: 1, paidThrough: 31_000, outputParts: 1 } as Lease;
+  // A lone surrogate anywhere in short output (a JSON escape can carry one) must not be
+  // handed back ill-formed just because no cut was needed; a whole pair passes through.
+  for (const [stdout, kept] of [
+    ['a\udc00b', 'a\ufffdb'],
+    ['a\ud800b', 'a\ufffdb'],
+    ['a\u{1f600}b', 'a\u{1f600}b'],
+  ] as const) {
+    const api = host({
+      status: async () => done,
+      outputPart: async (_id, part) => ({ part, parts: 1, data: Buffer.from(JSON.stringify({ stdout, stderr: '', exitCode: 0 })).toString('base64') }),
+    });
+    const d = await start({}, api);
+    try {
+      assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
+      const c = await d.client();
+      const r = await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } });
+      assert.equal(isError(r), false, textOf(r));
+      const body = JSON.parse(textOf(r));
+      assert.equal(body.output.stdout, kept);
+      assert.equal(isWellFormed(body.output.stdout), true);
+    } finally {
+      await d.close();
+    }
   }
 });
 
