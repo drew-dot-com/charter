@@ -136,7 +136,13 @@ def build_graph(tools: Sequence[BaseTool] | Mapping[str, BaseTool]):
         try:
             result = await _call(by_name["charter_lease"], {"leaseId": state["lease_id"]})
         except Exception as e:
-            return {"error": f"charter_lease refused: {e}"}
+            return {
+                "error": (
+                    f"charter_lease refused for lease {state['lease_id']}: {e}; "
+                    "collect its output later with charter_lease "
+                    "(free, the interval is already paid)"
+                )
+            }
         update: AgentState = {"lease_result": result}
         if isinstance(result, dict) and "output" in result:
             update["output"] = result["output"]

@@ -74,7 +74,10 @@ WALLET = {
 }
 
 
-def make_tools(run_result=RUN_DONE, lease_result=LEASE_DONE, run_error=None, offers_text=None):
+def make_tools(
+    run_result=RUN_DONE, lease_result=LEASE_DONE, run_error=None, offers_text=None,
+    lease_text=None,
+):
     """Fake Charter tools that record every call as (name, args)."""
     calls: list[tuple[str, dict]] = []
 
@@ -98,7 +101,7 @@ def make_tools(run_result=RUN_DONE, lease_result=LEASE_DONE, run_error=None, off
     async def charter_lease(leaseId: str) -> str:
         """Fake charter_lease."""
         calls.append(("charter_lease", {"leaseId": leaseId}))
-        return json.dumps(lease_result)
+        return lease_text if lease_text is not None else json.dumps(lease_result)
 
     @tool
     async def charter_wallet() -> str:
@@ -214,6 +217,23 @@ class CharterAgentTest(unittest.TestCase):
         self.assertIn("the door is unreachable", err)
         self.assertEqual([c[0] for c in calls], ["charter_offers"])
         self.assertEqual(paid_calls(calls), [])
+
+    def test_refused_lease_collect_names_the_paid_lease_id(self):
+        # The interval is already paid when collect_lease runs, and main()
+        # prints no summary on error, so the refusal itself must name the
+        # leaseId or the documented collect-later flow has nothing to collect.
+        tools, calls = make_tools(
+            run_result=RUN_RUNNING, lease_text="Error: the door is unreachable"
+        )
+        code, out, err = run_main([str(self.script), "--wait-seconds", "10"], tools)
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("charter_lease refused", err)
+        self.assertIn(LEASE_ID, err)
+        self.assertEqual(
+            [c[0] for c in calls],
+            ["charter_offers", "charter_run_python", "charter_lease"],
+        )
 
     def test_offers_only_is_free(self):
         tools, calls = make_tools()
