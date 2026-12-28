@@ -104,9 +104,27 @@ export function bountyFacts(all: LiveBounties | undefined, siteUrl: string, now:
 }
 
 /**
+ * Whether a bounty that cannot be started now can be started later: a weekly one whose next period is still to
+ * open (full this week, or not open yet), or a one-time one the door has not opened yet with time to start it
+ * once it does. An approved post checked while nothing can be started waits for one of these instead of being
+ * dropped for good.
+ */
+export function opensLater(all: LiveBounties, now: number): boolean {
+  return all.list.some((b) => {
+    if (canStart(b, all, now)) return false;
+    if (b.weekly) {
+      const next = b.weekly.nextOpensAt;
+      return (b.status === 'open' || b.status === 'full' || b.status === 'not_open') && next !== undefined && next > now &&
+        (b.weekly.lastEndsAt === undefined || next + b.weekly.minPaidHours * HOUR_MS <= b.weekly.lastEndsAt);
+    }
+    return b.status === 'not_open' && now + (b.id === 'watch-door' ? WATCH_MS : 0) < all.closesAt;
+  });
+}
+
+/**
  * An approved post that names bounties, checked against the live list. `named` is what its text says is open: when
  * that is exactly what can be started now, the approved words stand. When it is not, the same post is written here from
- * the list, by code and not by a model. Null when nothing can be started, so there is nothing to post.
+ * the list, by code and not by a model. Null when nothing can be started now: the caller drops the post, or waits when opensLater says one opens later.
  */
 export function bountyPost(post: { title: string; text: string }, named: readonly string[], all: LiveBounties, siteUrl: string, now: number): { title: string; text: string; rewritten: boolean } | null {
   const open = all.list.filter((b) => canStart(b, all, now));

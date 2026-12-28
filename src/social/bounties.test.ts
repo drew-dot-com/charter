@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BOUNTY_MARK, bountyFacts, bountyPost, canStart, parseBounties } from './bounties.js';
+import { BOUNTY_MARK, bountyFacts, bountyPost, canStart, opensLater, parseBounties } from './bounties.js';
 import { buildFactSheet } from './facts.js';
 
 const DAY = 86_400_000;
@@ -67,4 +67,12 @@ test('the facts.md mark stands for the bounties open now, and for nothing when t
     assert.ok(none.some((f) => f.id === 'live:bounties') && none.some((f) => f.id === 'facts.md:3'));
   }
   assert.equal(sheet(live(one('a')), 'A.').some((f) => f.id.startsWith('live:')), false, 'no mark, nothing said');
+});
+
+test('opensLater: full this week or not open yet opens later, taken or no next week does not', () => {
+  assert.equal(opensLater(live(weekly({ status: 'full', slotsLeft: 0 })), NOW), true);
+  assert.equal(opensLater(live(one('a', { status: 'not_open' })), NOW), true);
+  assert.equal(opensLater(live(one('a', { status: 'taken', slotsLeft: 0 })), NOW), false);
+  assert.equal(opensLater(live(weekly({ status: 'full', slotsLeft: 0, nextPeriodOpensAt: null })), NOW), false);
+  assert.equal(opensLater(live(one('a')), NOW), false, 'open now is not later');
 });
