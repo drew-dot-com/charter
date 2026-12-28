@@ -151,6 +151,39 @@ test('rattleView leaves the program out, leads with the verdict, and keeps both 
   assert.equal(rattleView({ kind: 'python' }, 100), undefined);
 });
 
+test('rattleView ends never split a surrogate pair at either cut edge', () => {
+  const stdout = 'a'.repeat(9999) + '\u{1f600}' + 'b'.repeat(1000) + '\u{1f600}' + 'c'.repeat(9999);
+  const v = rattleView({ ...RESULT, run: { ...RESULT.run, stdout } }, 20000)!;
+  const shown = (v.run as { stdout: string }).stdout;
+  const [prefix, cut, suffix] = shown.split('\n');
+  assert.equal(prefix!.isWellFormed(), true);
+  assert.equal(suffix!.isWellFormed(), true);
+  assert.equal(prefix, 'a'.repeat(9999));
+  assert.equal(suffix, 'c'.repeat(9999));
+  assert.equal(cut, '[cut: 1004 UTF-16 code units]');
+});
+
+test('rattleView ends replace a lone surrogate inside the kept ends or short text', () => {
+  const stdout = '\udc00' + 'x'.repeat(30000) + '\ud800';
+  const v = rattleView({ ...RESULT, run: { ...RESULT.run, stdout } }, 20000)!;
+  const shown = (v.run as { stdout: string }).stdout;
+  assert.equal(shown.isWellFormed(), true);
+  assert.ok(shown.startsWith('\ufffd'));
+  assert.ok(shown.endsWith('\ufffd'));
+  const short = rattleView({ ...RESULT, log: 'a\udc00b' }, 100)!;
+  assert.equal(short.log, 'a\ufffdb');
+});
+
+test('rattleView ends drops a tail-straddling pair whole and labels the cut in code units', () => {
+  const stdout = 'a'.repeat(10000) + 'b'.repeat(999) + '\u{1f600}' + 'c'.repeat(9999);
+  const v = rattleView({ ...RESULT, run: { ...RESULT.run, stdout } }, 20000)!;
+  const shown = (v.run as { stdout: string }).stdout;
+  const [prefix, cut, suffix] = shown.split('\n');
+  assert.equal(prefix, 'a'.repeat(10000));
+  assert.equal(suffix, 'c'.repeat(9999));
+  assert.equal(cut, '[cut: 1001 UTF-16 code units]');
+});
+
 test('rattleView caps host-sent axioms at maxText without cutting mid-axiom', () => {
   const axioms = ['axiom one', 'axiom two', 'axiom three', 'axiom four'];
   const v = rattleView({ ...RESULT, axioms }, 20)!;
