@@ -538,6 +538,11 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
       if (!Array.isArray(urls) || urls.length < 1 || urls.length > 5) throw new Error('give one to five URLs; nothing was paid');
       for (const u of urls) {
         if (typeof u !== 'string' || !/^https?:\/\//i.test(u) || !URL.canParse(u)) throw new Error(`not an http or https URL: ${String(u).slice(0, 80)}; nothing was paid`);
+        // The door's fetch job carries its URLs comma-joined (isUrl in src/jobs.ts), so a comma
+        // or an over-long URL is refused there as a bare bad_request. Say so here, before the
+        // rent, where the agent can percent-encode the comma (%2C) and ask again.
+        if (u.includes(',')) throw new Error(`a fetch URL may not hold a comma: percent-encode it as %2C: ${u.slice(0, 80)}; nothing was paid`);
+        if (u.length > 2000) throw new Error(`a fetch URL may be at most 2000 characters: ${u.slice(0, 80)}...; nothing was paid`);
       }
       return runJob(deps, { urls }, wait(waitSeconds), referral);
     },
@@ -725,7 +730,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
       title: 'Fetch pages in a headless browser',
       description: `PAID. ${cost} Loads up to five http or https pages in a headless browser on a rented machine and returns each page's text. On an offer with hiddenEgress the pages load through an exit on the Anyone network, so the site sees neither you nor the host. Useful when a page needs JavaScript or your own address is refused. Slow (a page can take a minute) and some sites refuse shared exits. If it is still running when the wait ends, charter_lease collects the output for free. ${referralNote}`,
       inputSchema: {
-        urls: z.array(z.string().url().regex(/^https?:\/\//i)).min(1).max(5).describe('one to five http or https URLs'),
+        urls: z.array(z.string().url().regex(/^https?:\/\//i)).min(1).max(5).describe('one to five http or https URLs, each at most 2000 characters and holding no comma (percent-encode a comma as %2C)'),
         waitSeconds: z.number().int().min(10).max(240).optional().describe('how long to wait for the job before handing back the leaseId (default 40, under most clients\' 60 s tool timeout; pages often need longer, so expect to collect with charter_lease)'),
         referral: referralField,
       },
