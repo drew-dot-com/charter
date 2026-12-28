@@ -514,6 +514,46 @@ test('reconcile keeps a home docker already brought back', async () => {
   assert.deepEqual(store.get('h'), before);
 });
 
+test('reconcile stamps startedAt on a running job whose container is alive, so windowTick watches its exit', async () => {
+  const store = new LeaseStore();
+  store.put(lease({ id: 'job', paidThrough: T0 + 30_000, bootedAt: T0, startedAt: undefined }));
+  const calls: string[] = [];
+  const note = (name: string) => async () => void calls.push(name);
+  const waited: string[] = [];
+  const { r, stops } = fakeRunner({
+    alive: async () => true, create: note('create'), start: note('start'),
+    exited: (id) => { waited.push(id); return new Promise<number>(() => undefined); },
+  });
+  await reconcile({ store, runner: r, now: () => T0 + 1000 });
+  assert.equal(store.get('job')!.startedAt, T0 + 1000);
+  assert.deepEqual(calls, [], 'a live container is not re-created or re-started');
+  assert.deepEqual(stops, []);
+
+  await windowTick({ store, runner: r, now: () => T0 + 2000 });
+  assert.deepEqual(waited, ['job']);
+});
+
+test('reconcile stamps startedAt on a running home whose container is alive, so windowTick tends access', async () => {
+  const store = new LeaseStore();
+  store.put(homeLease({ id: 'h', startedAt: undefined }));
+  const homes = homeStore({ homeId: HOME_ID, paidOnce: true });
+  const calls: string[] = [];
+  const note = (name: string) => async () => void calls.push(name);
+  let tended = 0;
+  const { r, stops } = fakeRunner({
+    alive: async () => true, create: note('create'), start: note('start'),
+    homeAccess: async () => (tended++, { onion: 'alive.onion' }),
+  });
+  await reconcile({ store, runner: r, homes, now: () => T0 + 1000 });
+  assert.equal(store.get('h')!.startedAt, T0 + 1000);
+  assert.deepEqual(calls, [], 'a live container is not re-created or re-started');
+  assert.deepEqual(stops, []);
+
+  await windowTick({ store, runner: r, homes, now: () => T0 + 2000 });
+  assert.equal(tended, 1);
+  assert.deepEqual(store.get('h')!.access, { onion: 'alive.onion' });
+});
+
 test('reconcile closes a home still waiting on its first tick as a job is', async () => {
   const store = new LeaseStore();
   store.put(homeLease({ id: 'h', state: 'awaiting_first_tick', paidIntervals: 0, paidThrough: undefined, startedAt: undefined }));

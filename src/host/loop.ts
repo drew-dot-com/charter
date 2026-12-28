@@ -407,7 +407,16 @@ export async function reconcile(deps: LoopDeps): Promise<void> {
       deps.log?.(`reconcile: lease ${l.id} left as it is, docker unavailable: ${e.message}`);
       continue;
     }
-    if (alive) continue;
+    if (alive) {
+      // A running box whose start was never stamped (the host died between `docker start` and the
+      // write): without this the tick never watches a job's exit, tends a home, or ends its awake
+      // window. Re-read, as the lease may have moved on while docker was asked.
+      const cur = deps.store.get(l.id);
+      if (cur?.state === 'running' && cur.startedAt === undefined && !asleep(cur)) {
+        deps.store.put({ ...cur, startedAt: deps.now() });
+      }
+      continue;
+    }
     const now = deps.now();
     if (isHome(l) && l.state === 'running') {
       await restartHome(deps, l, now);
