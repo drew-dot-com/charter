@@ -7,7 +7,7 @@ const CLOSE = Date.UTC(2027, 0, 14, 22, 32);
 const NOW = Date.UTC(2026, 11, 29, 15);
 const one = (id: string, o: Record<string, unknown> = {}) => ({ id, title: `T ${id}`, payUsdc: '4.00', summary: 'Do https://charterhome.dev/x.', checks: 'C.', status: 'open', slotsLeft: 1, ...o });
 const weekly = (o: Record<string, unknown> = {}) =>
-  one('weekly-fault', { payUsdc: '3.00', recurring: { periodDays: 7, minPaidHours: 144, maxPeriods: 4 }, period: { number: 2, endsAt: Date.UTC(2027, 0, 4) }, nextPeriodOpensAt: Date.UTC(2027, 0, 4), ...o });
+  one('weekly-fault', { payUsdc: '3.00', recurring: { periodDays: 7, takersPerPeriod: 1, minPaidHours: 144, maxPeriods: 4 }, period: { number: 2, endsAt: Date.UTC(2027, 0, 4) }, nextPeriodOpensAt: Date.UTC(2027, 0, 4), ...o });
 const live = (...bounties: unknown[]) => parseBounties({ closesAt: CLOSE, bounties });
 const OLD = { title: 'Approved', text: 'Approved words' };
 
@@ -53,4 +53,19 @@ test('a list or an entry that does not read is an error, never "taken"', () => {
   assert.throws(() => parseBounties([]), /not a bounty list/);
   assert.throws(() => live({ id: 'a' }), /does not read/);
   assert.throws(() => live(weekly({ recurring: {} })), /recurring/);
+});
+
+test('a weekly bounty names how many agents a week the door takes, not always one', () => {
+  const two = weekly({ id: 'network-week', slotsLeft: 2, recurring: { periodDays: 7, takersPerPeriod: 2, minPaidHours: 144, maxPeriods: 4 } });
+  const l = live(two);
+  assert.match(bountyFacts(l, 's', NOW)[1]!.text, /3 USDC a week, 2 agents a week.*is open now/);
+  assert.match(bountyPost(OLD, [], l, 's', NOW)!.text, /\$3 a week, 2 agents a week/);
+  assert.match(bountyFacts(live(weekly()), 's', NOW)[1]!.text, /one agent a week/);
+});
+
+test('open only for last week\'s claiming, with no place this week, cannot be started', () => {
+  const l = live(weekly({ slotsLeft: 0 }));
+  assert.equal(canStart(l.list[0]!, l, NOW), false);
+  assert.match(bountyFacts(l, 's', NOW)[1]!.text, /no place left this week.*4 January/);
+  assert.equal(bountyPost(OLD, ['weekly-fault'], l, 's', NOW), null);
 });
