@@ -26,6 +26,7 @@ X
 printf '#!/bin/bash\n[ ! -e "$SCRATCH/silent" ] && echo "{\\"ok\\":true}"\n' > "$SCRATCH/bin/curl"
 cat > "$SCRATCH/bin/docker" <<'X'
 #!/bin/bash
+[ ! -e "$SCRATCH/hang-docker" ] || sleep 30
 [ ! -e "$SCRATCH/no-docker" ] || exit 1
 [ "$1" = image ] || { echo 29; exit 0; }
 [ -e "$SCRATCH/images/${!#}" ]
@@ -40,7 +41,7 @@ echo '[]' > "$DATA/leases.json"; echo '[]' > "$DATA/homes.json"
 
 run() {
   env WATCH_BIN="$SCRATCH/bin" CHARTER_ALERT="${ALERT:-$here/../ops/charter-alert.sh}" CHARTER_OPS_ENV=/nonexistent CHARTER_OPS_STATE="$SCRATCH/state" CHARTER_DATA_DIR="$DATA" \
-    CHARTER_MAX_HOMES="${HOMES:-1}" CHARTER_ALLOW_IMAGES=charter-home CHARTER_HOST_PORT=7401 WATCH_NOW="${NOW:-}" bash "$here/charter-host-watch.sh" --alert 2>&1
+    CHARTER_MAX_HOMES="${HOMES:-1}" CHARTER_ALLOW_IMAGES=charter-home CHARTER_HOST_PORT=7401 WATCH_NOW="${NOW:-}" WATCH_CALL_SECONDS="${WATCH_CALL_SECONDS:-10}" bash "$here/charter-host-watch.sh" --alert 2>&1
 }
 state() { cat "$SCRATCH/state/host-rattle-$1.state" 2>/dev/null || echo none; }
 # well <name>: all keys are ok, and it exits with 0
@@ -124,5 +125,7 @@ HOMES=0; well 'a host without homes needs none'; HOMES=1
 touch "$SCRATCH/images/charter-disk"; well 'and it is there'
 rm "$SCRATCH/images/charter-home"; alerts 'an allowed image is gone' images 1 'charter-home'; touch "$SCRATCH/images/charter-home"; well 'and it is there'
 touch "$SCRATCH/no-docker"; alerts 'Docker does not answer' images 4 'Docker does not answer'; rm "$SCRATCH/no-docker"; well 'and it does'
+# A Docker that hangs, rather than failing, reads the same way, and the run comes back.
+touch "$SCRATCH/hang-docker"; WATCH_CALL_SECONDS=1 alerts 'Docker hangs' images 4 'Docker does not answer'; rm "$SCRATCH/hang-docker"; well 'and it answers again'
 [ "$fails" = 0 ] && echo "all passed"
 exit "$fails"

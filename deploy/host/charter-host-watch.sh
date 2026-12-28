@@ -54,14 +54,18 @@ report() {
     bad=1
   fi
 }
-is_on() { [ "$(systemctl --user is-active "$1" 2>/dev/null)" = active ]; }
+# Every outside call is bounded, as in charter-pages-check.sh: a Docker, systemd or journal that
+# hangs (rather than answering or failing) must read as "does not answer", or this watch stops
+# inside the call, no later key is reported, and --watch never comes round again.
+within() { timeout -k 2 "${WATCH_CALL_SECONDS:-10}" "$@"; }
+is_on() { [ "$(within systemctl --user is-active "$1" 2>/dev/null)" = active ]; }
 
 if ! is_on "$HOST"; then report up "Charter host" 3 "$HOST does not run: no lease is opened or paid here, and what is due ends"
 elif ! curl -fsS -m 5 "http://127.0.0.1:${CHARTER_HOST_PORT:-7401}/v1/health" 2>/dev/null | jq -e '.ok == true' >/dev/null 2>&1; then report up "Charter host" 20 "$HOST runs and does not answer"
 else report up "Charter host" 1 "" "the host answers"; fi
 # How often systemd started the host again, and when that was seen: a line each time that the number is another. It counts from 0 after a start by hand.
 RESTARTS="$STATE/host-rattle-restarts.seen"
-count="$(systemctl --user show -p NRestarts --value "$HOST" 2>/dev/null)"
+count="$(within systemctl --user show -p NRestarts --value "$HOST" 2>/dev/null)"
 if [[ "$count" =~ ^[0-9]+$ ]]; then
   { cat "$RESTARTS" 2>/dev/null; echo "$now $count"; } | awk -v from=$(( now - 1800 )) '
     NF == 2 && (n == 0 || $2 != c[n]) { n++; at[n] = $1; c[n] = $2 }
@@ -79,7 +83,7 @@ report egress "Charter host: the way out" 3 "$why" "the way out runs"
 # The log of both. What it says of a tick that was refused rightly, such as one out of order, is not among these.
 OURS="a paid tick failed on channel|a tick is refused: it is not up|the records can't be written|can't be taken back|can't free channel|so no payment on it is taken|; keeping none"
 LOCKS="abandoned lock"
-if log="$(journalctl --user -q -o cat --since '10 minutes ago' -u "$HOST" -u "$COLLECTOR" 2>/dev/null)"; then
+if log="$(within journalctl --user -q -o cat --since '10 minutes ago' -u "$HOST" -u "$COLLECTOR" 2>/dev/null)"; then
   report log "Charter host: its log" 1 "" "the log can be read"
   lines() { grep -E -- "$1" <<<"$log" | sed 's/^charter-host: //' | short | cut -c1-200; }
   why=""; found="$(lines "$OURS" | grep -v "$LOCKS")"
@@ -126,12 +130,12 @@ for name in leases.json homes.json; do
 done
 report records "Charter host: size of the records" 1 "$why" "the records are under 2 MiB"
 
-if ! docker version -f '{{.Server.Version}}' >/dev/null 2>&1; then
+if ! within docker version -f '{{.Server.Version}}' >/dev/null 2>&1; then
   report images "Charter host: images" 4 "Docker does not answer"
 else
   images="${CHARTER_ALLOW_IMAGES:-}"; images="${images//,/ }"; why=""
   [ "${CHARTER_MAX_HOMES:-0}" = 0 ] || images="charter-disk $images"
-  for image in $images; do docker image inspect "$image" >/dev/null 2>&1 || why="${why:+$why, }$image"; done
+  for image in $images; do within docker image inspect "$image" >/dev/null 2>&1 || why="${why:+$why, }$image"; done
   [ -z "$why" ] || why="there is no image $why, and the host pulls none. Was it \`docker image prune -a\`?"
   report images "Charter host: images" 1 "$why" "the images are there"
 fi
