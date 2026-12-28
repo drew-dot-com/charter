@@ -297,6 +297,12 @@ test('gate 4: a comment older than 7 days (or with no date) is refused', () => {
   assert.match(refused(comment({ createdAt: NOW - MAX_AGE_MS - 1 }), freshState()), /old/);
   assert.match(refused(comment({ createdAt: 0 }), freshState()), /old/);
   assert.deepEqual(commentGate(comment({ createdAt: NOW - MAX_AGE_MS + 1000 }), freshState(), gctx()), { ok: true });
+  // A date far ahead is not fresh either: before, any future createdAt satisfied
+  // `now - createdAt > MAX_AGE_MS` being false, so it was answered at once and stayed
+  // unhandled in the tick until the clock caught up with it.
+  assert.match(refused(comment({ createdAt: NOW + MAX_AGE_MS + 1 }), freshState()), /old/);
+  assert.match(refused(comment({ createdAt: NOW + 365 * 86_400_000 }), freshState()), /old/);
+  assert.deepEqual(commentGate(comment({ createdAt: NOW + MAX_AGE_MS - 1000 }), freshState(), gctx()), { ok: true });
 });
 
 test('gate 5: a handled comment is refused; a dry run also refuses one in dryHandled', () => {

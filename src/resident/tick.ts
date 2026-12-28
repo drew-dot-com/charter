@@ -159,7 +159,7 @@ export async function residentTick(deps: ResidentDeps, sleep: (ms: number) => Pr
         !isOwn(c) &&
         !c.isDeleted &&
         !c.isSpam &&
-        deps.now() - c.createdAt <= MAX_AGE_MS &&
+        Math.abs(deps.now() - c.createdAt) <= MAX_AGE_MS &&
         !isHandled(s, c.id, cfg.dryRun);
 
       for (const c of read) {

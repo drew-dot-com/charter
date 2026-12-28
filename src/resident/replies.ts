@@ -105,7 +105,9 @@ export function commentGate(
   if (!c.id || !c.authorId || !name) return no('no author id or name');
   if (name === ctx.selfName.trim().toLowerCase()) return no('own comment');
   if (c.isDeleted || c.isSpam) return no('deleted or spam');
-  if (!Number.isFinite(c.createdAt) || c.createdAt <= 0 || ctx.now - c.createdAt > MAX_AGE_MS) return no('too old');
+  // Both ways: a createdAt far ahead of this clock is not fresh either, or such a comment is
+  // answered at once and stays unhandled in the tick until the clock catches up with it.
+  if (!Number.isFinite(c.createdAt) || c.createdAt <= 0 || Math.abs(ctx.now - c.createdAt) > MAX_AGE_MS) return no('too old');
   if (isHandled(s, c.id, ctx.dryRun)) return no('already handled');
   if (ctx.blocklist.has(name)) return no('blocklisted author');
   if (ctx.banned.some((w) => w.trim() && name.includes(w.trim().toLowerCase()))) return no('banned word in name');
