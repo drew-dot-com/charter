@@ -569,7 +569,10 @@ function rentForm(o: PublicOffer, close: () => void): HTMLElement {
   const form = el('form', 'rent-form');
   const start = el('button', undefined, 'Start lease');
   start.type = 'submit';
+  // Set by Cancel: an open already in flight must not go on to pay for or navigate to its lease.
+  let cancelled = false;
   const cancel = button('Cancel', () => {
+    cancelled = true;
     form.remove();
     close();
   }, true);
@@ -622,6 +625,7 @@ function rentForm(o: PublicOffer, close: () => void): HTMLElement {
           }
           status.textContent = 'Connecting your wallet';
           await connectWallet();
+          if (cancelled) return;
         }
         status.textContent = 'Opening the lease. The host is a hidden service, so this can take up to 30 seconds.';
         const a = await call(fetch, '/v1/leases', {
@@ -630,6 +634,8 @@ function rentForm(o: PublicOffer, close: () => void): HTMLElement {
           body: JSON.stringify({ offerId: o.offerId, ...job }),
         });
         const id = (a.body as { leaseId?: unknown } | undefined)?.leaseId;
+        // Cancelled while opening: the unpaid lease lapses on its own; this browser does not pay for it.
+        if (cancelled) return;
         if (a.status === 200 && typeof id === 'string' && /^[0-9a-f]{32}$/.test(id)) {
           payFrom(id, store());
           location.hash = `#/lease/${id}`;
