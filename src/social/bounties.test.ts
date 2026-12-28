@@ -75,4 +75,8 @@ test('opensLater: full this week or not open yet opens later, taken or no next w
   assert.equal(opensLater(live(one('a', { status: 'taken', slotsLeft: 0 })), NOW), false);
   assert.equal(opensLater(live(weekly({ status: 'full', slotsLeft: 0, nextPeriodOpensAt: null })), NOW), false);
   assert.equal(opensLater(live(one('a')), NOW), false, 'open now is not later');
+  // A next period that cannot fit the paid hours before the last one ends, and a watch bounty
+  // that would open too close to the close to run its 7 days, never open later either.
+  assert.equal(opensLater(live(weekly({ status: 'full', slotsLeft: 0, period: { number: 4, endsAt: Date.UTC(2027, 0, 18) }, nextPeriodOpensAt: Date.UTC(2027, 0, 18) })), NOW), false);
+  assert.equal(opensLater(live(one('watch-door', { status: 'not_open' })), CLOSE - 7 * DAY), false);
 });
