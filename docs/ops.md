@@ -23,34 +23,10 @@ change (the toon2 host, the door's Solana channel, the payer service) and stay a
 | the website in Rattle (`charter-pages`, container), and `charter-pages-check.sh` ("The pages in Rattle") | the Hetzner box, beside `charter-door` | always on; the check every 5 min, in `charter-ops.timer` | Telegram DM to Drew, once down, once back, for the keys `pages`, `pages-restart` and `pages-differs` each on its own |
 | home watch (`charter-home-watch.sh`) | the `toon2` VM, user timer `charter-home-watch.timer` | every 5 min | Telegram DM to Drew: a late tick, a lapse, a recovery |
 
-**One door for one data folder.** The image starts the door under `flock` on `/data/door.lock` and then on
-`/data/keys.lock`, both held for as long as the door runs. A second door started the same way on the same data
-folder ends at once with 75, and so does a door beside a key program ("The key program"). Only a door
+**One door for one data folder.** The image starts the door under `flock` on `/data/door.lock`, held for as long
+as the door runs. A second door started the same way on the same data folder ends at once with 75. Only a door
 started by the image's own command takes the lock: a run that names `node dist/door/main.js` itself (as the
 `docker compose run` commands below do) takes none, and with a missing or unknown subcommand it starts a door.
-
-**Deploys, and going back.** A deploy is best done when no tick is under way. Going back to an image from before
-`keys.lock` is safe for the files: it ignores the new ones and takes `door.lock` only. For the same reason, never start
-such an image beside a key program. After going forward again `booked.json` may be behind. That touches the books only,
-not what is signed.
-
-**The key program.** `charter-door keys` holds the door's keys and the books that limit them, for a door that holds
-no key. It is not in use yet: the running door has its keys itself. It starts as
-
-`flock --verbose --no-fork --nonblock --conflict-exit-code 75 /data/keys.lock node dist/door/main.js keys`
-
-so a second one, or one beside the door of today, ends with 75. It answers on a Unix socket (`CHARTER_KEYS_SOCKET`),
-calls no host and has no port. It reads the door's `hosts.json`, `door-ledger.json` and `referrals.json` and never writes
-them. It writes `host-channels/`, `capital.json`, `referral-payouts.jsonl`, the records of its own charter-core, and
-`key-events.jsonl`: one numbered line for each thing that the door has to book. The number of the last one that was
-booked is in `key-events.at`. `key-answers.json` has how each tick ended that had a cost or a result: asked again, it
-says the same. An answer goes when the ledger shows a later tick of its lease, or after 7 days when the lease no longer
-waits for that tick. Asked to stop, it takes nothing new and lets what it took end: the ticks under way, up to 75 s, then
-payout runs and a sweep, each as long as its receipt takes. Give the container a stop timeout to match.
-
-Going back to the door of today: stop the key program, then start the door. It books what is left over in
-`key-events.jsonl` before anything else, each line once, and logs how many there were. A log with a gap or a line that
-does not read stops either program at its start: look at the file before anything is moved away.
 
 Box side: `/usr/local/bin/charter-*.sh`, config `/etc/charter-ops/env` (template `deploy/ops/env.example`),
 bot token `/etc/charter-ops/telegram.token` (root, 600, a copy of the Air's Hermes bot token), state and logs
@@ -418,8 +394,7 @@ The door starts at most `CHARTER_PROBES_PER_DAY` (10) first probes a UTC day, an
 `CHARTER_PROBE_MAX_TICK` (20000) for its tick. It withdraws a channel idle 7 days, and at once for a dropped
 host (after its live leases end). Each host's channel config is pinned at its first deposit; a host whose 402
 names another config is refused while the door has capital at risk with it, and the door withdraws its old
-config's channels. What a host gives back from its channel itself is no longer counted from the next hourly round on,
-once no deposit to it can still land. No host holds more than about one deposit at risk. To drop a host by hand:
+config's channels. No host holds more than about one deposit at risk. To drop a host by hand:
 `docker compose -f deploy/door/docker-compose.yml run --rm charter-door node dist/door/main.js hosts drop <hostId>`. `CHARTER_DOOR_SELF_ADDRS` lists the box's own IPs so a registered URL
 cannot point the door at itself; loopback and private addresses are refused anyway. `BASE_RPC_URL` is
 where it reads channels and sends withdrawals. Capital in use: `capital.json` in the data dir; hosts and
@@ -440,10 +415,6 @@ answers for it.
 
 One case it does not cover. A host that takes the voucher and answers a plain 500, or a 402 that is not a mismatch,
 triggers no second payment: it counts a failure, with no loss booked.
-
-The door's books follow the chain. `booked.json` in a host's folder under `host-channels` holds the booked total of each
-channel, and what is booked for the last tick of each lease. It also has the payment of a tick that is under way; what a
-start still finds there counts as booked.
 
 The trade-off: an honest host that reports a genuine mismatch on a tick that carried the door's deposit is
 blamed the same way, and the door books one tick price it may never lose. The same goes for an honest host
@@ -834,7 +805,7 @@ plain SSH in at the host's public address (`access.ssh`; an onion is optional). 
 
 A reload of Charter's anon (a new home's first publish, or a home's retire) resets every onion's circuits, so a tenant with an open SSH session on another home may have to reconnect, and a client whose Anyone circuit went stale needs a minute or two before the onion answers again.
 
-**Exit guard.** `deploy/host/charter-exit-guard.sh` (hel1, a user timer every 5 minutes as `charter`) asks `https://generativelanguage.googleapis.com/v1beta/models` with a bogus `x-goog-api-key` through charter-anon's loopback SOCKS port, `127.0.0.1:9152`. JSON back (a 400 "API key not valid") is `ok`. Google's HTML error page (403 "Error 403 (Forbidden)!!1", or a 429) means Google refuses the exit: it asks once more on the same circuit, and if that is the page too it reloads charter-anon (SIGHUP to the pid in anon's PidFile once it has checked the pid is anon, the same signal charter-host sends and `systemctl reload charter-anon` sends; no sudo), at most once every 30 minutes (`EXIT_GUARD_RELOAD_MINUTES`), then asks again. Each reload is one line in `~/.local/state/charter-ops/exit-guard.log`. A reload that clears it sends nothing; a block seen 3 runs in a row (`EXIT_GUARD_ALERT_RUNS`) sends one alert under `anon-exit`, and Google answering again sends one "recovered". No answer at all (a timeout, a SOCKS error) is `unknown` and changes nothing. Run by hand: `charter-exit-guard.sh` prints one line and changes nothing; `--act` is the timer's mode. Why: on 2026-12-03 every Gemini call from a hel1 home got Google's HTML 403 even with a bogus key, because the exit was 212.232.18.219; Hermes called it a rejected sign-in, and a reload fixed it at once. What it cannot see: the probe has its own SOCKS username and listener, so anon never puts it on a home's circuit. It is a stand-in home drawing from the same exits, so it catches a block on a share of the exits, not one home's unlucky circuit; a home's circuit takes new streams for 10 minutes (`MaxCircuitDirtiness`), and a connection already open keeps its exit after a reload until it reconnects. An agent that retries a call on Google's HTML 403 covers the rest. Why not `ExcludeExitNodes`: it names a relay by fingerprint or listed address, and the address Google sees is not listed (212.232.18.219 was no relay's address in hel1's consensus on 2026-12-03), while `ControlPort 0` leaves no way to ask which relay a circuit used. Why not a stream isolation flag: it changes which streams share a circuit, not which exit a circuit takes. Test: `bash deploy/host/charter-exit-guard.test.sh` (fakes and a local stand-in for Google; Linux or macOS).
+**Exit guard.** `deploy/host/charter-exit-guard.sh` (hel1, a user timer every 5 minutes as `charter`) asks `https://generativelanguage.googleapis.com/v1beta/models` with a bogus `x-goog-api-key` through charter-anon's loopback SOCKS port, `127.0.0.1:9152`. JSON back (a 400 "API key not valid") is `ok`. Google's HTML error page (403 "Error 403 (Forbidden)!!1", or a 429) means Google refuses the exit: it asks once more on the same circuit, and if that is the page too it reloads charter-anon (SIGHUP to the pid in anon's PidFile once it has checked the pid is anon, the same signal charter-host sends and `systemctl reload charter-anon` sends; no sudo), at most once every 30 minutes (`EXIT_GUARD_RELOAD_MINUTES`), then asks again. Each reload is one line in `~/.local/state/charter-ops/exit-guard.log`. A reload that clears it sends nothing; a block seen 3 runs in a row (`EXIT_GUARD_ALERT_RUNS`) sends one alert under `anon-exit`, and Google answering again sends one "recovered". No answer at all (a timeout, a SOCKS error) is `unknown`: without `--act` it changes nothing, and with `--act` it resets the blocked-run count (a reset is one line in `exit-guard.log` naming what it cleared: the count and its value, a corrupt runs file -- junk, a leading-zero count like `00` or `01`, an implausibly long digit string, empty, or not a regular file (a FIFO is never read, so it cannot hang the timer run), named by kind with its content never echoed into the log -- or an unreadable file, so alternating blocked/unknown runs show in the log as resets), so only blocked runs observed in a row add up to the alert. A blocked run reads that same count file through the same validation: a corrupt runs file (junk, a leading-zero or implausibly long count, empty, unreadable, or not a regular file) restarts the streak at that run instead of hanging or aborting the guard, and the reset is logged by kind the same way. It sends no alert of its own, however many unknowns come in a row, and an exit alternating blocked and unknown therefore never alerts either: both are what "in a row" means here, by design, so silence there is not proof of health. A fail alert already sent stands until Google answers again. If a reset line cannot be written to `exit-guard.log`, the count is still cleared, the run warns on stderr (the journal keeps the trace) and exits 0, because the state is right and only its log line is missing; a clear that fails instead warns and exits non-zero, because the count may survive. There is no lock on the state files, so overlapping `--act` runs can race the count: an unknown run can clear a count a blocked run just incremented, and a blocked run can write back its stale count over a reset. Run by hand: `charter-exit-guard.sh` prints one line and changes nothing; `--act` is the timer's mode. Why: on 2026-12-03 every Gemini call from a hel1 home got Google's HTML 403 even with a bogus key, because the exit was 212.232.18.219; Hermes called it a rejected sign-in, and a reload fixed it at once. What it cannot see: the probe has its own SOCKS username and listener, so anon never puts it on a home's circuit. It is a stand-in home drawing from the same exits, so it catches a block on a share of the exits, not one home's unlucky circuit; a home's circuit takes new streams for 10 minutes (`MaxCircuitDirtiness`), and a connection already open keeps its exit after a reload until it reconnects. An agent that retries a call on Google's HTML 403 covers the rest. Why not `ExcludeExitNodes`: it names a relay by fingerprint or listed address, and the address Google sees is not listed (212.232.18.219 was no relay's address in hel1's consensus on 2026-12-03), while `ControlPort 0` leaves no way to ask which relay a circuit used. Why not a stream isolation flag: it changes which streams share a circuit, not which exit a circuit takes. Test: `bash deploy/host/charter-exit-guard.test.sh` (fakes and a local stand-in for Google; Linux or macOS).
 
 The `charter-host` unit's `PATH` must include `/usr/sbin`, where `mkfs.ext4` for home disks lives; without it every home open answers `boot_failed` (the first deploy's failure), and the host log now says why.
 
@@ -1124,10 +1095,6 @@ stop lets a paid call of up to 60 s finish). Files under `/root/charter-fund` (u
 - `data/health.json`: `{ at, problems: [{ key, msg, at }] }`, written every cycle. A problem is dropped an
   hour after it was last reported.
 - `data/public.json`: the last pot report sent to the door (address, balance, grants left, open).
-- `data/loop.lock`: the running loop's lock, as the allowance service has one. A second loop on the same data
-  dir (a `docker compose run`, a stray `node dist/fund/main.js` with no arguments) refuses to run and exits.
-  The commands below never take it. A lock left by a crash is taken over by the next start: at once in the
-  same container, after 5 minutes from another one. Remove it by hand only when no loop runs anywhere.
 
 **The loop.** Every 60 seconds: judge one queued pitch, open the oldest approved grant when a home is free and
 the balance covers it, pay each live home its next hour (never further ahead than half an interval), then
@@ -1283,7 +1250,7 @@ human approval. Design: `docs/superpowers/specs/2026-11-24-charter-x-account-des
 **What runs where.** The container `charter-social` on the Hetzner box, beside `charter-door`, from the same
 image (`charter-door:local`, entry `dist/social/main.js`; compose `deploy/door/docker-compose.yml`). No ports,
 no healthcheck. It reads the door's `data/` read-only, never sees the door's `secrets/`, and calls only the
-door's free `GET /v1/offers` and `GET /v1/bounties`. One process: the Telegram bot (always polling, the kill switch), the event loop
+door's free `GET /v1/offers`. One process: the Telegram bot (always polling, the kill switch), the event loop
 (every 5 minutes), the mention loop (every 10 minutes) and the weekly loop (every 5 minutes, acts on
 Mondays: a report to Drew at 13:00 UTC, the summary post at 15:00 UTC; a week with no outside hours paid gets
 the report but no public summary), and the daily loop (every 5 minutes, posts once a UTC day from 16:00 UTC).
@@ -1313,9 +1280,7 @@ friendly one (praise, thanks, a greeting, asking for nothing) gets one line of a
   process also polls breaks both.
 - `config/` (read-only in the container, re-read every tick, so an edit applies within 5 minutes):
   `facts.md` (one fact per non-empty line, no comments: every line can be published; never a price, those
-  come from `/v1/offers`; which bounties are open is never written here either: a line that is only `{{bounties}}`
-  stands for the ones open now, read from `/v1/bounties`, and the daily post passes over it when there are none),
-  `rules.json` (extra banned words; the defaults always stay), `optins.json` (who may be
+  come from `/v1/offers`), `rules.json` (extra banned words; the defaults always stay), `optins.json` (who may be
   named), `blocklist.json` (handles never replied to). Start from `deploy/social/*.example`. A file that does
   not parse stops all posting, with one Telegram alert an hour, until it is fixed; an absent file takes its
   default.
