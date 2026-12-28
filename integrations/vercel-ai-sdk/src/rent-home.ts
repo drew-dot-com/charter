@@ -105,12 +105,17 @@ export interface MainDeps {
 }
 
 /** eth_getTransactionReceipt over a public Base RPC (a free read): the receipt's status, e.g. 0x1. */
-export async function txStatus(rpc: string, tx: string, doFetch: typeof fetch = fetch): Promise<string | null> {
+export const RECEIPT_TIMEOUT_MS = 10_000;
+
+export async function txStatus(rpc: string, tx: string, doFetch: typeof fetch = fetch, timeoutMs = RECEIPT_TIMEOUT_MS): Promise<string | null> {
   try {
     const res = await doFetch(rpc, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_getTransactionReceipt', params: [tx] }),
+      // This read runs after both intervals are paid: a hung RPC must not hang the
+      // process before the leaseId and txs are printed and written as evidence.
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const body = (await res.json()) as { result?: { status?: unknown } | null };
     return typeof body.result?.status === 'string' ? body.result.status : null;
@@ -184,8 +189,8 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
       result.extendTx ? txStatus(rpc, result.extendTx, doFetch) : null,
     ]);
     const evidence = evidenceOf(result, { openTxStatus: openStatus, extendTxStatus: extendStatus });
-    writeEvidence(args['evidence-file']!, evidence);
     for (const line of evidenceLines(evidence)) out(line);
+    if (!tryWriteEvidence(args['evidence-file']!, evidence, err)) return 1;
     err(`evidence written to ${args['evidence-file']}`);
     if (!evidence.receiptCheck.ok) {
       err('receipt check did not pass: expected both tx statuses 0x1 and paidIntervals 2');
@@ -197,8 +202,8 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
       err(`refused: ${e.message}`);
       if (e.paid.leaseId || e.paid.openTx) {
         const partial = { ...evidenceOf(e.paid, { openTxStatus: null, extendTxStatus: null }), complete: false, stoppedBecause: e.message };
-        writeEvidence(args['evidence-file']!, partial);
         for (const line of evidenceLines(partial)) out(line);
+        tryWriteEvidence(args['evidence-file']!, partial, err);
       }
       return 1;
     }
@@ -244,6 +249,17 @@ export function evidenceLines(e: ReturnType<typeof evidenceOf>): string[] {
 function writeEvidence(path: string, data: unknown) {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `${JSON.stringify(data, null, 2)}\n`);
+}
+
+/** Writing evidence must never hide a paid lease: the lines are already printed, so report and go on. */
+function tryWriteEvidence(path: string, data: unknown, err: (line: string) => void): boolean {
+  try {
+    writeEvidence(path, data);
+    return true;
+  } catch (e) {
+    err(`could not write evidence to ${path}: ${(e as Error).message}; the lease and txs above are the record`);
+    return false;
+  }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

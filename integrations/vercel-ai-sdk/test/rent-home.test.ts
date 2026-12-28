@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { Experimental_StdioMCPTransport } from '@ai-sdk/mcp/mcp-stdio';
 import { MockLanguageModelV4 } from 'ai/test';
 import { MODEL_TOOLS, filterModelTools } from '../src/charter-agent.ts';
-import { CHARTER_MCP, charterMcpEnv, main } from '../src/rent-home.ts';
+import { CHARTER_MCP, charterMcpEnv, main, txStatus } from '../src/rent-home.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
@@ -329,4 +329,21 @@ test('usage errors exit 2 before charter-mcp starts', async () => {
   const priv = await run({ argv: ['--ssh-public-key-file', join(ROOT, 'package.json')] });
   assert.equal(priv.code, 2);
   assert.match(priv.err, /must be a \.pub file/);
+});
+
+test('a hung receipt read times out instead of hanging a paid run', async () => {
+  const hanging = ((_url: string, init: { signal: AbortSignal }) =>
+    new Promise((_resolve, reject) => {
+      const keepAlive = setInterval(() => {}, 1000); // a real socket would hold the loop open
+      init.signal.addEventListener('abort', () => { clearInterval(keepAlive); reject(init.signal.reason); });
+    })) as unknown as typeof fetch;
+  assert.equal(await txStatus('https://rpc.example', `0x${'a'.repeat(64)}`, hanging, 20), null);
+});
+
+test('an evidence file that cannot be written still prints the paid lease and exits 1', async () => {
+  // ROOT is a directory: writing evidence there fails after both intervals are paid.
+  const r = await run({ argv: ['--evidence-file', ROOT] });
+  assert.equal(r.code, 1);
+  assert.match(r.out, new RegExp(`leaseId:\\s+${LEASE}`));
+  assert.match(r.err, /could not write evidence/);
 });
