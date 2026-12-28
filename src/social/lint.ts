@@ -83,7 +83,16 @@ function numbersIn(text: string): string[] {
  */
 export function bannedWordRe(word: string): RegExp {
   const letters = Array.from(word.toLowerCase().trim()).filter((c) => /\S/.test(c));
-  return new RegExp('(?<![a-z0-9])' + letters.map(escapeRe).join('[^a-z0-9]*') + '(?:s|es|d|ed|ing)?(?![a-z0-9])');
+  const stem = (ls: string[]): string => ls.map(escapeRe).join('[^a-z0-9]*');
+  const w = letters.join('');
+  const forms = [stem(letters) + '(?:s|es|d|ed|ing|er|ers|est|ly)?'];
+  // Inflections that change the stem (#664): a silent final e drops before -ing/-er ("escaping", "guaranteer"),
+  // consonant + y becomes i ("parties", "partied"), and a final consonant after one short vowel
+  // doubles ("stopping", "stopped", "stopper").
+  if (/e$/.test(w)) forms.push(stem(letters.slice(0, -1)) + '[^a-z0-9]*(?:ing|er|ers|est)');
+  if (/[^aeiou]y$/.test(w)) forms.push(stem([...letters.slice(0, -1), 'i']) + '(?:es|ed|er|ers|est|ly)');
+  if (/[^aeiou][aeiou][^aeiouwxy]$/.test(w)) forms.push(stem([...letters, letters[letters.length - 1]!]) + '(?:ed|ing|er|ers|est)');
+  return new RegExp('(?<![a-z0-9])(?:' + forms.join('|') + ')(?![a-z0-9])');
 }
 
 /** Deterministic gate: returns the reasons a text may not be published. Empty means pass. */

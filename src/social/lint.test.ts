@@ -148,6 +148,10 @@ test('rejects inflected banned words: plural, past and -ing forms', () => {
   const all = { rules: { banned: [...DEFAULT_BANNED] } };
   for (const t of ['tokens', 'escaped', 'escapes', 'jailbreaking', 'toons', 'airdrops', 'guaranteed']) rej(`a ${t} here`, 'banned word', all);
   for (const ok of ['tokenizer', 'cartoon', 'cartoons']) assert.deepEqual(run(`a ${ok} here`, all), [], ok);
+  // Stem-changed inflections (#664): silent e drops, consonant+y becomes i, a final consonant doubles.
+  const stem = { rules: { banned: ['escape', 'party', 'stop', 'guarantee'] } };
+  for (const t of ['escaping', 'parties', 'partied', 'stopping', 'stopped', 'guaranteer', 'guaranteers']) rej(`a ${t} here`, 'banned word', stem);
+  for (const ok of ['escapement', 'partial', 'stopwatch']) assert.deepEqual(run(`a ${ok} here`, stem), [], ok);
 });
 
 test('rejects spaced-out and split banned words', () => {
