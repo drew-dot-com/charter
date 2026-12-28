@@ -86,9 +86,13 @@ export function redactPath(p: string): string {
       const spelled = fullyDecoded(seg);
       if (spelled === undefined) return ':id';
       const lower = spelled.toLowerCase();
+      // Hex groups joined only by punctuation spell the same id with separators
+      // in it (`<16 hex>-<16 hex>`, or an encoded slash between the halves):
+      // removing the separators turns it straight back into the bearer id.
+      const joined = /^[0-9a-f]+(?:[^0-9a-z]+[0-9a-f]+)+$/.test(lower) ? lower.replace(/[^0-9a-f]/g, '') : lower;
       // A leftover `%` is an escape that never decoded; if a bearer-length
       // hex run survives beside it, fail closed rather than log the id raw.
-      return ID_SEGMENT.test(lower) || (lower.includes('%') && /[0-9a-f]{32,}/.test(lower)) ? ':id' : seg;
+      return ID_SEGMENT.test(joined) || (lower.includes('%') && /[0-9a-f]{32,}/.test(lower)) ? ':id' : seg;
     })
     .join('/');
 }

@@ -118,6 +118,10 @@ test('redactPath only redacts 32+ hex segments, leaving short ids and words alon
   assert.equal(redactPath('/v1/leases/%2525252525252525611b2c3d4e5f60718293a4b5c6d7e8f90/ticks'), '/v1/leases/:id/ticks');
   const deep = '/v1/leases/%25' + '25'.repeat(19) + '611b2c3d4e5f60718293a4b5c6d7e8f90/ticks';
   assert.equal(redactPath(deep), '/v1/leases/:id/ticks');
+  // Separators inside the id spell it just as plainly: removing them gives the id back.
+  assert.equal(redactPath('/v1/leases/0123456789abcdef-0123456789abcdef/ticks'), '/v1/leases/:id/ticks');
+  assert.equal(redactPath('/v1/leases/01234567.89abcdef_0123456789abcdef/ticks'), '/v1/leases/:id/ticks');
+  assert.equal(redactPath('/v1/leases/0123456789abcdef%2f0123456789abcdef/ticks'), '/v1/leases/:id/ticks');
   // ...but a respelling of something that is not an id stays untouched.
   assert.equal(redactPath('/v1/leases/%2541BC'), '/v1/leases/%2541BC');
   assert.equal(redactPath('/v1/leases/HELLO'), '/v1/leases/HELLO');
