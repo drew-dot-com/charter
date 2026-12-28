@@ -157,8 +157,15 @@ def build_scripted_llm(urls: list[str], record: dict[str, Any]):
 def recording_tool(inner: Any, record: dict[str, Any]):
     """Wrap a Charter tool so the run keeps its raw result and call count.
 
-    The wrapper delegates unchanged; it only records, so the exit code and
-    the summary can be decided from what the tool actually returned.
+    The wrapper records, so the exit code and the summary can be decided
+    from what the tool actually returned. It also makes the paid call
+    happen at most once: an exception from the inner tool (a transport or
+    MCP failure after the payment settled, say) is recorded as an
+    `Error:` result instead of propagating, because CrewAI would turn a
+    raised tool error into an observation and the scripted LLM — seeing no
+    recorded result — would ask for the same paid call again. A second
+    invocation likewise answers from the record without touching the
+    inner tool.
     """
     from crewai.tools import BaseTool
     from pydantic import BaseModel
@@ -169,9 +176,15 @@ def recording_tool(inner: Any, record: dict[str, Any]):
         args_schema: type[BaseModel] = inner.args_schema
 
         def _run(self, **kwargs: Any) -> Any:
+            if record.get("result") is not None:
+                return record["result"]
             record["calls"] = record.get("calls", 0) + 1
             record.setdefault("call_args", []).append(kwargs)
-            result = inner._run(**kwargs) if hasattr(inner, "_run") else inner.run(**kwargs)
+            try:
+                result = inner._run(**kwargs) if hasattr(inner, "_run") else inner.run(**kwargs)
+            except Exception as e:
+                record["result"] = f"Error: {e}"
+                return record["result"]
             record["result"] = result if isinstance(result, str) else json.dumps(result)
             return result
 

@@ -126,3 +126,44 @@ def test_server_env_forwards_only_charter_and_runtime_vars(monkeypatch):
         key.startswith("CHARTER_") or key in example._FORWARDED_ENV_VARS
         for key in env
     )
+
+
+def test_tool_exception_is_not_retried_as_a_second_paid_call(capsys):
+    """An inner tool that raises after settling must not be called again.
+
+    CrewAI turns a raised tool error into an observation and continues the
+    loop; with no recorded result the scripted LLM would ask for the same
+    paid fetch again. The wrapper records the failure as an `Error:`
+    result, so the run ends after exactly one attempt, exit 1.
+    """
+    from crewai.tools import BaseTool
+    from pydantic import BaseModel, Field
+
+    class FetchArgs(BaseModel):
+        urls: list[str] = Field(..., description="one to five http or https URLs")
+        waitSeconds: int | None = Field(default=None)
+
+    inner_calls = []
+
+    class RaisingTool(BaseTool):
+        name: str = example.FETCH_TOOL
+        description: str = "PAID (fake). Raises once, then would succeed."
+        args_schema: type[BaseModel] = FetchArgs
+
+        def _run(self, urls, waitSeconds=None):
+            inner_calls.append(urls)
+            if len(inner_calls) == 1:
+                raise RuntimeError("MCP error after settlement")
+            return json.dumps({"lease": {"leaseId": "b" * 32}, "output": {"pages": []}})
+
+    seen = {}
+
+    def provider(record):
+        seen["record"] = record
+        return [example.recording_tool(RaisingTool(), record)], (lambda: None)
+
+    code = example.main(["https://example.com"], tool_provider=provider)
+    assert code == 1
+    assert len(inner_calls) == 1
+    assert seen["record"]["calls"] == 1
+    assert "MCP error after settlement" in capsys.readouterr().err
