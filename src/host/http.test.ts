@@ -69,7 +69,7 @@ async function setup(output?: Buffer, gate?: Gate) {
     });
     return { status: res.status, body: (await res.json()) as any };
   };
-  return { store, calls, gated, signed, plain, done: () => void server.close() };
+  return { store, calls, gated, signed, plain, base, done: () => void server.close() };
 }
 
 test('GET /v1/offer needs no signature and returns the offer', async () => {
@@ -77,6 +77,20 @@ test('GET /v1/offer needs no signature and returns the offer', async () => {
   try {
     assert.deepEqual(await t.plain('GET', '/v1/offer'), { status: 200, body: OFFER_JSON });
     assert.deepEqual(await t.plain('GET', '/v1/health'), { status: 200, body: { ok: true } });
+  } finally {
+    t.done();
+  }
+});
+
+test('offer and health carry no ETag, and a conditional GET is answered whole', async () => {
+  const t = await setup();
+  try {
+    for (const path of ['/v1/offer', '/v1/health']) {
+      const res = await fetch(t.base + path, { headers: { 'if-none-match': '*' } });
+      assert.equal(res.status, 200, path);
+      assert.equal(res.headers.get('etag'), null, path);
+      await res.json();
+    }
   } finally {
     t.done();
   }
