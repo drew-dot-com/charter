@@ -179,3 +179,13 @@ test('rattleView caps host-sent run.signal and run.error in both run and ended',
   assert.match(cutErr, /\[cut: \d+ characters\]/);
   assert.equal(vErr.ended, `the program could not be started: ${cutErr}`);
 });
+
+test('parseRattle drops a program size that is not a whole number of bytes, and a negative time', () => {
+  for (const bad of [-5, 1.5, NaN, Infinity, '4']) {
+    assert.equal(parsed({ programBytes: bad }).programBytes, undefined, String(bad));
+    assert.equal(rattleView({ ...RESULT, programBytes: bad }, 100)!.program, 'none', String(bad));
+  }
+  assert.equal(parsed({ programBytes: 0 }).programBytes, 0);
+  assert.equal(parsed({ seconds: -3 }).seconds, 0);
+  assert.equal(parsed({ seconds: 0 }).seconds, 0);
+});
