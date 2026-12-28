@@ -26,13 +26,16 @@ export interface LiveBounties { closesAt: number; list: LiveBounty[] }
 
 const str = (v: unknown): v is string => typeof v === 'string' && v !== '';
 const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const whole = (v: unknown, min: number): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= min;
+/** As the door writes it ("3.00"): a plain decimal above zero. */
+const pay = (v: unknown): v is string => typeof v === 'string' && /^\d+(\.\d+)?$/.test(v) && Number(v) > 0;
 
 /** The door's list, or a throw. One entry that does not read is an error too: left out, it would look taken. */
 export function parseBounties(body: unknown): LiveBounties {
   const b = body as { closesAt?: unknown; bounties?: unknown } | null;
-  if (!b || !num(b.closesAt) || !Array.isArray(b.bounties)) throw new Error('/v1/bounties is not a bounty list');
+  if (!b || !whole(b.closesAt, 1) || !Array.isArray(b.bounties)) throw new Error('/v1/bounties is not a bounty list');
   const list = (b.bounties as Record<string, unknown>[]).map((x): LiveBounty => {
-    if (!x || !str(x.id) || !str(x.title) || !str(x.payUsdc) || !str(x.summary) || !str(x.checks) || !str(x.status) || !num(x.slotsLeft)) {
+    if (!x || !str(x.id) || !str(x.title) || !pay(x.payUsdc) || !str(x.summary) || !str(x.checks) || !str(x.status) || !whole(x.slotsLeft, 0)) {
       throw new Error('/v1/bounties has an entry that does not read');
     }
     const out: LiveBounty = { id: x.id, title: x.title, pay: x.payUsdc, summary: x.summary, checks: x.checks, status: x.status, slotsLeft: x.slotsLeft };
@@ -60,7 +63,7 @@ export async function fetchBounties(doorUrl: string, fetchFn: typeof fetch = fet
 
 /** Open, and with enough time left for an agent that starts now. */
 export function canStart(b: LiveBounty, all: LiveBounties, now: number): boolean {
-  if (b.status !== 'open') return false;
+  if (b.status !== 'open' || b.slotsLeft < 1) return false;
   if (b.weekly) return b.weekly.lastEndsAt === undefined || now + b.weekly.minPaidHours * HOUR_MS <= b.weekly.lastEndsAt;
   return now + (b.id === 'watch-door' ? WATCH_MS : 0) < all.closesAt;
 }
@@ -76,7 +79,7 @@ function factText(b: LiveBounty, all: LiveBounties, now: number): string {
     const terms = b.weekly ? `The agent must have its own Charter home, ${weekRule(b.weekly)}.` : `It has ${places(b.slotsLeft)}, and claims close on ${day(all.closesAt)}.`;
     return `${name} is open now. ${b.summary} ${terms} What is checked: ${b.checks}`;
   }
-  if (b.status === 'open') return `${name} is still listed, but there is not enough time left to start it now.`;
+  if (b.status === 'open') return b.slotsLeft < 1 ? `${name} has no place left. It takes no more claims.` : `${name} is still listed, but there is not enough time left to start it now.`;
   if (b.status === 'taken') return `${name} is taken and paid. It takes no more claims.`;
   if (b.status === 'full') {
     const next = b.weekly?.nextOpensAt;

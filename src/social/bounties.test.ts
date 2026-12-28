@@ -54,6 +54,15 @@ test('a list or an entry that does not read is an error, never "taken"', () => {
   assert.throws(() => parseBounties([]), /not a bounty list/);
   assert.throws(() => live({ id: 'a' }), /does not read/);
   assert.throws(() => live(weekly({ recurring: {} })), /recurring/);
+  for (const o of [{ slotsLeft: -2 }, { slotsLeft: 1.5 }, { payUsdc: '-4' }, { payUsdc: 'free' }, { payUsdc: '0.00' }])
+    assert.throws(() => live(one('a', o)), /does not read/, JSON.stringify(o));
+  assert.throws(() => parseBounties({ closesAt: -1, bounties: [] }), /not a bounty list/);
+});
+
+test('an open bounty with no place left cannot be started', () => {
+  const l = live(one('a', { slotsLeft: 0 }));
+  assert.equal(canStart(l.list[0]!, l, NOW), false);
+  assert.doesNotMatch(bountyFacts(l, 's', NOW)[1]!.text, /is open now/);
 });
 
 test('the facts.md mark stands for the bounties open now, and for nothing when there are none', () => {
