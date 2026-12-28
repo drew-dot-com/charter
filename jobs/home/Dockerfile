@@ -40,8 +40,26 @@ RUN set -eu; cd /opt/x402; \
   npm_config_cache=/tmp/npm-cache npm ci --omit=dev --ignore-scripts; \
   rm -rf /tmp/npm-cache; \
   ln -s /opt/x402/x402-rent.mjs /usr/local/bin/charter-x402
-COPY x402-rent.mjs /opt/x402/
-RUN chmod 755 /opt/x402/x402-rent.mjs
+# restic (BSD-2-Clause) for charter-x402 backup and restore. In /opt, not /usr: a root home's /usr is its own old copy,
+# while /opt is the image's, so a home that exists gets this when its box is next made. Python unpacks it: no bzip2 here.
+ARG RESTIC_VERSION=0.20.0
+RUN set -eu; arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+  case "$arch" in \
+    arm64) restic_sha=1188daded239bccb5952a01d2ad33e77a0d3dc34f9d9fc1e7fdda618d44938ef ;; \
+    amd64) restic_sha=0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7 ;; \
+    *) echo "unsupported arch $arch" >&2; exit 1 ;; \
+  esac; \
+  base="https://github.com/restic/restic"; \
+  curl -fsSLo /tmp/restic.bz2 "$base/releases/download/v${RESTIC_VERSION}/restic_${RESTIC_VERSION}_linux_${arch}.bz2"; \
+  echo "$restic_sha  /tmp/restic.bz2" | sha256sum -c -; \
+  python3 -c 'import bz2, shutil; shutil.copyfileobj(bz2.open("/tmp/restic.bz2"), open("/opt/x402/restic", "wb"))'; \
+  chmod 755 /opt/x402/restic; \
+  curl -fsSLo /opt/x402/restic.LICENSE "https://raw.githubusercontent.com/restic/restic/v${RESTIC_VERSION}/LICENSE"; \
+  grep -q 'BSD 2-Clause' /opt/x402/restic.LICENSE; \
+  rm -f /tmp/restic.bz2; \
+  /opt/x402/restic version
+COPY x402-rent.mjs home-backup.mjs /opt/x402/
+RUN chmod 755 /opt/x402/x402-rent.mjs && chmod 644 /opt/x402/home-backup.mjs
 COPY home.sh home-user.sh seed.sh logcap.sh sshd_config sshd_config_root /app/
 ENV HOME=/home/tenant
 USER tenant

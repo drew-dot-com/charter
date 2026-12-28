@@ -1,0 +1,279 @@
+[
+  {
+    "id": "tick-one-price",
+    "rule": "One attempt at a tick signs at most one price.",
+    "state": "proved",
+    "kind": 1,
+    "setting": "CHARTER_CORE",
+    "spec": "core/specs/Tick.antt",
+    "source": "src/door/tick-voucher.ts",
+    "says": "Rattle checked this rule: given the numbers it is sent, no voucher it allows is over the larger of the start and the unanswered amount, plus the price.",
+    "doesNotSay": "It does not say the door sends true numbers or obeys the answer, that the program is fast or answers at all, anything about several attempts at one tick, or that Rattle, a research preview, has no bugs."
+  },
+  {
+    "id": "tick-ranges",
+    "rule": "One price per tick across attempts, restarts and channels.",
+    "state": "proved",
+    "kind": 2,
+    "setting": "CHARTER_CORE_RANGES",
+    "spec": "core/specs/Ranges.antt",
+    "source": "src/door/tick-range-rule.ts",
+    "says": "Rattle checked this rule: given the numbers it is sent (the tick's price, what it owns in the host's other channels, the floor, the voucher, whether a later tick is on record, and its parts of this channel), it allows a voucher only when no later tick is on record, the parts are well ordered and at most 8, and what the tick then owns here, with what it owns elsewhere, is at most its price.",
+    "doesNotSay": "It does not say that the door's book of which tick owns each part (ticks.json) is kept truly, that the door sends true totals or obeys the answer, that the program is fast or answers at all, or that Rattle, a research preview, has no bugs. The rule decides only with CHARTER_CORE_RANGES on; off or in shadow the door's book decides as it did before, with no limit of 8 parts, and in shadow a tick that kind 2 would refuse is only recorded and alerted on."
+  },
+  {
+    "id": "host-deposit",
+    "rule": "For the numbers the program is sent, a deposit goes only to a host with less than a full deposit at risk, and keeps its tier inside the cap.",
+    "state": "proved",
+    "kind": 3,
+    "setting": "CHARTER_CORE_DEPOSIT",
+    "spec": "core/specs/Deposit.antt",
+    "source": "src/door/deposit-rule.ts",
+    "says": "Rattle checked this rule: given the numbers it is sent (the deposit for the host's standing, that standing's cap, what the door has at risk with all hosts of that standing, and what it has at risk with this host), it allows a deposit only when this host has less than one deposit at risk, the standing's total with the deposit is at most the cap, and the amount is that deposit.",
+    "doesNotSay": "It does not limit a host to a single deposit: a host with some capital at risk, but less than a full deposit, may be given a further full one while the tier's cap has room. Nor does it say that the totals it is sent are true: they are sums TypeScript computes from the door's own records (the capital book, what hosts have charged, which hosts have passed a probe), tested and not proved. Nor that the door obeys the answer, that the program is fast or answers at all, or that Rattle, a research preview, has no bugs. The rule decides only with CHARTER_CORE_DEPOSIT on; off or in shadow the door's own rule decides as before, and in shadow a difference is only recorded."
+  },
+  {
+    "id": "timeout-losses",
+    "rule": "Deposits lost to timeouts stay inside the day's cap.",
+    "state": "proved",
+    "kind": 4,
+    "setting": "CHARTER_CORE_TIMEOUT",
+    "spec": "core/specs/Timeout.antt",
+    "source": "src/door/deposit-rule.ts",
+    "says": "Rattle checked this rule: given the numbers it is sent (what deposits lost to timeouts have cost the door so far that UTC day, what this one may have cost, and the day's cap), it allows booking this one as the door's own wait only when the two together are at most the cap.",
+    "doesNotSay": "It does not say that the day's total it is sent is true: it is a sum TypeScript keeps in the door's ledger (src/door/ledger.ts), tested and not proved. Nor which timeouts count (a host's first of the day, decided in TypeScript), that the door obeys the answer, that the program is fast or answers at all, or that Rattle, a research preview, has no bugs. The rule decides only with CHARTER_CORE_TIMEOUT on; off or in shadow the door's own comparison decides as before, and in shadow a difference is only recorded."
+  },
+  {
+    "id": "grant-day-cap",
+    "rule": "A grant's spend today stays inside its day cap.",
+    "state": "proved",
+    "kind": 5,
+    "setting": "CHARTER_CORE_GRANT",
+    "spec": "core/specs/Grant.antt",
+    "source": "src/fund/grant-rule.ts",
+    "says": "Rattle checked this rule: given the numbers it is sent (what the fund has paid on the grant so far that UTC day, the live grants the cap is for, the tick, and what it would pay now), it allows the payment only when that day's spend with it, times two, is at most the live grants times 24 times the tick times 3, every step of which fits in 64 bits.",
+    "doesNotSay": "It does not say that the numbers it is sent are true: the day's spend is a sum TypeScript keeps in the fund's own state.json, and the tick comes from the door's offer, tested and not proved. Nor that the fund obeys the answer, that the program is fast or answers at all, or that Rattle, a research preview, has no bugs. The rule decides only with CHARTER_CORE_GRANT on; off or in shadow the fund's own rule decides as before, and in shadow a difference is only recorded."
+  },
+  {
+    "id": "grant-commitment",
+    "rule": "The fund opens a grant only if its balance covers every grant's remaining hours.",
+    "state": "proved",
+    "kind": 6,
+    "setting": "CHARTER_CORE_GRANT",
+    "spec": "core/specs/Grant.antt",
+    "source": "src/fund/grant-rule.ts",
+    "says": "Rattle checked this rule: given the numbers it is sent (the fund's balance, the hours it has promised, and the tick), it allows a new grant only when the balance times 10 is at least the hours times the tick times 11, every step of which fits in 64 bits.",
+    "doesNotSay": "It does not say that the numbers it is sent are true: the balance is read from the chain, and the hours (every live grant's hours left, each between 0 and 720, and 720 for the new one) are counted by TypeScript from the fund's own state.json, tested and not proved. Nor that the fund obeys the answer, that the program is fast or answers at all, or that Rattle, a research preview, has no bugs. The rule decides only with CHARTER_CORE_GRANT on; off or in shadow the fund's own rule decides as before, and in shadow a difference is only recorded."
+  },
+  {
+    "id": "allowance-pull",
+    "rule": "For the numbers the program is sent, an allowance pull is at most what the permission has left and at most 24 ticks.",
+    "state": "proved",
+    "kind": 7,
+    "setting": "CHARTER_CORE_PULL",
+    "spec": "core/specs/Pull.antt",
+    "source": "src/allow/pull-rule.ts",
+    "says": "Rattle checked this rule: given the numbers it is sent (the credit the biller holds for the allowance, the tick, and what the permission has left this period), every pull it answers is at most what the permission has left and at most 24 ticks, and a pull of more than 0 leaves the credit with at least a tick.",
+    "doesNotSay": "It does not say that the numbers it is sent are true: the credit is a sum TypeScript keeps in the biller's own state.json from the pulls and ticks it booked, and what the permission has left is read from the chain, tested and not proved. Nor that the biller obeys the answer, that the program is fast or answers at all, or that Rattle, a research preview, has no bugs. The rule decides only with CHARTER_CORE_PULL on; off or in shadow the biller's own rule decides as before, and in shadow a difference is only recorded."
+  },
+  {
+    "id": "referral-payout",
+    "rule": "For the numbers the program is sent, a referral payout is at most what is owed and what the day's cap has left, and leaves the wallet its float.",
+    "state": "proved",
+    "kind": 8,
+    "setting": "CHARTER_CORE_REFERRAL",
+    "spec": "core/specs/Payout.antt",
+    "source": "src/door/payout-rule.ts",
+    "says": "Rattle checked this rule: given the numbers it is sent (what the referrer is owed, what the day's cap has left, the least a payout may be, the wallet's balance and what the wallet must keep), every payout it answers is more than 0, at least the least, at most what is owed and at most what the day's cap has left, and leaves the balance at least what the wallet must keep.",
+    "doesNotSay": "It does not say that the numbers it is sent are true: the balance is read from the chain by TypeScript, and what is owed and what the day's payouts have taken come from the door's own records (the referral store and the payout log), tested and not proved. The address the money goes to is not part of the question. Nor does it say that the door obeys the answer, that the program is fast or answers at all, or that Rattle, a research preview, has no bugs. The rule decides only with CHARTER_CORE_REFERRAL on; off or in shadow the door's own rule decides as before, and in shadow a difference is only recorded."
+  },
+  {
+    "id": "sweep",
+    "rule": "The sweep sends exactly the balance less the float and the reserve.",
+    "state": "proved",
+    "kind": 9,
+    "setting": "CHARTER_CORE_SWEEP",
+    "spec": "core/specs/Sweep.antt",
+    "source": "src/door/sweep.ts",
+    "says": "Rattle checked this rule: given the numbers it is sent (the wallet's balance, the float it keeps and what referrers are owed), every sweep it answers is more than 0 and, with the float and what is owed, exactly the balance.",
+    "doesNotSay": "It does not say that the numbers it is sent are true: the balance is read from the chain by TypeScript, and what referrers are owed is a sum from the door's own records (the referral store), tested and not proved. The address the money goes to (CHARTER_SWEEP_TO) is not part of the question. Nor does it say that the door obeys the answer, that the program is fast or answers at all, or that Rattle, a research preview, has no bugs. The rule decides only with CHARTER_CORE_SWEEP on; off or in shadow the door's own rule decides as before, and in shadow a difference is only recorded."
+  },
+  {
+    "id": "paid-time",
+    "rule": "Paid time grows by exactly one interval at the rate in force.",
+    "state": "proved",
+    "kind": 10,
+    "setting": "CHARTER_CORE_PAID",
+    "spec": "core/specs/Paid.antt",
+    "source": "src/lease.ts",
+    "says": "Rattle checked this rule: given the numbers it is sent (the paid time so far, the interval and the rate), it answers a new paid time only when the rate is more than 0, and then exactly the paid time so far plus the interval times the rate.",
+    "doesNotSay": "It does not say that the numbers it is sent are the lease's: which interval, rate and starting time are sent is decided by TypeScript from the host's own lease record (src/host/paid-rule.ts, tested and not proved), and the rate in force (awake or asleep) is the host's own record too. The door's handling of a held tick is not part of what Rattle checked: the host asks before it answers the door, so with no yes nothing settles and nothing is credited, and the door treats that host as any host that fails a tick. Nor does it say that the host obeys the answer, that the program is fast or answers at all, or that Rattle, a research preview, has no bugs. The rule decides only with CHARTER_CORE_PAID on; off or in shadow the host's own rule decides as before, and in shadow a difference is only recorded. This row is about the TypeScript host; the host in Rattle counts paid time by its own rule, listed here too."
+  },
+  {
+    "id": "tick-price-limits",
+    "rule": "A tick price over the limit is refused before any question is asked.",
+    "state": "typescript",
+    "source": "src/door/server.ts",
+    "says": "The door compares each tick price against a constant limit before it asks anything.",
+    "doesNotSay": "Rattle has not checked this comparison, and it is not planned to, because it is a single comparison against a constant."
+  },
+  {
+    "id": "channel-withdrawals",
+    "rule": "A channel withdrawal moves the amount the chain decides.",
+    "state": "typescript",
+    "source": "src/door/channel-chain.ts",
+    "says": "The door asks the channel contract to start and finish a withdrawal, and the chain decides the amount.",
+    "doesNotSay": "Rattle has not checked this, and cannot, because the amount is the chain's to decide."
+  },
+  {
+    "id": "allowance-refund",
+    "rule": "For the numbers the program is sent, an ended allowance's refund is exactly the credit held, once its permission is closed and no earlier refund is unsettled.",
+    "state": "proved",
+    "kind": 12,
+    "setting": "CHARTER_CORE_REFUND",
+    "spec": "core/specs/Refund.antt",
+    "source": "src/allow/refund-rule.ts",
+    "says": "Rattle checked this rule: given the numbers it is sent (the credit the biller holds for the allowance, whether the permission is closed, and whether a refund was sent whose outcome is not known), it allows a refund only of exactly that credit, more than 0, when the permission is closed and no such refund is out.",
+    "doesNotSay": "It does not say that the numbers it is sent are true: the credit is a sum TypeScript keeps in the biller's own state.json from the pulls and ticks it booked, tested and not proved. The biller itself says that the permission is closed, from the chain's status or once its own revoke is mined, and it stops before asking while an earlier refund is unsettled, so in practice the program's check is of the amount. The account the money goes to is not part of the question. Nor does it say that the biller obeys the answer, that the program is fast or answers at all, or that Rattle, a research preview, has no bugs. The rule decides only with CHARTER_CORE_REFUND on; off or in shadow the biller's own rule decides as before, and in shadow a difference is only recorded."
+  },
+  {
+    "id": "bounty-payouts",
+    "rule": "A bounty is paid out by a person.",
+    "state": "by_hand",
+    "source": "src/door/bounties.ts",
+    "says": "A person pays each bounty by hand from the grant fund's wallet and records it.",
+    "doesNotSay": "No program decides or checks this payment."
+  },
+  {
+    "id": "door-records",
+    "rule": "The door's records of leases, deposits and signed ticks are kept in its own files.",
+    "state": "typescript",
+    "source": "src/door/ledger.ts",
+    "says": "The door keeps its own record of what it signed and what it holds.",
+    "doesNotSay": "Rattle's program keeps no records and opens no file, so it has not checked this record."
+  },
+  {
+    "id": "fund-records",
+    "rule": "The fund's records of grants and spend are kept in its own state file.",
+    "state": "typescript",
+    "source": "src/fund/state.ts",
+    "says": "The fund keeps its own record of grants and what each has spent.",
+    "doesNotSay": "Rattle's program keeps no records and opens no file, so it has not checked this record."
+  },
+  {
+    "id": "signing",
+    "rule": "The door signs a voucher with its own key.",
+    "state": "typescript",
+    "source": "src/door/pay/payer.ts",
+    "says": "The door's own code signs each voucher with its key.",
+    "doesNotSay": "Rattle has not checked the signing, and a signed voucher is not a statement that the numbers behind it are true."
+  },
+  {
+    "id": "refund-idle",
+    "rule": "An idle renter channel's deposit is refunded after a set idle time.",
+    "state": "typescript",
+    "source": "src/x402/claims.ts",
+    "says": "The door claims, settles and refunds through the facilitator, and refunds a channel only after it has been idle for the set time.",
+    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+  },
+  {
+    "id": "recurring-bounties",
+    "rule": "A recurring bounty stays inside its takers per period, its number of periods and its total in USDC.",
+    "state": "typescript",
+    "source": "src/door/recurring.ts",
+    "says": "The door refuses a claim past a recurring bounty's limits and records a payout only inside them.",
+    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+  },
+  {
+    "id": "capital-at-risk",
+    "rule": "For the numbers the program is sent, the capital at risk is the sum over hosts of what was deposited less what was charged, and no host counts as less than nothing.",
+    "state": "proved",
+    "kind": 11,
+    "setting": "CHARTER_CORE_CAPITAL",
+    "spec": "core/specs/Risk.antt",
+    "source": "src/door/risk-rule.ts",
+    "says": "Rattle checked this rule: given the numbers it is sent (for each host, what the door has deposited with it and not withdrawn, and what it has charged, and the total of the hosts counted before), the total it answers is exactly that earlier total and, for each host, the deposits less the charges, or 0 when the charges are more. So a host that has charged past its deposit hides no other host's risk.",
+    "doesNotSay": "It does not say that the numbers it is sent are true: the deposits come from the door's own capital book and the charges from its channel records, tested and not proved. Nor that every host of a standing is in the list: which hosts are sent, and that a long list's pieces are put together in order, is TypeScript. Nor does it say that the door obeys the answer, that the program is fast or answers at all, or that Rattle, a research preview, has no bugs. The rule decides only with CHARTER_CORE_CAPITAL on; off or in shadow the door's own rule decides as before, and in shadow a difference is only recorded."
+  },
+  {
+    "id": "paid-time-shown",
+    "rule": "For the numbers the program is sent, the paid time shown to a payer is never before what the paid ticks bought, counted from the opening, with the time asleep added at its rate.",
+    "state": "proved",
+    "kind": 13,
+    "setting": "CHARTER_CORE_FLOOR",
+    "spec": "core/specs/Floor.antt",
+    "source": "src/door/floor-rule.ts",
+    "says": "Rattle checked this rule: given the numbers it is sent (when the door opened the lease, the interval, the ticks the door has paid the host on it, how long and on what schedule the home has slept, the time, whether the home is shown asleep, and the paid time the host names, or 0 for none), the time it answers is never before the opening plus one interval for each tick and eleven twelfths of the time asleep, with what is left lasting twelve times as long while the home is shown asleep, and never before what the host names. So for those numbers a host that names an earlier time, or none, does not make the next payment due sooner.",
+    "doesNotSay": "It does not say that the numbers it is sent are true: the opening time, the count of ticks and the record of sleep come from the door's own ledger, tested and not proved. That a home really slept when the record says so rests on hosts waking no home early. Nor that every payer goes by the time shown: that is each payer's own code, in TypeScript and JavaScript. That a paid lease is shown as running, and as asleep only when it was put to sleep through the door, is TypeScript too. It does not limit a host that names a time too far ahead. In our simulations of homes that sleep, a lying host was paid at most one hour more than an honest one: that is a test, not a proof. A home that was asleep before the door kept this record is counted only from its first read after. Nor does it say that the door obeys the answer, that the program is fast or answers at all, or that Rattle, a research preview, has no bugs. The rule decides only with CHARTER_CORE_FLOOR on; off or in shadow the door's own rule decides, and in shadow a difference is only recorded."
+  },
+  {
+    "id": "host-charge",
+    "rule": "A host charges exactly one price more than before.",
+    "state": "proved",
+    "alwaysOn": true,
+    "spec": "rattle/host/specs/Charge.antt",
+    "source": "rattle/host/src/payment.rt",
+    "says": "Rattle checked this rule: given the numbers it is sent, a new total is the old total plus one price, is the number that was signed, is within the channel's balance, and is more than the host has collected.",
+    "doesNotSay": "It does not say that those numbers are true, or who signed. If the host has no record of the channel, the old total comes from the payment itself. Nor does it say that Rattle, a research preview, has no bugs."
+  },
+  {
+    "id": "host-count",
+    "rule": "A paid hour is counted once, and in order.",
+    "state": "proved",
+    "alwaysOn": true,
+    "spec": "rattle/host/specs/Lease.antt",
+    "source": "rattle/host/src/lease.rt",
+    "says": "Rattle checked this rule: given the numbers it is sent, a payment either counts as the next hour and adds exactly one interval at the lease's rate, or changes nothing on the lease.",
+    "doesNotSay": "It does not say that the payment was good, that the record reached the disk, or that the home was up. Nor does it say that Rattle, a research preview, has no bugs."
+  },
+  {
+    "id": "host-places",
+    "rule": "A host opens a lease only below its limits.",
+    "state": "proved",
+    "alwaysOn": true,
+    "spec": "rattle/host/src/slots.rt",
+    "source": "rattle/host/src/slots.rt",
+    "says": "Rattle checked this rule: given the counts, it allows a new lease only below the server's limit, and a new home only below its limit for homes.",
+    "doesNotSay": "It does not say that the counts are right. Nor does it say that Rattle, a research preview, has no bugs."
+  },
+  {
+    "id": "host-tick-gate",
+    "rule": "Only the door can pay a host.",
+    "state": "rattle",
+    "source": "rattle/host/src/payment.rt",
+    "says": "The host refuses a payment from any payer but the door, and settles no answer that did not succeed.",
+    "doesNotSay": "Rattle has not checked this rule; the tests of the host are the only check."
+  },
+  {
+    "id": "website-files",
+    "rule": "The website's files are served by a Rattle program.",
+    "state": "rattle",
+    "source": "rattle/door/src/pages.rt",
+    "says": "A small Rattle program answers requests for the pages of this website. If it does not answer, the door's TypeScript serves the same files.",
+    "doesNotSay": "Rattle has not checked which answer a request gets; the tests of the program are the only check of that. It handles no payments and holds no keys."
+  },
+  {
+    "id": "host-collecting",
+    "rule": "Collecting a host's earnings.",
+    "state": "typescript",
+    "source": "src/x402/claims.ts",
+    "says": "A small program beside the host collects what the host has earned, and it alone holds the key for that.",
+    "doesNotSay": "Rattle has not checked this program; its tests are the only check."
+  },
+  {
+    "id": "door-paid-routes",
+    "rule": "The door's own paid routes charge the price set for them through x402.",
+    "state": "typescript",
+    "source": "src/door/x402.ts",
+    "says": "The door asks for payment through x402 before it answers a paid route.",
+    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+  },
+  {
+    "id": "fit-payments",
+    "rule": "A resident's paid fit call is checked and settled through a facilitator.",
+    "state": "typescript",
+    "source": "src/fit/pay.ts",
+    "says": "The resident asks a facilitator to check a payment and then to settle it, and starts the run only once the facilitator says it settled.",
+    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+  }
+]

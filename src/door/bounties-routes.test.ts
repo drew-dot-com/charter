@@ -75,6 +75,8 @@ async function start(o: { fetchCard?: (url: string) => Promise<string>; webOff?:
     residents: () => fetch(base + '/v1/residents'),
     /** A home lease with `hours` paid hours from `payer`. */
     home: async (hours = 24, payer: string | null = WALLET) => {
+      // Its earlier leases are over: the door opens no second one while a home's paid time runs.
+      for (const l of ledger.all()) if (!l.stopped) ledger.stop(l.leaseId);
       const r = await post('/v1/rent', { home: { sshKeys: [KEY] } }, payer);
       assert.equal(r.status, 200);
       const { leaseId } = (await r.json()) as { leaseId: string };

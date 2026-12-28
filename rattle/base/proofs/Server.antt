@@ -1,0 +1,37 @@
+-- Why the server does not panic if its handler does not: a thread that Linux refuses drops what it was given.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Server ⦃this_target : ThisTarget⦄ where
+
+from Rattle.job.crate.needs use
+    base-http-server-serve-spawn-allowed-goal, base-http-server-serve-spawn-in-Some-allowed-goal
+from Rattle.std.contracts use string-String-read-Hidden
+from std.Logic use inl, inr
+
+pub base-http-server-serve-spawn-allowed {𝓁} :
+    ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → base-http-server-serve-spawn-allowed-goal {𝓁}
+base-http-server-serve-spawn-allowed generics known = λ does.
+    elim does [
+      | inl (_, runs) ↦ elim runs [ inl it ↦ it.lower | inr drops ↦ drops.1.lower ]
+      | inr (_, drops) ↦ elim drops [
+          | inl (inl (self, (it, panics))) ↦ known.requires.never_panics known.this-call self it panics
+          | inl (inr never) ↦ never.lower
+          | inr (inl (inl (it, panics))) ↦ known.requires.drops known.this-call it panics
+          | inr (inl (inr never)) ↦ never.lower
+          | inr (inr never) ↦ never.lower
+        ]
+    ]
+
+pub base-http-server-serve-spawn-in-Some-allowed {𝓁} :
+    ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → base-http-server-serve-spawn-in-Some-allowed-goal {𝓁}
+base-http-server-serve-spawn-in-Some-allowed generics known = λ does.
+    elim does [
+      | inl (_, runs) ↦ elim runs [ inl it ↦ it.lower | inr drops ↦ drops.1.lower ]
+      | inr (_, drops) ↦ elim drops [
+          | inl (inl (self, (it, panics))) ↦ known.requires.never_panics known.this-call self it panics
+          | inl (inr never) ↦ never.lower
+          | inr (inl (inl (it, panics))) ↦ known.requires.drops known.this-call it panics
+          | inr (inl (inr never)) ↦ never.lower
+          | inr (inr never) ↦ never.lower
+        ]
+    ]

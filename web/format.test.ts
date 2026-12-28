@@ -194,6 +194,12 @@ test('parseOffer keeps the door-side stats and the egress flag when they are the
 test('perHourNote is dropped when the interval is an hour (it would repeat the price)', () => {
   assert.equal(perHourNote('5000', 30), '$0.60 an hour');
   assert.equal(perHourNote('7000', 3600), undefined);
+  // A valid offer can price a day under 24 micro-USDC (a tick is at least 1 micro and an
+  // interval at most a day): its hourly price truncates to 0 micro, and the note must not
+  // read "$0.00 an hour" beside a tick price that is not zero.
+  assert.equal(perHourNote('1', 86_400), undefined);
+  assert.equal(perHourNote('23', 86_400), undefined);
+  assert.equal(perHourNote('24', 86_400), '$0.000001 an hour');
 });
 
 test('parseOffer drops a fractional interval, a negative cpu and a fractional memory size', () => {
@@ -237,6 +243,9 @@ test('parseOffer keeps the host record, the operator and whether the home is tes
   assert.deepEqual(o?.record, { probesPassed: 3, leasesFinished: 12, successRate: 0.92, new: false, lastProbeFailedAt: 5, funding: 'waiting' });
   const tested = parseOffer({ ...base, home: { diskGiB: 10, retentionDays: 7, slots: 1, tested: true } });
   assert.equal(tested?.home?.tested, true);
+  const sleep = { hoursPerPaidHour: 12, places: 4 };
+  assert.deepEqual(parseOffer({ ...base, home: { diskGiB: 10, retentionDays: 7, slots: 1, sleep } })?.home?.sleep, sleep);
+  assert.equal(parseOffer({ ...base, home: { diskGiB: 10, retentionDays: 7, slots: 1, sleep: { places: 4 } } })?.home?.sleep, undefined);
   const bad = parseOffer({ ...base, record: { probesPassed: 'x', leasesFinished: 1, successRate: 1, new: true } });
   assert.equal(bad?.record, undefined);
   assert.equal(parseOffer(base)?.record, undefined);
@@ -246,4 +255,31 @@ test('recordLabel says what a renter can check about a host', () => {
   assert.equal(recordLabel({ probesPassed: 1, leasesFinished: 0, successRate: 1, new: true }), 'New host: passed 1 probe, no finished leases yet');
   assert.equal(recordLabel({ probesPassed: 4, leasesFinished: 12, successRate: 0.917, new: false }), '12 leases finished, 92% success, 4 probes passed');
   assert.equal(recordLabel({ probesPassed: 2, leasesFinished: 1, successRate: 1, new: false }), '1 lease finished, 100% success, 2 probes passed');
+});
+
+test('decodeOutput reads a Rattle result, and refuses a malformed one', () => {
+  const r = { kind: 'rattle', prove: true, status: 'failed', built: false, proved: false, exitCode: 1, seconds: 3, log: 'goal', logTruncated: false, axioms: null, program: null, programBytes: null, run: null };
+  const out = decodeOutput([b64(JSON.stringify(r))]);
+  assert.ok(out.kind === 'rattle' && out.result.status === 'failed' && out.result.log === 'goal');
+  assert.throws(() => decodeOutput([b64(JSON.stringify({ ...r, status: 'verified' }))]), /Rattle/);
+});
+
+test('parseOffer keeps what a host does with Rattle, and only the words it knows', () => {
+  const o = { offerId: 'h:o', cpu: 8, memoryMiB: 16384, intervalSeconds: 3600, tickPrice: '300000', hiddenHost: false, images: [] };
+  assert.deepEqual(parseOffer({ ...o, rattle: ['prove', 'certify'] })?.rattle, ['prove']);
+  assert.deepEqual(parseOffer({ ...o, job: { cpu: 4, memoryMiB: 4096 } })?.job, { cpu: 4, memoryMiB: 4096 });
+  for (const none of [undefined, null, {}, { cpu: 4 }, { cpu: '4', memoryMiB: 4096 }]) assert.equal(parseOffer({ ...o, job: none })?.job, undefined);
+  for (const none of [undefined, 'prove', [], ['certify']]) assert.equal(parseOffer({ ...o, rattle: none })?.rattle, undefined);
+});
+
+test('a tick error named like an Object.prototype member halts with the unknown-error copy (#627)', () => {
+  // A host's tick refusal error text reaches this page through the door's 502 answer.
+  for (const code of ['constructor', 'toString', 'hasOwnProperty', '__proto__']) {
+    const out = tickOutcome(502, { error: code });
+    assert.equal(out.kind, 'halt', code);
+    if (out.kind === 'halt') {
+      assert.equal(out.message, `The door could not take this payment (502 ${code}).`, code);
+      assert.equal(out.retry, true, code);
+    }
+  }
 });

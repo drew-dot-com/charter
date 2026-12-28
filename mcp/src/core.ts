@@ -16,6 +16,7 @@
 
 import { isDeepStrictEqual } from 'node:util';
 import { verifyMessage } from 'viem';
+import { rattleView } from './rattle-crate.js';
 
 export const BASE = 'eip155:8453';
 export const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
@@ -26,7 +27,7 @@ export const LEASE_ID = /^[0-9a-f]{32}$/;
 export const MAX_TEXT = 20_000;
 /**
  * The most output parts and bytes read for one lease, whatever the door says there are: the host's own output
- * bound, 8 MiB in parts of 48 KiB, so 171 parts (the door's MAX_OUTPUT_PARTS in src/door/host-http.ts).
+ * bound, 8 MiB in parts of 48 KiB, so 171 parts (the door's MAX_OUTPUT_PARTS in src/door/pay/tick.ts).
  */
 export const MAX_PARTS = 171;
 export const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
@@ -174,11 +175,12 @@ export interface Offer {
 
 export type Job =
   | { python: { script: string } }
+  | { rattle: { files: Record<string, string>; prove: boolean } }
   | { urls: string[] }
   | { home: { sshKeys: string[]; image?: string } };
 
 const IMAGE_OF = (job: Job): string =>
-  'python' in job ? 'charter-job-python' : 'urls' in job ? 'charter-job-fetch' : (job.home.image ?? 'charter-home');
+  'python' in job ? 'charter-job-python' : 'rattle' in job ? 'charter-job-rattle' : 'urls' in job ? 'charter-job-fetch' : (job.home.image ?? 'charter-home');
 
 /**
  * The first offer in the door's order (GET /v1/offers lists them as the door ranks them: record, then price) that
@@ -192,8 +194,11 @@ function pickFitOffer(list: unknown[], job: Job, maxHour: bigint): Offer {
     (o) =>
       Array.isArray(o?.images) && o.images.includes(image) && /^\d{1,12}$/.test(String(o.tickPrice)) && BigInt(o.tickPrice) > 0n &&
       (o.record as { funding?: unknown } | undefined)?.funding !== 'waiting' &&
+      // A build with no proof is the same job, so it too needs a host that says it proves.
+      !('rattle' in job && !(Array.isArray(o.rattle) && o.rattle.includes('prove'))) &&
       !('home' in job && (o.home as { free?: unknown } | undefined)?.free === 0),
   );
+  if (usable.length === 0 && 'rattle' in job) throw new Error('no machine on sale takes Rattle jobs right now (an offer that does has "prove" in its rattle list). Try again later; nothing was paid.');
   if (usable.length === 0) throw new Error(`no machine on sale runs ${image} right now (GET /v1/offers lists ${list.length}). Try again later; nothing was paid.`);
   return usable.find((o) => BigInt(o.tickPrice) <= maxHour) ?? usable[0]!;
 }
@@ -222,7 +227,7 @@ export async function firstFitOffer(d: Pick<Deps, 'get' | 'maxHour'>, job: Job):
   return pickFitOffer(r.body, job, d.maxHour);
 }
 
-function needWallet(d: Deps): NonNullable<Deps['pay']> {
+export function needWallet(d: Deps): NonNullable<Deps['pay']> {
   if (!d.pay) throw new Error('this server has no wallet key, so the paid tools are off. Call charter_wallet to see why.');
   return d.pay;
 }
@@ -307,12 +312,14 @@ export interface LeaseView {
   paidIntervals: number;
   paidThrough: string;
   minutesLeft: number | null;
+  /** The home sleeps: no way in until it wakes, and `paidThrough` is when the lease ends if it stays asleep. */
+  asleep?: { wakeAt: string | null };
   /** A home's way in, once the host has published it. */
   ssh?: { host: string; port: number; user: string; how: string };
   /** A second way in over the Anyone network, when the host publishes one beside a public `ssh`. */
   onion?: { host: string; port: number; user: string; how: string };
-  /** A home's public https address, on a host whose offer says home.http: what listens on `port` in the home answers at `url`. */
-  http?: { url: string; port: number };
+  /** A home's public https address, on a host whose offer says home.http: what listens on `port` in the home answers at `url`; with `static`, the files in ~/charter-public do instead. */
+  http?: { url: string; port: number; static?: true };
   outputParts: number;
   note?: string;
 }
@@ -388,11 +395,11 @@ const way = (a: { host?: unknown; port?: unknown; user?: unknown }) => ({ host: 
  * A home's https address as a host publishes it (https://<name>, no userinfo, port or path), or undefined: a URL of
  * any other shape is not repeated.
  */
-function httpAccess(h: { url?: unknown; port?: unknown } | null | undefined): { url: string; port: number } | undefined {
+function httpAccess(h: { url?: unknown; port?: unknown; static?: unknown } | null | undefined): LeaseView['http'] {
   if (typeof h?.url !== 'string' || !h.url.startsWith('https://')) return undefined;
   const name = h.url.slice('https://'.length);
   if (!HOSTNAME.test(name) || !name.includes('.') || name.toLowerCase().endsWith('.anyone')) return undefined;
-  return { url: h.url, port: typeof h.port === 'number' && Number.isInteger(h.port) && h.port >= 1 && h.port <= 65535 ? h.port : 8080 };
+  return { url: h.url, port: typeof h.port === 'number' && Number.isInteger(h.port) && h.port >= 1 && h.port <= 65535 ? h.port : 8080, ...(h.static === true ? { static: true as const } : {}) };
 }
 
 /** A free read of a lease. */
@@ -403,26 +410,88 @@ export async function lease(d: Pick<Deps, 'get' | 'now'>, leaseId: string): Prom
   if (r.status === 429) throw new Error('the door is rate limiting reads of this lease. Wait a minute and ask again.');
   const l = r.body?.lease;
   if (r.status !== 200 || !l) throw new Error(`the status read answered ${r.status}`);
+  return { view: viewOf(leaseId, l, d.now(), r.body.stopped), raw: r.body };
+}
+
+/** What a lease the door answered with shows of itself here. */
+function viewOf(leaseId: string, l: any, now: number, stopped?: unknown): LeaseView {
   const through = typeof l.paidThrough === 'number' ? l.paidThrough : undefined;
   const ssh = l.access?.ssh;
   const http = httpAccess(l.access?.http);
-  const view: LeaseView = {
+  return {
     leaseId,
     state: String(l.state),
     ...(l.closedReason ? { closedReason: String(l.closedReason) } : {}),
     paidIntervals: Number(l.paidIntervals ?? 0),
     paidThrough: iso(through),
-    minutesLeft: through === undefined ? null : Math.round((through - d.now()) / 60_000),
+    minutesLeft: through === undefined ? null : Math.round((through - now) / 60_000),
+    ...(l.state === 'running' && l.sleep && l.sleep.phase !== 'awake' ? { asleep: { wakeAt: Number.isSafeInteger(l.sleep.wakeAt) ? iso(l.sleep.wakeAt) : null } } : {}),
     ...(ssh?.host ? { ssh: way(ssh) } : {}),
     ...(l.access?.onion?.host ? { onion: way(l.access.onion) } : {}),
     ...(http ? { http } : {}),
     outputParts: Number.isSafeInteger(l.outputParts) && l.outputParts > 0 ? l.outputParts : 0,
-    ...(r.body.stopped ? { note: 'stopped by the door' } : {}),
+    ...(stopped ? { note: 'stopped by the door' } : {}),
   };
-  return { view, raw: r.body };
 }
 
-/** A finished job's output, decoded: a python job's streams and exit code, or a fetch job's pages without the screenshots. */
+/** When a home wakes: `wakeInMinutes` from now or at `wakeAt` (an ISO time), or neither: only charter_wake wakes it. */
+export interface SleepAsk {
+  wakeInMinutes?: number;
+  wakeAt?: string;
+  everyMinutes?: number;
+  awakeMinutes?: number;
+}
+
+const SLEEP_REFUSALS: Record<string, string> = {
+  sleep_not_supported: 'this home\'s host does not offer sleep (its offer has no home.sleep)',
+  sleep_full: 'every sleep place on this host is taken; try again later, or keep paying the home as usual',
+  grant_home: 'a home paid by a grant cannot sleep',
+  not_a_home: 'only a home can sleep',
+  not_running: 'the lease is not a running, paid home',
+  waking: 'the home is waking right now; ask again in a minute',
+  rate_limited: 'a lease takes at most 12 sleep and wake calls an hour',
+  bad_request: 'the door refused the schedule: the first wake is at least a minute and at most a year ahead, everyMinutes is 60 to 44640, awakeMinutes is at least 5 and less than everyMinutes',
+  not_found: 'the door does not know this lease, or does not offer sleep',
+};
+
+async function sleepCall(d: Pick<Deps, 'post' | 'now'>, leaseId: string, what: 'sleep' | 'wake', json: object): Promise<LeaseView> {
+  if (!LEASE_ID.test(leaseId)) throw new Error('a leaseId is 32 lowercase hex characters');
+  const r = await d.post(`/v1/leases/${leaseId}/${what}`, json);
+  if (r.status === 200 && r.body?.lease) return viewOf(leaseId, r.body.lease, d.now());
+  const code = typeof r.body?.error === 'string' ? r.body.error : `status ${r.status}`;
+  if (code === 'not_enough_paid') {
+    const n = Number.isSafeInteger(r.body.ticksNeeded) ? r.body.ticksNeeded : undefined;
+    throw new Error(`the hours paid so far do not reach that wake time (not_enough_paid). Pay ${n === undefined ? 'more' : n} more hour${n === 1 ? '' : 's'} first with extend, then ask again. The home was not put to sleep.`);
+  }
+  // An answer that never came from the host may still have been acted on, so it is not called a refusal.
+  if (r.status === 502) throw new Error(`the host gave no usable answer (${code}), so the home may or may not have changed. Read the lease before asking again.`);
+  throw new Error(`${SLEEP_REFUSALS[code] ?? `the door refused the ${what} call`} (${code}). Nothing was changed.`);
+}
+
+/** Puts a home to sleep, or changes a sleeping home's schedule. Free: the paid time left is stretched, nothing is paid. */
+export async function sleepHome(d: Pick<Deps, 'post' | 'now'>, leaseId: string, ask: SleepAsk = {}): Promise<LeaseView> {
+  const { wakeInMinutes, wakeAt, everyMinutes, awakeMinutes } = ask;
+  if (wakeInMinutes !== undefined && wakeAt !== undefined) throw new Error('give wakeInMinutes or wakeAt, not both; nothing was changed');
+  let at: number | undefined;
+  if (wakeInMinutes !== undefined) {
+    if (!Number.isInteger(wakeInMinutes) || wakeInMinutes < 2) throw new Error('wakeInMinutes is a whole number, 2 or more; nothing was changed');
+    at = d.now() + wakeInMinutes * 60_000;
+  } else if (wakeAt !== undefined) {
+    // A time with no zone would be read in this machine's own.
+    at = /T.*(Z|[+-]\d\d:\d\d)$/.test(wakeAt) ? Date.parse(wakeAt) : NaN;
+    if (!Number.isFinite(at)) throw new Error('wakeAt is an ISO time with its zone, such as 2027-01-31T08:00:00Z; nothing was changed');
+  }
+  if ((everyMinutes === undefined) !== (awakeMinutes === undefined)) throw new Error('a repeating wake needs everyMinutes and awakeMinutes together; nothing was changed');
+  if (everyMinutes !== undefined && at === undefined) throw new Error('a repeating wake needs its first wake time too; nothing was changed');
+  return sleepCall(d, leaseId, 'sleep', { ...(at !== undefined ? { wakeAt: at } : {}), ...(everyMinutes !== undefined ? { everyMinutes, awakeMinutes } : {}) });
+}
+
+/** Wakes a sleeping home now and ends its schedule. Free. */
+export async function wakeHome(d: Pick<Deps, 'post' | 'now'>, leaseId: string): Promise<LeaseView> {
+  return sleepCall(d, leaseId, 'wake', {});
+}
+
+/** A finished job's output, decoded: a python job's streams and exit code, a Rattle job's verdict and run without the program, or a fetch job's pages without the screenshots. */
 export async function output(d: Pick<Deps, 'get'>, leaseId: string, parts: number): Promise<unknown> {
   if (!Number.isSafeInteger(parts) || parts < 1 || parts > MAX_PARTS) throw new Error(`the lease names ${parts} output parts; at most ${MAX_PARTS} are read`);
   const chunks: Buffer[] = [];
@@ -445,13 +514,15 @@ export async function output(d: Pick<Deps, 'get'>, leaseId: string, parts: numbe
   if (Array.isArray(out?.pages)) {
     return {
       pages: out.pages.map((p: any) => ({
-        url: p.url,
-        ...(p.error ? { error: p.error } : {}),
-        text: cut(p.text),
-        screenshot: p.jpegBase64 ? 'taken (not returned here; it is in the raw output part)' : 'none',
+        url: p?.url,
+        ...(p?.error ? { error: p.error } : {}),
+        text: cut(p?.text),
+        screenshot: p?.jpegBase64 ? 'taken (not returned here; it is in the raw output part)' : 'none',
       })),
     };
   }
+  const rattle = rattleView(out, MAX_TEXT);
+  if (rattle) return rattle;
   if (out && typeof out === 'object' && ('stdout' in out || 'exitCode' in out)) {
     const { stdout, stderr, ...rest } = out;
     return { ...rest, stdout: cut(stdout), stderr: cut(stderr) };
@@ -487,7 +558,7 @@ export interface JobResult {
   next?: string;
 }
 
-/** Rents a python or fetch job, waits for it to finish (it has one paid hour), and hands back the output. A status read that has not answered by the end of the wait is abandoned: the leaseId comes back so the client can collect the output with charter_lease, instead of the tool running past the client's timeout with nothing to show for it. */
+/** Rents a python, Rattle or fetch job, waits for it to finish (it has one paid hour), and hands back the output. A status read that has not answered by the end of the wait is abandoned: the leaseId comes back so the client can collect the output with charter_lease, instead of the tool running past the client's timeout with nothing to show for it. */
 export async function runJob(d: Deps, job: Job, waitSeconds: number, referral?: string | null): Promise<JobResult> {
   const rented = await rent(d, job, referral);
   const until = d.now() + waitSeconds * 1000;
@@ -578,8 +649,24 @@ const SSH_KEY = /^(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) ([A-Za-z
 /**
  * Whether `b64` is a real SSH public key blob of `type` — the same rules as the door's src/jobs.ts
  * isSshKeyBlob: canonical base64 that decodes to length-prefixed wire-format fields which exactly
- * consume the blob, the first naming the declared type, and the fields that key type requires.
+ * consume the blob, the first naming the declared type, and the fields that key type requires:
+ * an RSA key is the two positive mpints (e, n) with an odd exponent of at least 3 and an odd
+ * modulus of at least 1024 bits.
  */
+function sshMpintBits(mpint: Buffer): number {
+  if (mpint.length === 0 || (mpint[0]! & 0x80) !== 0) return 0; // empty or negative
+  let i = 0;
+  while (i < mpint.length && mpint[i] === 0) i++;
+  if (i === mpint.length) return 0;
+  let bits = (mpint.length - i - 1) * 8;
+  for (let v = mpint[i]!; v > 0; v >>= 1) bits++;
+  return bits;
+}
+
+function sshMpintOdd(mpint: Buffer): boolean {
+  return mpint.length > 0 && (mpint[mpint.length - 1]! & 1) === 1;
+}
+
 function isSshKeyBlob(type: string, b64: string): boolean {
   const raw = Buffer.from(b64, 'base64');
   if (raw.toString('base64') !== b64) return false; // non-canonical base64
@@ -595,7 +682,13 @@ function isSshKeyBlob(type: string, b64: string): boolean {
   }
   if (fields.length < 2 || fields[0]?.toString('utf8') !== type) return false;
   if (type === 'ssh-ed25519') return fields.length === 2 && fields[1]?.length === 32;
-  if (type === 'ssh-rsa') return fields.length === 3 && (fields[1]?.length ?? 0) > 0 && (fields[2]?.length ?? 0) > 0;
+  if (type === 'ssh-rsa') {
+    const exp = fields[1];
+    const mod = fields[2];
+    // e = 1 is the identity, an even e is not a usable RSA exponent, and an even modulus is not a product of two primes.
+    return fields.length === 3 && exp !== undefined && mod !== undefined
+      && sshMpintBits(exp) >= 2 && sshMpintOdd(exp) && sshMpintBits(mod) >= 1024 && sshMpintOdd(mod);
+  }
   const ECDSA: Record<string, { curve: string; point: number }> = {
     'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65 },
     'ecdsa-sha2-nistp384': { curve: 'nistp384', point: 97 },

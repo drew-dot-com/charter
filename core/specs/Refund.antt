@@ -1,0 +1,22 @@
+-- Kind 12: an ended allowance's credit, sent back to the person.
+--
+-- When an allowance ends, the biller revokes the spend permission and sends what it pulled and did not pay out back to the
+-- account it came from (src/allow/biller.ts). It asks this before that transfer, with the credit it holds for the
+-- allowance, whether the permission is closed (revoked or past its end), and whether a refund was sent already whose
+-- outcome is not known.
+
+from RattleGenerated.Prelude use cond, eqb, ℕ, ◌<◌, ◌≡◌
+from Rattle.job.types use AlreadySent, NoCredit, Refund, Refunded, StillOpen
+
+-- The whole credit, once the permission is closed and no refund is unsettled; never a refund of nothing.
+abbrev pub decide_refund : (credit closed sent : ℕ) → Refunded
+decide_refund credit closed sent =
+    cond (eqb closed 1)
+      (cond (eqb sent 0)
+        (cond (eqb credit 0) NoCredit (Refund credit))
+        AlreadySent)
+      StillOpen
+
+-- The rule itself: a refund is more than nothing and exactly the credit, the permission is closed, and none was sent before.
+abbrev pub Refunds : (credit closed sent amount : ℕ) → Type 0
+Refunds credit closed sent amount = (closed ≡ 1) × (sent ≡ 0) × (0 < amount) × (amount ≡ credit)

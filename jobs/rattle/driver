@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+# driver <crate dir> <prove|unproved> <out dir>
+#
+# Builds one Rattle crate without Bazel, which a job cannot run: its container is read-only and has no network.
+# It replays the steps that Bazel ran for Rattle's own tests/programs/cat, on the library and logic that were
+# proved when the image was made. deploy/rattle/build-image.sh took their options from that run:
+#   theorem.args, verdict.args   one word a line
+# Exits 0 only when the build passed, leaving <out dir>/program and, for a proof, <out dir>/axioms.
+#
+# The crate gets `core` and `std`, no axioms, no foreign code and no options of its own. Its #[test] functions
+# are not proved or run. It is always called `job`, so its proofs import `Rattle.job.specs` and the like.
+import os
+import pathlib
+import subprocess
+import sys
+
+ROOT = pathlib.Path(os.environ.get('CHARTER_RATTLE_ROOT', '/opt/rattle/root'))
+# Dependencies first, as the steps want them.
+LIBRARY = ['core', 'os', 'access', 'global', 'alloc', 'heap', 'std']
+DIRECT = ['core', 'std']
+NAME = 'job'
+BUILD_ENV = {'GLIBC_TUNABLES': 'glibc.malloc.top_pad=67108864:glibc.malloc.hugetlb=1:glibc.malloc.tcache_count=1000'}
+THREADS = str(max(1, min(12, int(os.environ.get('CHARTER_RATTLE_THREADS') or os.cpu_count() or 1))))
+
+
+def lib(crate, ext):
+    return f'library/{crate}/{crate}.{ext}'
+
+
+def each(option, values):
+    return [word for value in values for word in (option, str(value))]
+
+
+def rattle(step, *words):
+    # From ROOT, with relative paths there, as Bazel ran it.
+    argv = ['./rattle', step, '--crate-name', NAME, '--threads', THREADS, *map(str, words)]
+    code = subprocess.run(argv, cwd=ROOT, env={**os.environ, **BUILD_ENV}, stdin=subprocess.DEVNULL).returncode
+    if code != 0:
+        print(f'rattle {step} failed ({code})', file=sys.stderr, flush=True)
+        sys.exit(1)
+
+
+def antt(crate, *folders):
+    """The crate's .antt files by the names their imports use: lemmas/ stands for specs/Lemmas/."""
+    for folder in folders:
+        for path in sorted((crate / folder).rglob('*.antt')):
+            name = path.relative_to(crate / folder).as_posix()
+            yield f'Lemmas/{name}={path}' if folder == 'lemmas' else f'{name}={path}'
+
+
+def main():
+    crate, mode, out = pathlib.Path(sys.argv[1]).resolve(), sys.argv[2], pathlib.Path(sys.argv[3]).resolve()
+    if mode not in ('prove', 'unproved'):
+        sys.exit('usage: driver <crate dir> <prove|unproved> <out dir>')
+    roots = [p for p in (crate / 'src/main.rt', crate / 'src/main.rs') if p.is_file()]
+    if len(roots) != 1:
+        sys.exit('the crate needs one root: src/main.rt or src/main.rs')
+    root, program = roots[0], out / 'program'
+
+    if mode == 'unproved':
+        rattle('build', '--unproved', '--output', program, '--library-crates', ','.join(LIBRARY),
+               *(f'{c}={lib(c, "rti")}' for c in LIBRARY), f'{NAME}={root},{",".join(DIRECT)}')
+        return
+
+    interfaces = each('--interface', (lib(c, 'rti') for c in DIRECT))
+    # The theorem goes first: it is the step that says what is wrong with a crate.
+    rattle('theorem', *(ROOT / 'theorem.args').read_text().splitlines(), '--output', out / 'job.theorem', *interfaces,
+           *each('--contracts', (lib(c, 'contracts') for c in LIBRARY)),
+           *each('--antt', antt(crate, 'proofs')), *each('--spec', antt(crate, 'specs', 'lemmas')),
+           '--untracked', root)
+    rattle('bodies', '--output', out / 'job.rtb', *interfaces,
+           *each('--codegen-interface', (lib(c, 'rtc') for c in DIRECT)), root)
+    rattle('verdict', *(ROOT / 'verdict.args').read_text().splitlines(), '--output', out / 'job.verdict',
+           *each('--bodies', [lib(c, 'rtb') for c in LIBRARY] + [out / 'job.rtb']),
+           *(lib(c, 'theorem') for c in LIBRARY), out / 'job.theorem')
+    # No step was given an --axiom, so a proof that uses one has failed above, and this list is empty.
+    (out / 'axioms').write_text('')
+    # Last, so a program is there only when every step passed.
+    (out / 'job.verdict').rename(program)
+
+
+if __name__ == '__main__':
+    main()

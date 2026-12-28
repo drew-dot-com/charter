@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { DoorLease } from './ledger.js';
+import { isRecurring, proofReused, RECURRING_BOUNTIES, recurringRefusal, type Period, type Recurring, type RecurringId } from './recurring.js';
 import { homeFacts } from './residents.js';
 
 /**
@@ -11,7 +12,7 @@ import { homeFacts } from './residents.js';
  * The door only takes claims and runs the checks it can make on its own. A person reads every claim and pays
  * it by hand from the grant fund's wallet; `charter-door bounties paid` records that, and the bounty then
  * shows as taken once its slots are paid. A bounty has one slot unless it says more; a wallet is paid at most
- * once per bounty.
+ * once per bounty. A bounty that repeats each period is in recurring.ts.
  */
 
 export const BOUNTY_CLAIMS_FILE = 'bounty-claims.jsonl';
@@ -24,7 +25,7 @@ export const PENDING_CAP = 20;
 /** Paid hours on the lease the watch bounty needs: 7 days. */
 export const WATCH_HOURS = 168;
 
-export type BountyId = 'rent-cold' | 'watch-door' | 'paid-inference' | 'list-and-sell';
+export type BountyId = 'rent-cold' | 'watch-door' | 'paid-inference' | 'list-and-sell' | RecurringId;
 export type ProofField = 'leaseId' | 'report' | 'url' | 'txHash';
 
 export interface Bounty {
@@ -39,6 +40,8 @@ export interface Bounty {
   checks: string;
   /** How many takers are paid, each a different wallet. Default 1. */
   slots?: number;
+  /** Set on a bounty that pays again each period (recurring.ts), which has takers per period in place of slots. */
+  recurring?: Recurring;
 }
 
 export const slotsOf = (b: Bounty): number => b.slots ?? 1;
@@ -83,7 +86,7 @@ export const BOUNTIES: readonly Bounty[] = [
   },
 ];
 
-export const bountyById = (id: string): Bounty | undefined => BOUNTIES.find((b) => b.id === id);
+export const bountyById = (id: string): Bounty | undefined => BOUNTIES.find((b) => b.id === id) ?? RECURRING_BOUNTIES.find((b) => b.id === id);
 
 export type ClaimState = 'pending' | 'paid' | 'rejected';
 
@@ -104,7 +107,15 @@ export interface BountyClaim {
   payoutTx?: string;
   /** Set when rejected: why, shown to the claimer. */
   reason?: string;
+  /** A recurring bounty's claim only: the period's number and start, what it was promised, and the home. */
+  period?: number;
+  periodStart?: number;
+  payMicro?: string;
+  homeId?: string;
 }
+
+/** What a recurring claim records besides its proof. */
+export type ClaimTerms = Period & { payMicro: string; homeId: string };
 
 type NewClaim = Pick<BountyClaim, 'payoutWallet' | 'leaseId' | 'report' | 'url' | 'txHash'>;
 
@@ -189,7 +200,7 @@ export class BountyStore {
   /** Bytes of the file read so far. The `bounties` command writes from another process; a longer file is read again. */
   private readBytes = 0;
 
-  constructor(private readonly file: string, private readonly now: () => number) {
+  constructor(private readonly file: string, private readonly now: () => number, private readonly lookup: (id: string) => Bounty | undefined = bountyById) {
     this.load();
   }
 
@@ -220,10 +231,10 @@ export class BountyStore {
     this.readBytes = statSync(this.file).size;
   }
 
-  add(bountyId: BountyId, c: NewClaim, token: string): BountyClaim {
+  add(bountyId: BountyId, c: NewClaim, token: string, terms?: ClaimTerms): BountyClaim {
     this.load();
     const t = this.now();
-    const claim: BountyClaim = { claimId: randomBytes(16).toString('hex'), bountyId, state: 'pending', ...c, tokenHash: sha256(token), createdAt: t, updatedAt: t };
+    const claim: BountyClaim = { claimId: randomBytes(16).toString('hex'), bountyId, state: 'pending', ...c, ...terms, tokenHash: sha256(token), createdAt: t, updatedAt: t };
     this.claims.set(claim.claimId, claim);
     this.append(claim);
     return { ...claim };
@@ -244,6 +255,11 @@ export class BountyStore {
     return this.all().filter((c) => c.bountyId === id);
   }
 
+  /** The claims that are pending or paid: each holds its place. */
+  liveFor(id: BountyId): BountyClaim[] {
+    return this.forBounty(id).filter((c) => c.state !== 'rejected');
+  }
+
   /** The claims marked paid, oldest first. */
   paidFor(id: BountyId): BountyClaim[] {
     return this.forBounty(id).filter((c) => c.state === 'paid').sort((a, b) => a.createdAt - b.createdAt);
@@ -258,18 +274,37 @@ export class BountyStore {
     return a.length === b.length && timingSafeEqual(a, b);
   }
 
-  /** Marks a pending claim paid with its payout tx. Throws when the claim is not pending or its bounty is already taken. */
-  markPaid(id: string, payoutTx: string): BountyClaim {
-    this.load();
-    const c = this.claims.get(id);
-    if (!c) throw new Error(`no claim ${id}`);
-    if (c.state !== 'pending') throw new Error(`claim ${id} is ${c.state}, not pending`);
-    if (!TX.test(payoutTx)) throw new Error('payoutTx must be a 0x transaction hash');
+  /** Why a claim cannot be marked paid, or undefined when it can. Ask before sending the money. */
+  whyNotPayable(id: string): string | undefined {
+    const c = this.get(id);
+    if (!c) return `no claim ${id}`;
+    if (c.state !== 'pending') return `claim ${id} is ${c.state}, not pending`;
     const paid = this.paidFor(c.bountyId);
-    const b = bountyById(c.bountyId);
-    if (b && paid.length >= slotsOf(b)) throw new Error(`bounty ${c.bountyId} was already paid to claim ${paid.map((p) => p.claimId).join(', ')}`);
-    if (paid.some((p) => p.payoutWallet === c.payoutWallet)) throw new Error(`bounty ${c.bountyId} was already paid to wallet ${c.payoutWallet}`);
-    return this.set({ ...c, state: 'paid', payoutTx: payoutTx.toLowerCase() });
+    const b = this.lookup(c.bountyId);
+    if (b && isRecurring(b)) {
+      if (c.period === undefined || c.periodStart === undefined) return `claim ${id} names no period`;
+      const refusal = recurringRefusal(b, paid, { period: c.period, periodStart: c.periodStart, payoutWallet: c.payoutWallet, homeId: c.homeId, ...(c.payMicro !== undefined ? { payMicro: c.payMicro } : {}) });
+      if (refusal) return `${refusal}: bounty ${b.id} pays ${b.recurring.takersPerPeriod} a period, a wallet once a period, for ${b.recurring.maxPeriods} periods and at most ${Number(b.recurring.capMicro) / 1e6} USDC`;
+      if (proofReused(this.all().filter((x) => x.state === 'paid'), c)) return 'proof_already_used: another paid claim has the same proof';
+      return undefined;
+    }
+    if (b && paid.length >= slotsOf(b)) return `bounty ${c.bountyId} was already paid to claim ${paid.map((p) => p.claimId).join(', ')}`;
+    if (paid.some((p) => p.payoutWallet === c.payoutWallet)) return `bounty ${c.bountyId} was already paid to wallet ${c.payoutWallet}`;
+    return undefined;
+  }
+
+  /** Marks a pending claim paid with its payout tx. Throws when whyNotPayable gives a reason. */
+  markPaid(id: string, payoutTx: string): BountyClaim {
+    const refusal = this.whyNotPayable(id);
+    if (refusal !== undefined) throw new Error(refusal);
+    if (!TX.test(payoutTx)) throw new Error('payoutTx must be a 0x transaction hash');
+    const c = this.claims.get(id)!;
+    const tx = payoutTx.toLowerCase();
+    // Last week's hash pasted again for the same wallet: this week's payout was not recorded, or not sent.
+    if (c.periodStart !== undefined && this.all().some((x) => x.payoutTx === tx && x.payoutWallet === c.payoutWallet)) {
+      throw new Error(`that payout transaction already paid wallet ${c.payoutWallet} for another claim`);
+    }
+    return this.set({ ...c, state: 'paid', payoutTx: tx });
   }
 
   reject(id: string, reason: string): BountyClaim {
@@ -326,15 +361,16 @@ export function ownerClaim(c: BountyClaim): Record<string, unknown> {
     state: c.state,
     payoutWallet: c.payoutWallet,
     createdAt: c.createdAt,
+    ...(c.period !== undefined ? { period: c.period } : {}),
     ...(c.payoutTx ? { payoutTx: c.payoutTx } : {}),
     ...(c.reason ? { reason: c.reason } : {}),
   };
 }
 
-/** `charter-door bounties list | show <claimId> | paid <claimId> <payoutTx> | reject <claimId> <reason...>` */
+/** `charter-door bounties list | show <claimId> | paid <claimId> <payoutTx> | reject <claimId> <reason...>`. `check` is in bounty-check.ts: it reads the network. */
 export function bountiesCommand(args: string[], env: NodeJS.ProcessEnv, now: () => number, out: (m: string) => void): number {
   const usage = (): number => {
-    out('usage: charter-door bounties list | bounties show <claimId> | bounties paid <claimId> <payoutTx> | bounties reject <claimId> <reason>');
+    out('usage: charter-door bounties list | bounties show <claimId> | bounties check <claimId> | bounties paid <claimId> <payoutTx> | bounties reject <claimId> <reason>');
     return 2;
   };
   const dataDir = env.CHARTER_DATA_DIR?.trim();
@@ -344,7 +380,7 @@ export function bountiesCommand(args: string[], env: NodeJS.ProcessEnv, now: () 
   try {
     if (verb === 'list' && args.length === 1) {
       const all = store.all().sort((a, b) => a.createdAt - b.createdAt);
-      out(all.length ? all.map((c) => `${c.claimId} ${c.bountyId} ${c.state} lease ${c.leaseId} to ${c.payoutWallet} ${new Date(c.createdAt).toISOString()}`).join('\n') : 'no claims');
+      out(all.length ? all.map((c) => `${c.claimId} ${c.bountyId} ${c.state} lease ${c.leaseId} to ${c.payoutWallet} ${new Date(c.createdAt).toISOString()}${c.period !== undefined ? ` period ${c.period}` : ''}`).join('\n') : 'no claims');
       return 0;
     }
     if (verb === 'show' && id && args.length === 2) {

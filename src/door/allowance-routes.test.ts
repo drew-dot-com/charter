@@ -370,6 +370,9 @@ test('GET /v1/biller/homes/:homeId reports newest lease, its offer, host and liv
   const g = s.grants.add({ name: 'Ada', pitch: 'p', sshKeys: NKEY, image: 'charter-home' } as never, 't');
   s.grants.update(g.grantId, { state: 'approved_waiting' });
   j = (await (await s.bill('GET', url)).json()) as Record<string, unknown>;
+  assert.equal(j.grantLive, false, 'a grant waiting for a place pays nothing, so the allowance goes on paying');
+  s.grants.update(g.grantId, { state: 'active' });
+  j = (await (await s.bill('GET', url)).json()) as Record<string, unknown>;
   assert.equal(j.grantLive, true);
   const none = (await (await s.bill('GET', `/v1/biller/homes/${homeIdOf(normalizeSshKeys([KEY2])!)}`)).json()) as Record<string, unknown>;
   assert.deepEqual(none, { leaseId: null, offerId: null, hostKnown: false, grantLive: false });
@@ -575,7 +578,10 @@ test('GET /v1/leases/:id names the allowance or grant that pays it, so the home\
     s.allowances.update(a.allowanceId, { state: 'stopping' });
     s.allowances.update(a.allowanceId, { state: 'ended', endReason: 'cancelled' });
     assert.equal(await paidBy(), undefined);
-    const g = await activeGrant(s, 1);
+    const g = s.grants.add({ name: 'Ada', pitch: 'p', sshKeys: NKEY, image: 'charter-home' } as never, 'tok');
+    s.grants.update(g.grantId, { state: 'approved_waiting' });
+    assert.equal(await paidBy(), undefined, 'a grant waiting for a place pays nothing: renew must go on');
+    s.grants.update(g.grantId, { state: 'active', paidHours: 1, leaseId: LEASE });
     assert.equal(await paidBy(), 'grant');
     s.grants.update(g.grantId, { state: 'completed' });
     assert.equal(await paidBy(), undefined);

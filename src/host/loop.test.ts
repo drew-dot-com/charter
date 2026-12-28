@@ -445,6 +445,25 @@ test('reconcile re-creates a paid home whose container is gone and counts the re
   assert.equal(store.get('h')!.restarts, 1);
 });
 
+test('reconcile stamps startedAt when restarting a paid home whose startedAt was unset, so windowTick tends access', async () => {
+  const store = new LeaseStore();
+  store.put(homeLease({ id: 'h', startedAt: undefined }));
+  const homes = homeStore({ homeId: HOME_ID, paidOnce: true });
+  let tended = 0;
+  const { r } = fakeRunner({
+    alive: async () => false,
+    ensureHome: async (id) => ({ homeId: id, port: 22000, createdAt: 0, paidOnce: true }),
+    homeAccess: async () => (tended++, { onion: 'restarted.onion' }),
+  });
+  await reconcile({ store, runner: r, homes, now: () => T0 + 1000 });
+  assert.equal(store.get('h')!.restarts, 1);
+  assert.equal(store.get('h')!.startedAt, T0 + 1000);
+
+  await windowTick({ store, runner: r, homes, now: () => T0 + 2000 });
+  assert.equal(tended, 1);
+  assert.deepEqual(store.get('h')!.access, { onion: 'restarted.onion' });
+});
+
 test('reconcile closes a home it cannot re-create as host_restart, keeping a paid disk', async () => {
   const store = new LeaseStore();
   store.put(homeLease({ id: 'h' }));
@@ -766,12 +785,22 @@ test('homesFree counts only live home leases', () => {
   store.put(homeLease({ id: 'h1' }));
   store.put(homeLease({ id: 'h2', state: 'closed', closedReason: 'host_restart' }));
   store.put(lease({ id: 'j1', job: { image: 'python:3.12', args: {} } }));
-  assert.equal(homesFree(store, 2), 1);
-  assert.equal(homesFree(store, 1), 0);
-  assert.equal(homesFree(store, 0), 0);
-  assert.equal(homesFree(store, 4, 1), 1, 'no more than the disks that fit');
-  assert.equal(homesFree(store, 4, 0), 0);
-  assert.equal(homesFree(store, 2, 9), 1, 'and no more than the slots');
+  assert.equal(homesFree(store, 2, 9), 1);
+  assert.equal(homesFree(store, 1, 9), 0);
+  assert.equal(homesFree(store, 0, 9), 0);
+  assert.equal(homesFree(store, 4, 9, 1), 1, 'no more than the disks that fit');
+  assert.equal(homesFree(store, 4, 9, 0), 0);
+  assert.equal(homesFree(store, 2, 9, 9), 1, 'and no more than the slots');
+});
+
+test('homesFree counts no home that a job has taken the lease slot of', () => {
+  const store = new LeaseStore();
+  for (const id of ['h1', 'h2', 'h3', 'h4', 'h5']) store.put(homeLease({ id }));
+  assert.equal(homesFree(store, 6, 6), 1);
+  store.put(lease({ id: 'j1', job: { image: 'python:3.12', args: {} } }));
+  assert.equal(homesFree(store, 6, 6), 0, 'five homes and a job fill six lease slots');
+  assert.equal(homesFree(store, 6, 5), 0, 'never below 0');
+  assert.equal(homesFree(store, 6, 7), 1);
 });
 
 test('windowTick stores no https address for a home lease opened with WEB=0', async () => {
@@ -779,12 +808,14 @@ test('windowTick stores no https address for a home lease opened with WEB=0', as
   const base = homeLease({ id: 'h' });
   store.put({ ...base, job: { ...base.job, args: { ...base.job.args, WEB: '0' } } });
   store.put(homeLease({ id: 'g', homeId: 'b'.repeat(16) }));
+  store.put({ ...base, id: 's', homeId: 'c'.repeat(16), job: { ...base.job, args: { ...base.job.args, WEB: 'static' } } });
   const homes = homeStore({ homeId: HOME_ID });
   const SSH = { host: '37.27.86.235', port: 22000, user: 'tenant' };
   const { r } = fakeRunner({ homeAccess: async () => ({ ssh: SSH, http: { url: 'https://h.example', port: 8080 } }) });
   await windowTick({ store, runner: r, homes, now: () => T0 + 1000 });
   assert.deepEqual(store.get('h')!.access, { ssh: SSH }, 'WEB=0: SSH only');
   assert.deepEqual(store.get('g')!.access, { ssh: SSH, http: { url: 'https://h.example', port: 8080 } }, 'any other home keeps its https address');
+  assert.deepEqual(store.get('s')!.access, { ssh: SSH, http: { url: 'https://h.example', port: 8080, static: true } }, 'WEB=static: the address, marked static');
 });
 
 test('homeSweep running during stop or retireHome cannot delete a newly paid home\'s disk', async () => {

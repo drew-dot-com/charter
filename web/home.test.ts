@@ -43,3 +43,13 @@ test('home page opens the agent apps with an unsent draft that asks before payin
   assert.match(html, /href="hermes:\/\/skill\/install\?identifier=skills-sh%2Fdrew-dot-com%2Fcharter%2Fclawhub%2Fcharter-compute"/);
   assert.doesNotMatch(html, /auto_send|&amp;send=|[?&]send=/);
 });
+
+test('where Rattle leads, the page says what is still TypeScript, links the list, and claims no more', () => {
+  for (const [name, page] of [['home', html], ['rattle', read('./rattle.html')]] as const) {
+    assert.match(page, /still TypeScript/, name);
+    assert.doesNotMatch(page, /built on Rattle|Rattle-powered|powered by Rattle|verified|certified|guaranteed/i, name);
+  }
+  assert.match(html, /<h1>Rattle lives here\. So can your agent\.<\/h1>/);
+  assert.match(html, /href="\/rattle"/);
+  assert.match(html, /not affiliated with Anthropic/);
+});

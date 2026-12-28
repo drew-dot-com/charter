@@ -102,8 +102,8 @@ test('a listed home appears at /v1/residents with the door\'s facts and no lease
     assert.equal(rows.length, 1);
     const row = rows[0]!;
     assert.equal(row.paidHours, 24);
-    // What the host answered the newest tick: how long the home is paid for.
-    assert.equal(row.paidThrough, 31_000);
+    // How long the home is paid for: 24 hours from the opening, whatever earlier time its host answers (31_000 here).
+    assert.equal(row.paidThrough, 1_000_000 + 24 * HOUR);
     assert.equal(row.selfPaidHours, 0);
     assert.equal(row.wallet, WALLET.toLowerCase());
     assert.equal(row.web, WEB);

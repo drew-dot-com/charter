@@ -1,0 +1,391 @@
+-- The lines: how a question is read and an answer is written.
+
+from Rattle.core.specs.Numbers.Decimal use digit, of_natural
+from Rattle.job.specs.Ranges use Question, question
+from Rattle.job.specs.Ranges use decide as decide_ranges
+from Rattle.job.specs.Deposit use decide as decide_deposit
+from Rattle.job.specs.Deposit use question as deposit_question
+from Rattle.job.specs.Timeout use decide as decide_timeout
+from Rattle.job.specs.Grant use decide_commitment, decide_day_cap
+from Rattle.job.specs.Pull use decide_pull
+from Rattle.job.specs.Payout use decide_payout
+from Rattle.job.specs.Sweep use decide_sweep
+from Rattle.job.specs.Paid use decide_paid
+from Rattle.job.specs.Risk use decide_risk
+from Rattle.job.specs.Refund use decide_refund
+from Rattle.job.specs.Floor use asleep_for, decide_floor
+from Rattle.job.specs.Tick use decide
+from Rattle.job.types use
+    AllKept, AlreadySent, Amount, Ask, Big, Charged, Credited, DepositBig, Deposited, Give, GrantBig, GrantCap, GrantInput, GrantOk, Granted, Holds,
+    InCap, Late, LostBig, Many, NoCredit, NoRate, Order, OverCap, Paid, PastCap, Pay, Price, Pull, PullBig, Pulled, Ranged,
+    Refund, Refunded, Risk, RiskBig, Risked, Short, Show, ShowBig, Shown, Sign, StillOpen, Sweep, SweepBig, Swept, Take, Timed, TooBig, UnderMin, Until, UntilBig, Verdict
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, leb, length, ltb, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌
+from native.List use get_or
+from text.TextBytes use bytes
+
+-- ---- What a question means
+
+abbrev pub Fits : Ask → Type 0
+Fits ask =
+    ask.id < 2 ^ 64 × ask.price < 2 ^ 64 × ask.amount < 2 ^ 64
+    × ask.start < 2 ^ 64 × ask.charged < 2 ^ 64 × ask.unanswered < 2 ^ 64
+
+-- `1 <id> <price> <amount> <start> <charged> <unanswered>`
+abbrev pub written : Ask → List ℕ
+written ask =
+    of_natural 1 ++ 32 ∷ of_natural ask.id ++ 32 ∷ of_natural ask.price ++ 32 ∷ of_natural ask.amount
+    ++ 32 ∷ of_natural ask.start ++ 32 ∷ of_natural ask.charged ++ 32 ∷ of_natural ask.unanswered
+
+abbrev pub IsWritten : List ℕ → Ask → Type 0
+IsWritten line ask = (line ≡ written ask) × Fits ask
+
+-- ---- Reading it, a byte at a time. `read_ask` in src/main.rt has a contract that says it agrees with `IsWritten`.
+
+-- The numbers before the last space, and the one after it.
+pub record Seen : Type 0 where
+  pub done : List ℕ
+  pub last : Option ℕ
+
+abbrev pub longer : (last : Option ℕ) (d : ℕ) → Option ℕ
+longer None d = Some d
+longer (Some n) d = cond (ltb 0 n && ltb (n * 10 + d) (2 ^ 64)) (Some (n * 10 + d)) None
+
+abbrev pub see : (done : List ℕ) (last : Option ℕ) (byte : ℕ) → Option Seen
+see done last byte =
+    cond (eqb byte 32)
+      (elim last [ None ↦ None | Some n ↦ Some (record { done = done ++ [ n ]; last = None }) ])
+      (cond (leb (digit 0) byte && leb byte (digit 9))
+        (elim (longer last (byte - digit 0)) [
+          | None ↦ None
+          | Some n ↦ Some (record { done = done; last = Some n })
+        ])
+        None)
+
+abbrev pub see_all : (done : List ℕ) (last : Option ℕ) → List ℕ → Option Seen
+see_all done last [] = Some (record { done = done; last = last })
+see_all done last (byte ∷ rest) =
+    elim (see done last byte) [ None ↦ None | Some seen ↦ see_all seen.done seen.last rest ]
+
+abbrev pub ask_of : (numbers : List ℕ) → Option Ask
+ask_of [ version, id, price, amount, start, charged, unanswered ] =
+    cond (eqb version 1)
+      (Some (record {
+        id = id; price = price; amount = amount; start = start; charged = charged; unanswered = unanswered
+      }))
+      None
+ask_of _ = None
+
+abbrev pub finish : Option Seen → Option Ask
+finish None = None
+finish (Some seen) = elim seen.last [ None ↦ None | Some n ↦ ask_of (seen.done ++ [ n ]) ]
+
+abbrev pub read_ask : List ℕ → Option Ask
+read_ask line = finish (see_all [] None line)
+
+-- ---- Answers
+
+abbrev pub verdict_text : Verdict → List ℕ
+verdict_text (Sign voucher) = bytes "sign " ++ of_natural voucher
+verdict_text Amount = bytes "no amount"
+verdict_text Charged = bytes "no charged"
+verdict_text TooBig = bytes "no too_big"
+
+abbrev pub unread : List ℕ
+unread = bytes "1 0 no unreadable\n"
+
+abbrev pub reply : Option Ask → List ℕ
+reply None = unread
+reply (Some ask) = bytes "1 " ++ of_natural ask.id ++ 32 ∷ verdict_text (decide ask) ++ [ 10 ]
+
+-- ---- Kind 2: `2 <id> <price> <elsewhere> <floor> <voucher> <late> <n> <from1> <to1> ... <fromN> <toN>`
+
+-- Every number of a line, read as `read_ask` reads them.
+abbrev pub numbers : List ℕ → Option (List ℕ)
+numbers line = elim (see_all [] None line) [
+  | None ↦ None
+  | Some seen ↦ elim seen.last [ None ↦ None | Some n ↦ Some (seen.done ++ [ n ]) ]
+]
+
+-- The i-th number, counted from 0.
+abbrev pub field : List ℕ → ℕ → ℕ
+field numbers i = get_or numbers i 0
+
+-- Kind 2, with n parts after its eight first numbers.
+abbrev pub is_ranges : List ℕ → Bool
+is_ranges numbers = leb 8 (length numbers) && eqb (field numbers 0) 2 && eqb (length numbers - 8) (field numbers 7 * 2)
+
+abbrev pub ranges_question : List ℕ → Question
+ranges_question numbers =
+    question (field numbers 2) (field numbers 3) (field numbers 4) (field numbers 5) (field numbers 6) (drop 8 numbers)
+
+abbrev pub ranged_text : Ranged → List ℕ
+ranged_text (Take owned) = bytes "take " ++ of_natural owned
+ranged_text Late = bytes "no late"
+ranged_text Price = bytes "no price"
+ranged_text Order = bytes "no order"
+ranged_text Many = bytes "no many"
+ranged_text Big = bytes "no too_big"
+
+abbrev pub reply_ranges : Option (List ℕ) → List ℕ
+reply_ranges None = unread
+reply_ranges (Some numbers) =
+    cond (is_ranges numbers)
+      (bytes "2 " ++ of_natural (field numbers 1) ++ 32 ∷ ranged_text (decide_ranges (ranges_question numbers)) ++ [ 10 ])
+      unread
+
+-- ---- Kind 3: `3 <id> <deposit> <cap> <tier> <locked>`
+
+abbrev pub is_deposit : List ℕ → Bool
+is_deposit numbers = eqb (length numbers) 6 && eqb (field numbers 0) 3
+
+abbrev pub deposited_text : Deposited → List ℕ
+deposited_text (Give amount) = bytes "give " ++ of_natural amount
+deposited_text Holds = bytes "no host"
+deposited_text PastCap = bytes "no cap"
+deposited_text DepositBig = bytes "no too_big"
+
+abbrev pub reply_deposit : Option (List ℕ) → List ℕ
+reply_deposit None = unread
+reply_deposit (Some numbers) =
+    cond (is_deposit numbers)
+      (bytes "3 " ++ of_natural (field numbers 1) ++ 32
+        ∷ deposited_text
+            (decide_deposit (deposit_question (field numbers 2) (field numbers 3) (field numbers 4) (field numbers 5)))
+        ++ [ 10 ])
+      unread
+
+-- ---- Kind 4: `4 <id> <spent> <lost> <cap>`
+
+abbrev pub is_timeout : List ℕ → Bool
+is_timeout numbers = eqb (length numbers) 5 && eqb (field numbers 0) 4
+
+abbrev pub timed_text : Timed → List ℕ
+timed_text InCap = bytes "ok"
+timed_text OverCap = bytes "no cap"
+timed_text LostBig = bytes "no too_big"
+
+abbrev pub reply_timeout : Option (List ℕ) → List ℕ
+reply_timeout None = unread
+reply_timeout (Some numbers) =
+    cond (is_timeout numbers)
+      (bytes "4 " ++ of_natural (field numbers 1) ++ 32
+        ∷ timed_text (decide_timeout (field numbers 2) (field numbers 3) (field numbers 4)) ++ [ 10 ])
+      unread
+
+-- ---- Kinds 5 and 6: `5 <id> <spent> <live> <tick> <cost>` and `6 <id> <balance> <hours> <tick>`
+
+abbrev pub granted_text : Granted → List ℕ
+granted_text GrantOk = bytes "ok"
+granted_text GrantCap = bytes "no cap"
+granted_text GrantInput = bytes "no input"
+granted_text GrantBig = bytes "no too_big"
+
+abbrev pub is_day_cap : List ℕ → Bool
+is_day_cap numbers = eqb (length numbers) 6 && eqb (field numbers 0) 5
+
+abbrev pub reply_day_cap : Option (List ℕ) → List ℕ
+reply_day_cap None = unread
+reply_day_cap (Some numbers) =
+    cond (is_day_cap numbers)
+      (bytes "5 " ++ of_natural (field numbers 1) ++ 32
+        ∷ granted_text (decide_day_cap (field numbers 2) (field numbers 3) (field numbers 4) (field numbers 5)) ++ [ 10 ])
+      unread
+
+abbrev pub is_commitment : List ℕ → Bool
+is_commitment numbers = eqb (length numbers) 5 && eqb (field numbers 0) 6
+
+abbrev pub reply_commitment : Option (List ℕ) → List ℕ
+reply_commitment None = unread
+reply_commitment (Some numbers) =
+    cond (is_commitment numbers)
+      (bytes "6 " ++ of_natural (field numbers 1) ++ 32
+        ∷ granted_text (decide_commitment (field numbers 2) (field numbers 3) (field numbers 4)) ++ [ 10 ])
+      unread
+
+-- ---- Kind 7: `7 <id> <credit> <tick> <remaining>`
+
+abbrev pub pulled_text : Pulled → List ℕ
+pulled_text (Pull amount) = bytes "pull " ++ of_natural amount
+pulled_text PullBig = bytes "no too_big"
+
+abbrev pub is_pull : List ℕ → Bool
+is_pull numbers = eqb (length numbers) 5 && eqb (field numbers 0) 7
+
+abbrev pub reply_pull : Option (List ℕ) → List ℕ
+reply_pull None = unread
+reply_pull (Some numbers) =
+    cond (is_pull numbers)
+      (bytes "7 " ++ of_natural (field numbers 1) ++ 32
+        ∷ pulled_text (decide_pull (field numbers 2) (field numbers 3) (field numbers 4)) ++ [ 10 ])
+      unread
+
+-- ---- Kind 8: `8 <id> <owed> <left> <min> <balance> <keep>`
+
+abbrev pub paid_text : Paid → List ℕ
+paid_text (Pay amount) = bytes "pay " ++ of_natural amount
+paid_text UnderMin = bytes "no min"
+paid_text Short = bytes "no short"
+
+abbrev pub is_payout : List ℕ → Bool
+is_payout numbers = eqb (length numbers) 7 && eqb (field numbers 0) 8
+
+abbrev pub reply_payout : Option (List ℕ) → List ℕ
+reply_payout None = unread
+reply_payout (Some numbers) =
+    cond (is_payout numbers)
+      (bytes "8 " ++ of_natural (field numbers 1) ++ 32
+        ∷ paid_text
+            (decide_payout (field numbers 2) (field numbers 3) (field numbers 4) (field numbers 5) (field numbers 6))
+        ++ [ 10 ])
+      unread
+
+-- ---- Kind 9: `9 <id> <balance> <keep> <reserve>`
+
+abbrev pub swept_text : Swept → List ℕ
+swept_text (Sweep amount) = bytes "send " ++ of_natural amount
+swept_text AllKept = bytes "no nothing"
+swept_text SweepBig = bytes "no too_big"
+
+abbrev pub is_sweep : List ℕ → Bool
+is_sweep numbers = eqb (length numbers) 5 && eqb (field numbers 0) 9
+
+abbrev pub reply_sweep : Option (List ℕ) → List ℕ
+reply_sweep None = unread
+reply_sweep (Some numbers) =
+    cond (is_sweep numbers)
+      (bytes "9 " ++ of_natural (field numbers 1) ++ 32
+        ∷ swept_text (decide_sweep (field numbers 2) (field numbers 3) (field numbers 4)) ++ [ 10 ])
+      unread
+
+-- ---- Kind 10: `10 <id> <from> <interval> <rate>`
+
+abbrev pub credited_text : Credited → List ℕ
+credited_text (Until until) = bytes "until " ++ of_natural until
+credited_text NoRate = bytes "no rate"
+credited_text UntilBig = bytes "no too_big"
+
+abbrev pub is_paid : List ℕ → Bool
+is_paid numbers = eqb (length numbers) 5 && eqb (field numbers 0) 10
+
+abbrev pub reply_paid : Option (List ℕ) → List ℕ
+reply_paid None = unread
+reply_paid (Some numbers) =
+    cond (is_paid numbers)
+      (bytes "10 " ++ of_natural (field numbers 1) ++ 32
+        ∷ credited_text (decide_paid (field numbers 2) (field numbers 3) (field numbers 4)) ++ [ 10 ])
+      unread
+
+-- ---- Kind 11: `11 <id> <before> <deposited1> <charged1> ... <depositedN> <chargedN>`
+
+abbrev pub risked_text : Risked → List ℕ
+risked_text (Risk total) = bytes "risk " ++ of_natural total
+risked_text RiskBig = bytes "no too_big"
+
+abbrev pub is_risk : List ℕ → Bool
+is_risk numbers = leb 3 (length numbers) && eqb (field numbers 0) 11 && eqb ((length numbers - 3) % 2) 0
+
+abbrev pub reply_risk : Option (List ℕ) → List ℕ
+reply_risk None = unread
+reply_risk (Some numbers) =
+    cond (is_risk numbers)
+      (bytes "11 " ++ of_natural (field numbers 1) ++ 32
+        ∷ risked_text (decide_risk (field numbers 2) (drop 3 numbers)) ++ [ 10 ])
+      unread
+
+-- ---- Kind 12: `12 <id> <credit> <closed> <sent>`
+
+abbrev pub refunded_text : Refunded → List ℕ
+refunded_text (Refund amount) = bytes "refund " ++ of_natural amount
+refunded_text StillOpen = bytes "no open"
+refunded_text AlreadySent = bytes "no sent"
+refunded_text NoCredit = bytes "no nothing"
+
+abbrev pub is_refund : List ℕ → Bool
+is_refund numbers = eqb (length numbers) 5 && eqb (field numbers 0) 12
+
+abbrev pub reply_refund : Option (List ℕ) → List ℕ
+reply_refund None = unread
+reply_refund (Some numbers) =
+    cond (is_refund numbers)
+      (bytes "12 " ++ of_natural (field numbers 1) ++ 32
+        ∷ refunded_text (decide_refund (field numbers 2) (field numbers 3) (field numbers 4)) ++ [ 10 ])
+      unread
+
+-- ---- Kind 13: `13 <id> <opened> <interval> <ticks> <slept> <since> <wake> <every> <awake> <now> <resting> <said>`
+
+abbrev pub shown_text : Shown → List ℕ
+shown_text (Show until) = bytes "show " ++ of_natural until
+shown_text ShowBig = bytes "no too_big"
+
+abbrev pub is_floor : List ℕ → Bool
+is_floor numbers = eqb (length numbers) 13 && eqb (field numbers 0) 13
+
+-- The rule, asked with the line's own numbers.
+abbrev pub floor_of : List ℕ → Shown
+floor_of numbers =
+    decide_floor (field numbers 2) (field numbers 3) (field numbers 4)
+      (asleep_for (field numbers 5) (field numbers 6) (field numbers 7) (field numbers 8) (field numbers 9) (field numbers 10))
+      (field numbers 10) (field numbers 11) (field numbers 12)
+
+abbrev pub reply_floor : Option (List ℕ) → List ℕ
+reply_floor None = unread
+reply_floor (Some numbers) =
+    cond (is_floor numbers)
+      (bytes "13 " ++ of_natural (field numbers 1) ++ 32
+        ∷ shown_text (floor_of numbers) ++ [ 10 ])
+      unread
+
+-- ---- Which kind of question a line is
+
+-- Its first number, which ends at the first space. A line with no space has none.
+abbrev pub kind_from : (kind : Option ℕ) → List ℕ → Option ℕ
+kind_from _ [] = None
+kind_from kind (byte ∷ rest) =
+    cond (eqb byte 32) kind
+      (cond (leb (digit 0) byte && leb byte (digit 9))
+        (elim (longer kind (byte - digit 0)) [ None ↦ None | Some n ↦ kind_from (Some n) rest ])
+        None)
+
+abbrev pub kind_of : List ℕ → Option ℕ
+kind_of line = kind_from None line
+
+-- Each kind has its own answer. Kind 1 is the tick (specs/Tick.antt), kind 2 its ranges (specs/Ranges.antt), kind 3 a
+-- deposit (specs/Deposit.antt), kind 4 a deposit lost to a timeout (specs/Timeout.antt), kinds 5 and 6 the grant fund's
+-- day cap and commitment (specs/Grant.antt), kind 7 the allowance biller's pull (specs/Pull.antt), kind 8 a referral
+-- payout (specs/Payout.antt), kind 9 the daily sweep (specs/Sweep.antt), kind 10 a host's paid time (specs/Paid.antt),
+-- kind 11 the door's capital at risk (specs/Risk.antt), kind 12 the refund of an ended allowance (specs/Refund.antt),
+-- kind 13 the paid time a payer is shown (specs/Floor.antt); any other kind is unreadable.
+abbrev pub dispatch : List ℕ → List ℕ
+dispatch line = elim (kind_of line) [
+  | None ↦ unread
+  | Some kind ↦
+      cond (eqb kind 1) (reply (read_ask line))
+        (cond (eqb kind 2) (reply_ranges (numbers line))
+          (cond (eqb kind 3) (reply_deposit (numbers line))
+            (cond (eqb kind 4) (reply_timeout (numbers line))
+              (cond (eqb kind 5) (reply_day_cap (numbers line))
+                (cond (eqb kind 6) (reply_commitment (numbers line))
+                  (cond (eqb kind 7) (reply_pull (numbers line))
+                    (cond (eqb kind 8) (reply_payout (numbers line))
+                      (cond (eqb kind 9) (reply_sweep (numbers line))
+                        (cond (eqb kind 10) (reply_paid (numbers line))
+                          (cond (eqb kind 11) (reply_risk (numbers line))
+                            (cond (eqb kind 12) (reply_refund (numbers line))
+                              (cond (eqb kind 13) (reply_floor (numbers line)) unread))))))))))))
+]
+
+-- A line without its line feed.
+abbrev pub answer : List ℕ → List ℕ
+answer line = cond (ltb 512 (length line)) unread (dispatch line)
+
+-- The answers to all that was read, in order. `held` is the start of a line whose end has not come.
+abbrev pub answers : (held : List ℕ) → List ℕ → List ℕ
+answers _ [] = []
+answers held (byte ∷ rest) =
+    cond (eqb byte 10) (answer held ++ answers [] rest) (answers (held ++ [ byte ]) rest)
+
+abbrev pub held_after : (held : List ℕ) → List ℕ → List ℕ
+held_after held [] = held
+held_after held (byte ∷ rest) = cond (eqb byte 10) (held_after [] rest) (held_after (held ++ [ byte ]) rest)

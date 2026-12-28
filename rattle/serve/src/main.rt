@@ -1,0 +1,389 @@
+//! base-serve: the server of rattle/base with a few routes, and its client, to test them (src/rattle-base/server.test.ts and
+//! client.test.ts). Nothing else uses it.
+//!
+//!     base-serve <port> [head_ms body_ms idle_ms connections requests]
+//!
+//! It listens on 127.0.0.1 only, and first writes the port to its output, which Linux chooses if it is given as 0. It
+//! exits with 2 if its arguments are not these, or if it can't listen.
+//!
+//!     base-serve keep <folder> <port> [head_ms body_ms idle_ms connections requests]
+//!
+//! The same, with two routes more, which keep the JSON that they are sent in files of that folder (`Keeper`). They are there
+//! for scripts/rattle-base-soak.ts.
+//!
+//!     base-serve call
+//!     base-serve sign
+//!     base-serve descriptors
+//!
+//! These read JSON to the end of their input, make their calls, write one JSON object and a line feed, and exit with 0. `call` and
+//! `sign` take one object and make one call. An object has these members, all of them and no others, in any order:
+//!
+//!     call   {"tcp":"127.0.0.1:80", "host":"a", "method":"GET", "target":"/", "headers":[["name","value"]], "body":"", "ms":1000, "limit":1000}
+//!            with "unix", a path, or "tcp"
+//!         -> {"status":200, "headers":[["name","value"]], "body":"<hex>"}
+//!     sign   {"socket":"/path", "message":"text", "ms":1000}
+//!         -> {"signature":"0x.."}
+//!
+//! and either gives {"error":"NoAnswer"}, with the name of a `CallBad`. `descriptors` takes an array of objects as `call` does, makes
+//! all these calls 500 times over, and gives how many descriptors were open before and after, and what the last round gave:
+//!
+//!     {"before":4, "after":4, "last":[{"error":"Connect"}]}
+//!
+//! They exit with 2 for any other input or one over 16 MiB, and `call` and `sign` then call nobody. No contract speaks of any of this.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use std::env;
+use std::fs;
+use std::io;
+use std::net::{Ipv4Addr, TcpListener};
+use std::sync::{Arc, Mutex};
+
+mod base;
+
+use base::framed::{OUTPUT, write_all};
+use base::http::client::{CallBad, To, call, sign_with};
+use base::http::head::{Request, cut};
+use base::http::server::{Answer, Limits, serve};
+use base::json::{self, Json};
+use base::sha256::hex;
+use base::store;
+
+const INPUT: u32 = 0;
+
+/// The most bytes of input: 16 MiB.
+const LONGEST: usize = 16777216;
+
+// ---- The server
+
+/// What `POST /saved` and `POST /records` write. Both answer `{"ok":true}` once what they were sent is synced.
+#[derive(Drop)]
+struct Keeper {
+    /// `POST /saved` replaces it with the body, any JSON.
+    saved: String,
+    /// `POST /records` adds the body to it, an object or an array.
+    records: String,
+    /// `store` wants one writer for each file, and the server has a thread for each connection.
+    turn: Mutex<()>,
+}
+
+impl Keeper {
+    fn new(folder: &str) -> Keeper {
+        let mut saved = folder.to_string();
+        saved.push_str("/saved.json");
+        let mut records = folder.to_string();
+        records.push_str("/records.jsonl");
+        Keeper { saved, records, turn: Mutex::new(()) }
+    }
+
+    /// After a 500 what was sent may be in the file all the same, as `store` says.
+    #[unconfined]
+    fn keep(&self, is_record: bool, body: &[u8]) -> Answer {
+        let Ok(v) = json::read(body) else { return Answer::error(400, "bad_request"); };
+        if is_record && !matches!(v, Json::Arr(_) | Json::Obj(_)) {
+            return Answer::error(400, "bad_request");
+        }
+        let turn = self.turn.lock();
+        let kept = if is_record {
+            store::append(self.records.as_str(), &v)
+        } else {
+            let mut bytes: Vec<u8> = Vec::new();
+            json::write(&v, &mut bytes);
+            store::replace(self.saved.as_str(), bytes.as_slice())
+        };
+        drop(turn);
+        match kept {
+            Ok(()) => done(),
+            Err(_) => Answer::error(500, "internal"),
+        }
+    }
+}
+
+/// `{"ok":true}`.
+fn done() -> Answer {
+    let mut members: Vec<(String, Json)> = Vec::new();
+    members.push(("ok".to_string(), Json::Bool(true)));
+    Answer::json(200, &Json::Obj(members))
+}
+
+/// `HEAD` is answered as `GET` is, and the server leaves out the body, as Express does.
+#[unconfined]
+fn answer(request: &Request, body: &[u8], keeper: Option<&Keeper>) -> Answer {
+    let path = match cut(request.target.as_bytes(), b'?') {
+        Some((path, _)) => path,
+        None => request.target.as_bytes(),
+    };
+    let method = request.method.as_str();
+    if path == b"/v1/health" && (method == "GET" || method == "HEAD") {
+        return done();
+    }
+    if path == b"/echo" && method == "POST" {
+        return match json::read(body) {
+            Ok(v) => Answer::json(200, &v),
+            Err(_) => Answer::error(400, "bad_request"),
+        };
+    }
+    if let Some(keeper) = keeper {
+        if method == "POST" && (path == b"/saved" || path == b"/records") {
+            return keeper.keep(path == b"/records", body);
+        }
+    }
+    Answer::error(404, "not_found")
+}
+
+/// What to serve: the folder of the `Keeper` if there is one, the port and the limits, as the arguments say. The program's
+/// own name is the first.
+fn read_arguments() -> Option<(Option<String>, u16, Limits)> {
+    let mut numbers: Vec<u64> = Vec::new();
+    let mut folder: Option<String> = None;
+    let mut arguments = env::args();
+    let _ = arguments.next_bytes()?;
+    let mut is_first = true;
+    while let Some(bytes) = arguments.next_bytes() {
+        let Ok(text) = str::from_utf8(bytes) else { return None; };
+        if is_first && text == "keep" {
+            is_first = false;
+            let Ok(name) = str::from_utf8(arguments.next_bytes()?) else { return None; };
+            folder = Some(name.to_string());
+            continue;
+        }
+        is_first = false;
+        let Ok(number) = text.parse::<u64>() else { return None; };
+        numbers.push(number);
+    }
+    let mut limits = Limits::usual();
+    let port = match numbers.as_slice() {
+        &[port] => port,
+        &[port, head_ms, body_ms, idle_ms, connections, requests] => {
+            limits.head_ms = head_ms;
+            limits.body_ms = body_ms;
+            limits.idle_ms = idle_ms;
+            let Ok(connections) = usize::try_from(connections) else { return None; };
+            limits.connections = connections;
+            let Ok(requests) = usize::try_from(requests) else { return None; };
+            limits.requests = requests;
+            port
+        }
+        _ => return None,
+    };
+    let Ok(port) = u16::try_from(port) else { return None; };
+    Some((folder, port, limits))
+}
+
+/// Serves until it is stopped. It returns only when it can't.
+#[unconfined]
+fn listen(folder: Option<String>, port: u16, limits: Limits) {
+    let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)) else { return; };
+    let Ok(address) = listener.local_addr() else { return; };
+    let mut line = address.port().to_string();
+    line.push('\n');
+    if write_all(OUTPUT, line.as_bytes()).is_ok() {
+        let keeper = match folder {
+            Some(folder) => Some(Keeper::new(folder.as_str())),
+            None => None,
+        };
+        let handler = move |request: &Request, body: Option<&[u8]>| body.map(|body| answer(request, body, keeper.as_ref()));
+        let _ = serve(listener, limits, Arc::new(handler));
+    }
+}
+
+// ---- The client
+
+/// Makes the call that the input asks for, and gives what to write. None if it asks for none.
+#[unconfined]
+fn make_call(input: &Json) -> Option<Json> {
+    let Json::Obj(members) = input else { return None; };
+    let members = members.as_slice();
+    // Each is found below, so there is no other, and none comes twice.
+    if members.len() != 8 {
+        return None;
+    }
+    let to = match text(members, "tcp") {
+        Some(address) => To::Tcp(address),
+        None => To::Unix(text(members, "unix")?),
+    };
+    let Json::Arr(items) = member(members, "headers")? else { return None; };
+    let mut headers: Vec<(&str, &str)> = Vec::new();
+    for item in items {
+        let Json::Arr(pair) = item else { return None; };
+        let [Json::Str(name), Json::Str(value)] = pair.as_slice() else { return None; };
+        headers.push((name.as_str(), value.as_str()));
+    }
+    let Ok(limit) = usize::try_from(number(members, "limit")?) else { return None; };
+    let made = call(
+        to,
+        text(members, "host")?,
+        text(members, "method")?,
+        text(members, "target")?,
+        headers.as_slice(),
+        text(members, "body")?.as_bytes(),
+        number(members, "ms")?,
+        limit,
+    );
+    let it = match made {
+        Ok(it) => it,
+        Err(bad) => return Some(failed(bad)),
+    };
+    let mut pairs: Vec<Json> = Vec::new();
+    for (name, value) in it.headers {
+        let mut pair: Vec<Json> = Vec::new();
+        pair.push(Json::Str(name));
+        pair.push(Json::Str(value));
+        pairs.push(Json::Arr(pair));
+    }
+    let mut out: Vec<(String, Json)> = Vec::new();
+    out.push(("status".to_string(), Json::Int(it.status as i64)));
+    out.push(("headers".to_string(), Json::Arr(pairs)));
+    out.push(("body".to_string(), Json::Str(hex(it.body.as_slice()))));
+    Some(Json::Obj(out))
+}
+
+/// The same for a signature.
+#[unconfined]
+fn make_signature(input: &Json) -> Option<Json> {
+    let Json::Obj(members) = input else { return None; };
+    let members = members.as_slice();
+    if members.len() != 3 {
+        return None;
+    }
+    match sign_with(text(members, "socket")?, text(members, "message")?, number(members, "ms")?) {
+        Ok(it) => Some(object("signature", it.as_str())),
+        Err(bad) => Some(failed(bad)),
+    }
+}
+
+/// Makes many calls in this one process, and counts the descriptors that are open before and after.
+#[unconfined]
+fn count_descriptors(input: &Json) -> Option<Json> {
+    let Json::Arr(items) = input else { return None; };
+    let before = open_descriptors()?;
+    let mut last: Vec<Json> = Vec::new();
+    let mut round = 0;
+    while round < 500 {
+        last.clear();
+        for item in items {
+            last.push(make_call(item)?);
+        }
+        round += 1;
+    }
+    let mut out: Vec<(String, Json)> = Vec::new();
+    out.push(("before".to_string(), Json::Int(before as i64)));
+    out.push(("after".to_string(), Json::Int(open_descriptors()? as i64)));
+    out.push(("last".to_string(), Json::Arr(last)));
+    Some(Json::Obj(out))
+}
+
+/// The one that reads the folder is among them.
+#[unconfined]
+fn open_descriptors() -> Option<u32> {
+    let Ok(entries) = fs::read_dir("/proc/self/fd") else { return None; };
+    let mut count: u32 = 0;
+    for entry in entries {
+        if entry.is_err() {
+            return None;
+        }
+        count = count.saturating_add(1);
+    }
+    Some(count)
+}
+
+fn failed(bad: CallBad) -> Json {
+    object("error", match bad {
+        CallBad::Connect => "Connect",
+        CallBad::NotSent => "NotSent",
+        CallBad::NoAnswer => "NoAnswer",
+        CallBad::Head => "Head",
+        CallBad::Body => "Body",
+        CallBad::Over => "Over",
+    })
+}
+
+/// An object with one member, a string.
+fn object(name: &str, value: &str) -> Json {
+    let mut members: Vec<(String, Json)> = Vec::new();
+    members.push((name.to_string(), Json::Str(value.to_string())));
+    Json::Obj(members)
+}
+
+fn member<'a>(members: &'a [(String, Json)], wanted: &str) -> Option<&'a Json> {
+    for (name, value) in members {
+        if name.as_str() == wanted {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn text<'a>(members: &'a [(String, Json)], wanted: &str) -> Option<&'a str> {
+    let Json::Str(it) = member(members, wanted)? else { return None; };
+    Some(it.as_str())
+}
+
+fn number(members: &[(String, Json)], wanted: &str) -> Option<u64> {
+    let Json::Int(it) = member(members, wanted)? else { return None; };
+    let Ok(it) = u64::try_from(*it) else { return None; };
+    Some(it)
+}
+
+/// All of the input. None if it can't be read, or is too long.
+#[unconfined]
+fn read_input() -> Option<Vec<u8>> {
+    let mut buffer = [0; 4096];
+    let mut bytes: Vec<u8> = Vec::new();
+    loop {
+        let Ok(count) = io::read(INPUT, &mut buffer) else { return None; };
+        if count == 0 {
+            return Some(bytes);
+        }
+        bytes.extend_from_slice(buffer.split_at(count).0);
+        if bytes.len() > LONGEST {
+            return None;
+        }
+    }
+}
+
+/// Runs the command of this name, and says whether it wrote an answer. None if there is no such command.
+#[unconfined]
+fn ask(name: &[u8]) -> Option<bool> {
+    if name != b"call" && name != b"sign" && name != b"descriptors" {
+        return None;
+    }
+    let Some(input) = read_input() else { return Some(false); };
+    let Ok(input) = json::read(input.as_slice()) else { return Some(false); };
+    let made = if name == b"call" {
+        make_call(&input)
+    } else if name == b"sign" {
+        make_signature(&input)
+    } else {
+        count_descriptors(&input)
+    };
+    let Some(it) = made else { return Some(false); };
+    let mut out: Vec<u8> = Vec::new();
+    json::write(&it, &mut out);
+    out.push(b'\n');
+    Some(write_all(OUTPUT, out.as_slice()).is_ok())
+}
+
+/// The argument, if there is only one. The program's own name is the first.
+fn only_argument() -> Option<&'static [u8]> {
+    let mut arguments = env::args();
+    let _ = arguments.next_bytes()?;
+    let only = arguments.next_bytes()?;
+    if arguments.next_bytes().is_some() {
+        return None;
+    }
+    Some(only)
+}
+
+#[unconfined]
+fn main() -> u8 {
+    if let Some(name) = only_argument() {
+        if let Some(is_done) = ask(name) {
+            return if is_done { 0 } else { 2 };
+        }
+    }
+    let Some((folder, port, limits)) = read_arguments() else { return 2; };
+    listen(folder, port, limits);
+    2
+}

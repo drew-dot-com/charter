@@ -1,0 +1,50 @@
+-- Kind 13: the paid time a payer is shown.
+--
+-- Everyone who pays a lease pays the next tick when its paid time is about to run out, and that time comes from the host, a
+-- stranger. A host that names an earlier one is paid early, again and again. The door knows better: it opened the lease, paid
+-- each tick, and passed on each call that put the home to sleep or woke it. A tick buys one interval awake, and an hour
+-- asleep uses a twelfth of an hour of it, so eleven twelfths of the time asleep is added. The door asks this before it shows a
+-- host's paid time (src/door/floor-rule.ts), with when it opened the lease, the offer's interval, the ticks it has paid, its
+-- record of the home's sleep (src/door/sleep-record.ts), the time, whether the home is shown asleep, and the time the host
+-- names, or 0 for none. All times are in milliseconds.
+
+from RattleGenerated.Prelude use cond, eqb, leb, ltb, ℕ, ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌||◌, ◌≤◌
+from Rattle.job.types use Show, ShowBig, Shown
+
+-- The sleep being counted, from `since` (0 for none): all of the time until `wake` (0 for no wake). After it, a schedule wakes
+-- the home every `every` for `awake`, so the first `awake` of each period is left out. A home with no period, or one that is
+-- awake all through it, sleeps no more.
+abbrev pub stretch : (since wake every awake now : ℕ) → ℕ
+stretch since wake every awake now =
+    cond (eqb since 0 || leb now since) 0
+      (cond (eqb wake 0 || leb now wake) (now - since)
+        (cond (ltb wake since) 0
+          (cond (leb every awake) (wake - since)
+            ((wake - since) + ((now - wake) / every) * (every - awake) + ((now - wake) % every - awake)))))
+
+-- All the time surely asleep: what was counted before, and the sleep being counted.
+abbrev pub asleep_for : (slept since wake every awake now : ℕ) → ℕ
+asleep_for slept since wake every awake now = slept + stretch since wake every awake now
+
+-- When the paid time ends if the home is awake from now on.
+abbrev pub ends : (opened interval ticks asleep : ℕ) → ℕ
+ends opened interval ticks asleep = opened + interval * ticks + (asleep * 11) / 12
+
+-- What is left of it lasts twelve times as long while the home is shown asleep.
+abbrev pub lasts : (now resting end : ℕ) → ℕ
+lasts now resting end = cond (eqb resting 0 || leb end now) end (now + (end - now) * 12)
+
+-- The later of what the host says and that. Every step must be under 2^64, or the answer is ShowBig.
+abbrev pub decide_floor : (opened interval ticks asleep now resting said : ℕ) → Shown
+decide_floor opened interval ticks asleep now resting said =
+    cond (ltb (asleep * 11) (2 ^ 64) && ltb (lasts now resting (ends opened interval ticks asleep)) (2 ^ 64))
+      (cond (ltb (lasts now resting (ends opened interval ticks asleep)) said)
+        (Show said)
+        (Show (lasts now resting (ends opened interval ticks asleep))))
+      ShowBig
+
+-- The rule itself: the time shown is never before what the paid ticks and the time asleep come to, stretched while the home
+-- is shown asleep, and never before what the host says.
+abbrev pub Shows : (opened interval ticks asleep now resting said until : ℕ) → Type 0
+Shows opened interval ticks asleep now resting said until =
+    (ends opened interval ticks asleep ≤ until) × (lasts now resting (ends opened interval ticks asleep) ≤ until) × (said ≤ until)

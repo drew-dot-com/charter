@@ -1,4 +1,5 @@
 import { HOME_IMAGES } from './images.js';
+import { hoursPerPaidHour } from './sleep.js';
 import type { CloseReason, JobSpec, Lease, Micro, Offer } from './types.js';
 
 /** How long past the paid time a later tick may be late. */
@@ -56,11 +57,19 @@ export function isLive(l: Pick<Lease, 'state'>): boolean {
 }
 
 /**
- * A home lease the door opened with no web address (job arg WEB=0): a grant's home, or one whose address
- * the door took down. The host then serves nothing at the home's web name and leaves `access.http` out.
+ * A home lease with no web address (job arg WEB=0): one whose address the door took down, or a grant's home
+ * the door opened on a host that did not say it serves static files. The host then serves nothing at the home's web name and leaves `access.http` out.
  */
 export function webOff(l: Pick<Lease, 'job'>): boolean {
   return l.job.args.WEB === '0';
+}
+
+/**
+ * A home lease whose web address serves static files only (job arg WEB=static): a grant's home until its grantee pays
+ * an hour. The host answers from a copy of the home's published folder and never connects to the home.
+ */
+export function webStatic(l: Pick<Lease, 'job'>): boolean {
+  return l.job.args.WEB === 'static';
 }
 
 export function isHome(l: Pick<Lease, 'job'>): boolean {
@@ -80,10 +89,28 @@ export function onBootFailed(l: Lease): Lease {
 }
 
 /**
+ * The paid time after one more paid interval: `from` plus the interval times the hours one paid hour lasts at the rate in
+ * force (1 awake, SLEEP_HOURS_PER_PAID_HOUR asleep). charter-core kind 10 answers the same (src/host/paid-rule.ts).
+ */
+export function paidThroughAfter(from: bigint, intervalMs: bigint, hoursPerPaidHour: bigint): bigint {
+  return from + intervalMs * hoursPerPaidHour;
+}
+
+/**
+ * paidThroughAfter for a lease's numbers. Whole numbers whose result is a safe integer, which is every input a host
+ * meets, go through it; anything else keeps the plain arithmetic, so no answer changes for any input.
+ */
+export function nextPaidThrough(from: number, intervalMs: number, rate: number): number {
+  const plain = from + intervalMs * rate;
+  if (![from, intervalMs, rate, intervalMs * rate, plain].every(Number.isSafeInteger)) return plain;
+  return Number(paidThroughAfter(BigInt(from), BigInt(intervalMs), BigInt(rate)));
+}
+
+/**
  * Apply tick `index` (0-based). A tick already applied is a duplicate and changes
  * nothing. A tick ahead of the next expected one is out of order. Each new tick
  * extends the paid time by one interval, from the current paidThrough (or from
- * `now` for the first tick), so early payment never loses time.
+ * `now` for the first tick), so early payment never loses time. On a sleeping home it lasts longer (src/sleep.ts).
  */
 export function onTick(
   l: Lease,
@@ -98,7 +125,7 @@ export function onTick(
   if (index > l.paidIntervals) throw new LeaseError('out_of_order');
   const from = l.paidThrough ?? now;
   return {
-    lease: { ...l, state: 'running', paidIntervals: l.paidIntervals + 1, paidThrough: from + intervalMs },
+    lease: { ...l, state: 'running', paidIntervals: l.paidIntervals + 1, paidThrough: nextPaidThrough(from, intervalMs, hoursPerPaidHour(l)) },
     duplicate: false,
   };
 }

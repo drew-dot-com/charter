@@ -1,0 +1,45 @@
+//! Kinds 5 and 6: the grant fund's day cap and its commitment. What the rules mean is specs/Grant.antt.
+
+use crate::Granted;
+
+/// Kind 5. `spent` is what the fund has paid on the grant so far that UTC day, `cost` what it would pay now, `live` the
+/// grants the cap is for, and `tick` the price of an hour. Every product is taken in that order, each step checked.
+#[total]
+pub fn day_cap(spent: u64, live: u64, tick: u64, cost: u64) -> Granted
+    ensures decides { result ≡ specs.decide_day_cap spent live tick cost }
+    ensures within { result ≡ types.GrantOk → specs.InDayCap spent live tick cost }
+{
+    if live == 0 || tick == 0 {
+        return Granted::GrantInput;
+    }
+    let Some(hours) = live.checked_mul(24) else { return Granted::GrantBig; };
+    let Some(price) = hours.checked_mul(tick) else { return Granted::GrantBig; };
+    let Some(day) = price.checked_mul(3) else { return Granted::GrantBig; };
+    if spent > u64::MAX - cost {
+        return Granted::GrantBig;
+    }
+    let Some(twice) = (spent + cost).checked_mul(2) else { return Granted::GrantBig; };
+    if twice > day {
+        return Granted::GrantCap;
+    }
+    Granted::GrantOk
+}
+
+/// Kind 6. `balance` is the fund's wallet, `hours` every live grant's remaining hours and the new grant's, counted by the
+/// fund, and `tick` the price of an hour.
+#[total]
+pub fn commitment(balance: u64, hours: u64, tick: u64) -> Granted
+    ensures decides { result ≡ specs.decide_commitment balance hours tick }
+    ensures covers { result ≡ types.GrantOk → specs.Covers balance hours tick }
+{
+    if tick == 0 {
+        return Granted::GrantInput;
+    }
+    let Some(have) = balance.checked_mul(10) else { return Granted::GrantBig; };
+    let Some(cost) = hours.checked_mul(tick) else { return Granted::GrantBig; };
+    let Some(owe) = cost.checked_mul(11) else { return Granted::GrantBig; };
+    if have < owe {
+        return Granted::GrantCap;
+    }
+    Granted::GrantOk
+}

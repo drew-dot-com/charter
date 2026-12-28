@@ -1,0 +1,63 @@
+-- Reading the input in pieces gives the same answers as reading it at once.
+
+from Rattle.job.specs.Text use answer, answers, dispatch, held_after, unread
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, inl, inr, length, ltb, min, refl, take, true, ℕ,
+    ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.List use length-append, length-take, take-append_of_le, take_of_length-le
+from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+pub answers_append : (held a b : List ℕ)
+    → answers held (a ++ b) ≡ answers held a ++ answers (held_after held a) b
+answers_append _ [] _ = refl
+answers_append held (byte ∷ a) b =
+    by_end (answers_append [] a b) (answers_append (held ++ [ byte ]) a b) (eqb byte 10)
+  where
+    by_end : answers [] (a ++ b) ≡ answers [] a ++ answers (held_after [] a) b
+        → answers (held ++ [ byte ]) (a ++ b) ≡ answers (held ++ [ byte ]) a ++ answers (held_after (held ++ [ byte ]) a) b
+        → (ends : Bool)
+        → cond ends (answer held ++ answers [] (a ++ b)) (answers (held ++ [ byte ]) (a ++ b))
+          ≡ cond ends (answer held ++ answers [] a) (answers (held ++ [ byte ]) a)
+            ++ answers (cond ends (held_after [] a) (held_after (held ++ [ byte ]) a)) b
+    by_end next _ true = ap (answer held ++◌) next ∙ sym (append_assoc (answer held) _ _)
+    by_end _ same false = same
+
+pub held_append : (held a b : List ℕ) → held_after held (a ++ b) ≡ held_after (held_after held a) b
+held_append _ [] _ = refl
+held_append held (byte ∷ a) b = by_end (held_append [] a b) (held_append (held ++ [ byte ]) a b) (eqb byte 10)
+  where
+    by_end : held_after [] (a ++ b) ≡ held_after (held_after [] a) b
+        → held_after (held ++ [ byte ]) (a ++ b) ≡ held_after (held_after (held ++ [ byte ]) a) b
+        → (ends : Bool)
+        → cond ends (held_after [] (a ++ b)) (held_after (held ++ [ byte ]) (a ++ b))
+          ≡ held_after (cond ends (held_after [] a) (held_after (held ++ [ byte ]) a)) b
+    by_end next _ true = next
+    by_end _ same false = same
+
+-- A line that is too long is refused whatever its end, so its start is enough.
+pub answer_clipped : (line : List ℕ) → answer (take 513 line) ≡ answer line
+answer_clipped line =
+    let cases : (length line ≤ 513) ⊎ (513 < length line) = omega in
+    elim cases [
+      | inl few ↦ ap answer (take_of_length-le line few)
+      | inr many ↦
+          let clipped : length (take 513 line) ≡ 513 = length-take 513 line ∙ grind only many in
+          let one : ltb 512 (length (take 513 line)) ≡ true = grind only clipped in
+          let other : ltb 512 (length line) ≡ true = grind only many in
+          ap (λ (long : Bool). cond long unread (dispatch (take 513 line))) one
+          ∙ sym (ap (λ (long : Bool). cond long unread (dispatch line)) other)
+    ]
+
+pub clip_more : (line : List ℕ) (byte : ℕ) → length (take 513 line) ≤ 512
+    → take 513 line ++ [ byte ] ≡ take 513 (line ++ [ byte ])
+clip_more line byte few =
+    let short : length line ≤ 512 = grind only (few, length-take 513 line) in
+    ap (◌++ [ byte ]) (take_of_length-le line {i = 513} (omega only short))
+    ∙ sym (take_of_length-le (line ++ [ byte ]) {i = 513} (grind only (short, length-append line [ byte ])))
+
+pub clip_full : (line : List ℕ) (byte : ℕ) → 512 < length (take 513 line)
+    → take 513 line ≡ take 513 (line ++ [ byte ])
+clip_full line byte full =
+    let long : 513 ≤ length line = grind only (full, length-take 513 line) in
+    sym (take-append_of_le 513 line [ byte ] long)

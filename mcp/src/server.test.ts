@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { BASE, BASE_USDC, CapError, MAX_PARTS } from './core.js';
+import { hasSshd, startSshd } from '../../src/test-sshd.js';
 import { build, fileSpendBook, loadKey, optionsFromEnv, type Options } from './server.js';
 
 const ID = 'c'.repeat(32);
@@ -19,7 +20,7 @@ const today = (): string => new Date().toISOString().slice(0, 10);
 
 function options(over: Partial<Options> = {}): Options {
   const dir = mkdtempSync(join(tmpdir(), 'charter-mcp-'));
-  return { door: DOOR, keyFile: join(dir, 'mcp.key'), spendFile: join(dir, 'spend.json'), maxHour: 10_000n, maxDay: 250_000n, makeKey: true, ...over };
+  return { door: DOOR, keyFile: join(dir, 'mcp.key'), spendFile: join(dir, 'spend.json'), dir: join(dir, 'charter'), maxHour: 10_000n, maxDay: 250_000n, makeKey: true, ...over };
 }
 
 interface Signed {
@@ -81,8 +82,8 @@ function door(routes: Record<string, unknown>, o: DoorOpts = {}) {
   return { fetchFn, seen };
 }
 
-async function connect(o: Options, fetchFn: typeof fetch) {
-  const { server, address } = build(o, () => {}, fetchFn);
+async function connect(o: Options, fetchFn: typeof fetch, ssh?: Parameters<typeof build>[3]) {
+  const { server, address } = build(o, () => {}, fetchFn, ssh);
   const [a, b] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'test', version: '0' });
   await Promise.all([server.connect(a), client.connect(b)]);
@@ -98,15 +99,16 @@ const done = (stdout: string) => ({
   [`/v1/leases/${ID}/output/0`]: { part: 0, parts: 1, data: Buffer.from(JSON.stringify({ kind: 'python', exitCode: 0, stdout, stderr: '' })).toString('base64') },
 });
 
-test('the server lists its fourteen tools, and every paid one says PAID first', async () => {
+test('the server lists its twenty tools, and every paid one says PAID first', async () => {
   const { client } = await connect(options(), door({}).fetchFn);
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map((t) => t.name).sort(), ['charter_allowance_link', 'charter_allowance_status', 'charter_allowance_stop', 'charter_extend', 'charter_fetch_pages', 'charter_grant_pitch', 'charter_grant_status', 'charter_lease', 'charter_offers', 'charter_receipt', 'charter_referral_status', 'charter_rent_home', 'charter_run_python', 'charter_wallet']);
+  assert.deepEqual(tools.map((t) => t.name).sort(), ['charter_allowance_link', 'charter_allowance_status', 'charter_allowance_stop', 'charter_extend', 'charter_fetch_pages', 'charter_grant_pitch', 'charter_grant_status', 'charter_home_exec', 'charter_home_get', 'charter_home_put', 'charter_lease', 'charter_offers', 'charter_receipt', 'charter_referral_status', 'charter_rent_home', 'charter_run_python', 'charter_run_rattle', 'charter_sleep', 'charter_wake', 'charter_wallet']);
   for (const t of tools) {
-    const paid = ['charter_extend', 'charter_fetch_pages', 'charter_rent_home', 'charter_run_python'].includes(t.name);
+    const paid = ['charter_extend', 'charter_fetch_pages', 'charter_rent_home', 'charter_run_python', 'charter_run_rattle'].includes(t.name);
     assert.equal(t.description!.startsWith('PAID.'), paid, t.name);
-    assert.equal(t.description!.startsWith('Free.'), !paid, t.name);
-    assert.equal(t.annotations?.readOnlyHint, ['charter_grant_pitch', 'charter_allowance_link', 'charter_allowance_stop'].includes(t.name) ? false : !paid, t.name);
+    assert.equal(/^Free[.:]/.test(t.description!), !paid, t.name);
+    if (t.name.startsWith('charter_home_')) assert.match(t.description!, /operator.*can read everything sent/);
+    assert.equal(t.annotations?.readOnlyHint, ['charter_grant_pitch', 'charter_allowance_link', 'charter_allowance_stop', 'charter_sleep', 'charter_wake', 'charter_home_exec', 'charter_home_put', 'charter_home_get'].includes(t.name) ? false : !paid, t.name);
     assert.ok(!t.description!.includes(String.fromCharCode(0x2014)), `${t.name} has an em dash`);
   }
 });
@@ -748,4 +750,217 @@ test('a body read error in pay() wraps as PayError and releases spend when nothi
   assert.equal(r2.isError, true);
   assert.match(r2.text, /socket reset while reading body.*A signed payment had left, so it is counted against the day/s);
   assert.equal(fileSpendBook(signed.spendFile, signed.maxDay).spent(today()), 7000n);
+});
+
+// Rattle jobs.
+
+const RATTLE_OFFER = { ...OFFER, offerId: 'host:rattle', images: ['charter-job-python', 'charter-job-rattle'], rattle: ['prove'] };
+const CRATE = { 'src/main.rt': 'fn main() {}\n', 'proofs/Lib.antt': 'pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic\n' };
+const RATTLE_RESULT = {
+  kind: 'rattle', prove: true, status: 'proved', built: true, proved: true, exitCode: 0, signal: null, timedOut: false, seconds: 7.2,
+  axioms: [], log: 'the build said this', logTruncated: false, program: 'f0VMRg==', programBytes: 4,
+  run: { exitCode: 0, signal: null, timedOut: false, stdout: 'hello\n', stderr: '', stdoutTruncated: false, stderrTruncated: false },
+};
+const finished = (result: unknown) => ({
+  [`/v1/leases/${ID}`]: { lease: { state: 'done', paidIntervals: 1, paidThrough: 1, outputParts: 1 }, stopped: false },
+  [`/v1/leases/${ID}/output/0`]: { part: 0, parts: 1, data: Buffer.from(JSON.stringify(result)).toString('base64') },
+});
+
+/** `fetchFn`, keeping the body of each POST. */
+function bodies(fetchFn: typeof fetch) {
+  const sent: any[] = [];
+  const f = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const req = new Request(input, init);
+    if (req.method === 'POST') sent.push(JSON.parse(await req.clone().text()));
+    return fetchFn(req);
+  }) as typeof fetch;
+  return { f, sent };
+}
+
+test('charter_run_rattle pays the first offer that proves and returns what Rattle reported, the same for files sent inline and a folder read here', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'charter-mcp-crate-'));
+  for (const [path, text] of Object.entries({ ...CRATE, 'BUILD.bazel': 'x' })) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  }
+  for (const args of [{ files: CRATE }, { crateDir: dir }]) {
+    const d = door({ '/v1/offers': [OFFER, { ...RATTLE_OFFER, offerId: 'host:run', rattle: ['run'] }, RATTLE_OFFER], ...finished(RATTLE_RESULT) });
+    const { f, sent } = bodies(d.fetchFn);
+    const r = await (await connect(options(), f)).call('charter_run_rattle', { ...args, waitSeconds: 10 });
+    assert.equal(r.isError, false, r.text);
+    const out = JSON.parse(r.text);
+    assert.equal(out.output.reported, 'Rattle reported: proved');
+    assert.equal(out.output.run.stdout, 'hello\n');
+    assert.equal(out.output.ended, 'the program exited with code 0');
+    assert.ok(!r.text.includes('f0VMRg=='), 'the program is not repeated');
+    assert.equal(sent.at(-1).offerId, 'host:rattle');
+    assert.deepEqual(sent.at(-1).rattle, { files: CRATE, prove: true });
+    assert.equal(d.seen.signed.length, 1);
+    if ('crateDir' in args) assert.deepEqual(out.leftOut, ['BUILD.bazel']);
+  }
+});
+
+test('charter_run_rattle: a refused proof is an answer and not an error, and prove: false asks for a plain build', async () => {
+  const failed = { ...RATTLE_RESULT, status: 'failed', built: false, proved: false, exitCode: 1, axioms: null, program: null, programBytes: null, run: null, log: 'goal: result = 3' };
+  const d = door({ '/v1/offers': [RATTLE_OFFER], ...finished(failed) });
+  const { f, sent } = bodies(d.fetchFn);
+  const { call } = await connect(options(), f);
+  const r = await call('charter_run_rattle', { files: CRATE, prove: false, waitSeconds: 10 });
+  assert.equal(r.isError, false, r.text);
+  assert.equal(sent.at(-1).rattle.prove, false);
+  const out = JSON.parse(r.text).output;
+  assert.match(out.reported, /not proved/);
+  assert.equal(out.log, 'goal: result = 3');
+  // The free read of the lease later says the same.
+  assert.deepEqual(JSON.parse((await call('charter_lease', { leaseId: ID })).text).output, out);
+});
+
+test('charter_run_rattle refuses a bad crate, and says when no host proves, with nothing signed', async () => {
+  const o = options();
+  const d = door({ '/v1/offers': [OFFER, { ...RATTLE_OFFER, rattle: ['run'] }] });
+  const { call } = await connect(o, d.fetchFn);
+  for (const [args, says] of [
+    [{}, /crateDir or files/],
+    [{ files: CRATE, crateDir: '/x' }, /crateDir or files/],
+    [{ files: { ...CRATE, 'BUILD.bazel': '' } }, /BUILD\.bazel is not a file/],
+    [{ crateDir: join(tmpdir(), 'no-such-crate') }, /no folder/],
+    [{ files: CRATE }, /no machine on sale.*Rattle/s],
+  ] as const) {
+    const r = await call('charter_run_rattle', { ...args });
+    assert.equal(r.isError, true, r.text);
+    assert.match(r.text, says);
+    assert.match(r.text, /nothing was paid/i);
+  }
+  assert.deepEqual(d.seen.signed, []);
+  assert.equal(fileSpendBook(o.spendFile, o.maxDay).spent(today()), 0n);
+});
+
+test('charter_run_rattle never pays a host over the hourly cap: the answer names the price and the cap to raise', async () => {
+  const d = door({ '/v1/offers': [{ ...RATTLE_OFFER, tickPrice: '300000' }] }, { ask: '300000' });
+  const r = await (await connect(options(), d.fetchFn)).call('charter_run_rattle', { files: CRATE });
+  assert.equal(r.isError, true);
+  assert.match(r.text, /0\.3 USDC.*CHARTER_MAX_USDC_PER_HOUR/s);
+  assert.deepEqual(d.seen.signed, []);
+});
+
+test('charter_offers shows what a host does with Rattle, and charter_rent_home takes the Rattle home image', async () => {
+  const home = { ...OFFER, offerId: 'host:rhome', images: ['charter-rattle-home'], rattle: ['run'] };
+  const d = door({ '/v1/offers': [OFFER, home] });
+  const { f, sent } = bodies(d.fetchFn);
+  const { call } = await connect(options(), f);
+  assert.deepEqual(JSON.parse((await call('charter_offers')).text).offers.map((x: any) => x.rattle), [undefined, ['run']]);
+  const r = await call('charter_rent_home', { image: 'charter-rattle-home', sshKeys: ['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL6GHRl6kuACvtyvt4Dact1/vOFOty0ZmRPBMUeSCR2k test@charter'] });
+  assert.equal(r.isError, false, r.text);
+  assert.equal(sent.at(-1).home.image, 'charter-rattle-home');
+  assert.equal(sent.at(-1).offerId, 'host:rhome');
+});
+
+const noSshd = hasSshd() ? false : 'no sshd on this machine';
+const homeLease = (over: Record<string, unknown> = {}) => ({ [`/v1/leases/${ID}`]: { lease: { state: 'running', paidIntervals: 1, paidThrough: Date.now() + 3_600_000, access: { ssh: { host: 'home.example.net', port: 22003, user: 'tenant' } }, ...over }, stopped: false } });
+
+test('an agent with only these tools rents a home with no key of its own, uploads a script, runs it and downloads the result', { skip: noSshd }, async () => {
+  const sshd = await startSshd();
+  try {
+    const o = options();
+    const routes: Record<string, unknown> = { '/v1/offers': [OFFER] };
+    const bodies: any[] = [];
+    const d = door(routes);
+    const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      if (req.headers.has('payment-signature')) bodies.push(await req.clone().json());
+      return d.fetchFn(req);
+    }) as typeof fetch;
+    const { call } = await connect(o, fetchFn, sshd.spawn);
+    const said: string[] = [];
+    const ask = async (name: string, args: Record<string, unknown>) => {
+      const r = await call(name, args);
+      said.push(r.text);
+      assert.equal(r.isError, false, r.text);
+      return JSON.parse(r.text);
+    };
+
+    const rented = await ask('charter_rent_home', {});
+    assert.equal(rented.sshKey.made, true);
+    assert.equal(rented.sshKey.file, join(o.dir, 'home_ed25519'));
+    assert.match(rented.sshKey.note, /Losing the file loses the home/);
+    assert.deepEqual(bodies[0].home.sshKeys, [rented.sshKey.publicKey]);
+    // The home opens with the key it was rented with, and no other.
+    writeFileSync(join(sshd.root, 'authorized'), `${bodies[0].home.sshKeys[0]}\n`);
+    Object.assign(routes, homeLease());
+
+    const script = join(sshd.root, "it's a job.sh");
+    const result = join(sshd.root, 'result.txt');
+    assert.equal((await ask('charter_home_put', { leaseId: ID, path: script, content: `echo "sum $((2 + 2))" > '${result}'\necho working\n`, executable: true })).path, script);
+    const ran = await ask('charter_home_exec', { leaseId: ID, command: `bash "${script}"` });
+    assert.deepEqual([ran.exitCode, ran.stdout], [0, 'working\n']);
+    assert.equal((await ask('charter_home_get', { leaseId: ID, path: result })).text, 'sum 4\n');
+    const saved = join(dirname(o.keyFile), 'result.txt');
+    await ask('charter_home_get', { leaseId: ID, path: result, localPath: saved });
+    assert.equal(readFileSync(saved, 'utf8'), 'sum 4\n');
+
+    const failed = await ask('charter_home_exec', { leaseId: ID, command: 'echo no >&2; exit 7' });
+    assert.deepEqual([failed.exitCode, failed.stderr], [7, 'no\n']);
+    const slow = await ask('charter_home_exec', { leaseId: ID, command: 'sleep 9', timeoutSeconds: 1 });
+    assert.match(slow.next, /background/);
+    const bg = await ask('charter_home_exec', { leaseId: ID, command: 'sleep 1; echo later', background: true });
+    assert.ok(bg.next.includes(bg.job));
+    assert.equal((await ask('charter_home_exec', { leaseId: ID, job: bg.job })).state, 'running');
+    let end = { state: 'running' } as { state: string; exitCode?: number; stdout?: string };
+    for (let i = 0; i < 60 && end.state === 'running'; i++) {
+      await new Promise((f) => setTimeout(f, 250));
+      end = await ask('charter_home_exec', { leaseId: ID, job: bg.job });
+    }
+    assert.deepEqual([end.state, end.exitCode, end.stdout], ['finished', 0, 'later\n']);
+
+    assert.equal(d.seen.urls.filter((u) => u.endsWith(`/v1/leases/${ID}`)).length, 1, 'the door is asked for the address once');
+    const again = await ask('charter_rent_home', {});
+    assert.equal(again.sshKey.made, false, 'the same key, so the same home');
+
+    // Neither the SSH key nor the wallet key is in anything the agent was told, nor may it send them.
+    for (const f of [o.keyFile, join(o.dir, 'home_ed25519'), o.spendFile, '/etc/hosts']) {
+      // What only the command line may say is not a tool's to say.
+      const r = await call('charter_home_put', { leaseId: ID, path: 'x', localPath: f, person: true, identity: o.keyFile });
+      assert.equal(r.isError, true);
+      said.push(r.text);
+    }
+    const secrets = [readFileSync(o.keyFile, 'utf8').trim().slice(2), ...readFileSync(join(o.dir, 'home_ed25519'), 'utf8').split('\n').slice(1, -2)];
+    for (const s of secrets) assert.ok(!said.join('\n').includes(s));
+    assert.ok(!said.join('\n').includes('PRIVATE KEY'));
+
+    // The host goes away for a sleep: the remembered address gives no answer, and the door says why.
+    sshd.stop();
+    Object.assign(routes, homeLease({ sleep: { phase: 'asleep', wakeAt: Date.UTC(2027, 0, 1) } }));
+    const asleep = await call('charter_home_exec', { leaseId: ID, command: 'true' });
+    assert.equal(asleep.isError, true);
+    assert.match(asleep.text, /asleep until 2027-01-01T00:00:00Z.*charter_wake.*charter_lease/s);
+  } finally {
+    sshd.stop();
+  }
+});
+
+test('home tools: a home that cannot be used, or a call that makes no sense, never reaches ssh and says what to do', async () => {
+  const ssh = () => assert.fail('ssh was run');
+  const say = async (lease: Record<string, unknown>, args: Record<string, unknown> = { command: 'true' }) => {
+    const { call } = await connect(options(), door(homeLease(lease)).fetchFn, ssh);
+    const r = await call('charter_home_exec', { leaseId: ID, ...args });
+    assert.equal(r.isError, true);
+    return r.text;
+  };
+  assert.match(await say({ state: 'closed' }), /closed.*charter_rent_home with the same SSH keys/s);
+  assert.match(await say({ sleep: { phase: 'stopping' } }), /charter_wake/);
+  assert.match(await say({ access: null }), /about a minute/);
+  assert.match(await say({ access: { ssh: { host: '-oProxyCommand=x', port: 22, user: 'tenant' } } }), /no usable ssh address/);
+  assert.match(await say({ access: { ssh: { host: '127.0.0.1', port: 22, user: 'tenant' } } }), /no usable ssh address/);
+  assert.match(await say({ access: { ssh: { host: `${'a'.repeat(56)}.anyone`, port: 22, user: 'tenant' } } }), /onion/);
+  assert.match(await say({}, {}), /one of the two/);
+  assert.match(await say({}, { command: 'x', job: 'a'.repeat(16) }), /one of the two/);
+  assert.match(await say({}, { command: 'x', background: true, timeoutSeconds: 5 }), /not for a background job/);
+  assert.match(await say({}, { command: 'x', user: '-oProxyCommand=x' }), /user/);
+});
+
+test('charter_rent_home makes no SSH key when it may not, or has no wallet to rent with', async () => {
+  const o = options({ makeKey: false });
+  const r = await (await connect(o, door({ '/v1/offers': [OFFER] }).fetchFn)).call('charter_rent_home', {});
+  assert.equal(r.isError, true);
+  assert.equal(existsSync(join(o.dir, 'home_ed25519')), false);
 });

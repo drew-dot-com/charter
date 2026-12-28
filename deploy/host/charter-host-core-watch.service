@@ -1,0 +1,18 @@
+# systemd --user unit, beside charter-host: watches charter-core while CHARTER_CORE_PAID is shadow or on (alerts via
+# charter-alert.sh). Not installed by install-host.sh: install it by hand before CHARTER_CORE_PAID is set to shadow, so
+# differences in shadow reach the operator (docs/ops.md, "charter-core in charge"). Copy deploy/ops/charter-core-check.sh
+# and deploy/ops/charter-alert.sh to ~/.local/bin/ (mode 755), cp this to ~/.config/systemd/user/, then
+#   systemctl --user daemon-reload && systemctl --user enable --now charter-host-core-watch
+[Unit]
+Description=Watch charter-core while it is asked about this Charter host's paid ticks
+
+[Service]
+Environment=CHARTER_CORE_KEY=host-core
+Environment=CHARTER_OPS_ENV=%h/.config/charter/ops.env
+Environment=CHARTER_OPS_STATE=%h/.local/state/charter-ops
+ExecStart=%h/.local/bin/charter-core-check.sh --watch
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
