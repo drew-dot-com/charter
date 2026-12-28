@@ -805,3 +805,32 @@ test('gate 5b: a comment named in sent is handled even after handled lost it', (
   s.sent = [{ postId: 'p1', commentId: 'c1', replyId: 'r1', at: NOW - 1000, checked: true }];
   assert.match(refused(comment(), s), /handled/);
 });
+
+test('the bounty line in facts.md is read once: one where fact, the open line, and one fact per bounty', async () => {
+  const list = { closesAt: NOW + 30 * 86_400_000, list: [{ id: 'x', title: 'Do X', pay: '4.00', summary: 'S.', checks: 'C.', status: 'open', slotsLeft: 1 }] };
+  const count = (prompt: string, id: string) => prompt.split(`[${id}]`).length - 1;
+  // With the mark, the sheet the classifier sees carries the open-now line the social loops get,
+  // and the where fact once, not a where-only copy beside the real list.
+  const marked = setup();
+  marked.deps.files = () => ({ ...filesOf(), factsMd: 'A home is paid by the hour from a wallet on the box.\n{{bounties}}' });
+  marked.deps.bounties = async () => list;
+  assert.equal(await handleComment(marked.deps, comment()), 'replied');
+  const sheet = marked.model.prompts[0]!;
+  assert.equal(count(sheet, 'live:bounties'), 1);
+  assert.equal(count(sheet, 'live:bounty:x'), 1);
+  assert.match(sheet, /\[facts\.md:2\] [^\n]*Open now: Do X \(4 USDC\)/);
+  // Without the mark the resident still says what is open, once.
+  const plain = setup();
+  plain.deps.bounties = async () => list;
+  assert.equal(await handleComment(plain.deps, comment()), 'replied');
+  assert.equal(count(plain.model.prompts[0]!, 'live:bounties'), 1);
+  assert.equal(count(plain.model.prompts[0]!, 'live:bounty:x'), 1);
+  // A door that does not answer leaves only the where fact, once, and no open line.
+  const silent = setup();
+  silent.deps.files = () => ({ ...filesOf(), factsMd: 'A home is paid by the hour from a wallet on the box.\n{{bounties}}' });
+  silent.deps.bounties = async () => { throw new Error('door down'); };
+  assert.equal(await handleComment(silent.deps, comment()), 'replied');
+  assert.equal(count(silent.model.prompts[0]!, 'live:bounties'), 1);
+  assert.equal(count(silent.model.prompts[0]!, 'live:bounty:x'), 0);
+  assert.doesNotMatch(silent.model.prompts[0]!, /Open now:/);
+});

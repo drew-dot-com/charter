@@ -7,7 +7,7 @@ import { preFilter } from '../social/replies.js';
 import type { Sources } from '../social/sources.js';
 import type { LogRow, StateStore } from '../social/state.js';
 import { HEARTBEAT_MAX_AGE_MS, type Telegram } from '../social/telegram.js';
-import { bountyFacts, type LiveBounties } from '../social/bounties.js';
+import { bountyFacts, hasBountyMark, type LiveBounties } from '../social/bounties.js';
 import type { ResidentConfig } from './config.js';
 import { MoltbookChallengeMissingError, MoltbookError, MoltbookUnknownResultError, type MbComment, type MbPosted, type MoltbookClient } from './moltbook.js';
 import type { ResidentState, ResidentStore } from './store.js';
@@ -77,6 +77,27 @@ export const commentUrl = (postId: string, commentId: string): string => `https:
 
 const EMPTY_SOURCES: Sources = { leases: [], grants: [], hosts: [], tickTxs: [], optinCodes: [] };
 const NO_OPTINS = { renters: {}, grants: {}, hosts: {} };
+
+/**
+ * The resident's fact sheet: the social facts.md and its own lines, with the live bounties read once.
+ * The list goes into buildFactSheet, so a `{{bounties}}` line in facts.md stands for the bounties open
+ * now, as it does for the social loops; without that line the bounty facts are added here instead, so
+ * a reply or a post can still say what is open. No bounties dep, nothing is said beyond what the mark
+ * itself leaves; a door that does not answer leaves only where the list is.
+ */
+export async function residentFactSheet(
+  deps: Pick<ResidentDeps, 'bounties' | 'offers'>,
+  files: ConfigFiles & { residentFactsMd: string },
+  siteUrl: string,
+  now: number,
+): Promise<FactSheet> {
+  const offers = await deps.offers();
+  const list = deps.bounties ? await deps.bounties().catch(() => undefined) : undefined;
+  const factsMd = `${files.factsMd}\n${files.residentFactsMd}`;
+  const facts = buildFactSheet({ src: EMPTY_SOURCES, offers, factsMd, optins: NO_OPTINS, siteUrl, now, excludePayers: new Set(), bounties: list });
+  if (deps.bounties && !hasBountyMark(factsMd)) facts.facts.push(...bountyFacts(list, siteUrl, now));
+  return facts;
+}
 
 /** A count in a map keyed by an untrusted id: only own keys count, so `__proto__` or `constructor` reads as 0. */
 const countOf = (map: Record<string, number>, id: string): number => (Object.hasOwn(map, id) ? map[id]! : 0);
@@ -274,17 +295,7 @@ export async function handleComment(deps: ResidentDeps, c: MbComment): Promise<'
   // Facts before the classifier, which labels against them. No facts, no reply.
   let facts: FactSheet;
   try {
-    const offers = await deps.offers();
-    facts = buildFactSheet({
-      src: EMPTY_SOURCES,
-      offers,
-      factsMd: `${files.factsMd}\n${files.residentFactsMd}`,
-      optins: NO_OPTINS,
-      siteUrl: cfg.siteUrl,
-      now,
-      excludePayers: new Set(),
-    });
-    if (deps.bounties) facts.facts.push(...bountyFacts(await deps.bounties().catch(() => undefined), cfg.siteUrl, now));
+    facts = await residentFactSheet(deps, files, cfg.siteUrl, now);
   } catch (e) {
     await alertHourly('resident_facts', `resident replies wait: no fact sheet: ${errText(e)}`);
     return 'retry';

@@ -2,14 +2,14 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { compose, type Channel, type MentionInput } from '../social/compose.js';
-import { buildFactSheet, type Fact, type FactSheet } from '../social/facts.js';
+import type { Fact, FactSheet } from '../social/facts.js';
 import { countAttempt, hasLink, hourlyAlertDue, MAX_ATTEMPTS, tell } from '../social/publish.js';
 import { preFilter } from '../social/replies.js';
 import { StateStore, type LogRow } from '../social/state.js';
 import { MoltbookChallengeMissingError, MoltbookError, type MbPost, type MbPosted } from './moltbook.js';
-import { bountyFacts, bountyPost, type LiveBounties } from '../social/bounties.js';
+import { bountyPost, type LiveBounties } from '../social/bounties.js';
 import type { ResidentConfig } from './config.js';
-import { commentUrl, halt, REMOVED_HALT, RESIDENT_CHANNEL, scrubber, secretsOf, VERIFY_HALT, type ResidentDeps } from './replies.js';
+import { commentUrl, halt, REMOVED_HALT, RESIDENT_CHANNEL, residentFactSheet, scrubber, secretsOf, VERIFY_HALT, type ResidentDeps } from './replies.js';
 import { ResidentStore, type ResidentState } from './store.js';
 import { SEND_GAP_MS, stopped } from './tick.js';
 import { solveChallenge } from './verify.js';
@@ -147,24 +147,10 @@ function logger(deps: ResidentDeps): Log {
   };
 }
 
-/** The live bounty facts. A door that does not answer never holds up a reply or a post about something else. */
-async function liveBountyFacts(deps: Pick<ResidentDeps, 'bounties' | 'cfg' | 'now'>): Promise<Fact[]> {
-  if (!deps.bounties) return [];
-  return bountyFacts(await deps.bounties().catch(() => undefined), deps.cfg.siteUrl, deps.now());
-}
-
 async function factSheet(deps: ProactiveDeps): Promise<{ facts: FactSheet; files: ReturnType<ResidentDeps['files']> }> {
   const files = deps.files();
-  const facts = buildFactSheet({
-    src: { leases: [], grants: [], hosts: [], tickTxs: [], optinCodes: [] },
-    offers: await deps.offers(),
-    factsMd: `${files.factsMd}\n${files.residentFactsMd}`,
-    optins: { renters: {}, grants: {}, hosts: {} },
-    siteUrl: deps.cfg.siteUrl,
-    now: deps.now(),
-    excludePayers: new Set(),
-  });
-  facts.facts.push(...deps.live(), ...(await liveBountyFacts(deps)));
+  const facts = await residentFactSheet(deps, files, deps.cfg.siteUrl, deps.now());
+  facts.facts.push(...deps.live());
   return { facts, files };
 }
 
