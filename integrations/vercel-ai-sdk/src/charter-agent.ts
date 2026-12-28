@@ -173,19 +173,37 @@ export async function runCharterAgent(opts: AgentOptions): Promise<RentResult | 
     if (offers.refused || offers.json === null) throw new Refusal(`charter_offers refused, so nothing was paid: ${offers.text.slice(0, 300)}`);
     const homes = homeOffers(offers.json);
     if (homes.length === 0) throw new Refusal('no home offer with a free slot is on sale right now; nothing was paid');
-    const affordable = homes.filter((h) => h.micro <= MAX_TICK_MICRO);
-    if (affordable.length === 0) {
+    const underExampleCap = homes.filter((h) => h.micro <= MAX_TICK_MICRO);
+    if (underExampleCap.length === 0) {
       const cheapest = homes.reduce((a, b) => (b.micro < a.micro ? b : a));
       throw new Refusal(`the cheapest home costs ${microToUsdc(cheapest.micro)} USDC per interval, over this example's cap of ${microToUsdc(MAX_TICK_MICRO)}; nothing was paid`);
     }
-    // charter-mcp picks the host, within the cap passed to it; plan for the dearest one it could pick.
-    const plan = affordable.reduce((a, b) => (b.micro > a.micro ? b : a));
-    const runCost = plan.micro * BigInt(MAX_PAID_TICKS);
-    log(`offers: ${affordable.length} home offer(s) at or under ${microToUsdc(MAX_TICK_MICRO)} USDC; up to ${microToUsdc(plan.micro)} per interval, ${microToUsdc(runCost)} for this run`);
 
     const wallet = await call('charter_wallet');
     if (wallet.refused || wallet.json === null) throw new Refusal(`charter_wallet refused, so nothing was paid: ${wallet.text.slice(0, 300)}`);
     const w = wallet.json;
+    // charter-mcp's own hourly cap can be lower than this example's (the
+    // operator set it, and charterMcpEnv preserves a lower value): the
+    // effective cap is the lower of the two, or preflight promises a rent
+    // charter-mcp then refuses, and plans runCost on a tick it cannot pick.
+    let capMicro = MAX_TICK_MICRO;
+    if (typeof w.maxUsdcPerHour === 'string' && USDC.test(w.maxUsdcPerHour)) {
+      const walletCap = usdcToMicro(w.maxUsdcPerHour);
+      if (walletCap > MAX_TICK_MICRO) {
+        throw new Refusal(`charter-mcp's hourly cap is ${w.maxUsdcPerHour} USDC, over this example's ${microToUsdc(MAX_TICK_MICRO)}; refusing to run`);
+      }
+      capMicro = walletCap;
+    }
+    const affordable = underExampleCap.filter((h) => h.micro <= capMicro);
+    if (affordable.length === 0) {
+      const cheapest = underExampleCap.reduce((a, b) => (b.micro < a.micro ? b : a));
+      throw new Refusal(`the cheapest home costs ${microToUsdc(cheapest.micro)} USDC per interval, over charter-mcp's hourly cap of ${microToUsdc(capMicro)} (CHARTER_MAX_USDC_PER_HOUR); nothing was paid`);
+    }
+    // charter-mcp picks the host, within the cap passed to it; plan for the dearest one it could pick.
+    const plan = affordable.reduce((a, b) => (b.micro > a.micro ? b : a));
+    const runCost = plan.micro * BigInt(MAX_PAID_TICKS);
+    log(`offers: ${affordable.length} home offer(s) at or under ${microToUsdc(capMicro)} USDC; up to ${microToUsdc(plan.micro)} per interval, ${microToUsdc(runCost)} for this run`);
+
     const problems: string[] = [];
     if (!w.address) problems.push(`charter-mcp has no wallet key, so its paid tools are off: ${String(w.why ?? '')}`.trim());
     if (typeof w.usdcOnBase === 'string' && USDC.test(w.usdcOnBase) && usdcToMicro(w.usdcOnBase) < runCost) {
@@ -194,9 +212,6 @@ export async function runCharterAgent(opts: AgentOptions): Promise<RentResult | 
     if (typeof w.maxUsdcPerDay === 'string' && typeof w.spentTodayUsdc === 'string' && USDC.test(w.maxUsdcPerDay) && USDC.test(w.spentTodayUsdc)) {
       const left = usdcToMicro(w.maxUsdcPerDay) - usdcToMicro(w.spentTodayUsdc);
       if (left < runCost) problems.push(`charter-mcp's day cap leaves ${microToUsdc(left > 0n ? left : 0n)} USDC today; this run needs ${microToUsdc(runCost)} (CHARTER_MAX_USDC_PER_DAY)`);
-    }
-    if (typeof w.maxUsdcPerHour === 'string' && USDC.test(w.maxUsdcPerHour) && usdcToMicro(w.maxUsdcPerHour) > MAX_TICK_MICRO) {
-      throw new Refusal(`charter-mcp's hourly cap is ${w.maxUsdcPerHour} USDC, over this example's ${microToUsdc(MAX_TICK_MICRO)}; refusing to run`);
     }
     if (problems.length > 0 && !dryRun) throw new Refusal(`${problems.join('; ')}. Nothing was paid.`);
     log(`wallet: ${w.address ?? 'none'}, ${String(w.usdcOnBase ?? 'unknown')} USDC on Base, caps ${String(w.maxUsdcPerHour)}/hour ${String(w.maxUsdcPerDay)}/day, ${String(w.spentTodayUsdc)} spent today`);

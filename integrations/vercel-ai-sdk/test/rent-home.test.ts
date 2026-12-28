@@ -219,6 +219,16 @@ test('a tick price over 0.02 USDC is refused before any paid call', async () => 
   assert.match(r.err, /costs 0\.05 USDC per interval, over this example's cap of 0\.02; nothing was paid/);
 });
 
+test('an hourly cap under the cheapest home is refused in preflight, not by charter-mcp mid-run', async () => {
+  // The fake home costs 0.012; the operator's 0.01 cap is preserved by
+  // charterMcpEnv, so preflight must plan against 0.01, not the example's 0.02.
+  const r = await run({ env: { CHARTER_MAX_USDC_PER_HOUR: '0.01' } });
+  assert.equal(r.code, 1);
+  assert.deepEqual(tools(r), ['charter_offers', 'charter_wallet']);
+  assert.equal(r.modelSteps, 0);
+  assert.match(r.err, /cheapest home costs 0\.012 USDC per interval, over charter-mcp's hourly cap of 0\.01/);
+});
+
 test('a day cap that cannot cover both ticks is refused before any paid call', async () => {
   const r = await run({ scenario: 'day-cap' });
   assert.equal(r.code, 1);
