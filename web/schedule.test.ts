@@ -54,7 +54,7 @@ test('leaseSettled: a closed lease with its landing known has nothing left to po
   // A closed lease never loads output (only a done job does), so its output stays idle for good:
   // requiring a loaded output here would poll the door every 15 s for as long as the tab is open.
   assert.equal(leaseSettled(lease({ state: 'closed', closedReason: 'missed_tick', paidIntervals: 3, landing }), 'idle'), true);
-  assert.equal(leaseSettled(lease({ state: 'closed', closedReason: 'missed_tick', paidIntervals: 3 }), 'idle'), false, 'no landing yet: still worth a poll');
+  assert.equal(leaseSettled(lease({ state: 'closed', closedReason: 'missed_tick', paidIntervals: 3 }), 'idle'), true, 'no landing: the door keeps a final status for good, so none is coming');
 });
 
 test('leaseSettled: a done home has no output to load; a done job settles once its output is in', () => {
@@ -65,7 +65,7 @@ test('leaseSettled: a done home has no output to load; a done job settles once i
   assert.equal(leaseSettled(lease({ state: 'done', paidIntervals: 3, landing }), 'loading'), false);
   assert.equal(leaseSettled(lease({ state: 'done', paidIntervals: 3, landing }), 'done'), true);
   assert.equal(leaseSettled(lease({ state: 'done', paidIntervals: 3, landing }), 'error'), true);
-  assert.equal(leaseSettled(lease({ state: 'done', paidIntervals: 3 }), 'done'), false, 'no landing yet');
+  assert.equal(leaseSettled(lease({ state: 'done', paidIntervals: 3 }), 'done'), true, 'no landing, output in: nothing left to learn');
   assert.equal(leaseSettled(lease({ state: 'running', paidIntervals: 3, landing }), 'done'), false);
   assert.equal(leaseSettled(undefined, 'idle'), false);
 });

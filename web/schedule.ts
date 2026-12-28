@@ -37,13 +37,15 @@ export function nextTickAt(lease: Lease, now: number, intervalSeconds?: number):
 }
 
 /**
- * Whether the lease page has nothing left to learn, so it stops polling: the lease is over, its
- * landing is known, and no output is still to come. Only a done job loads output, so a closed
- * lease and a done home settle with their output still idle; requiring a loaded output of them
- * would poll the door for as long as the tab stays open.
+ * Whether the lease page has nothing left to learn, so it stops polling: the lease is over and
+ * no output is still to come. A landing is not required: the door keeps a final status for good
+ * (hostLease in src/door/server.ts), so a lease that ends without one never gains one, and
+ * waiting for it would poll the door every 15 s for as long as the tab stays open. Only a done
+ * job loads output, so a closed lease and a done home settle with their output still idle;
+ * requiring a loaded output of them would poll just as long.
  */
 export function leaseSettled(lease: Lease | undefined, outputState: 'idle' | 'loading' | 'done' | 'error'): boolean {
-  if (!lease || (lease.state !== 'done' && lease.state !== 'closed') || !lease.landing) return false;
+  if (!lease || (lease.state !== 'done' && lease.state !== 'closed')) return false;
   if (outputState === 'done' || outputState === 'error') return true;
   return outputState === 'idle' && (lease.state === 'closed' || HOME_IMAGES.includes(lease.job.image));
 }
