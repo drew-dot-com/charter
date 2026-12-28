@@ -219,6 +219,18 @@ test('a tick price over 0.02 USDC is refused before any paid call', async () => 
   assert.match(r.err, /costs 0\.05 USDC per interval, over this example's cap of 0\.02; nothing was paid/);
 });
 
+test('a home offer with a half-hour interval is refused before any paid call, alone or beside an hourly one', async () => {
+  // 0.012 USDC per 1800 s is 0.024 an hour, over the 0.02 cap the preflight checks per interval;
+  // rent plus one extend interval would buy one hour in total, not two.
+  for (const scenario of ['half-hour', 'half-hour-beside-hourly']) {
+    const r = await run({ scenario });
+    assert.equal(r.code, 1, `${scenario}: ${r.err}`);
+    assert.deepEqual(tools(r), ['charter_offers'], scenario);
+    assert.equal(r.modelSteps, 0, scenario);
+    assert.match(r.err, /per 1800 seconds.*nothing was paid/, scenario);
+  }
+});
+
 test('a day cap that cannot cover both ticks is refused before any paid call', async () => {
   const r = await run({ scenario: 'day-cap' });
   assert.equal(r.code, 1);

@@ -29,8 +29,12 @@ const server = new McpServer({ name: 'charter', version: '0.10.0-fake' });
 server.registerTool('charter_offers', { description: 'Free. The machines for rent on Charter right now.', inputSchema: {} }, async () => {
   record('charter_offers', {});
   if (scenario === 'offers-refused') return fail('GET /v1/offers answered 503');
+  const home = (offerId: string, intervalSeconds: number) => ({ offerId, usdcPerInterval: price, intervalSeconds, images: ['charter-job-python', 'charter-home'], home: { diskGiB: 10, slots: 6, free: 4, tested: true }, record: { probesPassed: 10 } });
+  // half-hour: the only home sells 1800-second intervals at the hourly price. half-hour-beside-hourly:
+  // charter-mcp picks the host, so the half-hour offer can be the one rented even beside an hourly one.
+  const offers = scenario === 'half-hour' ? [home('fake:hel1-1', 1800)] : scenario === 'half-hour-beside-hourly' ? [home('fake:hel1-1', 1800), home('fake:hel1-2', 3600)] : [home('fake:hel1-1', 3600)];
   return text({
-    offers: [{ offerId: 'fake:hel1-1', usdcPerInterval: price, intervalSeconds: 3600, images: ['charter-job-python', 'charter-home'], home: { diskGiB: 10, slots: 6, free: 4, tested: true }, record: { probesPassed: 10 } }],
+    offers,
     maxUsdcPerHour: process.env.CHARTER_MAX_USDC_PER_HOUR ?? '0.02',
     maxUsdcPerDay: '0.5',
     spentTodayUsdc: '0',

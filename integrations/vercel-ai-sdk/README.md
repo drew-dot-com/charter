@@ -93,7 +93,9 @@ The example's code enforces its own limits before any paid call. You cannot rais
   reaching `charter-mcp`.
 - **At most 0.02 USDC per interval.** If no home offer is at or under that price, the run stops
   before any paid call. `charter-mcp` is also started with `CHARTER_MAX_USDC_PER_HOUR` set to the
-  lower of 0.02 and your own value, so `charter-mcp` cannot pick a dearer host either.
+  lower of 0.02 and your own value, so `charter-mcp` cannot pick a dearer host either. An offer
+  whose interval is shorter than an hour is refused the same way while it is affordable: at the
+  same per-interval price it costs more per hour than the cap, and `charter-mcp` picks the host.
 - **The run must fit.** Before the agent starts, the code reads `charter_wallet`. It refuses to start
   if paid tools are off, if the USDC balance is below two intervals, or if what is left of
   `charter-mcp`'s day cap (`CHARTER_MAX_USDC_PER_DAY`, default 0.50) is below two intervals. This
