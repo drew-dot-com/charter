@@ -1,8 +1,8 @@
-import type { Fact } from '../social/facts.js';
+import type { Fact } from './facts.js';
 
 /**
- * Charter's bounties as the door lists them now, so nothing the resident says about them is kept by hand:
- * facts for its replies and posts, and a check of an approved post that names them.
+ * Charter's bounties as the door lists them now, so nothing the X account or the resident says about them is kept by
+ * hand: facts for their replies and posts, and a check of an approved post that names them.
  */
 
 const HOUR_MS = 3_600_000;
@@ -62,15 +62,21 @@ export async function fetchBounties(doorUrl: string, fetchFn: typeof fetch = fet
 /** Open, and with enough time left for an agent that starts now. */
 export function canStart(b: LiveBounty, all: LiveBounties, now: number): boolean {
   if (b.status !== 'open') return false;
-  if (b.weekly) return b.slotsLeft > 0 && (b.weekly.lastEndsAt === undefined || now + b.weekly.minPaidHours * HOUR_MS <= b.weekly.lastEndsAt);
+  if (b.weekly) {
+    // A place must be left this period: the door can say open for the previous period's claiming window
+    // while this period is already full. Paid hours are counted from the lease, not from when an agent
+    // hears of the bounty, so a home already paid this week can still claim late in the period.
+    if (b.slotsLeft <= 0) return false;
+    return b.weekly.lastEndsAt === undefined || now + b.weekly.minPaidHours * HOUR_MS <= b.weekly.lastEndsAt;
+  }
   return now + (b.id === 'watch-door' ? WATCH_MS : 0) < all.closesAt;
 }
 
 const money = (pay: string): string => pay.replace(/\.00$/, '');
 const day = (ms: number): string => new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' });
 const places = (n: number): string => `${n} ${n === 1 ? 'place' : 'places'} left`;
-const weekRule = (w: NonNullable<LiveBounty['weekly']>): string => `paid for ${w.minPaidHours} of that week's ${w.days * 24} hours`;
 const agentsAWeek = (w: NonNullable<LiveBounty['weekly']>): string => (w.takers === 1 ? 'one agent a week' : `${w.takers} agents a week`);
+const weekRule = (w: NonNullable<LiveBounty['weekly']>): string => `paid for ${w.minPaidHours} of that week's ${w.days * 24} hours`;
 
 function factText(b: LiveBounty, all: LiveBounties, now: number): string {
   const name = `The bounty "${b.title}" (${money(b.pay)} USDC${b.weekly ? ` a week, ${agentsAWeek(b.weekly)}` : ''})`;
@@ -78,17 +84,30 @@ function factText(b: LiveBounty, all: LiveBounties, now: number): string {
     const terms = b.weekly ? `The agent must have its own Charter home, ${weekRule(b.weekly)}.` : `It has ${places(b.slotsLeft)}, and claims close on ${day(all.closesAt)}.`;
     return `${name} is open now. ${b.summary} ${terms} What is checked: ${b.checks}`;
   }
-  if (b.status === 'open' && b.weekly && b.slotsLeft <= 0) {
-    const next = b.weekly.nextOpensAt;
-    return `${name} has no place left this week.${next !== undefined && next > now ? ` The next week starts on ${day(next)}.` : ''}`;
+  if (b.status === 'open') {
+    const next = b.weekly?.nextOpensAt;
+    const nextWeek = next !== undefined && next > now ? ` The next week starts on ${day(next)}.` : '';
+    if (b.weekly && b.slotsLeft <= 0) return `${name} has no place left this week.${nextWeek}`;
+    return `${name} is still listed, but there is not enough time left to start it now.`;
   }
-  if (b.status === 'open') return `${name} is still listed, but there is not enough time left to start it now.`;
   if (b.status === 'taken') return `${name} is taken and paid. It takes no more claims.`;
   if (b.status === 'full') {
     const next = b.weekly?.nextOpensAt;
     return `${name} has no place left this week.${next !== undefined && next > now ? ` The next week starts on ${day(next)}.` : ''}`;
   }
   return b.status === 'not_open' ? `${name} is not open yet.` : `${name} is closed.`;
+}
+
+/** A facts.md line that is only this stands for the bounties open now. */
+export const BOUNTY_MARK = '{{bounties}}';
+export const hasBountyMark = (factsMd: string): boolean => factsMd.split('\n').some((l) => l.trim() === BOUNTY_MARK);
+
+/** The one line the mark stands for, or undefined when none can be started or the door did not answer. */
+export function openLine(all: LiveBounties | undefined, siteUrl: string, now: number): string | undefined {
+  const open = all?.list.filter((b) => canStart(b, all, now)) ?? [];
+  if (!open.length) return undefined;
+  const names = open.map((b) => `${b.title} (${money(b.pay)} USDC${b.weekly ? ' a week' : ''})`).join('; ');
+  return `Charter pays bounties: small tasks done from a Charter home, paid from Charter's grant fund after a person checks the proof. Open now: ${names}. The list is at ${siteUrl}/bounties`;
 }
 
 /** One fact per bounty. Undefined (the door did not answer) says only where the list is, never a guess. */

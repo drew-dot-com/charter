@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bountyFacts, bountyPost, canStart, parseBounties } from './bounties.js';
+import { BOUNTY_MARK, bountyFacts, bountyPost, canStart, parseBounties } from './bounties.js';
+import { buildFactSheet } from './facts.js';
 
 const DAY = 86_400_000;
 const CLOSE = Date.UTC(2027, 0, 14, 22, 32);
@@ -55,17 +56,30 @@ test('a list or an entry that does not read is an error, never "taken"', () => {
   assert.throws(() => live(weekly({ recurring: {} })), /recurring/);
 });
 
-test('a weekly bounty names how many agents a week the door takes, not always one', () => {
-  const two = weekly({ id: 'network-week', slotsLeft: 2, recurring: { periodDays: 7, takersPerPeriod: 2, minPaidHours: 144, maxPeriods: 4 } });
-  const l = live(two);
-  assert.match(bountyFacts(l, 's', NOW)[1]!.text, /3 USDC a week, 2 agents a week.*is open now/);
-  assert.match(bountyPost(OLD, [], l, 's', NOW)!.text, /\$3 a week, 2 agents a week/);
-  assert.match(bountyFacts(live(weekly()), 's', NOW)[1]!.text, /one agent a week/);
+test('the facts.md mark stands for the bounties open now, and for nothing when there are none', () => {
+  const sheet = (bounties?: ReturnType<typeof live>, factsMd = `A.\n${BOUNTY_MARK}\nB.`) =>
+    buildFactSheet({ src: { leases: [], grants: [], hosts: [], tickTxs: [], optinCodes: [] }, offers: [], factsMd, optins: { renters: {}, grants: {}, hosts: {} }, siteUrl: 's', now: NOW, excludePayers: new Set(), bounties }).facts;
+  const open = sheet(live(one('a'), one('b', { status: 'taken' }), weekly()));
+  assert.match(open.find((f) => f.id === 'facts.md:2')!.text, /Open now: T a \(4 USDC\); T weekly-fault \(3 USDC a week\)\. The list is at s\/bounties/);
+  assert.match(open.find((f) => f.id === 'live:bounty:b')!.text, /taken and paid/);
+  for (const none of [sheet(live(one('a', { status: 'closed' }))), sheet(undefined)]) {
+    assert.equal(none.some((f) => f.id === 'facts.md:2' || f.text.includes('{{')), false);
+    assert.ok(none.some((f) => f.id === 'live:bounties') && none.some((f) => f.id === 'facts.md:3'));
+  }
+  assert.equal(sheet(live(one('a')), 'A.').some((f) => f.id.startsWith('live:')), false, 'no mark, nothing said');
 });
 
-test('open only for last week\'s claiming, with no place this week, cannot be started', () => {
-  const l = live(weekly({ slotsLeft: 0 }));
-  assert.equal(canStart(l.list[0]!, l, NOW), false);
-  assert.match(bountyFacts(l, 's', NOW)[1]!.text, /no place left this week.*4 January/);
-  assert.equal(bountyPost(OLD, ['weekly-fault'], l, 's', NOW), null);
+test('a weekly bounty says how many agents a week the door takes, and a full week is not open now', () => {
+  const two = weekly({ id: 'network-week', recurring: { periodDays: 7, takersPerPeriod: 2, minPaidHours: 144, maxPeriods: 4 }, slotsLeft: 2 });
+  const fact = bountyFacts(live(two), 's', NOW)[1]!.text;
+  assert.match(fact, /2 agents a week/);
+  assert.doesNotMatch(fact, /one agent a week/);
+  const post = bountyPost(OLD, [], live(two), 's', NOW)!;
+  assert.match(post.text, /\$3 a week, 2 agents a week/);
+  // The door can still say open while the previous period is in its claiming window and this week is full.
+  const full = live(weekly({ slotsLeft: 0 }));
+  assert.equal(canStart(full.list[0]!, full, NOW), false);
+  assert.match(bountyFacts(full, 's', NOW)[1]!.text, /has no place left this week.*next week starts on 4 January/);
+  assert.equal(bountyPost(OLD, ['weekly-fault'], full, 's', NOW), null);
 });
+
