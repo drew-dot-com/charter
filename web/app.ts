@@ -11,6 +11,7 @@ import { BASE_CHAIN_ID_HEX, type Eip1193 } from './wallet.js';
 import { channelSummary, depositFor, DEPOSIT_TICKS, readChannels, type ChannelSummary } from './channel.js';
 import { newTimeline, noteOutput, observe, type Timeline } from './timeline.js';
 import { claudeCodeLink, parseSshKeys, sshLine } from './keys.js';
+import { jobModes, takesRattle, type JobMode } from './job-modes.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -301,8 +302,6 @@ function stopHome(): void {
 /** Said only while a listed host takes Rattle jobs: loadOffers shows it. */
 const rattleNote = el('p', 'note', 'A host below also takes Rattle jobs: send one crate of Anthropic\'s research-preview language with proofs, and get back what Rattle reported about it, the program and its output. ', link('How it works', '/agents#rattle', false));
 
-const takesRattle = (o: PublicOffer): boolean => o.rattle?.includes('prove') === true;
-
 async function showHome(token: number): Promise<void> {
   const list = el('ul', 'rows');
   const recent = el('div');
@@ -453,8 +452,6 @@ const OPEN_FAILURES: Record<number, string> = {
   503: 'The door has reached its limit for now. Try again later.',
 };
 
-type JobMode = 'python' | 'rattle' | 'fetch' | 'home';
-
 /** A script the python job will take: non-blank, at most 8 KiB of UTF-8. */
 function checkScript(text: string): string | undefined {
   if (text.trim() === '') return 'Write a script to run.';
@@ -464,14 +461,23 @@ function checkScript(text: string): string | undefined {
 }
 
 function rentForm(o: PublicOffer, close: () => void): HTMLElement {
-  // An offer that does not say which images it runs is a v1 host: fetch only.
-  const modes: JobMode[] = [];
-  if (o.images.includes(PYTHON_IMAGE)) modes.push('python');
-  if (takesRattle(o)) modes.push('rattle');
-  if (o.images.includes(FETCH_IMAGE) || o.images.length === 0) modes.push('fetch');
+  const modes = jobModes(o);
+  if (modes.length === 0) {
+    // Nothing this page can start on this offer: say so here, rather than open a form whose job the
+    // door refuses as image_not_offered after the wallet connects.
+    const box = el('div', 'rent-form');
+    const cancel = button('Cancel', () => {
+      box.remove();
+      close();
+    }, true);
+    box.append(
+      el('p', 'msg bad', 'This machine cannot start a job from this page: its offer lists no job this page can run.'),
+      el('div', 'actions', cancel),
+    );
+    return box;
+  }
   const homeChoices = HOME_CHOICES.filter(([image]) => o.images.includes(image));
-  if (homeChoices.length > 0) modes.push('home');
-  let mode: JobMode = modes[0] ?? 'fetch';
+  let mode: JobMode = modes[0]!;
   const drafts: Record<JobMode, string> = { python: EXAMPLE_SCRIPT, rattle: EXAMPLE_RATTLE, fetch: '', home: '' };
 
   const key = o.offerId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 24);
