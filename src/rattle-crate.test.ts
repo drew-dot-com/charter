@@ -44,6 +44,14 @@ test('crateProblem says what is wrong with a crate, and nothing of a good one', 
   for (const [says, files] of cases) assert.match(crateProblem(files) ?? 'no problem', says);
 });
 
+test('crateProblem refuses a path component over 255 bytes, and takes one of exactly 255', () => {
+  // Names are ASCII only, so characters are bytes. A longer component cannot be written by the job (ENAMETOOLONG).
+  assert.match(crateProblem({ ...ROOT, [`src/${'a'.repeat(253)}.rt`]: '' }) ?? 'no problem', /255/);
+  assert.match(crateProblem({ ...ROOT, [`src/${'a'.repeat(256)}/x.rt`]: '' }) ?? 'no problem', /255/);
+  assert.equal(crateProblem({ ...ROOT, [`src/${'a'.repeat(252)}.rt`]: '' }), undefined);
+  assert.equal(crateProblem({ ...ROOT, [`src/${'a'.repeat(255)}/x.rt`]: '' }), undefined);
+});
+
 test('a path in a problem is shown as plain text, cut short', () => {
   const says = crateProblem({ ...ROOT, [`\u001b[31m${'x'.repeat(500)}`]: '' })!;
   assert.ok(!says.includes('\u001b') && says.length < 400, says);

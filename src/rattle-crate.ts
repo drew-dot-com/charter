@@ -28,6 +28,8 @@ export function crateProblem(files: unknown): string | undefined {
     if (!RATTLE_PATH.test(path)) {
       return `${shown(path)} is not a file a Rattle job takes: code is src/*.rt or src/*.rs, proofs are *.antt under specs/, proofs/ or lemmas/, and names are letters, digits and _, at most six folders deep`;
     }
+    // Names are ASCII only, so length is bytes: a longer component cannot be written by the job at all.
+    if (path.split('/').some((part) => part.length > 255)) return `${shown(path)} has a file or folder name over 255 bytes; the most is 255`;
     if (typeof text !== 'string') return `${path} is not text`;
     if (text.includes('\0')) return `${path} has a NUL in it`;
   }
