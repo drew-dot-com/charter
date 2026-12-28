@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BOUNTY_MARK, bountyFacts, bountyPost, canStart, parseBounties } from './bounties.js';
+import { BOUNTY_MARK, bountyFacts, bountyPost, canStart, fetchBounties, parseBounties } from './bounties.js';
 import { buildFactSheet } from './facts.js';
 
 const DAY = 86_400_000;
@@ -67,4 +67,24 @@ test('the facts.md mark stands for the bounties open now, and for nothing when t
     assert.ok(none.some((f) => f.id === 'live:bounties') && none.some((f) => f.id === 'facts.md:3'));
   }
   assert.equal(sheet(live(one('a')), 'A.').some((f) => f.id.startsWith('live:')), false, 'no mark, nothing said');
+});
+
+test('fetchBounties stops reading an answer past the cap instead of buffering it whole', async () => {
+  const ok = (async () => Response.json({ closesAt: CLOSE, bounties: [one('a')] })) as unknown as typeof fetch;
+  assert.equal((await fetchBounties('https://door.example/', ok)).list[0]!.id, 'a');
+  let pulls = 0;
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulls++;
+      controller.enqueue(new TextEncoder().encode(' '.repeat(64 * 1024)));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const big = (async () => new Response(body, { headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch;
+  await assert.rejects(fetchBounties('https://door.example', big), /answered over/);
+  assert.equal(cancelled, true, 'the answer is cut off once the cap is crossed');
+  assert.ok(pulls <= 70, `pulled ${pulls} chunks of 64 KiB for a 4 MiB cap`);
 });

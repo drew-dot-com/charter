@@ -9,6 +9,8 @@ const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 /** The watch bounty is 7 days of work, so it cannot be started later than that before the close. */
 const WATCH_MS = 7 * DAY_MS;
+/** The most of a `GET /v1/bounties` answer read: the whole list is a few small entries. */
+export const BOUNTIES_MAX_ANSWER_BYTES = 4 * 1024 * 1024;
 
 export interface LiveBounty {
   id: string;
@@ -54,8 +56,33 @@ export function parseBounties(body: unknown): LiveBounties {
 
 export async function fetchBounties(doorUrl: string, fetchFn: typeof fetch = fetch): Promise<LiveBounties> {
   const res = await fetchFn(`${doorUrl.replace(/\/+$/, '')}/v1/bounties`);
-  if (!res.ok) throw new Error(`GET /v1/bounties answered ${res.status}`);
-  return parseBounties(await res.json());
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new Error(`GET /v1/bounties answered ${res.status}`);
+  }
+  // Read no more than the cap: an answer that streams past it is cut off
+  // there, not buffered whole however fast it arrives inside the timeout.
+  const reader = res.body?.getReader();
+  if (!reader) throw new Error('/v1/bounties is not a bounty list');
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > BOUNTIES_MAX_ANSWER_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error(`GET /v1/bounties answered over ${BOUNTIES_MAX_ANSWER_BYTES} bytes`);
+    }
+    chunks.push(value);
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+  } catch {
+    throw new Error('/v1/bounties is not a bounty list');
+  }
+  return parseBounties(body);
 }
 
 /** Open, and with enough time left for an agent that starts now. */
