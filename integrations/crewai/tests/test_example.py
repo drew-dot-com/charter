@@ -116,6 +116,33 @@ def test_summarize_still_running_result_names_the_lease():
     )
 
 
+def test_still_running_fetch_exits_1_not_0(monkeypatch, capsys):
+    # The job outlasted waitSeconds: lease + `next`, no pages. Nothing was
+    # fetched, so exit 0 ("fetched and summarized") would lie to a caller
+    # scripting on the exit code. run_crew is stubbed: no CrewAI needed.
+    def fake_run(urls, tools, record):
+        record["result"] = json.dumps(
+            {
+                "lease": {"leaseId": "a" * 32, "state": "running"},
+                "next": "Still running. Call charter_lease with this leaseId to collect the output.",
+            }
+        )
+        return "unused"
+
+    monkeypatch.setattr(example, "run_crew", fake_run)
+    code = example.main(
+        ["https://example.com"], tool_provider=lambda record: ([], lambda: None)
+    )
+    assert code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Still running" in captured.err
+    assert not example.has_pages(json.dumps({"lease": {}, "next": "x"}))
+    assert example.has_pages(
+        json.dumps({"output": {"pages": [{"url": "https://example.com", "text": "hi"}]}})
+    )
+
+
 def test_server_env_forwards_only_charter_and_runtime_vars(monkeypatch):
     monkeypatch.setenv("CHARTER_MAX_USDC_PER_DAY", "5")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "not-forwarded")

@@ -77,6 +77,23 @@ def is_tool_error(result_text: str) -> bool:
     return str(result_text).lstrip().startswith("Error:")
 
 
+def has_pages(result_text: str) -> bool:
+    """Whether the fetch finished inside the wait and brought page text back.
+
+    A job still running after `waitSeconds`, or one that ended with no
+    output, answers with the lease and a `next` note and no `output.pages`:
+    nothing was fetched yet, so that is not the exit-0 case.
+    """
+    try:
+        data = json.loads(result_text)
+    except (ValueError, TypeError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    pages = (data.get("output") or {}).get("pages")
+    return isinstance(pages, list) and len(pages) > 0
+
+
 def summarize(result_text: str) -> str:
     """Summarize a `charter_fetch_pages` result by excerpting its text.
 
@@ -343,6 +360,12 @@ def main(argv: list[str] | None = None, tool_provider=None) -> int:
         return 1
     if is_tool_error(result):
         print(result.strip(), file=sys.stderr)
+        return 1
+    if not has_pages(result):
+        # Still running after the wait, or ended with no output: the lease
+        # and its `next` note are the useful part, but nothing was fetched,
+        # so this is not exit 0 ("fetched and summarized").
+        print(summarize(result), file=sys.stderr)
         return 1
     print(summarize(result))
     return 0
