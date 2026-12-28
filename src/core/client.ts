@@ -126,12 +126,14 @@ export class CoreClient {
       const until = Date.now() + (this.o.waitMs ?? CORE_WAIT_MS);
       let said: string | undefined;
       let why: string | undefined;
+      // A question that never reached the program (the queue is full, or it has no input) is counted and
+      // written down once, however many retries wait for a place: it is one question, not one a retry.
+      const retry = { unsentCounted: false };
       for (;;) {
         this.wake();
         if (this.child) {
-          this.counts.asked++;
           [said, why] = await new Promise<[string | undefined, string | undefined]>((told) =>
-            this.put(rule.kind, fields, this.recorded(rule, who, fields, ours, (s, w) => told([s, w])), true));
+            this.put(rule.kind, fields, this.recorded(rule, who, fields, ours, (s, w) => told([s, w]), retry), true));
         }
         if (said !== undefined || why === 'too_long' || Date.now() >= until || this.over) break;
         await new Promise((r) => setTimeout(r, 20));
@@ -279,9 +281,18 @@ export class CoreClient {
   }
 
   /** Counts and records the answer to one question of `ask` or `decide`, then tells `then`. */
-  private recorded(rule: CoreRule, who: string, fields: readonly bigint[], ours: string, then?: Told): Told {
+  private recorded(rule: CoreRule, who: string, fields: readonly bigint[], ours: string, then?: Told, retry?: { unsentCounted: boolean }): Told {
     const at = process.hrtime.bigint();
     return (said, why) => {
+      if (retry) {
+        // `decide` asking again: a retry that still never reached the program is not a new question, and
+        // the one that does reach it is counted here, as `ask` counts its own before asking.
+        if (said === undefined && (why === 'busy' || why === 'down')) {
+          if (retry.unsentCounted) return then?.(said, why);
+          retry.unsentCounted = true;
+        }
+        this.counts.asked++;
+      }
       if (said === undefined) {
         // A question too long to ask is counted as lost, not as unanswered.
         if (why !== 'too_long') {

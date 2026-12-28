@@ -113,6 +113,37 @@ test('decide resolves false when the answer differs, when it is late, and when t
   }
 });
 
+test('decide: a full queue is one unanswered question, not one counted and written down at every retry', async () => {
+  const { core, dataDir } = client({ ...nodeProgram("process.stdin.on('data', () => {})"), waitMs: 300 });
+  try {
+    // Every place in the queue is taken by a question the program never answers.
+    for (let i = 0; i < 256; i++) core.put(TICK.kind, TICK.check.fields, () => undefined, true);
+    assert.equal(await core.decide(TICK, 'h', TICK.check.fields, 'sign 55000'), false);
+    assert.deepEqual({ ...core.counts }, { asked: 1, same: 0, different: 0, unanswered: 1, lost: 0 });
+    await core.drained(1000);
+    const lines = readFileSync(join(dataDir, 'core-shadow.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+    assert.deepEqual(lines.map((l) => l.kind), ['start', 'no_answer', 'blocked']);
+    assert.equal(lines[1]!.why, 'busy');
+  } finally {
+    core.stop();
+  }
+});
+
+test('decide: a place freeing in a full queue is taken, and the question that reaches the program is counted and written down', async () => {
+  const slow = "require('readline').createInterface({ input: process.stdin }).on('line', (l) => { const n = l.split(' '); setTimeout(() => console.log(n[0] + ' ' + n[1] + ' sign 55000'), 50) })";
+  const { core, dataDir } = client({ ...nodeProgram(slow), waitMs: 5000 });
+  try {
+    for (let i = 0; i < 256; i++) core.put(TICK.kind, TICK.check.fields, () => undefined, true);
+    assert.equal(await core.decide(TICK, 'h', TICK.check.fields, 'sign 55000'), true);
+    assert.deepEqual({ ...core.counts }, { asked: 2, same: 1, different: 0, unanswered: 1, lost: 0 });
+    await core.drained(1000);
+    const lines = readFileSync(join(dataDir, 'core-shadow.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+    assert.deepEqual(lines.map((l) => l.kind), ['start', 'no_answer', 'answer']);
+  } finally {
+    core.stop();
+  }
+});
+
 test('ask: does not wait, and writes down both answers', async () => {
   const { core, dataDir } = client();
   try {
