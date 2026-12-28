@@ -31,10 +31,10 @@ async function setup(t) {
     MOCK_LOG: mockLog,
   };
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
-  const run = (body) => new Promise((resolve) => {
+  const run = (body, offerId) => new Promise((resolve) => {
     const bodyPath = join(tmp, 'body.json');
     writeFileSync(bodyPath, body);
-    const child = spawn('bash', [SCRIPT, bodyPath, '1'], { env });
+    const child = spawn('bash', [SCRIPT, bodyPath, '1', ...(offerId ? [offerId] : [])], { env });
     let out = '';
     let err = '';
     child.stdout.on('data', (b) => { out += b; });
@@ -123,4 +123,20 @@ test('lease-loop: a referral in the body is forwarded as rent --referral', async
   const home = await run(`{"home":{"sshKeys":["${KEY}"]},"referral":"${ref}"}`);
   assert.equal(home.code, 0, `home with referral: expected exit 0, got ${home.code} (stderr: ${home.err})`);
   assert.match(home.calls, new RegExp(`rent --max-intervals 1 --json --home \\S+/keys\\.pub --referral ${ref}`));
+});
+
+test('lease-loop: an offerId in the body is forwarded as rent --offer, and a differing argument is refused', async (t) => {
+  const { run } = await setup(t);
+  const offerId = `${'a'.repeat(64)}:one`;
+  const body = `{"urls":["https://a.example"],"offerId":"${offerId}"}`;
+  const r = await run(body);
+  assert.equal(r.code, 0, `expected exit 0, got ${r.code} (stderr: ${r.err})`);
+  assert.match(r.calls, new RegExp(`--offer ${offerId}`));
+
+  const same = await run(body, offerId);
+  assert.equal(same.code, 0, `same offer twice: expected exit 0, got ${same.code} (stderr: ${same.err})`);
+
+  const clash = await run(body, `${'b'.repeat(64)}:two`);
+  assert.equal(clash.code, 2, `differing offers: expected exit 2, got ${clash.code}`);
+  assert.match(clash.err, /offerId given twice and they differ/);
 });

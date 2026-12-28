@@ -33,7 +33,6 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 args=(rent --max-intervals "$max" --json)
-[[ -n $offer ]] && args+=(--offer "$offer")
 # The door rejects these bodies for free (400 bad_request); the script must fail the same way
 # (exit 2, with a message) instead of paying for a malformed job or dying on jq's raw exit code.
 if [[ $(jq -e '[keys[] | select(. == "python" or . == "urls" or . == "home")] | length' "$body" 2>/dev/null || echo 0) -gt 1 ]]; then
@@ -69,6 +68,21 @@ if [[ -n $referral ]]; then
   [[ $referral =~ ^0x[0-9a-fA-F]{40}$ ]] || { echo "body.json: referral must be a 0x address" >&2; exit 2; }
   args+=(--referral "$referral")
 fi
+
+# The same for an offerId in the body, as the door's rent body takes it: forward it, or the
+# lease rents the first offer in the door's ranking instead of the host that was picked (a
+# dearer one, an untested one, or one without hiddenEgress). The third argument and the body
+# naming different offers is a usage error, never a silent pick of either.
+body_offer=$(jq -r '.offerId // empty' "$body")
+if [[ -n $body_offer ]]; then
+  [[ $body_offer =~ ^[^[:space:]]+$ ]] || { echo "body.json: offerId must be an offerId from charter offers" >&2; exit 2; }
+  if [[ -n $offer && $offer != "$body_offer" ]]; then
+    echo "offerId given twice and they differ: $offer and $body_offer" >&2
+    exit 2
+  fi
+  offer=$body_offer
+fi
+[[ -n $offer ]] && args+=(--offer "$offer")
 
 # Not exec: the EXIT trap removes the script or key file written above. Under set -e a failing
 # charter ends this script with its own exit code.
