@@ -210,6 +210,14 @@ test('parseOffer drops a fractional interval, a negative cpu and a fractional me
   assert.equal(parseOffer({ ...base, memoryMiB: 0.5 }), undefined);
 });
 
+test('parseOffer keeps only the job images the page knows, each once', () => {
+  const base = { offerId: 'a:b', cpu: 1, memoryMiB: 1024, intervalSeconds: 3600, tickPrice: '7000', hiddenHost: false };
+  // A host's image list is its own text: a name the page does not know is neither named on the
+  // card (JOB_NAME in web/app.ts would read Object.prototype for `constructor`) nor rentable.
+  const o = parseOffer({ ...base, images: ['charter-job-python', 'constructor', 'toString', 'something-else', 'charter-job-python', 'charter-home'] });
+  assert.deepEqual(o?.images, ['charter-job-python', 'charter-home']);
+});
+
 test('homeKeptDays: the short hold under 24 paid hours on a host that has one, the long hold otherwise', () => {
   const at = (home: object | undefined, paid: number, intervalSeconds = 3600) =>
     homeKeptDays(parseOffer({ offerId: 'a:b', cpu: 1, memoryMiB: 1024, intervalSeconds, tickPrice: '7000', hiddenHost: true, images: ['charter-home'], home }), paid);
