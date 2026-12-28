@@ -172,6 +172,10 @@ export function homeWebHandler(deps: HomeWebDeps): RequestListener {
         // download) may idle far longer than that between chunks and must not be cut.
         up.setTimeout(0);
         res.writeHead(answer.statusCode ?? 502, passed(answer.headers));
+        // Send the head now, as the Rattle host does: a stream may send nothing for a long
+        // while, and its client waits for the head (EventSource.onopen). An empty Latin-1
+        // write flushes it without re-encoding header bytes over 0x7f, as flushHeaders would.
+        res.write('', 'latin1');
         answer.pipe(res);
         answer.on('error', () => res.destroy());
       },

@@ -76,6 +76,33 @@ test('a request for a running home\'s name reaches the server in that home, and 
   }
 });
 
+test('a stream that has sent only its head is opened at once, before its first event', async () => {
+  let homeRes: import('node:http').ServerResponse | undefined;
+  const home = createServer((_req, res) => {
+    homeRes = res;
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.flushHeaders();
+  });
+  const homePort = await listen(home);
+  const r = await router((id) => (id === ID ? { port: homePort } : undefined));
+  try {
+    const head = await new Promise<{ status: number; type?: string }>((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port: r.port, path: '/events', headers: { host: NAME } }, (res) => {
+        resolve({ status: res.statusCode ?? 0, type: res.headers['content-type'] });
+        res.destroy();
+      });
+      req.on('error', reject);
+      req.end();
+      setTimeout(() => reject(new Error('no head within 2 s, though the home sent one')), 2_000).unref();
+    });
+    assert.deepEqual(head, { status: 200, type: 'text/event-stream' });
+  } finally {
+    homeRes?.end();
+    await r.close();
+    await new Promise((x) => home.close(x));
+  }
+});
+
 test('a name that is no home of this host answers 404', async () => {
   const r = await router(() => undefined);
   try {
