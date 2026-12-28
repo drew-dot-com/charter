@@ -40,7 +40,7 @@ const USAGE = `usage:
   charter put <leaseId> <file> <path in the home> [--executable] [the same options]
   charter get <leaseId> <path in the home> <file> [--overwrite] [the same options]
   charter referral <address> [--door <url>] [--json]
-  charter grant pitch --name <n> --keys <keys.pub> --pitch-file <file> [--image <home image>] [--link <https url>] [--door <url>] [--json]
+  charter grant pitch --name <n> --keys <keys.pub> --pitch-file <file> [--image charter-home | charter-hermes] [--link <https url>] [--door <url>] [--json]
   charter grant status <grantId> --token <grantToken> [--door <url>] [--json]
   charter address
 the door is --door, else CHARTER_DOOR_URL, else ${DEFAULT_DOOR}
@@ -815,7 +815,9 @@ async function grantPitchCommand(rest: string[], env: Env, d: CliDeps): Promise<
   if (!keys) throw new Error('--keys must name a file of 1 to 8 SSH public keys, one per line');
   const pitch = readNamedFile('--pitch-file', pitchFile).trim();
   if (pitch.length < 1 || pitch.length > 2000) throw new Error('the pitch is 1 to 2000 characters');
-  if (values.image !== undefined && !isHomeImage(values.image)) throw new Error(`--image must be a home image: ${HOME_IMAGES.join(', ')}`);
+  // A grant is charter-home or charter-hermes only (the door and charter-mcp pitch refuse
+  // charter-rattle-home): refuse it here, before any request, as the other checks do.
+  if (values.image !== undefined && values.image !== 'charter-home' && values.image !== 'charter-hermes') throw new Error('--image must be charter-home or charter-hermes');
   // The door publishes the link with the grant and refuses one carrying a username or password; refuse it
   // here too, as charter-mcp pitch does, so a credential in the link never leaves this machine.
   if (values.link !== undefined) {

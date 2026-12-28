@@ -730,7 +730,8 @@ test('grant pitch refuses a malformed key file, an empty pitch and a non-https l
     { argv: pitchArgs(['--link', 'notaurl']), says: /https:\/\/ only/ },
     { argv: pitchArgs(['--link', 'https://user:secret@example.com/work']), says: /no username or password/ },
     { argv: pitchArgs(['--link', 'https://charterhome.dev@evil.example/work']), says: /no username or password/ },
-    { argv: pitchArgs(['--image', 'charter-job-fetch']), says: /--image must be a home image/ },
+    { argv: pitchArgs(['--image', 'charter-job-fetch']), says: /--image must be charter-home or charter-hermes/ },
+    { argv: pitchArgs(['--image', 'charter-rattle-home']), says: /--image must be charter-home or charter-hermes/ },
     { argv: ['grant', 'pitch', '--name', 'x'.repeat(81), '--keys', textFile('keys.pub', `${PUBKEY}\n`), '--pitch-file', textFile('pitch.txt', 'hi')], says: /the name is 1 to 80/ },
   ];
   for (const { argv, says } of cases) {
