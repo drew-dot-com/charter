@@ -182,6 +182,10 @@ export async function publishSite(io: PublishIo, dir: string, to: PublishTarget,
       '-p', String(to.ssh.port),
       // No prompts: the caller may be an agent with no terminal.
       '-o', 'BatchMode=yes',
+      // Publish only streams a tar in: never inherit the user's agent, X11 or port forwarding into the home.
+      '-o', 'ForwardAgent=no',
+      '-o', 'ForwardX11=no',
+      '-o', 'ClearAllForwardings=yes',
       '-o', 'StrictHostKeyChecking=accept-new',
       ...(identity ? ['-i', identity, '-o', 'IdentitiesOnly=yes'] : []),
       '--', `tenant@${to.ssh.host}`, REMOTE_SCRIPT,
