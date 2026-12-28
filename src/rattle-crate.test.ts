@@ -53,6 +53,7 @@ test('readCrate takes only code and proofs from their own folders, and names wha
   const dir = crate({
     ...ROOT, 'src/deep/mod.rs': 'm', 'proofs/Lib.antt': 'p', 'specs/S.antt': 's', 'lemmas/L.antt': 'l',
     'BUILD.bazel': 'b', 'README.md': 'r', '.git/config': 'g', 'target/x.rt': 't', 'src/notes.txt': 'n', 'src/.DS_Store': 'd',
+    'src/.cache/notes.txt': 'c', 'src/.git/hooks/x.rt': 'h',
   });
   const r = readCrate(dir);
   assert.deepEqual(r.files, { 'lemmas/L.antt': 'l', 'proofs/Lib.antt': 'p', 'specs/S.antt': 's', 'src/deep/mod.rs': 'm', 'src/main.rt': 'fn main() {}' });
@@ -73,6 +74,10 @@ test('readCrate refuses a folder that would not build as sent, and says why', ()
     // A code file under a name the job refuses is said, not dropped: the build would fail without it, after payment.
     [/src\/my-mod\.rt is not a file/, crate({ ...ROOT, 'src/my-mod.rt': '' })],
     [/proofs\/x\.rt is not a file/, crate({ ...ROOT, 'proofs/x.rt': '' })],
+    // A hidden code file is the same: dropped in silence, the import of it fails only after payment.
+    [/src\/\.helper\.rt is hidden/, crate({ ...ROOT, 'src/.helper.rt': '' })],
+    [/src\/\.mod\/deep\.rt is hidden/, crate({ ...ROOT, 'src/.mod/deep.rt': '' })],
+    [/proofs\/\.Lib\.antt is hidden/, crate({ ...ROOT, 'proofs/.Lib.antt': '' })],
     [/src\/secret\.rt is a symlink/, linked],
     [/specs is a symlink/, linkedFolder],
     [/not UTF-8/, crate({ 'src/main.rt': Buffer.from([0xff, 0xfe]) })],

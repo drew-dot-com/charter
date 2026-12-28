@@ -27,9 +27,28 @@ export function readCrate(dir: string): Crate {
   const files: Record<string, string> = {};
   const skipped: string[] = [];
   let total = 0;
+  // The first code file at or under a hidden entry, by name only: its text is never read. .git and .DS_Store are
+  // nobody's crate wherever they sit, so they are not looked inside.
+  const hiddenCode = (rel: string): string | undefined => {
+    if (!lstatSync(join(dir, rel)).isDirectory()) return CODE.test(rel) ? rel : undefined;
+    for (const name of readdirSync(join(dir, rel)).sort()) {
+      if (name === '.git' || name === '.DS_Store') continue;
+      const found = hiddenCode(`${rel}/${name}`);
+      if (found) return found;
+    }
+    return undefined;
+  };
   const walk = (path: string): void => {
     for (const name of readdirSync(join(dir, path)).sort()) {
-      if (name.startsWith('.')) continue;
+      if (name.startsWith('.')) {
+        // Hidden files are not named, but hidden code in a crate folder is refused by name, like any code under a
+        // name the job refuses: left out in silence, the import of it would fail only after payment.
+        if (path && name !== '.git' && name !== '.DS_Store') {
+          const code = hiddenCode(`${path}/${name}`);
+          if (code) throw new Error(`${code} is hidden, so it would be left out of the crate: rename it without the leading dot, or move it out of ${path.split('/')[0]}/`);
+        }
+        continue;
+      }
       const rel = path ? `${path}/${name}` : name;
       if (!path && !FOLDERS.includes(name)) {
         skipped.push(rel);
