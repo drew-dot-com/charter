@@ -133,6 +133,7 @@ export function readToolResult(result: object): ToolText {
 interface HomeOffer {
   offerId: string;
   micro: bigint;
+  intervalSeconds: unknown;
 }
 
 /** Home offers charter-mcp could rent: runs charter-home, has a home, a free slot, a funded host. */
@@ -144,7 +145,7 @@ export function homeOffers(offersJson: any): HomeOffer[] {
     if (!o.home || o.home.free === 0) continue;
     if (o.record?.funding === 'waiting') continue;
     if (typeof o.usdcPerInterval !== 'string' || !USDC.test(o.usdcPerInterval)) continue;
-    out.push({ offerId: String(o.offerId), micro: usdcToMicro(o.usdcPerInterval) });
+    out.push({ offerId: String(o.offerId), micro: usdcToMicro(o.usdcPerInterval), intervalSeconds: o.intervalSeconds });
   }
   return out;
 }
@@ -177,6 +178,17 @@ export async function runCharterAgent(opts: AgentOptions): Promise<RentResult | 
     if (affordable.length === 0) {
       const cheapest = homes.reduce((a, b) => (b.micro < a.micro ? b : a));
       throw new Refusal(`the cheapest home costs ${microToUsdc(cheapest.micro)} USDC per interval, over this example's cap of ${microToUsdc(MAX_TICK_MICRO)}; nothing was paid`);
+    }
+    // The cap is per hour, but usdcPerInterval is per interval and charter-mcp picks the host:
+    // an affordable offer with an interval shorter than an hour (or not a whole number of
+    // seconds) could be the one picked, and two of its intervals cost more per hour than the
+    // cap while buying less time than the run budgeted for. A longer interval costs no more
+    // per hour than its per-interval price, so it stays allowed.
+    const short = affordable.find((h) => typeof h.intervalSeconds !== 'number' || !Number.isInteger(h.intervalSeconds) || h.intervalSeconds < 3600);
+    if (short) {
+      throw new Refusal(
+        `home offer ${short.offerId} charges ${microToUsdc(short.micro)} USDC per ${String(short.intervalSeconds)}-second interval, shorter than an hour, so it can pass this example's ${microToUsdc(MAX_TICK_MICRO)} USDC per-hour cap while costing more per hour; nothing was paid`,
+      );
     }
     // charter-mcp picks the host, within the cap passed to it; plan for the dearest one it could pick.
     const plan = affordable.reduce((a, b) => (b.micro > a.micro ? b : a));
