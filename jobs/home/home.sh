@@ -34,5 +34,11 @@ mkdir -p "$keydir"
 as_tenant nohup /app/logcap.sh "$T/.charter" > /dev/null 2>&1 &
 if [ -x "$T/.charter/boot.sh" ]; then
   as_tenant sh -c 'nohup "$HOME/.charter/boot.sh" >> "$HOME/.charter/boot.log" 2>&1 &'
+elif [ -f "$T/.charter/boot.sh" ]; then
+  # Present but not executable: say so where the tenant looks for boot
+  # output, instead of the home coming up with nothing started and no
+  # trace of why. (A boot.sh put as content lands non-executable unless
+  # the put named executable, and only the plugin skill says +x is needed.)
+  as_tenant sh -c 'echo "boot: ~/.charter/boot.sh is not executable, so it was not run; chmod +x ~/.charter/boot.sh" >> "$HOME/.charter/boot.log"'
 fi
 exec /usr/sbin/sshd -D -e -f "$config"

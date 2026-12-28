@@ -132,6 +132,20 @@ test('a home keeps its files, boot script and host key across a restart, and its
   assert.equal(booted.code, 0, 'boot.sh did not run on restart');
   assert.equal(fingerprint(p), before, 'the host key must survive a restart');
 
+  // A boot.sh that is present but not executable does not run, and says so
+  // in boot.log instead of leaving the home silently unstarted.
+  assert.equal(ssh('a', p, 'chmod -x ~/.charter/boot.sh; rm -f ~/booted').code, 0);
+  docker('restart', first);
+  p = port(first);
+  waitSsh('a', p);
+  let warned;
+  for (const end = Date.now() + 10_000; Date.now() < end; pause(250)) {
+    warned = ssh('a', p, 'grep -q "boot.sh is not executable" ~/.charter/boot.log');
+    if (warned.code === 0) break;
+  }
+  assert.equal(warned.code, 0, 'a non-executable boot.sh left no warning in boot.log');
+  assert.notEqual(ssh('a', p, 'ls ~/booted').code, 0, 'a non-executable boot.sh must not run');
+
   // The same disk under new keys: authorized_keys is replaced, not appended.
   docker('rm', '-f', first);
   const second = start(pub('b'));
