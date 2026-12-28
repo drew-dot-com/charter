@@ -49,6 +49,9 @@ server.registerTool(
   async (args) => {
     record('charter_rent_home', args);
     if (scenario === 'rent-refused') return fail('the door answered busy: every home slot is taken; nothing was paid');
+    // rent-throws: the server dies after taking the paid call, so no answer ever arrives
+    // (a handler throw would only come back as an isError result, which is already handled).
+    if (scenario === 'rent-throws') process.exit(1);
     return text({ leaseId: LEASE, offerId: 'fake:hel1-1', paidUsdc: price, paidThrough: '2026-12-14T13:00:00Z', tx: OPEN_TX, next: 'Read the lease about once a minute until it shows ssh.' });
   },
 );
@@ -75,6 +78,8 @@ server.registerTool('charter_lease', { description: 'Free. The state of a lease.
 
 server.registerTool('charter_extend', { description: 'PAID. Pays the next intervals of a running lease.', inputSchema: { leaseId: z.string(), hours: z.number().int() } }, async ({ leaseId, hours }) => {
   record('charter_extend', { leaseId, hours });
+  // extend-throws: the server dies after taking the paid call, so no answer ever arrives.
+  if (scenario === 'extend-throws') process.exit(1);
   extended = true;
   return text({ leaseId, hoursPaid: hours, paidUsdc: (Number(price) * hours).toFixed(3), paidThrough: '2026-12-14T14:00:00Z', txs: [EXTEND_TX] });
 });

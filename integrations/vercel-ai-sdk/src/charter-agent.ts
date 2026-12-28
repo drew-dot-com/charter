@@ -232,6 +232,7 @@ export async function runCharterAgent(opts: AgentOptions): Promise<RentResult | 
       s.stop = true;
       return `Stopped: ${why}`;
     };
+    const errText = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 300);
     const paidSoFar = (): Partial<RentResult> => ({
       ...(s.leaseId ? { leaseId: s.leaseId, offerId: s.offerId, paidThrough: s.paidThrough } : {}),
       openTx: s.openTx,
@@ -273,7 +274,14 @@ export async function runCharterAgent(opts: AgentOptions): Promise<RentResult | 
           const over = takeTick();
           if (over) return stopRun(over);
           log('paying: charter_rent_home (one interval)');
-          const r = await call('charter_rent_home', { sshKeys: [opts.sshPublicKey], image: HOME_IMAGE });
+          let r: ToolText;
+          try {
+            r = await call('charter_rent_home', { sshKeys: [opts.sshPublicKey], image: HOME_IMAGE });
+          } catch (e) {
+            // No answer is not a refusal: the payment may have landed. Stop as outcome
+            // unknown instead of letting the model (or a rerun) pay a second time.
+            return stopRun(`charter_rent_home did not answer (${errText(e)}); the payment may or may not have been made, so this run stops here — check the wallet and the door before renting again`);
+          }
           if (r.refused || r.json === null) return stopRun(`charter_rent_home refused: ${r.text.slice(0, 300)}`);
           if (!LEASE_ID.test(String(r.json.leaseId))) return stopRun('charter_rent_home answered without a leaseId');
           s.leaseId = r.json.leaseId;
@@ -322,7 +330,14 @@ export async function runCharterAgent(opts: AgentOptions): Promise<RentResult | 
           const over = takeTick();
           if (over) return stopRun(over);
           log('paying: charter_extend (one interval)');
-          const r = await call('charter_extend', { leaseId: s.leaseId, hours: 1 });
+          let r: ToolText;
+          try {
+            r = await call('charter_extend', { leaseId: s.leaseId, hours: 1 });
+          } catch (e) {
+            // No answer is not a refusal: the extension may have been paid. Stop as
+            // outcome unknown, keeping the lease and the open tx in the refusal.
+            return stopRun(`charter_extend did not answer (${errText(e)}); the extension may or may not have been paid for lease ${s.leaseId}, so this run stops here — check the lease before extending again`);
+          }
           if (r.refused || r.json === null) return stopRun(`charter_extend refused: ${r.text.slice(0, 300)}`);
           const txs: unknown[] = Array.isArray(r.json.txs) ? r.json.txs : [];
           s.extendTx = typeof txs[0] === 'string' ? txs[0] : null;

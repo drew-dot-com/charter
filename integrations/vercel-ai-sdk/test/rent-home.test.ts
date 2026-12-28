@@ -305,6 +305,27 @@ test('a refused rent stops the run and pays nothing more', async () => {
   assert.match(r.err, /charter_rent_home refused: Error: the door answered busy/);
 });
 
+test('a rent call that throws instead of answering stops the run as outcome unknown, with no second paid call', async () => {
+  const r = await run({ scenario: 'rent-throws' });
+  assert.equal(r.code, 1);
+  assert.deepEqual(paidCalls(r).map((c) => c.tool), ['charter_rent_home']);
+  assert.match(r.err, /refused: charter_rent_home did not answer \(.+\); the payment may or may not have been made/);
+});
+
+test('an extend call that throws instead of answering stops the run as outcome unknown, keeping the lease and open tx', async () => {
+  const r = await run({ scenario: 'extend-throws' });
+  assert.equal(r.code, 1);
+  assert.deepEqual(paidCalls(r).map((c) => c.tool), ['charter_rent_home', 'charter_extend']);
+  assert.match(r.err, /refused: charter_extend did not answer \(.+\); the extension may or may not have been paid/);
+  assert.match(r.err, new RegExp(LEASE));
+  const ev = JSON.parse(r.evidence);
+  assert.equal(ev.complete, false);
+  assert.equal(ev.leaseId, LEASE);
+  assert.equal(ev.openTx, `0x${'a'.repeat(64)}`);
+  assert.equal(ev.extendTx, null);
+  assert.equal(ev.usdcPaid, '0.012');
+});
+
 test('--dry-run reads offers and wallet, runs the agent, and stops before the first paid call', async () => {
   const r = await run({ argv: ['--dry-run'], keyFile: false, scenario: 'no-key' });
   assert.equal(r.code, 0, r.err);
