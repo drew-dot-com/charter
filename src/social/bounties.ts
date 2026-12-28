@@ -25,26 +25,33 @@ export interface LiveBounty {
 export interface LiveBounties { closesAt: number; list: LiveBounty[] }
 
 const str = (v: unknown): v is string => typeof v === 'string' && v !== '';
-const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const whole = (v: unknown, min: number): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= min;
+/** A pay as the door writes it ("3.00"), and more than nothing. */
+const pay = (v: unknown): v is string => typeof v === 'string' && /^\d+(?:\.\d{1,6})?$/.test(v) && Number(v) > 0;
 
 /** The door's list, or a throw. One entry that does not read is an error too: left out, it would look taken. */
 export function parseBounties(body: unknown): LiveBounties {
   const b = body as { closesAt?: unknown; bounties?: unknown } | null;
-  if (!b || !num(b.closesAt) || !Array.isArray(b.bounties)) throw new Error('/v1/bounties is not a bounty list');
+  if (!b || !whole(b.closesAt, 1) || !Array.isArray(b.bounties)) throw new Error('/v1/bounties is not a bounty list');
   const list = (b.bounties as Record<string, unknown>[]).map((x): LiveBounty => {
-    if (!x || !str(x.id) || !str(x.title) || !str(x.payUsdc) || !str(x.summary) || !str(x.checks) || !str(x.status) || !num(x.slotsLeft)) {
+    if (!x || !str(x.id) || !str(x.title) || !pay(x.payUsdc) || !str(x.summary) || !str(x.checks) || !str(x.status) || !whole(x.slotsLeft, 0)) {
       throw new Error('/v1/bounties has an entry that does not read');
     }
     const out: LiveBounty = { id: x.id, title: x.title, pay: x.payUsdc, summary: x.summary, checks: x.checks, status: x.status, slotsLeft: x.slotsLeft };
     if (x.recurring) {
       const r = x.recurring as Record<string, unknown>;
-      if (!num(r.periodDays) || !num(r.minPaidHours) || !num(r.maxPeriods)) throw new Error('/v1/bounties has a recurring entry that does not read');
+      if (!whole(r.periodDays, 1) || !whole(r.minPaidHours, 1) || r.minPaidHours > r.periodDays * 24 || !whole(r.maxPeriods, 1)) {
+        throw new Error('/v1/bounties has a recurring entry that does not read');
+      }
       const p = x.period as { number?: unknown; endsAt?: unknown } | null | undefined;
+      if ((p != null && (!whole(p.number, 1) || p.number > r.maxPeriods || !whole(p.endsAt, 1))) || (x.nextPeriodOpensAt != null && !whole(x.nextPeriodOpensAt, 1))) {
+        throw new Error('/v1/bounties has a recurring entry that does not read');
+      }
       out.weekly = {
         days: r.periodDays,
         minPaidHours: r.minPaidHours,
-        ...(num(x.nextPeriodOpensAt) ? { nextOpensAt: x.nextPeriodOpensAt } : {}),
-        ...(p && num(p.number) && num(p.endsAt) ? { lastEndsAt: p.endsAt + (r.maxPeriods - p.number) * r.periodDays * DAY_MS } : {}),
+        ...(whole(x.nextPeriodOpensAt, 1) ? { nextOpensAt: x.nextPeriodOpensAt } : {}),
+        ...(p && whole(p.number, 1) && whole(p.endsAt, 1) ? { lastEndsAt: p.endsAt + (r.maxPeriods - p.number) * r.periodDays * DAY_MS } : {}),
       };
     }
     return out;

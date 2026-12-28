@@ -54,6 +54,15 @@ test('a list or an entry that does not read is an error, never "taken"', () => {
   assert.throws(() => parseBounties([]), /not a bounty list/);
   assert.throws(() => live({ id: 'a' }), /does not read/);
   assert.throws(() => live(weekly({ recurring: {} })), /recurring/);
+  // Values no bounty can hold do not read either: stated, they would be said as fact ("-2 places left").
+  assert.throws(() => live(one('a', { slotsLeft: -2 })), /does not read/);
+  assert.throws(() => live(one('a', { slotsLeft: 1.5 })), /does not read/);
+  assert.throws(() => live(one('a', { payUsdc: 'soon' })), /does not read/);
+  assert.throws(() => live(one('a', { payUsdc: '0.00' })), /does not read/);
+  assert.throws(() => parseBounties({ closesAt: -1, bounties: [] }), /not a bounty list/);
+  assert.throws(() => live(weekly({ recurring: { periodDays: 0, minPaidHours: 144, maxPeriods: 4 } })), /recurring/);
+  assert.throws(() => live(weekly({ recurring: { periodDays: 7, minPaidHours: 169, maxPeriods: 4 } })), /recurring/);
+  assert.throws(() => live(weekly({ period: { number: 5, endsAt: Date.UTC(2027, 0, 4) } })), /recurring/);
 });
 
 test('the facts.md mark stands for the bounties open now, and for nothing when there are none', () => {
