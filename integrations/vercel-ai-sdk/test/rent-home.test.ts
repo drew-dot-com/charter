@@ -330,3 +330,19 @@ test('usage errors exit 2 before charter-mcp starts', async () => {
   assert.equal(priv.code, 2);
   assert.match(priv.err, /must be a \.pub file/);
 });
+
+test('a model failure after the rent still writes the paid evidence', async () => {
+  const r = await run({
+    policy: (results) => {
+      if (results.some((x) => x.toolName === 'charter_rent_home')) throw new Error('model API 429');
+      return [{ toolName: 'charter_rent_home', input: {} }];
+    },
+  });
+  assert.equal(r.code, 1);
+  assert.match(r.err, /the agent failed: model API 429/);
+  assert.deepEqual(paidCalls(r).map((c) => c.tool), ['charter_rent_home']);
+  const evidence = JSON.parse(r.evidence);
+  assert.equal(evidence.leaseId, LEASE);
+  assert.equal(evidence.openTx, `0x${'a'.repeat(64)}`);
+  assert.equal(evidence.complete, false);
+});

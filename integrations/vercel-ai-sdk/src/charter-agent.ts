@@ -339,13 +339,22 @@ export async function runCharterAgent(opts: AgentOptions): Promise<RentResult | 
     };
 
     const stopped: StopCondition<ToolSet> = () => s.stop;
-    const result = await generateText({
-      model: opts.model,
-      system: SYSTEM,
-      prompt: 'Rent a Charter home, wait for its SSH address, then pay one more hour.',
-      tools,
-      stopWhen: [isStepCount(opts.maxSteps ?? 8 + maxLeaseReads), stopped],
-    });
+    let result;
+    try {
+      result = await generateText({
+        model: opts.model,
+        system: SYSTEM,
+        prompt: 'Rent a Charter home, wait for its SSH address, then pay one more hour.',
+        tools,
+        stopWhen: [isStepCount(opts.maxSteps ?? 8 + maxLeaseReads), stopped],
+      });
+    } catch (e) {
+      // The model can fail (a 429, a dropped connection) after the rent has
+      // already paid. That must surface like every other partial run, with
+      // what was paid attached, or the caller writes no evidence and a
+      // rerun rents a second home while the first lease is orphaned.
+      throw new Refusal(`the agent failed: ${e instanceof Error ? e.message : String(e)}`, paidSoFar());
+    }
     log(`agent: ${result.steps.length} step(s)${result.text ? `, said: ${result.text.slice(0, 200)}` : ''}`);
 
     if (s.fatal) throw new Refusal(s.fatal, paidSoFar());
@@ -369,7 +378,17 @@ export async function runCharterAgent(opts: AgentOptions): Promise<RentResult | 
     const settleReads = Math.max(1, Math.floor((opts.settleTimeoutMs ?? 60_000) / settleIntervalMs) + 1);
     for (let read = 1; read <= settleReads; read++) {
       if (read > 1) await sleep(settleIntervalMs);
-      const after = await call('charter_lease', { leaseId: s.leaseId });
+      let after;
+      try {
+        after = await call('charter_lease', { leaseId: s.leaseId });
+      } catch (e) {
+        // Both intervals are paid by now; a transport failure reading the
+        // lease back still owes the caller the paid evidence.
+        throw new Refusal(
+          `the extend was paid, but reading the lease back failed: ${e instanceof Error ? e.message : String(e)}; check the lease and both txs by hand`,
+          paidSoFar(),
+        );
+      }
       const afterLease = after.json?.lease ?? {};
       if (typeof afterLease.paidIntervals === 'number') s.paidIntervals = afterLease.paidIntervals;
       if (s.paidIntervals !== null && s.paidIntervals >= MAX_PAID_TICKS) {
@@ -396,6 +415,7 @@ export async function runCharterAgent(opts: AgentOptions): Promise<RentResult | 
       paidIntervals: s.paidIntervals,
     };
   } finally {
-    await client.close();
+    // A close failure must not replace the run's own outcome, paid or not.
+    await client.close().catch(() => {});
   }
 }
