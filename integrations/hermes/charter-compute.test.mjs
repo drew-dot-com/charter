@@ -140,6 +140,11 @@ test('the skill walks the whole flow: look, pay, collect, report', () => {
   assert.ok(skill.includes('--image charter-hermes'), 'the skill names the charter-hermes image');
   assert.match(skill, /^## Report$/m);
   assert.match(skill, /leaseId/);
+  // The two answer shapes differ: jobs nest the lease under `rented`,
+  // rent-home prints it at the top level. The skill must say both, or an
+  // agent hunting for rented.leaseId after rent-home finds nothing.
+  assert.match(skill, /rented\.leaseId/);
+  assert.match(skill, /`rent-home` answer has `leaseId` at the top level/);
   assert.match(skill, /what was paid/i);
 });
 

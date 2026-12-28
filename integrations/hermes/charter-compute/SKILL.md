@@ -88,9 +88,10 @@ npx -y charter-mcp@0.15.0 rent-home keys.pub --image charter-hermes
   the offer lists: `charter-home`, `charter-hermes` (the same home with Hermes Agent and the
   `charter` CLI preinstalled), or `charter-rattle-home`.
 
-The answer has `rented.leaseId` and, when the job finished inside the wait, `output`. A job still
-running prints its `leaseId` with a `next` line: the hour is already paid, so collect the output
-for free, about once a minute, instead of paying again:
+A job answer (`run-python`, `run-rattle`, `fetch`) has `rented.leaseId` and, when the job finished
+inside the wait, `output`. A `rent-home` answer has `leaseId` at the top level instead, with a
+`next` line. Either way the hour is already paid once a leaseId prints: collect it for free,
+about once a minute, instead of paying again:
 
 ```bash
 npx -y charter-mcp@0.15.0 lease <leaseId>
