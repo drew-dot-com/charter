@@ -935,6 +935,7 @@ The TypeScript host takes these, and this one does not:
 | An answer with 101 that nobody asked for | The request hangs or fails | 502 |
 | Trailers, and extensions of chunks | Trailers are dropped | Both are dropped |
 | `/ask` written in another way, such as `/./ask`, or with an escape in the name | Read as `URL` does | 404 |
+| A home's name with a port over 2^64 - 1, in `Host` or in the question of Caddy | The home is found: any digits after the colon are taken for a port | 404: the port is read as a u64, and one over that is no port, so the name is no home |
 | A path with `//` or `/\` at its start, for no home | Read as `URL` does, where what follows is a host | 400 |
 | A request while another lease has begun in the same home | Goes on | Cut |
 | A header that comes twice, on either side | Node joins the two with a comma (`Cookie` with `;`), and of some, such as `User-Agent` and `Server`, it drops the second. `Set-Cookie` stays as it is | Both go on, in their order, as they came: what they mean is for the home and the client to say |
