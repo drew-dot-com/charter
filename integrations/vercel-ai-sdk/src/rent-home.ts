@@ -105,15 +105,26 @@ export interface MainDeps {
 }
 
 /** eth_getTransactionReceipt over a public Base RPC (a free read): the receipt's status, e.g. 0x1. */
-export async function txStatus(rpc: string, tx: string, doFetch: typeof fetch = fetch): Promise<string | null> {
+export async function txStatus(rpc: string, tx: string, doFetch: typeof fetch = fetch, timeoutMs = 10_000): Promise<string | null> {
   try {
-    const res = await doFetch(rpc, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_getTransactionReceipt', params: [tx] }),
-    });
-    const body = (await res.json()) as { result?: { status?: unknown } | null };
-    return typeof body.result?.status === 'string' ? body.result.status : null;
+    // A stalled public RPC must not hang the run after both paid intervals
+    // are done: without a signal the receipt read (or its body) can wait
+    // forever, so no evidence is written and no exit code comes out. An
+    // abort lands in the catch below, the failure shape already handled.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await doFetch(rpc, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_getTransactionReceipt', params: [tx] }),
+        signal: controller.signal,
+      });
+      const body = (await res.json()) as { result?: { status?: unknown } | null };
+      return typeof body.result?.status === 'string' ? body.result.status : null;
+    } finally {
+      clearTimeout(timer);
+    }
   } catch {
     return null;
   }

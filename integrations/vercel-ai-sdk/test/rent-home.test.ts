@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { Experimental_StdioMCPTransport } from '@ai-sdk/mcp/mcp-stdio';
 import { MockLanguageModelV4 } from 'ai/test';
 import { MODEL_TOOLS, filterModelTools } from '../src/charter-agent.ts';
-import { CHARTER_MCP, charterMcpEnv, main } from '../src/rent-home.ts';
+import { CHARTER_MCP, charterMcpEnv, main, txStatus } from '../src/rent-home.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
@@ -329,4 +329,22 @@ test('usage errors exit 2 before charter-mcp starts', async () => {
   const priv = await run({ argv: ['--ssh-public-key-file', join(ROOT, 'package.json')] });
   assert.equal(priv.code, 2);
   assert.match(priv.err, /must be a \.pub file/);
+});
+
+test('a stalled receipt RPC times out instead of hanging the finished run', async () => {
+  // The receipt reads run after both paid intervals: a public RPC that
+  // stalls (connection or body never completes) used to hang txStatus
+  // forever, so evidence was never written. The abort must resolve null,
+  // the failure shape main already reports as a failed receipt check.
+  const hangsUntilAbort = ((_url: string, init: { signal: AbortSignal }) =>
+    new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)))) as unknown as typeof fetch;
+  assert.equal(await txStatus('https://rpc.invalid', '0xabc', hangsUntilAbort, 20), null);
+
+  const bodyHangs = (async (_url: string, init: { signal: AbortSignal }) => ({
+    json: () => new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason))),
+  })) as unknown as typeof fetch;
+  assert.equal(await txStatus('https://rpc.invalid', '0xabc', bodyHangs, 20), null);
+
+  const ok = (async () => ({ json: async () => ({ result: { status: '0x1' } }) })) as unknown as typeof fetch;
+  assert.equal(await txStatus('https://rpc.invalid', '0xabc', ok, 20), '0x1');
 });
