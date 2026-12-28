@@ -176,10 +176,37 @@ export function buildFactSheet(input: { event?: SocialEvent; src: Sources; offer
  * The offers the door lists, from the free GET route only. One that takes Rattle proofs (`prove`) is left out: its price
  * is many times a home's, and a post must not state it as what a home costs. `run` alone is an ordinary home.
  */
+/** The most of a `GET /v1/offers` answer read: the whole list is small entries. */
+export const OFFERS_MAX_ANSWER_BYTES = 4 * 1024 * 1024;
+
 export async function fetchOffers(doorUrl: string, fetchFn: typeof fetch = fetch): Promise<OfferLite[]> {
   const res = await fetchFn(`${doorUrl.replace(/\/+$/, '')}/v1/offers`);
-  if (!res.ok) throw new Error(`GET /v1/offers answered ${res.status}`);
-  const body = (await res.json()) as unknown;
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new Error(`GET /v1/offers answered ${res.status}`);
+  }
+  // Read no more than the cap: an answer that streams past it is cut off
+  // there, not buffered whole however fast it arrives inside the timeout.
+  const reader = res.body?.getReader();
+  if (!reader) throw new Error('/v1/offers is not a list');
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > OFFERS_MAX_ANSWER_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error(`GET /v1/offers answered over ${OFFERS_MAX_ANSWER_BYTES} bytes`);
+    }
+    chunks.push(value);
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+  } catch {
+    throw new Error('/v1/offers is not a list');
+  }
   if (!Array.isArray(body)) throw new Error('/v1/offers is not a list');
   const out: OfferLite[] = [];
   for (const o of body as Record<string, unknown>[]) {

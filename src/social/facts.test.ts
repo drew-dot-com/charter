@@ -218,6 +218,25 @@ test('fetchOffers maps the live shape', async () => {
   assert.deepEqual(out, [{ offerId: 'o1', tickPrice: '7000', intervalSeconds: 3600, images: ['charter-home'], home: { diskGiB: 10, slots: 2, free: 1, root: false } }]);
 });
 
+test('fetchOffers stops reading an answer past the cap instead of buffering it whole', async () => {
+  let pulls = 0;
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulls++;
+      if (pulls > 200) return controller.close();
+      controller.enqueue(new TextEncoder().encode(' '.repeat(64 * 1024)));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const big = (async () => new Response(body, { headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch;
+  await assert.rejects(fetchOffers('https://door.example', big), /answered over/);
+  assert.equal(cancelled, true, 'the answer is cut off once the cap is crossed');
+  assert.ok(pulls <= 70, `pulled ${pulls} chunks of 64 KiB for a 4 MiB cap`);
+});
+
 test('fetchOffers throws on a non-ok response', async () => {
   const fetchFn = (async () => new Response('no', { status: 500 })) as unknown as typeof fetch;
   await assert.rejects(fetchOffers('https://door.example', fetchFn));
