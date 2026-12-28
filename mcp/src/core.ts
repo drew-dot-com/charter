@@ -392,13 +392,16 @@ export function sshHow(ssh: { host?: unknown; port?: unknown; user?: unknown }):
 const way = (a: { host?: unknown; port?: unknown; user?: unknown }) => ({ host: String(a.host), port: Number(a.port ?? 22), user: String(a.user ?? 'tenant'), how: sshHow(a) });
 
 /**
- * A home's https address as a host publishes it (https://<name>, no userinfo, port or path), or undefined: a URL of
- * any other shape is not repeated.
+ * A home's https address as a host publishes it (https://<public name or address>, no userinfo, port or
+ * path), or undefined: a URL of any other shape, or one naming this machine or a private network, is not
+ * repeated.
  */
 function httpAccess(h: { url?: unknown; port?: unknown; static?: unknown } | null | undefined): LeaseView['http'] {
   if (typeof h?.url !== 'string' || !h.url.startsWith('https://')) return undefined;
   const name = h.url.slice('https://'.length);
   if (!HOSTNAME.test(name) || !name.includes('.') || name.toLowerCase().endsWith('.anyone')) return undefined;
+  const plain = IPV4.test(name) ? isPublicIPv4(name) : isPublicHostname(name);
+  if (!plain) return undefined;
   return { url: h.url, port: typeof h.port === 'number' && Number.isInteger(h.port) && h.port >= 1 && h.port <= 65535 ? h.port : 8080, ...(h.static === true ? { static: true as const } : {}) };
 }
 
