@@ -84,8 +84,9 @@ export function validAccess(a: HomeAccess | null | undefined): HomeAccess | unde
 
 /**
  * The other ways into a home the host published beside `access.ssh`: the onion login (only for a real onion
- * name, through sshLine) and the public https address (only https://<name>, as the MCP server keeps it),
- * each normalized to its fields. A shape outside those rules is host-sent text and is left out.
+ * name, through sshLine) and the public https address (only https://<public name or address>, the same rule
+ * cleanHttp applies for the door), each normalized to its fields. A shape outside those rules is host-sent
+ * text and is left out.
  */
 export function extraAccess(a: HomeAccess): Pick<HomeAccess, 'onion' | 'http'> {
   const out: Pick<HomeAccess, 'onion' | 'http'> = {};
@@ -93,14 +94,8 @@ export function extraAccess(a: HomeAccess): Pick<HomeAccess, 'onion' | 'http'> {
   if (typeof onion?.host === 'string' && ONION.test(onion.host) && sshLine({ ssh: onion }) !== undefined) {
     out.onion = { host: onion.host, port: onion.port, user: onion.user };
   }
-  const url = a.http?.url;
-  if (typeof url === 'string' && url.startsWith('https://')) {
-    const name = url.slice('https://'.length);
-    if (HOSTNAME.test(name) && name.includes('.') && !name.toLowerCase().endsWith('.anyone')) {
-      const port = a.http?.port;
-      out.http = { url, port: typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 8080, ...(a.http?.static === true ? { static: true as const } : {}) };
-    }
-  }
+  const http = cleanHttp(a.http);
+  if (http) out.http = http;
   return out;
 }
 
