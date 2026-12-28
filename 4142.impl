@@ -1,0 +1,153 @@
+diff --git a/mcp/src/server.ts b/mcp/src/server.ts
+index 61d44a6fc..921499f90 100644
+--- a/mcp/src/server.ts
++++ b/mcp/src/server.ts
+@@ -215,8 +215,118 @@ export function fileSpendBook(file: string, maxDay: bigint): SpendBook {
+   };
+ }
+ 
+-async function body(res: Response): Promise<any> {
+-  const text = await res.text();
++/**
++ * The most of a door answer this server reads. The largest answer it asks for is one output part
++ * (48 KiB, base64 in JSON) or the offers list; 16 MiB is far past either, and a door (or a middlebox
++ * in front of it) answering without end is stopped at the cap instead of buffered whole in memory.
++ */
++export const MAX_DOOR_BODY_BYTES = 16 * 1024 * 1024;
++
++/** A door answer past MAX_DOOR_BODY_BYTES, refused instead of buffered whole. */
++export class AnswerTooLargeError extends Error {
++  readonly tooLarge = true;
++  readonly unsupportedBody: boolean;
++  constructor(mutating: boolean, unsupportedBody = false) {
++    super(
++      `${unsupportedBody ? "the door's answer body cannot be read with a bounded reader" : `the door's answer is over ${MAX_DOOR_BODY_BYTES} bytes`}; not read further${mutating ? '; the request may already have been processed, do not retry it blindly' : ''}`,
++    );
++    this.unsupportedBody = unsupportedBody;
++    this.name = 'AnswerTooLargeError';
++  }
++}
++
++async function body(res: Response, mutating = false): Promise<any> {
++  const tooLarge = () => new AnswerTooLargeError(mutating);
++  // A declared identity length over the cap is refused before a byte is read; a compressed or
++  // undeclared body is counted as it streams and cancelled the moment it crosses the cap.
++  const encoding = res.headers.get('content-encoding')?.trim().toLowerCase();
++  const identity = !encoding || encoding.split(',').every((part) => part.trim() === 'identity');
++  const declared = identity ? res.headers.get('content-length')?.trim() : undefined;
++  if (declared !== undefined && /^\d+$/.test(declared) && Number(declared) > MAX_DOOR_BODY_BYTES) {
++    await Promise.race([
++      res.body?.cancel().catch(() => undefined),
++      new Promise((resolve) => { setTimeout(resolve, 250); }),
++    ]);
++    throw tooLarge();
++  }
++  let text: string;
++  if (res.body === null) {
++    // A real fetch null body has no payload; never call text() on it, which
++    // an injected response could resolve to an unbounded string.
++    text = '';
++  } else {
++    // A BYOB reader bounds each read itself, so one oversized chunk is
++    // never pulled whole. A default reader ignores the view and would
++    // return the next queued chunk whole, so a body without BYOB is
++    // refused unread instead of counted after the pull. Peak memory is
++    // bounded by the cap plus the concatenated copy and its string.
++    let reader: {
++      read(view?: Uint8Array): Promise<ReadableStreamReadResult<Uint8Array>>;
++      cancel(): Promise<void>;
++      releaseLock(): void;
++    };
++    try {
++      reader = res.body.getReader({ mode: 'byob' }) as typeof reader;
++    } catch {
++      await Promise.race([
++        res.body.cancel().catch(() => undefined),
++        new Promise((resolve) => { setTimeout(resolve, 250); }),
++      ]);
++      throw new AnswerTooLargeError(mutating, true);
++    }
++    const chunks: Uint8Array[] = [];
++    let total = 0;
++    // One deadline across the whole read, not a fresh timer per read:
++    // a trickling or empty-reading body cannot renew its lease forever.
++    const deadline = Date.now() + 20_000;
++    let emptyReads = 0;
++    try {
++      for (;;) {
++        const remaining = deadline - Date.now();
++        if (remaining <= 0) throw new Error('door answer read deadline');
++        const view = new Uint8Array(Math.min(64 * 1024, MAX_DOOR_BODY_BYTES - total + 1));
++        let timer: ReturnType<typeof setTimeout> | undefined;
++        const { done, value } = await Promise.race([
++          reader.read(view),
++          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('door answer read deadline')), remaining); }),
++        ]).finally(() => clearTimeout(timer));
++        if (done) break;
++        if (value.byteLength === 0) {
++          // Bounded consecutive empty reads: a BYOB reader resolving
++          // zero bytes forever never crosses the cap, so refuse it as
++          // unreadable instead of spinning until the deadline.
++          emptyReads += 1;
++          if (emptyReads > 1024) throw new Error('door answer read made no progress');
++          await new Promise((resolve) => { setTimeout(resolve, 0); });
++          continue;
++        }
++        emptyReads = 0;
++        total += value.byteLength;
++        if (total > MAX_DOOR_BODY_BYTES) {
++          await Promise.race([
++            reader.cancel().catch(() => undefined),
++            new Promise((resolve) => { setTimeout(resolve, 250); }),
++          ]);
++          throw tooLarge();
++        }
++        // Copy: retaining the BYOB view would pin its whole read buffer.
++        chunks.push(Uint8Array.from(value));
++      }
++    } catch (error) {
++      // A mid-body failure or stalled read is the same ambiguity as an
++      // over-cap answer on a mutating call: name it with the typed,
++      // mutating-aware error instead of letting it escape raw.
++      if (error instanceof AnswerTooLargeError) throw error;
++      await Promise.race([
++        reader.cancel().catch(() => undefined),
++        new Promise((resolve) => { setTimeout(resolve, 250); }),
++      ]);
++      throw new AnswerTooLargeError(mutating, true);
++    } finally {
++      try { reader.releaseLock(); } catch { /* already released */ }
++    }
++    text = new TextDecoder().decode(Buffer.concat(chunks, total));
++  }
+   try {
+     return JSON.parse(text);
+   } catch {
+@@ -304,7 +414,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
+   // Free: same guard as `get` (door origin only, no redirect, 30 s) and no payment wrapper, so nothing is ever signed.
+   const post = async (path: string, json: unknown, headers: Record<string, string> = {}): Promise<Answer> => {
+     const res = await guarded(GET_TIMEOUT_MS)(`${o.door}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...agent, ...headers }, body: JSON.stringify(json) });
+-    return { status: res.status, body: await body(res) };
++    return { status: res.status, body: await body(res, true) };
+   };
+ 
+   // Where payments go is read from the door once, and nothing is signed until it is known.
+@@ -340,9 +450,17 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
+         },
+       );
+       res = await paidFetch(`${o.door}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...agent }, body: JSON.stringify(json) });
+-      parsed = await body(res);
++      parsed = await body(res, true);
+     } catch (e) {
+       log(`paid call ${path} failed ${signed ? 'after' : 'before'} a payment was signed: ${String((e as Error)?.message ?? e).slice(0, 160)}`);
++      // The too-large refusal carries the do-not-retry warning and its typed
++      // flag; wrapping it in PayError would slice the warning away on the one
++      // path where a blind retry can double-pay. But that only holds once a
++      // payment was signed: unsigned, the typed error would also keep the
++      // spend reservation, counting money never signed against the day cap.
++      // Unsigned wraps as PayError(..., false) below, warning text kept, so
++      // core releases the reservation.
++      if (e instanceof AnswerTooLargeError && signed) throw e;
+       throw new PayError(
+         `${String((e as Error)?.message ?? e).slice(0, 300)}. ${signed ? 'A signed payment had left, so it is counted against the day in case it settles.' : 'No payment was signed; nothing was charged.'}`,
+         signed,

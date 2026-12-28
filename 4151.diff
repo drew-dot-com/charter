@@ -1,0 +1,356 @@
+diff --git a/src/host/door-link.test.ts b/src/host/door-link.test.ts
+index d585ba9a1..a6253bec5 100644
+--- a/src/host/door-link.test.ts
++++ b/src/host/door-link.test.ts
+@@ -168,3 +168,166 @@ test('doorWatch and hostRegistrar time out a door that accepts but never finishe
+   assert.ok(regLogs.some((m) => m.includes(`register with ${doorUrl} failed:`)));
+   r.stop();
+ });
++
++test('hostRegistrar logs the door\'s named refusal reason, and only that shape', async () => {
++  const logs: string[] = [];
++  const answers = [
++    () => Response.json({ error: 'bad_offer', reason: 'openPrice must be a positive amount' }, { status: 400 }),
++    () => Response.json({ error: 'bad_url', reason: 'no\n\u0007such host' + 'x'.repeat(300) }, { status: 400 }),
++    () => new Response('<html>proxy error</html>', { status: 502 }),
++    () => Response.json({ error: 42, reason: null }, { status: 400 }),
++    () => Response.json({ error: 'bad_url', reason: 'bad\u009b[31mRED\u2028forged\u202ereversed\u200e\u200f\u061c' }, { status: 400 }),
++    () => Response.json({ error: 'bad_offer', reason: 'y'.repeat(2000) }, { status: 400 }),
++    () => new Response('{"detail":{"error":"forged","reason":"nested"},"error":"real_refusal","reason":"' + 'z'.repeat(2000) + '"}', { status: 400 }),
++    () => Response.json({ error: 'bad_url', reason: 'a\u200bb\u2060c\ufeffd\u00ade' }, { status: 400 }),
++    () => new Response('{"error":"forged","error":"real","reason":"' + 'q'.repeat(2000) + '"}', { status: 400 }),
++    () => Response.json({ error: 'bad_url', reason: 'a\u206ab\u3164c\ufff9d\ufe0fe' }, { status: 400 }),
++    () => Response.json({ error: 'bad_url', reason: 'a'.repeat(159) + '\u{1f600}x' }, { status: 400 }),
++    () => Response.json({ error: 'bad_offer', reason: 'proxy words' }, { status: 502 }),
++    () => new Response('{ "error" : "bad_offer" , "reason" : "' + 's'.repeat(2000) + '" }', { status: 400 }),
++    () => Response.json({ error: 'bad_url', reason: 'a\u17b4b\u17b5c\ufff0d\u{1bca0}e\u{1d173}f' }, { status: 400 }),
++    () => new Response('{\n  "error" : "bad_offer",\n  "reason" : "openPrice must be a positive amount",\n  "pad" : "' + 'p'.repeat(2000) + '"\n}', { status: 400 }),
++    () => Response.json({ error: 'bad_url', reason: 'a\udc00b\ud800c' }, { status: 400 }),
++  ];
++  const r = hostRegistrar({
++    doorUrl: DOOR_URL,
++    hostUrl: 'https://host.example',
++    log: (m) => logs.push(m),
++    fetch: (async () => answers.shift()!()) as typeof fetch,
++    schedule: () => () => undefined,
++  });
++  for (let i = 0; i < 16; i++) assert.equal(await r.register(), false);
++  r.stop();
++  assert.equal(
++    logs[0],
++    `register with ${DOOR_URL} answered 400 (bad_offer: openPrice must be a positive amount); trying again in 60 s`,
++  );
++  assert.ok(logs[1]!.startsWith(`register with ${DOOR_URL} answered 400 (bad_url: no  such host`), logs[1]);
++  assert.ok(!/[\u0000-\u001f\u007f]/.test(logs[1]!), 'control characters are stripped from the reason');
++  assert.ok(logs[1]!.length < 260, `the reason is truncated: ${logs[1]!.length} chars`);
++  assert.equal(logs[2], `register with ${DOOR_URL} answered 502; trying again in 60 s`, 'a body that is not the refusal shape logs as before');
++  assert.equal(logs[3], `register with ${DOOR_URL} answered 400; trying again in 60 s`, 'non-string fields log as before');
++  assert.ok(!/[\u0080-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(logs[4]!), 'C1, separator, directional marks and bidi controls are stripped from the reason');
++  assert.ok(logs[5]!.startsWith(`register with ${DOOR_URL} answered 400 (bad_offer: ${'y'.repeat(160)}`), logs[5]);
++  assert.ok(logs[5]!.length < 260, `a refusal longer than the bounded read still logs its first 160 reason chars: ${logs[5]!.length} chars`);
++  assert.ok(logs[6]!.startsWith(`register with ${DOOR_URL} answered 400 (real_refusal: ${'z'.repeat(160)}`), logs[6]);
++  assert.ok(!logs[6]!.includes('forged') && !logs[6]!.includes('nested'), 'a nested detail error/reason is never logged as the door refusal');
++  assert.ok(!/[\u00ad\u200b\u2060\ufeff]/.test(logs[7]!), 'zero-width and invisible characters are stripped from the reason');
++  assert.ok(logs[7]!.includes('(bad_url: a b c d e)'), logs[7]);
++  assert.ok(logs[8]!.startsWith(`register with ${DOOR_URL} answered 400 (real: ${'q'.repeat(160)}`), logs[8]);
++  assert.ok(!logs[8]!.includes('forged'), 'duplicate top-level keys resolve last-wins like JSON.parse');
++  assert.ok(logs[9]!.includes('(bad_url: a b c d e)'), logs[9]);
++  assert.ok(!/[\ud800-\udbff](?![\udc00-\udfff])/.test(logs[10]!), 'truncation never leaves a lone surrogate');
++  assert.equal(logs[11], `register with ${DOOR_URL} answered 502; trying again in 60 s`, 'a 5xx body is not logged as the door refusal');
++  assert.ok(logs[12]!.startsWith(`register with ${DOOR_URL} answered 400 (bad_offer: ${'s'.repeat(160)}`), 'a spaced refusal past the bounded read still logs its reason');
++  assert.ok(logs[13]!.includes('(bad_url: a b c d e f)'), logs[13]);
++  assert.ok(logs[14]!.startsWith(`register with ${DOOR_URL} answered 400 (bad_offer: openPrice must be a positive amount)`), 'a pretty-printed refusal cut mid-pad still logs both fields');
++  assert.ok(logs[15]!.isWellFormed(), 'a lone surrogate anywhere in the reason never reaches the log ill-formed');
++  assert.ok(logs[15]!.includes('(bad_url: a\ufffdb\ufffdc)'), logs[15]);
++});
++
++test('a refusal in one oversized chunk is pulled in bounded reads, and a hanging cancel does not hang register()', async () => {
++  const logs: string[] = [];
++  let pulled = 0;
++  const payload = new TextEncoder().encode('{"error":"bad_offer","reason":"' + 'y'.repeat(64 * 1024) + '"}');
++  const oversized = new ReadableStream<Uint8Array>({
++    type: 'bytes',
++    pull(controller) {
++      const view = controller.byobRequest?.view;
++      if (view) {
++        pulled += view.byteLength;
++        new Uint8Array(view.buffer, view.byteOffset, view.byteLength).set(payload.subarray(pulled - view.byteLength, pulled));
++        controller.byobRequest.respond(view.byteLength);
++      } else {
++        pulled += payload.byteLength;
++        controller.enqueue(payload);
++      }
++    },
++  });
++  const hangingCancel = new ReadableStream<Uint8Array>({
++    type: 'bytes',
++    start(controller) {
++      controller.enqueue(new TextEncoder().encode('{"error":"bad_url","reason":"' + 'z'.repeat(4096) + '"}'));
++    },
++    cancel() {
++      return new Promise<void>(() => undefined); // never settles
++    },
++  });
++  const answers = [
++    () => new Response(oversized, { status: 400 }),
++    () => new Response(hangingCancel, { status: 400 }),
++  ];
++  const r = hostRegistrar({
++    doorUrl: DOOR_URL,
++    hostUrl: 'https://host.example',
++    log: (m) => logs.push(m),
++    fetch: (async () => answers.shift()!()) as typeof fetch,
++    schedule: () => () => undefined,
++  });
++  assert.equal(await r.register(), false);
++  assert.ok(pulled <= 1024, `pulled ${pulled}, bounded by the 1 KiB refusal read`);
++  assert.ok(logs[0]!.includes('(bad_offer:'), logs[0]);
++  assert.equal(await r.register(), false, 'a hanging cancel does not hang register()');
++  assert.ok(logs[1]!.includes('(bad_url:'), logs[1]);
++  r.stop();
++});
++
++test('a refusal interleaving empty reads with single bytes still settles at the deadline', async () => {
++  const logs: string[] = [];
++  let step = 0;
++  const res = {
++    status: 400,
++    body: {
++      getReader: () => ({
++        read: async () => {
++          const at = step++;
++          return at % 100 === 99
++            ? { done: false, value: new Uint8Array([0x78]) }
++            : { done: false, value: new Uint8Array(0) };
++        },
++        cancel: async () => undefined,
++        releaseLock: () => undefined,
++      }),
++      cancel: async () => undefined,
++    },
++  };
++  const r = hostRegistrar({
++    doorUrl: DOOR_URL,
++    hostUrl: 'https://host.example',
++    log: (m) => logs.push(m),
++    fetch: (async () => res) as unknown as typeof fetch,
++    schedule: () => () => undefined,
++  });
++  const started = Date.now();
++  assert.equal(await r.register(), false);
++  assert.ok(Date.now() - started < 4000, `register settled in ${Date.now() - started} ms, near the 1.5 s deadline`);
++  assert.equal(logs[0], `register with ${DOOR_URL} answered 400; trying again in 60 s`, 'the trickled refusal logs the status alone');
++  r.stop();
++});
++
++test('a refusal without BYOB is not read through a default reader; the status alone is logged', async () => {
++  const logs: string[] = [];
++  let pulls = 0;
++  let cancelled = false;
++  const body = new ReadableStream<Uint8Array>({
++    pull(controller) {
++      pulls += 1;
++      controller.enqueue(new Uint8Array(64 * 1024 * 1024).fill(0x61));
++    },
++    cancel() {
++      cancelled = true;
++    },
++  });
++  const r = hostRegistrar({
++    doorUrl: DOOR_URL,
++    hostUrl: 'https://host.example',
++    log: (m) => logs.push(m),
++    fetch: (async () => new Response(body, { status: 400 })) as typeof fetch,
++    schedule: () => () => undefined,
++  });
++  assert.equal(await r.register(), false);
++  assert.equal(logs[0], `register with ${DOOR_URL} answered 400; trying again in 60 s`, 'no reason is read from a non-BYOB body');
++  assert.equal(cancelled, true, 'the non-BYOB body is cancelled without being read');
++  assert.ok(pulls <= 1, `pulled ${pulls} times, the oversized chunk is never drained`);
++  r.stop();
++});
+diff --git a/src/host/door-link.ts b/src/host/door-link.ts
+index da110b3c7..b991a8a94 100644
+--- a/src/host/door-link.ts
++++ b/src/host/door-link.ts
+@@ -52,6 +52,151 @@ export function doorWatch(o: { doorUrl: string; fetch?: typeof fetch; timeoutMs?
+   };
+ }
+ 
++/** How much of a register refusal body is read looking for the door's error and reason. */
++const REFUSAL_READ_BYTES = 1024;
++
++/**
++ * The door's named refusal (`{error, reason}`) from a register answer body, for the operator's log:
++ * `bad_offer: openPrice must be a positive amount`. Only a bounded prefix is read, and each field is
++ * stripped of control characters and truncated, because the body is remote input. Anything that is
++ * not that shape gives undefined, and the log line stays exactly as it was.
++ */
++async function refusalDetail(res: Response): Promise<string | undefined> {
++  try {
++    return await refusalDetailInner(res);
++  } catch {
++    return undefined; // total: a locked body or decode failure logs the status alone
++  }
++}
++
++async function refusalDetailInner(res: Response): Promise<string | undefined> {
++  if (!res.body) return undefined;
++  // A BYOB reader bounds each read itself, so one oversized chunk is
++  // never pulled whole. A default reader ignores the view and would
++  // return the next queued chunk whole, so a body without BYOB is
++  // refused unread instead of counted after the pull.
++  let reader: {
++    read(view?: Uint8Array): Promise<ReadableStreamReadResult<Uint8Array>>;
++    cancel(): Promise<void>;
++    releaseLock(): void;
++  };
++  try {
++    reader = res.body.getReader({ mode: 'byob' }) as typeof reader;
++  } catch {
++    await Promise.race([res.body.cancel().catch(() => undefined), new Promise((resolve) => { setTimeout(resolve, 250); })]);
++    return undefined;
++  }
++  // A dedicated deadline: a trickling body must not delay retry scheduling.
++  const deadline = Date.now() + 1500;
++  const readChunk = (viewBytes: number) =>
++    Promise.race([
++      reader.read(new Uint8Array(viewBytes)),
++      new Promise<never>((_, reject) => {
++        const t = setTimeout(() => reject(new Error('refusal read deadline')), Math.max(0, deadline - Date.now()));
++        t.unref?.();
++      }),
++    ]);
++  const chunks: Uint8Array[] = [];
++  let read = 0;
++  let empty = 0;
++  try {
++    while (read < REFUSAL_READ_BYTES) {
++      // Check the deadline explicitly: an empty read resolves in a
++      // microtask and always beats the race timer, and interleaving
++      // single bytes resets the empty bound, so the timer alone
++      // never enforces the deadline against that body.
++      if (Date.now() >= deadline) break;
++      const { done, value } = await readChunk(REFUSAL_READ_BYTES - read);
++      if (done) break;
++      if (value.length === 0) {
++        // Empty reads resolve in microtasks and would starve the
++        // deadline timer: yield, and bound them.
++        if (++empty > 100) break;
++        await new Promise((resolve) => { setTimeout(resolve, 0); });
++        continue;
++      }
++      empty = 0;
++      const kept = value.subarray(0, REFUSAL_READ_BYTES - read);
++      chunks.push(Uint8Array.from(kept)); // copy: a view would retain the whole chunk
++      read += kept.length;
++    }
++  } catch {
++    return undefined; // the timeout, or a body that broke mid-read: the status alone is logged
++  } finally {
++    // A cancel that never settles must not hang register() past the deadline.
++    await Promise.race([
++      reader.cancel().catch(() => undefined),
++      new Promise((resolve) => { setTimeout(resolve, 250); }),
++    ]);
++    try { reader.releaseLock(); } catch { /* already released */ }
++  }
++  const text = new TextDecoder().decode(Buffer.concat(chunks));
++  let body: unknown;
++  try {
++    body = JSON.parse(text);
++  } catch {
++    body = undefined; // the bounded prefix may have cut a long refusal mid-string; extract below
++  }
++  const field = (name: string): unknown => {
++    if (body !== undefined) return (body as Record<string, unknown> | null)?.[name];
++    // The bounded prefix cut the body mid-string: scan string tokens and
++    // only accept a key at the top level (depth 1), so a nested
++    // detail.error/reason can never be logged as the door's own refusal.
++    let depth = 0;
++    let found: unknown;
++    for (let i = 0; i < text.length; i++) {
++      const ch = text[i]!;
++      if (ch === '"') {
++        let j = i + 1;
++        let rawKey = '';
++        while (j < text.length) {
++          if (text[j] === '\\') { rawKey += text.slice(j, j + 2); j += 2; continue; }
++          if (text[j] === '"') break;
++          rawKey += text[j]; j++;
++        }
++        if (depth === 1) {
++          let k = j + 1;
++          while (k < text.length && /\s/.test(text[k]!)) k++;
++          let key: unknown;
++          try { key = JSON.parse(`"${rawKey}"`); } catch { key = rawKey; }
++          if (key === name && text[k] === ':') {
++            let v = k + 1;
++            while (v < text.length && /\s/.test(text[v]!)) v++;
++            if (text[v] !== '"') { found = undefined; i = j; continue; }
++            let m = v + 1;
++            let raw = '';
++            while (m < text.length) {
++              if (text[m] === '\\') { raw += text.slice(m, m + 2); m += 2; continue; }
++              if (text[m] === '"') break;
++              raw += text[m]; m++;
++            }
++            const trimmed = raw.replace(/\\(u[0-9a-fA-F]{0,3})?$/, ''); // a trailing incomplete escape
++            // Last top-level occurrence wins, matching JSON.parse on
++            // duplicate keys; keep scanning instead of returning first.
++            try {
++              found = JSON.parse(`"${trimmed}"`);
++            } catch {
++              found = trimmed;
++            }
++            i = m; continue;
++          }
++        }
++        i = j;
++        continue;
++      }
++      if (ch === '{' || ch === '[') depth++;
++      else if (ch === '}' || ch === ']') depth--;
++    }
++    return found;
++  };
++  const clean = (v: unknown): string =>
++    typeof v === 'string' ? v.replace(/[();\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d182}\u{e0000}-\u{e007f}]/gu, ' ').trim().slice(0, 160).toWellFormed() : '';
++  const error = clean(field('error'));
++  const reason = clean(field('reason'));
++  if (error && reason) return `${error}: ${reason}`;
++  return error || reason || undefined;
++}
++
+ /**
+  * Registers the host with its door: `POST {doorUrl}/v1/hosts {url}`, tried again every REGISTER_RETRY_MS
+  * until the door answers 202. `register()` tries at once (on boot, and when the offer changes), replacing a
+@@ -81,6 +226,7 @@ export function hostRegistrar(o: {
+     cancel?.();
+     cancel = undefined;
+     let status = 0;
++    let refusal: string | undefined;
+     try {
+       const res = await f(`${o.doorUrl}/v1/hosts`, {
+         method: 'POST',
+@@ -89,12 +235,18 @@ export function hostRegistrar(o: {
+         signal: AbortSignal.timeout(timeoutMs),
+       });
+       status = res.status;
+-      await res.body?.cancel().catch(() => undefined);
++      if (status === 202) await Promise.race([res.body?.cancel().catch(() => undefined), new Promise((resolve) => { setTimeout(resolve, 250); })]);
++      // A 4xx body is read as the door's refusal shape; a proxy 5xx body is not attributed to it. (A 4xx from an authenticating proxy in the same shape would still read as the door's.)
++      else if (status >= 400 && status < 500) refusal = await refusalDetail(res);
++      else await Promise.race([res.body?.cancel().catch(() => undefined), new Promise((resolve) => { setTimeout(resolve, 250); })]);
+     } catch (e) {
+       o.log(`register with ${o.doorUrl} failed: ${String(e instanceof Error ? e.message : e).slice(0, 160)}`);
+     }
+     if (status === 202) return true;
+-    if (status !== 0) o.log(`register with ${o.doorUrl} answered ${status}; trying again in ${REGISTER_RETRY_MS / 1000} s`);
++    if (status !== 0)
++      o.log(
++        `register with ${o.doorUrl} answered ${status}${refusal ? ` (${refusal})` : ''}; trying again in ${REGISTER_RETRY_MS / 1000} s`,
++      );
+     if (!stopped) cancel = schedule(() => void register(), REGISTER_RETRY_MS);
+     return false;
+   };

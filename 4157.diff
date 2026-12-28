@@ -1,0 +1,28 @@
+diff --git a/rattle/README.md b/rattle/README.md
+index 2ec91ec07..570fbfe11 100644
+--- a/rattle/README.md
++++ b/rattle/README.md
+@@ -591,6 +591,7 @@ The TypeScript host has no limit of connections, so there slow strangers keep no
+ | `Content-Type` twice | The first counts | 400 |
+ | A POST with no `Content-Type`, or another than `application/json` | The body is not read, and the hash is that of the empty text | 400 |
+ | Another `charset` than `utf-8`, or another parameter of the type | Read, or 415 | 400 |
++| The `charset` value in quotes, `charset="utf-8"` | Read | 400 |
+ | A POST with no body | Read as `{}` | 400 |
+ | A body with a byte order mark, or that is not UTF-8, or has half of a surrogate pair, or is over 64 deep | Read | 400 |
+ | A GET with a body | Read | 400 |
+diff --git a/src/rattle-host/admit.test.ts b/src/rattle-host/admit.test.ts
+index 5d224853c..e4776886f 100644
+--- a/src/rattle-host/admit.test.ts
++++ b/src/rattle-host/admit.test.ts
+@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
+     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
+     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
+   ]],
++  ['Express reads a quoted charset value', 400, [
++    ['charset=utf-8 in quotes', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset="utf-8"`] })],
++    ['Charset="UTF-8" in capitals and quotes', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; Charset="UTF-8"`] })],
++    ['charset=latin1 in quotes', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset="latin1"`] })],
++  ]],
+   ['Express reads an empty body as {}', 400, [
+     ['an empty body', 'yes', (now) => post(now, '')],
+   ]],

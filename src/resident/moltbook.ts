@@ -168,8 +168,13 @@ export class MoltbookClient {
     if (!res.ok && !okStatuses.includes(res.status)) {
       const raw = jsonOk ? str(b.error) || str(b.message) : '';
       const detail = this.apiKey ? raw.split(this.apiKey).join('[redacted]') : raw;
-      const n = b.retry_after_seconds === undefined || b.retry_after_seconds === '' ? NaN : Number(b.retry_after_seconds);
-      const retry = Number.isFinite(n) ? n : undefined;
+      // Only a positive number (or a plain numeric string) is a wait: Number() alone reads
+      // null, true, [] and ' ' as 0 or 1, and a negative wait would set the caller's
+      // nextAllowedAt in the past, so a 429 would be retried at once. A wait past a day
+      // is clamped to a day, so one answer cannot silence the resident for good.
+      const waitRaw = b.retry_after_seconds;
+      const n = typeof waitRaw === 'number' ? waitRaw : typeof waitRaw === 'string' && /^\d+(\.\d+)?$/.test(waitRaw.trim()) ? Number(waitRaw) : NaN;
+      const retry = Number.isFinite(n) && n > 0 ? Math.min(n, 86_400) : undefined;
       throw new MoltbookError(res.status, `${res.status} ${detail}`.trim().slice(0, 200), retry);
     }
     if (!jsonOk) throw new MoltbookError(res.status, `${res.status} response was not JSON`);

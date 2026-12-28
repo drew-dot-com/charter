@@ -1,0 +1,43 @@
+diff --git a/mcp/src/publish.ts b/mcp/src/publish.ts
+index ed3232f10..d46f2184b 100644
+--- a/mcp/src/publish.ts
++++ b/mcp/src/publish.ts
+@@ -183,6 +183,10 @@ export async function publishSite(io: PublishIo, dir: string, to: PublishTarget,
+       // No prompts: the caller may be an agent with no terminal.
+       '-o', 'BatchMode=yes',
+       '-o', 'StrictHostKeyChecking=accept-new',
++      // The home is someone else's box: the user's ssh config must not forward their agent, X11 or ports into it.
++      '-o', 'ForwardAgent=no',
++      '-o', 'ForwardX11=no',
++      '-o', 'ClearAllForwardings=yes',
+       ...(identity ? ['-i', identity, '-o', 'IdentitiesOnly=yes'] : []),
+       '--', `tenant@${to.ssh.host}`, REMOTE_SCRIPT,
+     ],
+diff --git a/src/publish.test.ts b/src/publish.test.ts
+index 17fc9c3c9..8e65d5c17 100644
+--- a/src/publish.test.ts
++++ b/src/publish.test.ts
+@@ -105,7 +105,7 @@ test('publishSite: sends the files over ssh as tenant and answers the address on
+   const { io, ssh } = fakeIo();
+   const r = await publishSite(io, site({ 'index.html': 'hi' }), TO, '/k/id');
+   assert.deepEqual(r, { url: TO.url, files: 1, bytes: 2, skipped: [], index: true, live: true });
+-  assert.deepEqual(ssh, [['-p', '22003', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new', '-i', '/k/id', '-o', 'IdentitiesOnly=yes', '--', 'tenant@37.27.86.235', REMOTE_SCRIPT]]);
++  assert.deepEqual(ssh, [['-p', '22003', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', '-o', 'ClearAllForwardings=yes', '-i', '/k/id', '-o', 'IdentitiesOnly=yes', '--', 'tenant@37.27.86.235', REMOTE_SCRIPT]]);
+ });
+ 
+ test('publishSite: an address that keeps answering something else is said, not hidden; it waits for the host to read the folder', async () => {
+diff --git a/src/publish.ts b/src/publish.ts
+index ed3232f10..d46f2184b 100644
+--- a/src/publish.ts
++++ b/src/publish.ts
+@@ -183,6 +183,10 @@ export async function publishSite(io: PublishIo, dir: string, to: PublishTarget,
+       // No prompts: the caller may be an agent with no terminal.
+       '-o', 'BatchMode=yes',
+       '-o', 'StrictHostKeyChecking=accept-new',
++      // The home is someone else's box: the user's ssh config must not forward their agent, X11 or ports into it.
++      '-o', 'ForwardAgent=no',
++      '-o', 'ForwardX11=no',
++      '-o', 'ClearAllForwardings=yes',
+       ...(identity ? ['-i', identity, '-o', 'IdentitiesOnly=yes'] : []),
+       '--', `tenant@${to.ssh.host}`, REMOTE_SCRIPT,
+     ],

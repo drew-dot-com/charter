@@ -1,0 +1,324 @@
+diff --git a/mcp/src/server.test.ts b/mcp/src/server.test.ts
+index 452b38e98..c07c0a61a 100644
+--- a/mcp/src/server.test.ts
++++ b/mcp/src/server.test.ts
+@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
+ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+ import { BASE, BASE_USDC, CapError, MAX_PARTS } from './core.js';
+-import { build, fileSpendBook, loadKey, optionsFromEnv, type Options } from './server.js';
++import { AnswerTooLargeError, build, fileSpendBook, loadKey, MAX_DOOR_BODY_BYTES, optionsFromEnv, type Options } from './server.js';
+ 
+ const ID = 'c'.repeat(32);
+ const DOOR = 'https://door.test';
+@@ -730,11 +730,10 @@ test('a day of a home at 0.012 an hour fits the default day cap', () => {
+ });
+ 
+ test('a body read error in pay() wraps as PayError and releases spend when nothing was signed', async () => {
+-  const brokenBody = () => {
+-    const res = new Response('', { status: 500 });
+-    res.text = () => Promise.reject(new Error('socket reset while reading body'));
+-    return res;
+-  };
++  const brokenBody = () => new Response(
++    new ReadableStream({ type: 'bytes', pull: (c) => c.error(new Error('socket reset while reading body')) }),
++    { status: 500 },
++  );
+   const unsigned = options();
+   const d1 = door({ '/v1/offers': [OFFER] }, { post: brokenBody });
+   const r1 = await (await connect(unsigned, d1.fetchFn)).call('charter_run_python', { script: 'x' });
+@@ -852,3 +851,141 @@ test('charter_offers shows what a host does with Rattle, and charter_rent_home t
+   assert.equal(sent.at(-1).home.image, 'charter-rattle-home');
+   assert.equal(sent.at(-1).offerId, 'host:rhome');
+ });
++
++test('a door answer past the body cap is cancelled at the cap, not buffered whole', async () => {
++  let pulled = 0;
++  let cancelled = false;
++  const chunk = new Uint8Array(1024 * 1024).fill(0x61);
++  const fetchFn = (async () => new Response(new ReadableStream({
++    type: 'bytes',
++    pull(c) {
++      const view = c.byobRequest?.view;
++      if (view) {
++        pulled += view.byteLength;
++        new Uint8Array(view.buffer, view.byteOffset, view.byteLength).fill(0x61);
++        c.byobRequest.respond(view.byteLength);
++      } else {
++        pulled += chunk.byteLength;
++        c.enqueue(new Uint8Array(chunk));
++      }
++    },
++    cancel() { cancelled = true; },
++  }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
++  const { actions } = build(options(), () => {}, fetchFn);
++  await assert.rejects(
++    actions.offers(),
++    (e: unknown) => e instanceof AnswerTooLargeError && e.tooLarge && !/do not retry it blindly/.test(e.message),
++    'a safe read is refused as too large without the blind-retry warning',
++  );
++  assert.equal(cancelled, true, 'the reader was cancelled once the cap was crossed');
++  assert.ok(pulled <= MAX_DOOR_BODY_BYTES + 64 * 1024, `pulled ${pulled}, bounded by the cap plus one read view`);
++});
++
++test('a door answer declaring a length past the body cap is refused before it is read', async () => {
++  let pulled = 0;
++  const fetchFn = (async () => new Response(new ReadableStream({
++    pull(c) { pulled += 1; c.enqueue(new Uint8Array([0x61])); },
++  }), { status: 200, headers: { 'content-length': String(MAX_DOOR_BODY_BYTES + 1) } })) as typeof fetch;
++  const { actions } = build(options(), () => {}, fetchFn);
++  await assert.rejects(actions.offers(), new RegExp(`over ${MAX_DOOR_BODY_BYTES} bytes`));
++  assert.equal(pulled, 0, 'the declared length alone refused it');
++  const respelled = (async () => new Response('{}', { status: 200, headers: { 'content-encoding': 'Identity', 'content-length': String(MAX_DOOR_BODY_BYTES + 1) } })) as typeof fetch;
++  await assert.rejects(build(options(), () => {}, respelled).actions.offers(), new RegExp(`over ${MAX_DOOR_BODY_BYTES} bytes`), 'a respelled Identity encoding still refuses a declared length over the cap before reading');
++});
++
++test('a door answer in one oversized chunk is pulled in bounded reads, not whole', async () => {
++  let pulled = 0;
++  let cancelled = false;
++  const fetchFn = (async () => new Response(new ReadableStream({
++    type: 'bytes',
++    pull(c) {
++      const view = c.byobRequest?.view;
++      if (view) {
++        pulled += view.byteLength;
++        new Uint8Array(view.buffer, view.byteOffset, view.byteLength).fill(0x61);
++        c.byobRequest.respond(view.byteLength);
++      } else {
++        pulled += 64 * 1024 * 1024;
++        c.enqueue(new Uint8Array(64 * 1024 * 1024).fill(0x61));
++      }
++    },
++    cancel() { cancelled = true; },
++  }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
++  const { actions } = build(options(), () => {}, fetchFn);
++  await assert.rejects(actions.offers(), new RegExp(`over ${MAX_DOOR_BODY_BYTES} bytes`));
++  assert.equal(cancelled, true, 'the reader was cancelled once the cap was crossed');
++  assert.ok(pulled <= MAX_DOOR_BODY_BYTES + 64 * 1024, `pulled ${pulled}, bounded by the cap plus one read view`);
++});
++
++test('a BOM-prefixed door answer parses as it did through res.text()', async () => {
++  const bytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(JSON.stringify([OFFER]))]);
++  const fetchFn = (async () => new Response(bytes, { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
++  const { actions } = build(options(), () => {}, fetchFn);
++  assert.ok(JSON.stringify(await actions.offers()).includes('host:one'));
++});
++
++test('a door answer without BYOB is refused unread, and a hanging cancel does not hang the refusal', async () => {
++  let pulls = 0;
++  let cancelled = false;
++  const fetchFn = (async () => new Response(new ReadableStream({
++    pull(c) { pulls += 1; c.enqueue(new Uint8Array(64 * 1024 * 1024).fill(0x61)); },
++    cancel() { cancelled = true; },
++  }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
++  await assert.rejects(
++    build(options(), () => {}, fetchFn).actions.offers(),
++    (e: unknown) => e instanceof AnswerTooLargeError && e.unsupportedBody && /bounded reader/.test(e.message) && !/over \d+ bytes/.test(e.message),
++    'a non-BYOB answer is refused unread and named as an unsupported body, not as over the cap',
++  );
++  assert.equal(cancelled, true, 'the non-BYOB body is cancelled without being read');
++  assert.ok(pulls <= 1, `pulled ${pulls} times, the oversized chunk is never drained`);
++  const hanging = (async () => new Response(new ReadableStream({ cancel: () => new Promise<void>(() => undefined) }), {
++    status: 200,
++    headers: { 'content-length': String(MAX_DOOR_BODY_BYTES + 1) },
++  })) as typeof fetch;
++  await assert.rejects(build(options(), () => {}, hanging).actions.offers(), AnswerTooLargeError, 'a hanging cancel on the declared-length refusal still returns promptly');
++});
++
++test('a body-less door answer is empty, never read through text()', async () => {
++  let textCalled = false;
++  const fetchFn = (async () => {
++    const res = new Response(null, { status: 200 });
++    res.text = async () => { textCalled = true; return 'x'.repeat(MAX_DOOR_BODY_BYTES + 1); };
++    return res;
++  }) as typeof fetch;
++  await assert.rejects(build(options(), () => {}, fetchFn).actions.offers(), /GET \/v1\/offers answered 200/);
++  assert.equal(textCalled, false, 'text() is never called on a null body');
++});
++
++test('an endless zero-byte door answer is refused instead of spinning', async () => {
++  let cancelled = false;
++  const fetchFn = (async () => new Response(new ReadableStream({
++    type: 'bytes',
++    pull(c) { c.byobRequest?.respond(0); },
++    cancel() { cancelled = true; },
++  }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
++  await assert.rejects(
++    build(options(), () => {}, fetchFn).actions.offers(),
++    (e: unknown) => e instanceof AnswerTooLargeError && e.unsupportedBody,
++    'zero-byte reads without end are refused as unreadable, promptly',
++  );
++  assert.equal(cancelled, true, 'the spinning reader was cancelled');
++});
++
++test('a signed answer past the body cap is counted as spent and warned not to retry blindly', async () => {
++  const o = options();
++  const d = door({ '/v1/offers': [OFFER] }, { onPaid: () => new Response('{}', { status: 200, headers: { 'content-length': String(MAX_DOOR_BODY_BYTES + 1) } }) });
++  const r = await (await connect(o, d.fetchFn)).call('charter_run_python', { script: 'x' });
++  assert.equal(d.seen.signed.length, 1);
++  assert.match(r.text, /do not retry it blindly/);
++  assert.equal(fileSpendBook(o.spendFile, o.maxDay).spent(today()), 7000n, 'the signed oversized answer still counts against the spend book');
++});
++
++test('an unsigned answer past the body cap releases the spend reservation', async () => {
++  const o = options();
++  const d = door({ '/v1/offers': [OFFER] }, { post: () => new Response('{}', { status: 500, headers: { 'content-length': String(MAX_DOOR_BODY_BYTES + 1) } }) });
++  const r = await (await connect(o, d.fetchFn)).call('charter_run_python', { script: 'x' });
++  assert.equal(r.isError, true);
++  assert.equal(d.seen.signed.length, 0, 'nothing was signed');
++  assert.match(r.text, /over \d+ bytes.*No payment was signed; nothing was charged/s);
++  assert.equal(fileSpendBook(o.spendFile, o.maxDay).spent(today()), 0n, 'the unsigned oversized answer releases the reservation');
++});
+diff --git a/mcp/src/server.ts b/mcp/src/server.ts
+index 61d44a6fc..921499f90 100644
+--- a/mcp/src/server.ts
++++ b/mcp/src/server.ts
+@@ -215,8 +215,118 @@ export function fileSpendBook(file: string, maxDay: bigint): SpendBook {
+   };
+ }
+ 
+-async function body(res: Response): Promise<any> {
+-  const text = await res.text();
++/**
++ * The most of a door answer this server reads. The largest answer it asks for is one output part
++ * (48 KiB, base64 in JSON) or the offers list; 16 MiB is far past either, and a door (or a middlebox
++ * in front of it) answering without end is stopped at the cap instead of buffered whole in memory.
++ */
++export const MAX_DOOR_BODY_BYTES = 16 * 1024 * 1024;
++
++/** A door answer past MAX_DOOR_BODY_BYTES, refused instead of buffered whole. */
++export class AnswerTooLargeError extends Error {
++  readonly tooLarge = true;
++  readonly unsupportedBody: boolean;
++  constructor(mutating: boolean, unsupportedBody = false) {
++    super(
++      `${unsupportedBody ? "the door's answer body cannot be read with a bounded reader" : `the door's answer is over ${MAX_DOOR_BODY_BYTES} bytes`}; not read further${mutating ? '; the request may already have been processed, do not retry it blindly' : ''}`,
++    );
++    this.unsupportedBody = unsupportedBody;
++    this.name = 'AnswerTooLargeError';
++  }
++}
++
++async function body(res: Response, mutating = false): Promise<any> {
++  const tooLarge = () => new AnswerTooLargeError(mutating);
++  // A declared identity length over the cap is refused before a byte is read; a compressed or
++  // undeclared body is counted as it streams and cancelled the moment it crosses the cap.
++  const encoding = res.headers.get('content-encoding')?.trim().toLowerCase();
++  const identity = !encoding || encoding.split(',').every((part) => part.trim() === 'identity');
++  const declared = identity ? res.headers.get('content-length')?.trim() : undefined;
++  if (declared !== undefined && /^\d+$/.test(declared) && Number(declared) > MAX_DOOR_BODY_BYTES) {
++    await Promise.race([
++      res.body?.cancel().catch(() => undefined),
++      new Promise((resolve) => { setTimeout(resolve, 250); }),
++    ]);
++    throw tooLarge();
++  }
++  let text: string;
++  if (res.body === null) {
++    // A real fetch null body has no payload; never call text() on it, which
++    // an injected response could resolve to an unbounded string.
++    text = '';
++  } else {
++    // A BYOB reader bounds each read itself, so one oversized chunk is
++    // never pulled whole. A default reader ignores the view and would
++    // return the next queued chunk whole, so a body without BYOB is
++    // refused unread instead of counted after the pull. Peak memory is
++    // bounded by the cap plus the concatenated copy and its string.
++    let reader: {
++      read(view?: Uint8Array): Promise<ReadableStreamReadResult<Uint8Array>>;
++      cancel(): Promise<void>;
++      releaseLock(): void;
++    };
++    try {
++      reader = res.body.getReader({ mode: 'byob' }) as typeof reader;
++    } catch {
++      await Promise.race([
++        res.body.cancel().catch(() => undefined),
++        new Promise((resolve) => { setTimeout(resolve, 250); }),
++      ]);
++      throw new AnswerTooLargeError(mutating, true);
++    }
++    const chunks: Uint8Array[] = [];
++    let total = 0;
++    // One deadline across the whole read, not a fresh timer per read:
++    // a trickling or empty-reading body cannot renew its lease forever.
++    const deadline = Date.now() + 20_000;
++    let emptyReads = 0;
++    try {
++      for (;;) {
++        const remaining = deadline - Date.now();
++        if (remaining <= 0) throw new Error('door answer read deadline');
++        const view = new Uint8Array(Math.min(64 * 1024, MAX_DOOR_BODY_BYTES - total + 1));
++        let timer: ReturnType<typeof setTimeout> | undefined;
++        const { done, value } = await Promise.race([
++          reader.read(view),
++          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('door answer read deadline')), remaining); }),
++        ]).finally(() => clearTimeout(timer));
++        if (done) break;
++        if (value.byteLength === 0) {
++          // Bounded consecutive empty reads: a BYOB reader resolving
++          // zero bytes forever never crosses the cap, so refuse it as
++          // unreadable instead of spinning until the deadline.
++          emptyReads += 1;
++          if (emptyReads > 1024) throw new Error('door answer read made no progress');
++          await new Promise((resolve) => { setTimeout(resolve, 0); });
++          continue;
++        }
++        emptyReads = 0;
++        total += value.byteLength;
++        if (total > MAX_DOOR_BODY_BYTES) {
++          await Promise.race([
++            reader.cancel().catch(() => undefined),
++            new Promise((resolve) => { setTimeout(resolve, 250); }),
++          ]);
++          throw tooLarge();
++        }
++        // Copy: retaining the BYOB view would pin its whole read buffer.
++        chunks.push(Uint8Array.from(value));
++      }
++    } catch (error) {
++      // A mid-body failure or stalled read is the same ambiguity as an
++      // over-cap answer on a mutating call: name it with the typed,
++      // mutating-aware error instead of letting it escape raw.
++      if (error instanceof AnswerTooLargeError) throw error;
++      await Promise.race([
++        reader.cancel().catch(() => undefined),
++        new Promise((resolve) => { setTimeout(resolve, 250); }),
++      ]);
++      throw new AnswerTooLargeError(mutating, true);
++    } finally {
++      try { reader.releaseLock(); } catch { /* already released */ }
++    }
++    text = new TextDecoder().decode(Buffer.concat(chunks, total));
++  }
+   try {
+     return JSON.parse(text);
+   } catch {
+@@ -304,7 +414,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
+   // Free: same guard as `get` (door origin only, no redirect, 30 s) and no payment wrapper, so nothing is ever signed.
+   const post = async (path: string, json: unknown, headers: Record<string, string> = {}): Promise<Answer> => {
+     const res = await guarded(GET_TIMEOUT_MS)(`${o.door}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...agent, ...headers }, body: JSON.stringify(json) });
+-    return { status: res.status, body: await body(res) };
++    return { status: res.status, body: await body(res, true) };
+   };
+ 
+   // Where payments go is read from the door once, and nothing is signed until it is known.
+@@ -340,9 +450,17 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
+         },
+       );
+       res = await paidFetch(`${o.door}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...agent }, body: JSON.stringify(json) });
+-      parsed = await body(res);
++      parsed = await body(res, true);
+     } catch (e) {
+       log(`paid call ${path} failed ${signed ? 'after' : 'before'} a payment was signed: ${String((e as Error)?.message ?? e).slice(0, 160)}`);
++      // The too-large refusal carries the do-not-retry warning and its typed
++      // flag; wrapping it in PayError would slice the warning away on the one
++      // path where a blind retry can double-pay. But that only holds once a
++      // payment was signed: unsigned, the typed error would also keep the
++      // spend reservation, counting money never signed against the day cap.
++      // Unsigned wraps as PayError(..., false) below, warning text kept, so
++      // core releases the reservation.
++      if (e instanceof AnswerTooLargeError && signed) throw e;
+       throw new PayError(
+         `${String((e as Error)?.message ?? e).slice(0, 300)}. ${signed ? 'A signed payment had left, so it is counted against the day in case it settles.' : 'No payment was signed; nothing was charged.'}`,
+         signed,

@@ -1,0 +1,18 @@
+diff --git a/src/resident/balance.ts b/src/resident/balance.ts
+index f5501e4fd..6e5f4c7f2 100644
+--- a/src/resident/balance.ts
++++ b/src/resident/balance.ts
+@@ -36,9 +36,11 @@ export async function balanceTick(deps: BalanceDeps): Promise<void> {
+     return;
+   }
+   // A tick price buys one interval, not one hour: rank homes by price per hour
+-  // (cross-multiplied, so the comparison stays exact in BigInt).
++  // (cross-multiplied, so the comparison stays exact in BigInt). A home with no
++  // free slot cannot be rented, so its price is not the cheapest rent on offer
++  // (the CLI and the grant paymaster leave such homes out the same way).
+   const homes = offers
+-    .filter((o) => o.home && /^\d+$/.test(o.tickPrice) && BigInt(o.tickPrice) > 0n && Number.isSafeInteger(o.intervalSeconds) && o.intervalSeconds > 0)
++    .filter((o) => o.home && o.home.free > 0 && /^\d+$/.test(o.tickPrice) && BigInt(o.tickPrice) > 0n && Number.isSafeInteger(o.intervalSeconds) && o.intervalSeconds > 0)
+     .map((o) => ({ price: BigInt(o.tickPrice), interval: BigInt(o.intervalSeconds) }));
+   if (!homes.length) return;
+   const cheapest = homes.reduce((a, b) => (a.price * b.interval <= b.price * a.interval ? a : b));
