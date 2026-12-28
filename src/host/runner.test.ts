@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { access, mkdtemp, mkdir, readdir, readFile, writeFile, stat, symlink } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, readdir, readFile, rm, writeFile, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Exec } from '../exec.js';
@@ -763,6 +763,26 @@ test('after a reboot an existing home is re-attached and its volume re-pointed a
   assert.equal(t.loops.get(disk), '/dev/loop1');
   assert.deepEqual(t.calls.map((c) => c.args.slice(0, 2).join(' ')), ['volume inspect', 'volume rm', 'volume create', 'volume inspect']);
   assert.equal(t.volumes.get(vol), '/dev/loop1');
+});
+
+test('a paid home whose disk is missing is refused, not given a fresh empty disk', async () => {
+  const t = await homeSetup();
+  const rec = await t.r.ensureHome(HOME_ID);
+  t.homes.put({ ...rec, paidOnce: true, lastClosedAt: 1_700_000_000_000 });
+  const disk = join(t.homesDir, HOME_ID, 'disk.img');
+  await rm(disk);
+  t.tools.length = 0;
+  await assert.rejects(
+    t.r.ensureHome(HOME_ID),
+    (e: unknown) => e instanceof RunnerError && e.code === 'boot_failed' && e.message.includes('disk_missing'),
+  );
+  assert.deepEqual(t.tools, [], 'no truncate or mkfs over a paid home');
+  await assert.rejects(access(disk), 'the missing disk is not recreated empty');
+  assert.equal(t.homes.get(HOME_ID)?.paidOnce, true, 'the record is kept');
+  // A home nobody paid for still gets a disk made.
+  t.homes.put({ ...rec, paidOnce: false });
+  await t.r.ensureHome(HOME_ID);
+  assert.equal(t.tools.filter((x) => x.startsWith('truncate')).length, 1);
 });
 
 test('ensureHome detaches the disk it made when the volume fails', async () => {

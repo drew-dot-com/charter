@@ -66,7 +66,7 @@ export interface Runner {
   alive(leaseId: string): Promise<boolean>;
   /** `docker info` answers: the daemon is up. */
   ready(): Promise<boolean>;
-  /** The home's record (a fresh port if new), its disk if the file is missing, and its volume. */
+  /** The home's record (a fresh port if new), its disk if the file is missing and nobody paid for it, and its volume. */
   ensureHome(homeId: string): Promise<HomeRecord>;
   /** Exposes the home's sshd on its onion. */
   publishHome(homeId: string): Promise<void>;
@@ -327,6 +327,10 @@ export function dockerRunner(opts: {
     try {
       const missing = await access(disk).then(() => false, () => true);
       if (missing) {
+        // A paid home's disk may only be out of sight (an unmounted homes folder): making a fresh
+        // empty one loses the renter's files for good. Refuse, keep the record, and say disk_missing,
+        // as the Rattle host does (docs/ops.md, "Home disks of the host in Rattle").
+        if (existing?.paidOnce) throw new RunnerError('boot_failed', `disk_missing: home ${homeId} in ${h.homesDir}`);
         await mkdir(h.homesDir, { recursive: true });
         const gib = h.diskGib ?? HOME_DISK_GIB;
         const free = await (h.freeBytes ?? statFreeBytes)(h.homesDir);
