@@ -320,6 +320,14 @@ test("an opt-in code is the one that today's door serves, and there is no word f
   assert.equal((await d.post('/v1/coinbase', { path: '/verify' })).status, 404);
 });
 
+test('a sweep setting that is no address, or no amount, stops the program at its start', async (t) => {
+  for (const [bad, word] of [[{ CHARTER_SWEEP_TO: 'not-an-address' }, /CHARTER_SWEEP_TO must be a valid 0x address/], [{ CHARTER_SWEEP_KEEP: '-1' }, /CHARTER_SWEEP_KEEP must be a non-negative integer/]] as const) {
+    const d = await doorSide();
+    t.after(() => d.close());
+    await assert.rejects(startKeys({ ...d.env, ...bad }, KEY), word);
+  }
+});
+
 test('records of the door that do not read: nothing is signed until they do', async (t) => {
   const d = await side(t);
   await d.tick({});

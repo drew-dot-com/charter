@@ -4,11 +4,12 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { connect } from 'node:net';
 import { dirname } from 'node:path';
 import { createFacilitatorConfig } from '@coinbase/x402';
+import { isAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { requireRules } from '../../core/client.js';
 import { signDoorRequest } from '../../door-auth.js';
 import { idleMsFor, startClaims } from '../../x402/claims.js';
-import { doorFunding, parseCdpKey, referralConfig } from '../config.js';
+import { doorFunding, parseCdpKey, parseSweepKeep, referralConfig } from '../config.js';
 import { CAPITAL, DEPOSIT, RANGES, REFERRAL, SWEEP } from '../core-shadow.js';
 import { optinCodeOf, optinKey } from '../optin-codes.js';
 import { need, payingSide, type PayingSide } from '../pay/books.js';
@@ -231,7 +232,10 @@ export interface KeyProgram {
 export async function startKeys(env: NodeJS.ProcessEnv, key: `0x${string}`, o: { reportMs?: number } = {}): Promise<KeyProgram> {
   const dataDir = need(env, 'CHARTER_DATA_DIR');
   const socket = env.CHARTER_KEYS_SOCKET?.trim() || KEYS_SOCKET;
-  need(env, 'CHARTER_SWEEP_TO');
+  // The sweep's settings are only read when a sweep is asked for, and that answer is given before it runs:
+  // a bad one stops the program here, as it stops the TypeScript door at its start, not in the log each day.
+  if (!isAddress(need(env, 'CHARTER_SWEEP_TO'))) throw new Error('CHARTER_SWEEP_TO must be a valid 0x address (a mixed-case one must match its checksum)');
+  parseSweepKeep(env.CHARTER_SWEEP_KEEP);
   const funding = doorFunding(env);
   const account = privateKeyToAccount(key);
   const now = Date.now;
