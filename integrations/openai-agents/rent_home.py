@@ -317,7 +317,10 @@ class CharterScriptedModel(Model):
     4. lease output with SSH -> call ``charter_extend`` for one interval;
     5. extend output -> return the final JSON answer.
 
-    Any tool error ends the run without a later paid call.
+    A rent or extend error ends the run without a later paid call, naming
+    the paid lease when there is one. A ``charter_lease`` error is a free
+    read that failed (a 429, a blip): it is retried inside the polling
+    budget instead of abandoning a lease that was already paid for.
     """
 
     def __init__(
@@ -391,6 +394,20 @@ class CharterScriptedModel(Model):
             response_id=f"charter-scripted-{self._response_count}",
         )
 
+    async def _wait_poll(self) -> bool:
+        """Wait one poll interval, shortened to the timeout; False when spent."""
+        if self.poll_interval_seconds <= 0:
+            return True
+        # Never wait past the timeout: the last sleep is shortened
+        # so the polls span the full timeout and no more.
+        remaining = self.poll_timeout_seconds - self._waited_seconds
+        if remaining <= 0:
+            return False
+        nap = min(self.poll_interval_seconds, remaining)
+        self._waited_seconds += nap
+        await self._sleep(nap)
+        return True
+
     def _error(self, message: str, lease_id: str | None = None) -> ModelResponse:
         payload: dict[str, Any] = {"error": message}
         if lease_id:
@@ -423,24 +440,49 @@ class CharterScriptedModel(Model):
             )
 
         outputs = _tool_outputs(input)
-        for output in outputs:
-            if output.error:
-                return self._error(f"{output.name} refused: {output.error}")
-
         by_name: dict[str, list[_ToolOutput]] = {name: [] for name in CHARTER_TOOLS}
         for output in outputs:
             if output.name in by_name:
                 by_name[output.name].append(output)
 
         rent_outputs = by_name["charter_rent_home"]
+        rent = rent_outputs[-1].data or {} if rent_outputs else {}
+        paid_lease_id = rent.get("leaseId")
+        if not isinstance(paid_lease_id, str) or not paid_lease_id:
+            paid_lease_id = None
+
+        for output in outputs:
+            if not output.error:
+                continue
+            if output.name == "charter_lease" and paid_lease_id is not None:
+                # The rent is paid and this read is free: a transient
+                # failure (429, a blip) is retried inside the polling
+                # budget, not a reason to abandon the lease. Only the
+                # latest lease read can be the failed one being retried.
+                if output is not by_name["charter_lease"][-1]:
+                    continue
+                if len(by_name["charter_lease"]) >= self.max_lease_polls:
+                    return self._error(
+                        f"charter_lease refused: {output.error}", paid_lease_id
+                    )
+                if not await self._wait_poll():
+                    return self._error(
+                        f"charter_lease refused: {output.error}", paid_lease_id
+                    )
+                return self._tool_call(
+                    "charter_lease", {"leaseId": paid_lease_id}
+                )
+            return self._error(
+                f"{output.name} refused: {output.error}", paid_lease_id
+            )
+
         if not rent_outputs:
             return self._tool_call(
                 "charter_rent_home", {"sshKeys": [self.public_key]}
             )
 
-        rent = rent_outputs[-1].data or {}
-        lease_id = rent.get("leaseId")
-        if not isinstance(lease_id, str) or not lease_id:
+        lease_id = paid_lease_id
+        if lease_id is None:
             return self._error("charter_rent_home returned no leaseId")
 
         lease_outputs = by_name["charter_lease"]
@@ -470,19 +512,12 @@ class CharterScriptedModel(Model):
                     "the polling limit; no extension was paid",
                     lease_id,
                 )
-            if self.poll_interval_seconds > 0:
-                # Never wait past the timeout: the last sleep is shortened
-                # so the polls span the full timeout and no more.
-                remaining = self.poll_timeout_seconds - self._waited_seconds
-                if remaining <= 0:
-                    return self._error(
-                        "the lease did not publish a usable SSH address before "
-                        "the polling limit; no extension was paid",
-                        lease_id,
-                    )
-                nap = min(self.poll_interval_seconds, remaining)
-                self._waited_seconds += nap
-                await self._sleep(nap)
+            if not await self._wait_poll():
+                return self._error(
+                    "the lease did not publish a usable SSH address before "
+                    "the polling limit; no extension was paid",
+                    lease_id,
+                )
             return self._tool_call("charter_lease", {"leaseId": lease_id})
 
         extend_outputs = by_name["charter_extend"]
@@ -590,6 +625,14 @@ async def run_example(
         raise ToolRefusal("the agent returned unreadable final output")
     error = payload.get("error")
     if isinstance(error, str) and error:
+        lease_id = payload.get("leaseId")
+        if isinstance(lease_id, str) and lease_id:
+            # The rent was already paid: name the lease so the caller can
+            # collect or extend it instead of renting a second home.
+            error = (
+                f"{error} (lease {lease_id} was already paid; read it with "
+                "charter_lease instead of renting again)"
+            )
         raise ToolRefusal(error)
     return payload
 

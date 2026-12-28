@@ -72,6 +72,8 @@ def charter_lease(leaseId: str) -> str:
     global lease_calls
     lease_calls += 1
     record("charter_lease", {"leaseId": leaseId})
+    if SCENARIO == "lease_error_once" and lease_calls == 1:
+        raise RuntimeError("rate limited: try again in a minute")
     if SCENARIO == "never_ssh":
         return json.dumps(lease_payload(with_ssh=False))
     if SCENARIO == "invalid_ssh":

@@ -97,7 +97,10 @@ class CharterOpenAIAgentsExampleTests(unittest.IsolatedAsyncioTestCase):
     async def test_lease_polling_limit_stops_before_extend(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             server, call_log = self.fake_server(Path(tmp), "never_ssh")
-            with self.assertRaisesRegex(rent_home.ToolRefusal, "no extension was paid"):
+            with self.assertRaisesRegex(
+                rent_home.ToolRefusal,
+                "no extension was paid.*0123456789abcdef0123456789abcdef.*already paid",
+            ):
                 await rent_home.run_example(
                     PUBLIC_KEY,
                     server,
@@ -108,6 +111,27 @@ class CharterOpenAIAgentsExampleTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 [call["name"] for call in self.calls(call_log)],
                 ["charter_rent_home", "charter_lease", "charter_lease"],
+            )
+
+    async def test_lease_read_error_is_retried_not_abandoned(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            server, call_log = self.fake_server(Path(tmp), "lease_error_once")
+            result = await rent_home.run_example(
+                PUBLIC_KEY,
+                server,
+                poll_interval_seconds=0,
+                max_lease_polls=5,
+            )
+
+            self.assertEqual(result["leaseId"], "0123456789abcdef0123456789abcdef")
+            self.assertEqual(
+                [call["name"] for call in self.calls(call_log)],
+                [
+                    "charter_rent_home",
+                    "charter_lease",
+                    "charter_lease",
+                    "charter_extend",
+                ],
             )
 
     async def test_polling_waits_the_full_timeout(self) -> None:
