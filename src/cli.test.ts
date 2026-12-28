@@ -138,6 +138,13 @@ test('CHARTER_OFFER_JSON, --relay and `charter payer` are gone too: usage and ex
   }
 });
 
+test('a --relay past the -- terminator is the exec command, not the gone flag', async () => {
+  const door = fakeDoor({ clock: { t: 0 }, paidIntervals: 1 });
+  const r = await cli(['exec', LEASE, '--', '--relay'], {}, door);
+  assert.doesNotMatch(r.err, /--relay is gone/);
+  assert.ok(door.calls.includes(`GET /v1/leases/${LEASE}`), door.calls.join('\n'));
+});
+
 test('a repeated flag exits 2 before any door is called, never last-wins', async () => {
   const ref = '0xab5801a7d398351b8be11c439e05c5b3259aec9b';
   const other = '0x0000000000000000000000000000000000000001';

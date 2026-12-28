@@ -941,7 +941,9 @@ function addressCommand(rest: string[], env: Env, d: CliDeps): number {
 /** Anything the TOON payer took: refused by name, before a command runs. */
 function goneUse(argv: string[], env: Env): string | undefined {
   if (argv[0] === 'payer') return 'charter payer is gone: rent and renew pay the door from CHARTER_KEY_FILE';
-  if (argv.some((a) => a === '--relay' || a.startsWith('--relay='))) return '--relay is gone: offers come from the door';
+  // Past a `--` terminator every word is a positional (an exec command, a path in the home), never this flag.
+  const end = argv.indexOf('--');
+  if (argv.slice(0, end < 0 ? undefined : end).some((a) => a === '--relay' || a.startsWith('--relay='))) return '--relay is gone: offers come from the door';
   const set = GONE_ENV.find((name) => env[name] !== undefined && env[name]!.trim() !== '');
   if (set) return `${set} is gone: rent and renew pay the door from CHARTER_KEY_FILE`;
   return undefined;
