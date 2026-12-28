@@ -487,10 +487,15 @@ export async function restoreHome({ list = false, from, overwrite = false } = {}
   if (resumed) {
     log(`going on with the restore of ${named(snap)} that was cut short`);
   } else {
-    const need = snap.summary?.total_bytes_processed ?? 0;
+    // The summary counts every folder in the snapshot. Restoring only some of them (tenant, where the backup also
+    // holds /root) needs less than that total, and no per-folder size is recorded, so the room check can only
+    // refuse a restore of the whole snapshot; a subset restore that runs out of room fails in restic below, with
+    // the staging folders removed and no file changed.
+    const whole = folders.length === snap.paths.length;
+    const need = whole ? (snap.summary?.total_bytes_processed ?? 0) : 0;
     const free = deps.freeBytes(folders[0]);
     if (free < need) return failed(`there is not enough room on this disk: the backup unpacks to ${size(need)} and ${size(free)} is free`);
-    log(`restoring ${named(snap)}, ${size(need)}`);
+    log(`restoring ${named(snap)}${whole ? `, ${size(need)}` : ''}`);
     // Everything is unpacked and checked before the first file is put in place.
     for (const f of folders) {
       mkdirSync(stage(f), { mode: 0o700 });

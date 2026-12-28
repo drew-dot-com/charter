@@ -556,6 +556,19 @@ test('restore says plainly: wrong password, no storage there, no complete backup
   assert.match(w.said(), /room/);
 });
 
+test('restore as tenant of a backup that also holds /root is not refused for room the root files would need', async (t) => {
+  const a = world(t);
+  a.paths = [a.home, '/root'];
+  await backupOnce({}, a.deps);
+  const b = world(t, { id: 'disk-b', storage: a.storage });
+  // The snapshot summary counts both folders (5 bytes here); tenant restores only its own, so less room than the
+  // whole snapshot is not by itself a refusal.
+  b.deps.freeBytes = () => 3;
+  assert.equal(await restoreHome({}, b.deps), 0, b.said());
+  assert.equal(read(b.home, 'notes.txt'), 'hello');
+  assert.match(b.said(), /\/root is in the backup but not restored/);
+});
+
 test('--list shows each backup, whether it is complete, and changes nothing', async (t) => {
   const w = world(t);
   await backupOnce({}, w.deps);
