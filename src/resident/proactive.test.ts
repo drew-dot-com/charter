@@ -25,7 +25,7 @@ const mbPost = (o: Partial<MbPost> = {}): MbPost => ({
 
 interface Opts {
   verdict?: string; draft?: string; feed?: MbPost[]; dryRun?: boolean; until?: number; alive?: boolean;
-  verify?: boolean; createFail?: Error; comments?: MbComment[]; approved?: unknown; calls?: number;
+  verify?: boolean; createFail?: Error; tgFailOnce?: boolean; comments?: MbComment[]; approved?: unknown; calls?: number;
 }
 function rig(o: Opts = {}) {
   let clock = TUE;
@@ -73,7 +73,10 @@ function rig(o: Opts = {}) {
       postAlive: async () => o.alive ?? true,
     },
     model, kill, store, now,
-    tg: { send: async (t) => void told.push(t), updates: async () => [] },
+    tg: {
+      send: async (t) => { if (o.tgFailOnce) { o.tgFailOnce = false; throw new Error('telegram 500'); } told.push(t); },
+      updates: async () => [],
+    },
     files: () => ({ factsMd: FACT, residentFactsMd: '', rules: { banned: [...DEFAULT_BANNED] }, optins: { renters: {}, grants: {}, hosts: {} }, blocklist: new Set() }),
     offers: async () => [],
     live: () => [],
@@ -90,6 +93,18 @@ test('off without an end date, and after it: one report, then nothing', async ()
   delete r.deps.cfg.proactiveUntil;
   await r.tick();
   assert.equal(r.made.length + r.commented.length, 0);
+});
+
+test('the trial-end report survives one Telegram failure and is sent on the next tick', async () => {
+  const r = rig({ until: TUE - DAY, tgFailOnce: true });
+  await r.tick();
+  assert.equal(r.told.length, 0);
+  assert.equal(r.store.get().proactiveEnded, undefined, 'not marked ended before the report lands');
+  await r.tick();
+  assert.equal(r.told.length, 1);
+  assert.match(r.told[0]!, /trial ended/);
+  await r.tick();
+  assert.equal(r.told.length, 1, 'sent once, not on every tick');
 });
 
 test('a post goes out on its weekday once, with the tracked link, and its replies are read from then on', async () => {

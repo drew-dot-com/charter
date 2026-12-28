@@ -519,8 +519,12 @@ export async function proactiveTick(deps: ProactiveDeps): Promise<void> {
   if (!until || stopped(deps)) return;
   if (deps.now() >= until.at) {
     if (store.get().proactiveEnded === until.text) return;
+    try {
+      await deps.tg.send(endReport(store.get(), deps.live(), until.text));
+    } catch {
+      return; // Not marked ended: the next tick retries, so one Telegram failure cannot lose the report.
+    }
     store.update((s) => void (s.proactiveEnded = until.text));
-    await tell(deps.tg, endReport(store.get(), deps.live(), until.text));
     return;
   }
   if (deps.now() < (store.get().nextAllowedAt ?? 0) || Math.abs(deps.now() - (store.get().lastSendAt ?? 0)) < SEND_GAP_MS) return;
