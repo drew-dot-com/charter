@@ -50,6 +50,9 @@ test("break-even maths", () => {
   assert.equal(breakEvenCallsPerHour("$0.05", 0.012), 1);
   assert.equal(breakEvenCallsPerHour("$0", 0.012), Infinity);
   assert.throws(() => breakEvenCallsPerHour("0.002", 0.012), /price must look like/);
+  assert.throws(() => units("$0.0000004"), /more than 6 decimal places/, "a sub-micro price would round to 0 units, i.e. free");
+  assert.throws(() => units("$0.0019999"), /more than 6 decimal places/, "the charged price would round up while the maths used the written one");
+  assert.equal(units("$0.000001"), "1", "one micro-USDC is still a price");
   const [row] = breakEvenTable("$0.002", 0.012, [6]);
   assert.deepEqual(row, { callsPerHour: 6, earned: 0.012, rent: 0.012, net: 0 });
   const offers = [{ offerId: "a", tickPrice: "9000", intervalSeconds: 3600, home: {} }, { offerId: "b", tickPrice: "12000", intervalSeconds: 3600, home: { http: true } }];

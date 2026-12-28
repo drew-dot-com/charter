@@ -14,6 +14,10 @@ export const USDC_DECIMALS = 6;
 export function dollars(price) {
   const m = /^\$([0-9]+(?:\.[0-9]+)?)$/.exec(String(price).trim());
   if (!m) throw new Error(`price must look like "$0.002", got ${price}`);
+  // USDC has 6 decimals, so a finer price cannot be charged as written: units() and the
+  // seller's priceMicro would round it (a sub-micro price to 0, i.e. free) while the
+  // break-even maths kept using the unrounded figure.
+  if ((m[1].split(".")[1] ?? "").length > USDC_DECIMALS) throw new Error(`price has more than ${USDC_DECIMALS} decimal places, so it is not a whole number of micro-USDC: ${price}`);
   const d = Number(m[1]);
   if (!Number.isFinite(d) || d < 0) throw new Error(`bad price ${price}`);
   return d;
