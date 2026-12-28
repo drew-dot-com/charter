@@ -105,6 +105,10 @@ export function homeWebLookup(store: LeaseStore, homes: HomeStore): HomeWebDeps[
  */
 export function homeWebHandler(deps: HomeWebDeps): RequestListener {
   return (req, res) => {
+    // Node keeps the first Host and passes over the rest; a request that names it twice could be read as
+    // going to either home, so it is refused, as the Rattle host refuses it (RFC 9110).
+    const hosts = req.rawHeaders.filter((name, i) => i % 2 === 0 && name.toLowerCase() === 'host').length;
+    if (hosts > 1) return note(res, 400, 'Bad request.');
     const id = homeIdOfWebName(req.headers.host, deps.domain);
     const home = id === undefined ? undefined : deps.lookup(id);
     if (id === undefined) {
