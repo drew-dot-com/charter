@@ -110,12 +110,39 @@ function fail(res, error) {
 }
 
 async function readLedger(path) {
+  let text;
   try {
-    return (await readFile(path, "utf8")).split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    text = await readFile(path, "utf8");
   } catch (err) {
     if (err.code === "ENOENT") return [];
     throw err;
   }
+  // A crash mid-append leaves a torn last line: it is skipped, as the door's own
+  // stores skip theirs, instead of taking /v1/status down for good. A line whose
+  // amount is not whole micro-USDC is no entry either.
+  const entries = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const entry = JSON.parse(line);
+      if (entry && typeof entry === "object" && /^\d+$/.test(String(entry.amount))) entries.push(entry);
+    } catch {
+      // a torn line
+    }
+  }
+  return entries;
+}
+
+/** Appends one entry, ending a torn last line first so the new entry gets a line of its own. */
+async function appendLedger(path, entry) {
+  let prefix = "";
+  try {
+    const text = await readFile(path, "utf8");
+    if (text.length > 0 && !text.endsWith("\n")) prefix = "\n";
+  } catch (err) {
+    if (err.code !== "ENOENT") throw err;
+  }
+  await appendFile(path, `${prefix}${JSON.stringify(entry)}\n`, { mode: 0o600 });
 }
 
 /**
@@ -190,7 +217,7 @@ export async function createSeller({
       );
       if (!settlement.success) return send(res, settlement.response);
       const receipt = decodePaymentResponseHeader(settlement.headers["PAYMENT-RESPONSE"] ?? "");
-      await appendFile(ledgerPath, `${JSON.stringify({ at: new Date().toISOString(), amount: result.paymentRequirements.amount, tx: receipt.transaction, payer: receipt.payer })}\n`, { mode: 0o600 });
+      await appendLedger(ledgerPath, { at: new Date().toISOString(), amount: result.paymentRequirements.amount, tx: receipt.transaction, payer: receipt.payer });
       log(`paid call: ${result.paymentRequirements.amount} units, tx ${receipt.transaction}`);
       return send(res, { status: 200, headers: { ...responseHeaders, ...settlement.headers }, body: responseBody });
     } catch (error) {

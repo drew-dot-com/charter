@@ -233,6 +233,21 @@ test("an outside wallet pays, the facilitator settles, the ledger records the tx
   assert.equal(status.breakEvenCallsPerHour, 6);
 });
 
+test("a torn ledger line is skipped, not the end of /v1/status", async () => {
+  const fac = await stubFacilitator();
+  const torn = join(await mkdtemp(join(tmpdir(), "seller-torn-")), "seller-ledger.jsonl");
+  // One whole entry, then the fragment a crash mid-append leaves, with no newline after it.
+  await writeFile(torn, `${JSON.stringify({ at: "2026-12-29T00:00:00.000Z", amount: "2000", tx: "0xab", payer: BUYER.address })}\n{"at":"2026-12-29T01:00:00.000Z","amount":"20`);
+  const other = await createSeller({ payTo: PAY_TO, price: "$0.002", facilitatorUrl: fac.url, ledgerPath: torn, log: () => {} });
+  try {
+    const status = await other.status();
+    assert.equal(status.earned.calls, 1);
+    assert.equal(status.earned.usdc, 0.002);
+  } finally {
+    await fac.close();
+  }
+});
+
 test("an unfunded wallet gets the facilitator's reason and nothing settles", async () => {
   const refusing = await stubFacilitator({ verify: { isValid: false, invalidReason: "insufficient_funds", invalidMessage: "the wallet holds no USDC" } });
   const other = await createSeller({ payTo: PAY_TO, price: "$0.002", facilitatorUrl: refusing.url, ledgerPath: ledger, log: () => {} });
