@@ -139,3 +139,16 @@ test('a password is offered only to an https server of an account that claims th
     refusal(/no https/),
   );
 });
+
+test('a did:web account is read from its own address, port and path included', async () => {
+  const service = [{ id: '#atproto_pds', serviceEndpoint: 'https://pds.example' }];
+  const asked = [];
+  const answering = (did) => async (url) => {
+    asked.push(url);
+    return Response.json(url.includes('resolveHandle') ? { did } : { alsoKnownAs: ['at://alice.example'], service });
+  };
+  assert.equal((await accountOf(answering('did:web:example.com'), 'alice.example')).pds, 'https://pds.example');
+  assert.equal(asked[1], 'https://example.com/.well-known/did.json');
+  assert.equal((await accountOf(answering('did:web:example.com%3A8443:user:alice'), 'alice.example')).did, 'did:web:example.com%3A8443:user:alice');
+  assert.equal(asked[3], 'https://example.com:8443/user/alice/did.json');
+});

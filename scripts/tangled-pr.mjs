@@ -63,9 +63,15 @@ export async function accountOf(fetcher, handle) {
     await call(fetcher, query('https://public.api.bsky.app', 'com.atproto.identity.resolveHandle', { handle })),
     `the handle ${handle} could not be found`,
   );
-  const home = did.startsWith('did:web:')
-    ? `https://${did.slice('did:web:'.length)}/.well-known/did.json`
-    : `https://plc.directory/${did}`;
+  // did:web:example.com is https://example.com/.well-known/did.json; a port rides in the first
+  // segment percent-encoded (example.com%3A8443) and later segments are a path
+  // (did:web:example.com:user:alice is https://example.com/user/alice/did.json).
+  let home = `https://plc.directory/${did}`;
+  if (did.startsWith('did:web:')) {
+    const [domain, ...path] = did.slice('did:web:'.length).split(':');
+    if (!domain || path.some((segment) => segment === '')) throw new Refused(`the account ${did} is not a did:web this can read`);
+    home = `https://${domain.replace(/%3a/i, ':')}${path.length ? `/${path.join('/')}` : '/.well-known'}/did.json`;
+  }
   const document = expect(await call(fetcher, home), `the account ${did} could not be read`);
   const pds = document.service?.find((entry) => entry.id.endsWith('#atproto_pds'))?.serviceEndpoint;
   if (!document.alsoKnownAs?.includes(`at://${handle}`)) throw new Refused(`${did} does not claim the handle ${handle}`);
