@@ -148,6 +148,12 @@ test('a repeated flag exits 2 before any door is called, never last-wins', async
     ['grant', 'pitch', '--name', 'Ada', '--keys', 'mine.pub', '--keys', 'theirs.pub', '--pitch-file', 'pitch.txt'],
     ['offers', '--door', 'https://a.example', '--door=https://b.example'],
     ['status', LEASE, '--json', '--json'],
+    ['sleep', LEASE, '--wake-in', '8h', '--wake-in', '9h'],
+    ['wake', LEASE, '--door', 'https://a.example', '--door=https://b.example'],
+    ['publish', 'site', '--lease', LEASE, '--lease', LEASE],
+    ['exec', LEASE, 'ls', '--timeout', '5', '--timeout', '9'],
+    ['put', LEASE, 'a.txt', '/tmp/a.txt', '--identity', 'one.key', '--identity', 'two.key'],
+    ['get', LEASE, '/tmp/a.txt', 'a.txt', '--overwrite', '--overwrite'],
   ]) {
     const door = fakeDoor({ clock: { t: 0 } });
     const r = await cli(argv, { CHARTER_KEY_FILE: keyFile() }, door);
