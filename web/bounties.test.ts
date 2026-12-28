@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { renderBounty } from './bounties.js';
+import { closesLine, renderBounty } from './bounties.js';
 
 const row = { id: 'rent-cold', title: 'Rent <from> cold', payUsdc: '3.00', summary: 's', proof: ['payoutWallet', 'leaseId'], checks: 'c', status: 'open' as const, pendingClaims: 2 };
 
@@ -51,4 +51,11 @@ test('in the grace the page says which period a claim counts for, and a last per
   assert.match(h, /Claims sent now count for period 1 \(1 place left\), until 2027-01-13 00:00 UTC/);
   assert.equal(h.includes('Next period'), false);
   assert.match(h, /Full for now/);
+});
+
+test('the closing line names the minute in UTC, and reads closed once it has passed', () => {
+  const closesAt = Date.UTC(2027, 0, 19, 15, 30);
+  assert.equal(closesLine(closesAt, closesAt - 1), '<p>The bounties paid once close 2027-01-19 15:30 UTC.</p>');
+  assert.equal(closesLine(closesAt, closesAt + 1), '<p>The bounties paid once closed 2027-01-19 15:30 UTC.</p>');
+  assert.equal(closesLine(Number.NaN, closesAt), '');
 });
