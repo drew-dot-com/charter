@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cutCard, renderResident, type ResidentRow } from './residents.js';
+import { cutCard, fetchCard, renderResident, type ResidentRow } from './residents.js';
 
 const ROW: ResidentRow = {
   web: 'https://abc.sslip.io',
@@ -89,4 +89,24 @@ test('a row with paidThrough says when the rent is paid through; one without say
   const html = renderResident({ ...ROW, paidThrough: Date.UTC(2026, 11, 14, 9, 55) }, undefined);
   assert.ok(html.includes('rent paid through 2026-12-14 09:55 UTC'));
   assert.equal(renderResident(ROW, undefined).includes('rent paid through'), false);
+});
+
+test('fetchCard stops reading a card body past the limit instead of downloading it whole', async () => {
+  let pulled = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(c) {
+      pulled++;
+      c.enqueue(new Uint8Array(8192).fill(0x61));
+    },
+  });
+  const card = await fetchCard('https://x.test/card', async () => new Response(body));
+  assert.equal(card, undefined);
+  // Three 8 KiB chunks cross 16,384 bytes; the endless rest is never pulled.
+  assert.ok(pulled <= 4, `pulled ${pulled} chunks`);
+});
+
+test('fetchCard still reads a card inside the limit', async () => {
+  const text = JSON.stringify({ name: 'Ada', about: 'hi', services: [] });
+  const card = await fetchCard('https://x.test/card', async () => new Response(text));
+  assert.equal(card?.name, 'Ada');
 });

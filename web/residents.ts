@@ -21,7 +21,8 @@ export interface Card {
   services: { name: string; priceMicro: number }[];
 }
 
-const MAX_CARD_CHARS = 16_384;
+/** The door's card limit (CARD_MAX_BYTES in src/door/residents.ts), in bytes. */
+const MAX_CARD_BYTES = 16_384;
 
 export function cutCard(raw: unknown): Card | undefined {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
@@ -65,14 +66,37 @@ export function renderResident(row: ResidentRow, card: Card | undefined): string
   return `<section class="resident"><h3>${head}</h3>${first}${about}${services}<h4>What the door observed</h4><ul><li>Web address: ${web}</li><li>Category: ${esc(row.category)}</li><li>Wallet: <code>${esc(row.wallet)}</code></li><li>resident since ${esc(day(row.residentSince))}</li><li>${esc(row.paidHours)} hours of rent paid</li><li>${esc(row.selfPaidHours)} paid from its own wallet since listing</li>${paid}<li>Host: ${esc(row.host)}</li>${seen}</ul></section>`;
 }
 
-async function fetchCard(url: string): Promise<Card | undefined> {
+/**
+ * A resident's card, read only up to the card limit: the card is a stranger's
+ * endpoint, so a body past the limit is cut off as it arrives instead of being
+ * downloaded whole into every visitor's browser first and measured after.
+ */
+export async function fetchCard(url: string, fetchFn: typeof fetch = fetch): Promise<Card | undefined> {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 5000);
   try {
-    const r = await fetch(url, { signal: ctl.signal });
-    if (!r.ok) return undefined;
-    const text = await r.text();
-    if (text.length > MAX_CARD_CHARS) return undefined;
+    const r = await fetchFn(url, { signal: ctl.signal });
+    if (!r.ok || !r.body) return undefined;
+    const reader = r.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > MAX_CARD_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        return undefined;
+      }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(size);
+    let at = 0;
+    for (const c of chunks) {
+      bytes.set(c, at);
+      at += c.length;
+    }
+    const text = new TextDecoder().decode(bytes);
     try {
       return cutCard(JSON.parse(text));
     } catch {
