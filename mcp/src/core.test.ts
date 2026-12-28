@@ -332,14 +332,17 @@ test('a lease view gives no ssh command for an address that is not a valid login
   for (const ssh of bad) {
     const d = fake({ [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals: 1, access: { ssh } } } } });
     const { view } = await lease(d, ID);
-    assert.match(view.ssh!.how, /not a valid ssh login/, JSON.stringify(ssh));
-    assert.ok(!view.ssh!.how.includes(String(ssh.host)), `no value repeated: ${JSON.stringify(ssh)}`);
-    assert.ok(!view.ssh!.how.includes(String(ssh.port)), `no port repeated: ${JSON.stringify(ssh)}`);
+    // No way in is repeated at all, in the structured fields either: an agent that builds its
+    // own login from ssh.host and ssh.port must not get the address sshHow refused.
+    assert.equal(view.ssh, undefined, `no way in repeated: ${JSON.stringify(ssh)}`);
   }
   assert.equal(sshHow({ host: 'box.example.com', port: 22003, user: 'tenant' }), 'Plain SSH: ssh -p 22003 tenant@box.example.com');
   // A hex-looking label beside a real name is still a DNS name, not an inet_aton address.
   assert.equal(sshHow({ host: '0x7f.example.com', port: 22003, user: 'tenant' }), 'Plain SSH: ssh -p 22003 tenant@0x7f.example.com');
   assert.match(sshHow({ host: onion, port: 22, user: 'tenant' }), new RegExp(`tenant@${onion}`));
+  // The onion field repeats only a real onion name, not a plain public host.
+  const plainOnion = fake({ [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals: 1, access: { onion: { host: 'box.example.com', port: 22, user: 'tenant' } } } } } });
+  assert.equal((await lease(plainOnion, ID)).view.onion, undefined);
 });
 
 test('a home\'s lease view keeps the https address and the onion way in the host published', async () => {
