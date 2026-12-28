@@ -94,6 +94,8 @@ export interface Requirement {
   asset?: unknown;
   payTo?: unknown;
   amount?: unknown;
+  maxTimeoutSeconds?: unknown;
+  extra?: unknown;
 }
 
 /**
@@ -102,15 +104,25 @@ export interface Requirement {
  */
 export function onlyDoorExact(payTo: string, maxHour: bigint) {
   return <T extends Requirement>(_version: number, reqs: T[]): T[] =>
-    reqs.filter(
-      (r) =>
+    reqs.filter((r) => {
+      // The signing terms are bounded like the door bounds a host's tick (isTheTick): the
+      // authorization's validBefore is now + maxTimeoutSeconds, and assetTransferMethod can
+      // route signing to Permit2, so an unbounded 402 must not be signed as offered.
+      const method = ((r.extra ?? {}) as Record<string, unknown>).assetTransferMethod;
+      const amount = /^\d+$/.test(String(r.amount)) ? BigInt(String(r.amount)) : 0n;
+      return (
         r.scheme === 'exact' &&
         r.network === BASE &&
         String(r.asset).toLowerCase() === BASE_USDC.toLowerCase() &&
         String(r.payTo).toLowerCase() === payTo.toLowerCase() &&
-        /^\d+$/.test(String(r.amount)) &&
-        BigInt(String(r.amount)) <= maxHour,
-    );
+        amount > 0n &&
+        amount <= maxHour &&
+        Number.isSafeInteger(r.maxTimeoutSeconds) &&
+        (r.maxTimeoutSeconds as number) > 0 &&
+        (r.maxTimeoutSeconds as number) <= 300 &&
+        (method === undefined || method === 'eip3009')
+      );
+    });
 }
 
 /** What the server has spent today (UTC), kept on disk so a restart does not reset the day's cap. */
