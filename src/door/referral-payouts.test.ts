@@ -145,6 +145,27 @@ test('daily cap: an address owed more than the cap is paid the cap and keeps its
   assert.equal(r.d.store.owed(A), 2_000_000n);
 });
 
+test('daily cap: an intent written after midnight counts on the day it was written, not the day the run reached the address', async () => {
+  const r = rig({ dailyCap: 250_000n, keep: 0n });
+  r.d.store.accrue(A, 250_000n, 1);
+  r.d.store.accrue(B, 250_000n, 2);
+  r.setNow(Date.UTC(2026, 10, 25, 23, 59, 59));
+  // The balance is re-read before the send: that read crosses midnight, so the intent is written on the 26th.
+  const balance = r.d.balance;
+  let reads = 0;
+  r.d.balance = async () => {
+    if (++reads === 2) r.setNow(Date.UTC(2026, 10, 26, 0, 0, 1));
+    return balance();
+  };
+  await payoutOnce(r.d);
+  assert.deepEqual(r.sends, [{ to: A, amount: 250_000n }]);
+  assert.equal(r.d.log.intendedOn('2026-11-26'), 250_000n);
+  // A second run that day (a restart runs one at once) has nothing of the cap left.
+  await payoutOnce(r.d);
+  assert.equal(r.sends.length, 1, 'the cap for the 26th is already spent');
+  assert.equal(r.d.store.owed(B), 250_000n);
+});
+
 test('a run ends at the first unknown outcome: the next address gets no intent and no hold, and waits for the next run', async () => {
   const r = rig();
   r.d.store.accrue(A, 200_000n, 1);

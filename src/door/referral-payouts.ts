@@ -342,7 +342,10 @@ export async function payoutOnce(d: PayoutDeps): Promise<void> {
           return;
         }
       }
-      const id = d.log.intent(to, amount, at);
+      // Stamped when written, not when the address was reached: the balance re-read (and charter-core)
+      // can cross midnight, and an intent stamped yesterday would leave today's cap whole for the
+      // next address in this run, paying the cap twice in one UTC day.
+      const id = d.log.intent(to, amount, d.now());
       let res: SendResult;
       try {
         res = await d.send(to, amount);
