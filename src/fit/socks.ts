@@ -25,19 +25,30 @@ export function replyLength(b: Buffer): number | undefined {
   return 4 + addr + 2;
 }
 
-export function socksPipe(proxy: { host: string; port: number }, host: string, port: number): Promise<number> {
+export function socksPipe(proxy: { host: string; port: number }, host: string, port: number, handshakeTimeoutMs = 30_000): Promise<number> {
   return new Promise((resolve) => {
     const s = connect(proxy.port, proxy.host);
     let stage: 'greet' | 'reply' | 'open' = 'greet';
     let buf = Buffer.alloc(0);
+    // A proxy that accepts and then says nothing must not hold ssh (and the fit job
+    // behind it) forever: the handshake gets a deadline, and stdin ending before
+    // the pipe opens ends it too.
+    const timer = setTimeout(() => fail('the proxy did not answer in time'), handshakeTimeoutMs);
     const fail = (m: string): void => {
+      clearTimeout(timer);
       process.stderr.write(`charter-fit socks: ${m}\n`);
       s.destroy();
       resolve(1);
     };
+    process.stdin.on('end', () => {
+      if (stage !== 'open') fail('stdin ended before the proxy connected');
+    });
     s.on('connect', () => s.write(Buffer.from([5, 1, 0])));
     s.on('error', (e) => fail(e.message));
-    s.on('close', () => resolve(stage === 'open' ? 0 : 1));
+    s.on('close', () => {
+      clearTimeout(timer);
+      resolve(stage === 'open' ? 0 : 1);
+    });
     s.on('data', (d: Buffer) => {
       if (stage === 'open') return void process.stdout.write(d);
       buf = Buffer.concat([buf, d]);
@@ -59,6 +70,7 @@ export function socksPipe(proxy: { host: string; port: number }, host: string, p
         if (buf[1] !== 0) return fail(`the proxy could not connect (code ${buf[1]})`);
         const rest = buf.subarray(len);
         stage = 'open';
+        clearTimeout(timer);
         if (rest.length) process.stdout.write(rest);
         process.stdin.on('data', (c: Buffer) => s.write(c));
         process.stdin.on('end', () => s.end());

@@ -19,13 +19,22 @@ const MAX_OUTPUT_BYTES = 64 * 1024;
 
 export function exec(cmd: string, args: string[], opts: { input?: string; timeoutMs: number }): Promise<ExecResult> {
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    // Detached, so the timeout can kill the whole group: ssh's ProxyCommand inherits
+    // ssh's stderr, and killing ssh alone leaves that pipe open in the grandchild,
+    // so `close` would not fire until the grandchild exits on its own.
+    const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'], detached: true });
     let stdout = '';
     let stderr = '';
     const keep = (have: string, d: Buffer): string => (have.length >= MAX_OUTPUT_BYTES ? have : have + d.toString('utf8').slice(0, MAX_OUTPUT_BYTES - have.length));
     child.stdout.on('data', (d: Buffer) => (stdout = keep(stdout, d)));
     child.stderr.on('data', (d: Buffer) => (stderr = keep(stderr, d)));
-    const timer = setTimeout(() => child.kill('SIGKILL'), opts.timeoutMs);
+    const timer = setTimeout(() => {
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        child.kill('SIGKILL');
+      }
+    }, opts.timeoutMs);
     child.on('error', (e) => {
       clearTimeout(timer);
       resolve({ code: null, stdout, stderr: stderr + e.message });

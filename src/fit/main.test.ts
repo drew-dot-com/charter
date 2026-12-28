@@ -24,3 +24,12 @@ test('exec feeds stdin, returns the exit code, and kills at the timeout', async 
   assert.equal((await exec('sleep', ['30'], { timeoutMs: 200 })).code, null);
   assert.equal((await exec('/no/such/program', [], { timeoutMs: 1000 })).code, null);
 });
+
+test('exec timeout ends even when a grandchild keeps the stderr pipe open', async () => {
+  // ssh's ProxyCommand (`charter-fit socks`) inherits ssh's stderr; killing ssh alone
+  // leaves the pipe open and `close` never fires while the proxy process lives.
+  const started = Date.now();
+  const r = await exec('sh', ['-c', 'sleep 5 >&2 & wait'], { timeoutMs: 200 });
+  assert.equal(r.code, null);
+  assert.ok(Date.now() - started < 3000, `took ${Date.now() - started}ms`);
+});
