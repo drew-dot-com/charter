@@ -39,9 +39,10 @@ async function askAgain(model: Model, name: string, text: string, sleep: (ms: nu
 async function ask(model: Model, name: string, challengeText: string): Promise<number | undefined> {
   const res = await model.json<{ answer?: unknown } | null>(name, prompt(challengeText), SYSTEM);
   const a = res?.answer;
-  if (typeof a === 'number') return Number.isFinite(a) ? a : undefined;
-  if (typeof a === 'string' && NUMERIC.test(a.trim())) return Number(a.trim());
-  return undefined;
+  const n = typeof a === 'number' ? a : typeof a === 'string' && NUMERIC.test(a.trim()) ? Number(a.trim()) : undefined;
+  // A digit string can overflow to Infinity, and past 1e21 toFixed writes exponent form ("1e+25"),
+  // neither of which is the plain two-decimal answer Moltbook expects.
+  return n !== undefined && Number.isFinite(n) && Math.abs(n) < 1e21 ? n : undefined;
 }
 
 /**

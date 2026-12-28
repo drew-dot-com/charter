@@ -46,6 +46,11 @@ test('one answer is not a number, is NaN, or is Infinity: no answer', async () =
   }
   // two Infinity values would be equal; they must still be refused
   assert.ok('noAnswer' in (await solveChallenge(fake({ answer: Infinity }, { answer: Infinity }), 'w', 'c', TEXT)));
+  // a string of digits can overflow to Infinity, or past what toFixed writes as a plain decimal;
+  // two models agreeing on it must still be refused, not sent as "Infinity" / "1e+25"
+  for (const huge of ['9'.repeat(400), '1' + '0'.repeat(25), 1e25]) {
+    assert.ok('noAnswer' in (await solveChallenge(fake({ answer: huge }, { answer: huge }), 'w', 'c', TEXT)), `expected noAnswer for ${huge}`);
+  }
 });
 
 test('one model call throws: no answer, and it does not throw', async () => {
