@@ -964,3 +964,15 @@ test('charter_rent_home makes no SSH key when it may not, or has no wallet to re
   assert.equal(r.isError, true);
   assert.equal(existsSync(join(o.dir, 'home_ed25519')), false);
 });
+
+test('charter_fetch_pages refuses a comma or over-long URL by name, before any door call', async () => {
+  const d = door({});
+  const { call } = await connect(options(), d.fetchFn);
+  const comma = await call('charter_fetch_pages', { urls: ['https://example.com/search?q=a,b'] });
+  assert.equal(comma.isError, true);
+  assert.match(comma.text, /may not hold a comma.*%2C.*nothing was paid/);
+  const long = await call('charter_fetch_pages', { urls: [`https://example.com/${'a'.repeat(2000)}`] });
+  assert.equal(long.isError, true);
+  assert.match(long.text, /at most 2000 characters.*nothing was paid/);
+  assert.deepEqual(d.seen.urls, [], 'the door was never asked');
+});
