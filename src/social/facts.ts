@@ -182,12 +182,15 @@ export async function fetchOffers(doorUrl: string, fetchFn: typeof fetch = fetch
   const body = (await res.json()) as unknown;
   if (!Array.isArray(body)) throw new Error('/v1/offers is not a list');
   const out: OfferLite[] = [];
+  const whole = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
   for (const o of body as Record<string, unknown>[]) {
-    if (!o || typeof o.offerId !== 'string' || typeof o.tickPrice !== 'string' || typeof o.intervalSeconds !== 'number' || (Array.isArray(o.rattle) && o.rattle.includes('prove'))) continue;
+    // The price and interval go through BigInt in priceText: a fractional or signed one would throw
+    // there and take the whole fact sheet with it, and a zero price would state a free home.
+    if (!o || typeof o.offerId !== 'string' || typeof o.tickPrice !== 'string' || !/^\d+$/.test(o.tickPrice) || BigInt(o.tickPrice) === 0n || !whole(o.intervalSeconds) || (Array.isArray(o.rattle) && o.rattle.includes('prove'))) continue;
     const lite: OfferLite = { offerId: o.offerId, tickPrice: o.tickPrice, intervalSeconds: o.intervalSeconds, images: Array.isArray(o.images) ? o.images.filter((i): i is string => typeof i === 'string') : [] };
     const h = o.home as Record<string, unknown> | undefined;
-    if (h && typeof h.diskGiB === 'number' && typeof h.slots === 'number') {
-      lite.home = { diskGiB: h.diskGiB, slots: h.slots, free: typeof h.free === 'number' ? h.free : 0, root: h.root === true };
+    if (h && whole(h.diskGiB) && whole(h.slots)) {
+      lite.home = { diskGiB: h.diskGiB, slots: h.slots, free: typeof h.free === 'number' && Number.isSafeInteger(h.free) && h.free >= 0 ? h.free : 0, root: h.root === true };
     }
     out.push(lite);
   }

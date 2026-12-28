@@ -218,6 +218,23 @@ test('fetchOffers maps the live shape', async () => {
   assert.deepEqual(out, [{ offerId: 'o1', tickPrice: '7000', intervalSeconds: 3600, images: ['charter-home'], home: { diskGiB: 10, slots: 2, free: 1, root: false } }]);
 });
 
+test('fetchOffers leaves out an offer whose price or interval is not a whole number, instead of crashing the fact sheet', async () => {
+  const good = { offerId: 'ok', tickPrice: '7000', intervalSeconds: 3600, images: [] };
+  const bad = [
+    { offerId: 'fractional price', tickPrice: '7.5', intervalSeconds: 3600, images: [] },
+    { offerId: 'signed price', tickPrice: '-7000', intervalSeconds: 3600, images: [] },
+    { offerId: 'zero price', tickPrice: '0', intervalSeconds: 3600, images: [] },
+    { offerId: 'fractional interval', tickPrice: '7000', intervalSeconds: 1.5, images: [] },
+    { offerId: 'zero interval', tickPrice: '7000', intervalSeconds: 0, images: [] },
+  ];
+  // A home with a fractional disk or no slots is no home, but its offer still counts as a job.
+  const oddHome = { offerId: 'odd-home', tickPrice: '7000', intervalSeconds: 3600, images: [], home: { diskGiB: -2.5, slots: 0, free: -1 } };
+  const fetchFn = (async () => new Response(JSON.stringify([...bad, oddHome, good]), { status: 200 })) as unknown as typeof fetch;
+  const out = await fetchOffers('https://door.example', fetchFn);
+  assert.deepEqual(out.map((o) => o.offerId), ['odd-home', 'ok']);
+  assert.equal(out[0]!.home, undefined);
+});
+
 test('fetchOffers throws on a non-ok response', async () => {
   const fetchFn = (async () => new Response('no', { status: 500 })) as unknown as typeof fetch;
   await assert.rejects(fetchOffers('https://door.example', fetchFn));
