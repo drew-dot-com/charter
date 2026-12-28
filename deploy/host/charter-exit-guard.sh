@@ -10,7 +10,9 @@
 #   JSON back (400 "API key not valid", whatever the code)      -> ok: Google answers this exit
 #   Google's HTML error page (403 "Error 403 (Forbidden)!!1",
 #   or a 429 "unusual traffic" page)                             -> blocked: Google refuses the exit
-#   anything else (no answer, a SOCKS error, a timeout)          -> unknown: said, nothing done
+#   anything else (no answer, a SOCKS error, a timeout)          -> unknown: said, and with
+#                                                                    --act it breaks the blocked
+#                                                                    run count (see below)
 #
 # Why: on 2026-12-03 every Gemini call from a hel1 home got Google's HTML 403 page, even with a
 # bogus key, because the exit was 212.232.18.219. Hermes reported it as a rejected sign-in. A
@@ -38,7 +40,23 @@
 # With --act it also tells charter-alert.sh, under the key anon-exit: nothing while reloads clear
 # it (each reload is one line in exit-guard.log), one "fail" when the exit has been blocked
 # EXIT_GUARD_ALERT_RUNS runs in a row (default 3, so about 15 minutes at the timer's 5), one "ok"
-# when Google answers again. Without --act it probes, prints one line and changes nothing.
+# when Google answers again. An unknown --act run clears the blocked count: the blocked runs
+# either side of it were not observed in a row, so they must not add up to the alert, and a
+# reset that clears a count (or a corrupt runs file) is one line in exit-guard.log naming
+# what it cleared -- the count and its value, a corrupt file (junk, a leading-zero
+# count like 00 or 01, or empty; named by kind, its content never echoed into the
+# log), or an
+# unreadable file -- so alternating blocked/unknown runs are visible in the log as resets.
+# It sends no alert of its own,
+# however many unknowns come in a row, and blocked runs alternating with unknowns never reach
+# the alert either: both are what "in a row" means here, so silence is not proof the exit path
+# is healthy. If the fail alert has already fired, an unknown run leaves it standing; only an
+# ok run recovers it. If that reset line cannot be written, the count is still cleared and
+# the run warns on stderr (the journal keeps the trace) and exits 0: the state is right,
+# only its log line is missing, unlike a clear that fails, which warns and exits non-zero
+# because the count may survive. Without --act it probes, prints one line and changes nothing. There is
+# no lock on the state files: overlapping --act runs can race the count, one clearing a count
+# another just wrote or writing back a stale count over a reset.
 #
 # Config: $CHARTER_OPS_ENV (default ~/.config/charter/ops.env), the keys charter-alert.sh reads,
 # plus EXIT_GUARD_SOCKS (default 127.0.0.1:9152; empty asks directly, for tests), EXIT_GUARD_URL,
@@ -123,7 +141,15 @@ if [ "$verdict" = blocked ]; then
   sleep "$CONFIRM"
   again=$(probe)
   if [ "$(classify "$again")" != blocked ]; then
-    echo "flake anon-exit: $got, then $again on the same circuit; nothing done"
+    if [ "$(classify "$again")" = unknown ]; then
+      if [ "$act" = 1 ]; then
+        echo "flake anon-exit: $got, then $again on the same circuit; treating it as unknown"
+      else
+        echo "flake anon-exit: $got, then $again on the same circuit; nothing done"
+      fi
+    else
+      echo "flake anon-exit: $got, then $again on the same circuit; nothing done"
+    fi
     [ "$act" = 1 ] && note "flake: $got, then $again"
     verdict=$(classify "$again"); got="$again"
   fi
@@ -131,13 +157,77 @@ fi
 
 case "$verdict" in
   ok)
-    [ "$act" = 1 ] && rm -f "$ST/exit-guard.runs"
+    if [ "$act" = 1 ] && ! rm -f "$ST/exit-guard.runs" 2>/dev/null; then
+      echo "exit-guard: could not clear $ST/exit-guard.runs; the blocked count may survive" >&2
+      note "could not clear $ST/exit-guard.runs; the blocked count may survive" || echo "exit-guard: could not write $ST/exit-guard.log either" >&2
+      exit 1
+    fi
     say ok "Google answers through charter-anon" "$got from $URL with a bogus key" ;;
   unknown)
-    echo "unknown anon-exit: $got from $URL; not a Google block, nothing done" ;;
+    if [ "$act" = 1 ]; then
+      # A reset worth logging is a count the blocked path itself wrote (a plain
+      # positive integer) or a corrupt runs file (junk, a leading-zero or implausibly
+      # long count, empty, not a regular file): clearing either
+      # breaks state the log should explain. An absent file or a plain 0 is nothing.
+      # Only a regular file is read: cat on a FIFO would hang the timer run, and a
+      # digit string longer than any real streak is corrupt, never echoed whole.
+      had_runs=0; reset_why=""
+      if [ -L "$ST/exit-guard.runs" ] || { [ -e "$ST/exit-guard.runs" ] && [ ! -f "$ST/exit-guard.runs" ]; }; then
+        had_runs=1; reset_why="a corrupt blocked run count file (not a regular file)"
+      elif [ -e "$ST/exit-guard.runs" ]; then
+        if prev=$(cat "$ST/exit-guard.runs" 2>/dev/null); then
+          case "$prev" in
+            0) ;;
+            '') had_runs=1; reset_why="a corrupt blocked run count file (empty)" ;;
+            *[!0-9]*) had_runs=1; reset_why="a corrupt blocked run count file (junk)" ;;
+            0?*) had_runs=1; reset_why="a corrupt blocked run count file (leading zero)" ;;
+            ??????????*) had_runs=1; reset_why="a corrupt blocked run count file (implausibly long)" ;;
+            *) had_runs=1; reset_why="the blocked run count (was $prev)" ;;
+          esac
+        else
+          # Present but unreadable: clearing it still breaks a count we cannot
+          # read, so the reset is logged like any other cleared count.
+          had_runs=1; reset_why="an unreadable blocked run count file"
+        fi
+      fi
+      if ! rm -f "$ST/exit-guard.runs" 2>/dev/null; then
+        echo "unknown anon-exit: $got from $URL; not a Google block"
+        echo "exit-guard: could not clear $ST/exit-guard.runs; the blocked count may survive" >&2
+        note "could not clear $ST/exit-guard.runs; the blocked count may survive" || echo "exit-guard: could not write $ST/exit-guard.log either" >&2
+        exit 1
+      fi
+      # Log the reset, like a reload, so a streak that restarted can be explained from the log.
+      if [ "$had_runs" = 1 ]; then note "unknown ($got), cleared $reset_why" || echo "unknown anon-exit: $got, cleared $reset_why but the reset could not be logged" >&2; fi
+    fi
+    echo "unknown anon-exit: $got from $URL; not a Google block" ;;
   blocked)
     if [ "$act" = 0 ]; then echo "blocked anon-exit: Google's error page ($got) through charter-anon; without --act nothing is done"; exit 0; fi
-    runs=$(( $(cat "$ST/exit-guard.runs" 2>/dev/null || echo 0) + 1 ))
+    # Read the count through the same validation as the unknown path: only a
+    # regular file holding a plain decimal within a sane length is a streak.
+    # Anything else (a FIFO cat would hang on, a leading-zero count bash
+    # arithmetic reads as octal, junk it treats as a variable, an implausibly
+    # long digit string) is corrupt: the streak restarts at this run and the
+    # reset is logged by kind, never echoing the file.
+    prev=0; corrupt=""
+    if [ -L "$ST/exit-guard.runs" ] || { [ -e "$ST/exit-guard.runs" ] && [ ! -f "$ST/exit-guard.runs" ]; }; then
+      corrupt="not a regular file"
+    elif [ -e "$ST/exit-guard.runs" ]; then
+      if prev=$(cat "$ST/exit-guard.runs" 2>/dev/null); then
+        case "$prev" in
+          '') corrupt=empty ;;
+          *[!0-9]*) corrupt=junk ;;
+          0?*) corrupt="leading zero" ;;
+          ??????????*) corrupt="implausibly long" ;;
+        esac
+      else
+        corrupt=unreadable
+      fi
+    fi
+    if [ -n "$corrupt" ]; then
+      note "blocked ($got), cleared a corrupt blocked run count file ($corrupt); the streak restarts" || echo "blocked anon-exit: cleared a corrupt blocked run count file ($corrupt) but the reset could not be logged" >&2
+      prev=0
+    fi
+    runs=$(( prev + 1 ))
     now=$(date +%s); last=$(cat "$ST/exit-guard.reload.at" 2>/dev/null || echo 0)
     if [ $(( now - last )) -ge $(( RELOAD_MINUTES * 60 )) ]; then
       if why=$(reload); then
@@ -147,8 +237,23 @@ case "$verdict" in
         if [ "$(classify "$after")" = ok ]; then
           note "blocked ($got), reloaded charter-anon, cleared ($after)"
           echo "reloaded anon-exit: blocked ($got), reloaded charter-anon, now $after"
-          rm -f "$ST/exit-guard.runs"
+          if ! rm -f "$ST/exit-guard.runs" 2>/dev/null; then
+            echo "exit-guard: could not clear $ST/exit-guard.runs; the blocked count may survive" >&2
+            note "could not clear $ST/exit-guard.runs; the blocked count may survive" || echo "exit-guard: could not write $ST/exit-guard.log either" >&2
+            exit 1
+          fi
           say ok "Google answers through charter-anon" "$after after a reload"
+          exit 0
+        fi
+        if [ "$(classify "$after")" = unknown ]; then
+          if ! rm -f "$ST/exit-guard.runs" 2>/dev/null; then
+            echo "unknown anon-exit: $after after a reload; not a Google block"
+            echo "exit-guard: could not clear $ST/exit-guard.runs; the blocked count may survive" >&2
+            note "could not clear $ST/exit-guard.runs; the blocked count may survive" || echo "exit-guard: could not write $ST/exit-guard.log either" >&2
+            exit 1
+          fi
+          note "blocked ($got), reloaded charter-anon, then unknown ($after), cleared the blocked run count (was $prev)" || echo "unknown anon-exit: $after after a reload, cleared the blocked run count (was $prev) but the reset could not be logged" >&2
+          echo "unknown anon-exit: $after after a reload; not a Google block"
           exit 0
         fi
         note "blocked ($got), reloaded charter-anon, still $after"
@@ -161,7 +266,18 @@ case "$verdict" in
       did="last reload $(( (now - last) / 60 )) min ago, the next in $(( RELOAD_MINUTES - (now - last) / 60 )) min at the soonest"
       note "blocked ($got), $did"
     fi
-    echo "$runs" > "$ST/exit-guard.runs"
+    # A corrupt runs file is removed, never written through: opening a FIFO
+    # for write would hang the timer run just like reading it, and writing to
+    # an unreadable (mode 000) regular file fails, leaving every later blocked
+    # run repeating run 1 so the streak never reaches the alert.
+    if [ -n "$corrupt" ] && ! rm -f "$ST/exit-guard.runs" 2>/dev/null; then
+      echo "exit-guard: could not clear $ST/exit-guard.runs; the blocked count was not kept" >&2
+      note "could not clear $ST/exit-guard.runs; the blocked count was not kept" || echo "exit-guard: could not write $ST/exit-guard.log either" >&2
+    elif [ ! -L "$ST/exit-guard.runs" ] && { [ ! -e "$ST/exit-guard.runs" ] || [ -f "$ST/exit-guard.runs" ]; }; then
+      echo "$runs" > "$ST/exit-guard.runs" || echo "exit-guard: could not write $ST/exit-guard.runs; the blocked count was not kept" >&2
+    else
+      echo "exit-guard: could not replace $ST/exit-guard.runs; the blocked count was not kept" >&2
+    fi
     echo "blocked anon-exit: Google's error page ($got), run $runs; $did"
     if [ "$runs" -ge "$ALERT_RUNS" ]; then
       say fail "Google refuses charter-anon's exits" "Gemini calls from homes get Google's HTML error page ($got) in $runs runs in a row; $did. A home's agent may report it as a rejected sign-in. By hand: sudo systemctl reload charter-anon, then a bogus key should get JSON 400."
