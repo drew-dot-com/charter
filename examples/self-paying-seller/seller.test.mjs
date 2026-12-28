@@ -295,6 +295,18 @@ test("a repeated --max-micro is refused, not silently resolved first-wins", () =
   assert.throws(() => maxMicroFromArgs(["--max-micro=500000", "--max-micro", "10000"]), /--max-micro given more than once/);
 });
 
+test("an undecodable payment-response receipt does not lose the paid answer", async () => {
+  const fetchImpl = async () =>
+    new Response(JSON.stringify({ hello: "world" }), {
+      status: 200,
+      headers: { "content-type": "application/json", "payment-response": "!!!not-base64-json!!!" },
+    });
+  const out = await buy("http://127.0.0.1/v1/hello", { account: BUYER, fetchImpl });
+  assert.equal(out.status, 200);
+  assert.deepEqual(out.body, { hello: "world" });
+  assert.equal(out.payment, null);
+});
+
 test("the card is served unpaid, with CORS, naming the paid route and payTo", async () => {
   const verifiesBefore = fac.calls.filter((c) => c.url === "/verify").length;
   const res = await fetch(`${base}/.well-known/charter-card.json`);

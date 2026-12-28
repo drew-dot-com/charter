@@ -135,7 +135,14 @@ if (viaRent) {
   }
   id = body.leaseId;
   const receipt = rent.headers.get('payment-response');
-  const settled = receipt ? decodePaymentResponseHeader(receipt) : undefined;
+  let settled;
+  if (receipt) {
+    try {
+      settled = decodePaymentResponseHeader(receipt);
+    } catch {
+      // A receipt that does not decode changes nothing: the tick already settled.
+    }
+  }
   log(`rented lease ${id}: paidIntervals ${body.paidIntervals}; settle tx ${settled?.transaction ?? '(no receipt header)'} on ${settled?.network ?? '?'}`);
   if (settled?.transaction) log(`https://basescan.org/tx/${settled.transaction}`);
 } else {
@@ -154,7 +161,14 @@ if (tick.status !== 200) {
   process.exit(1);
 }
 const receipt = tick.headers.get('payment-response');
-const settled = receipt ? decodePaymentResponseHeader(receipt) : undefined;
+let settled;
+if (receipt) {
+  try {
+    settled = decodePaymentResponseHeader(receipt);
+  } catch {
+    // A receipt that does not decode changes nothing: the tick already settled.
+  }
+}
 log(`tick 0 paid: paidIntervals ${body.paidIntervals}; settle tx ${settled?.transaction ?? '(no receipt header)'} on ${settled?.network ?? '?'}`);
 if (settled?.transaction) log(`https://basescan.org/tx/${settled.transaction}`);
 }

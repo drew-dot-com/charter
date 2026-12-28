@@ -58,7 +58,15 @@ export async function buy(url, { account, fetchImpl = globalThis.fetch, maxMicro
   });
   const res = await payFetch(url, { headers: { accept: "application/json" } });
   const header = res.headers.get("payment-response") ?? res.headers.get("x-payment-response");
-  const payment = header ? decodePaymentResponseHeader(header) : null;
+  let payment = null;
+  if (header) {
+    try {
+      payment = decodePaymentResponseHeader(header);
+    } catch {
+      // A receipt that does not decode changes nothing about the answer:
+      // the settlement already happened, so keep the status and body.
+    }
+  }
   const text = await res.text();
   let body;
   try {
