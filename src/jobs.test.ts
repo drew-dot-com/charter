@@ -181,6 +181,27 @@ test('normalizeSshKeys refuses an RSA key sshd would refuse', () => {
   assert.deepEqual(normalizeSshKeys([short], { checkBlob: false }), [short]);
 });
 
+test('normalizeSshKeys refuses an ECDSA point that is not on its curve', () => {
+  // sshd refuses an off-curve point ("is not a public key file"), so a renter whose paste flipped
+  // one byte of the point must be refused before paying, as with the RSA floor above (#3712).
+  const real = [
+    'ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBHt7GpVzPt4+kVo4+9CGPk+wIaaZDudWGnoHtwR/EcQQPaQqUn4/HnOLlNohJjDLYMSwjzL7hkxYWsLX81tAiNE=',
+    'ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBIdXcrG70OPBH05TgwIFmC7Hh9kLC1pj+orv+iFBvwqxWTvJTMhUhOvclTkF1rW9V7OF+m3ALzHnqQ3twOj7uxnLuhGNv84fDKJp9gTTOLfQtrnZT+6LHKZF+LOxeXTEQQ==',
+    'ecdsa-sha2-nistp521 AAAAE2VjZHNhLXNoYTItbmlzdHA1MjEAAAAIbmlzdHA1MjEAAACFBAEWmD1VJvYj3EzGNF3rfXPr+6q1I2OGmhnFh+rTtGqt+M61Ke8fpouy0qkq4CH9EMbf0o+6yWXV3+3oC3TTM68MBwAF0YuVdaK8S6sk/9LhwWqFBXF5O+HVl09X5Yra2rdAMkYKduBc33+scc8pDRmyrwyV7kfAg6+AIcz677eFS65OFQ==',
+  ];
+  const flipLast = (k: string) => {
+    const [type, b64] = k.split(' ');
+    const raw = Buffer.from(b64!, 'base64');
+    raw[raw.length - 1] ^= 1;
+    return `${type} ${raw.toString('base64')}`;
+  };
+  for (const k of real) {
+    assert.deepEqual(normalizeSshKeys([k]), [k], 'a real key on its curve still passes');
+    assert.equal(normalizeSshKeys([flipLast(k)]), null, 'one flipped point byte is off the curve');
+    assert.deepEqual(normalizeSshKeys([flipLast(k)], { checkBlob: false }), [flipLast(k)]);
+  }
+});
+
 test('jobFromBody: { home: { sshKeys } } is a home job and excludes the other two', () => {
   const ok = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGx1bWFueXJhbmRvbWJ5dGVzMTIzNDU2Nzg5MDEyMzQ1 c';
   assert.deepEqual(jobFromBody({ home: { sshKeys: [ok] } }), homeJob(normalizeSshKeys([ok])!));

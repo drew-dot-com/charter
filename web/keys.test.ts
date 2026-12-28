@@ -61,6 +61,12 @@ test('parseSshKeys refuses a base64 payload that is not an SSH key blob', () => 
   assert.equal(parseSshKeys(rsa(Uint8Array.of(1), n1024)), 'Line 1 is not an SSH public key.', 'an RSA exponent of 1');
   assert.equal(parseSshKeys(rsa(Uint8Array.of(2), n1024)), 'Line 1 is not an SSH public key.', 'an even RSA exponent');
   assert.equal(parseSshKeys(rsa(Uint8Array.of(1, 0, 1), evenN)), 'Line 1 is not an SSH public key.', 'an even 1024-bit RSA modulus');
+  assert.deepEqual(parseSshKeys(EC), [EC], 'a real ECDSA key on its curve still passes');
+  assert.equal(
+    parseSshKeys('ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBMbZ5xVLmb2Ms642vHBVD0Vowo7o58tn22VwfSR/UAMuHsQlakALoGBfFg7f/ENjCm1+6ZtsfjYGAoWX5tT39rc='),
+    'Line 1 is not an SSH public key.',
+    'an ECDSA point one flipped byte off its curve, which sshd refuses (#3712)',
+  );
   assert.equal(
     parseSshKeys('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl='),
     'Line 1 is not an SSH public key.',

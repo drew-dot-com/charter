@@ -613,6 +613,20 @@ test('isSshKeyLine refuses an RSA key sshd would refuse', () => {
     ['an even 1024-bit modulus', rsa(e, Buffer.concat([Buffer.from([0x00, 0x80]), Buffer.alloc(125, 1), Buffer.from([0])]))],
   ] as const) assert.equal(isSshKeyLine(line), false, why);
 });
+test('isSshKeyLine refuses an ECDSA point that is not on its curve', () => {
+  const real = [
+    'ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBHt7GpVzPt4+kVo4+9CGPk+wIaaZDudWGnoHtwR/EcQQPaQqUn4/HnOLlNohJjDLYMSwjzL7hkxYWsLX81tAiNE=',
+    'ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBIdXcrG70OPBH05TgwIFmC7Hh9kLC1pj+orv+iFBvwqxWTvJTMhUhOvclTkF1rW9V7OF+m3ALzHnqQ3twOj7uxnLuhGNv84fDKJp9gTTOLfQtrnZT+6LHKZF+LOxeXTEQQ==',
+    'ecdsa-sha2-nistp521 AAAAE2VjZHNhLXNoYTItbmlzdHA1MjEAAAAIbmlzdHA1MjEAAACFBAEWmD1VJvYj3EzGNF3rfXPr+6q1I2OGmhnFh+rTtGqt+M61Ke8fpouy0qkq4CH9EMbf0o+6yWXV3+3oC3TTM68MBwAF0YuVdaK8S6sk/9LhwWqFBXF5O+HVl09X5Yra2rdAMkYKduBc33+scc8pDRmyrwyV7kfAg6+AIcz677eFS65OFQ==',
+  ];
+  for (const k of real) {
+    assert.equal(isSshKeyLine(k), true, 'a real key on its curve still passes');
+    const [type, b64] = k.split(' ');
+    const raw = Buffer.from(b64!, 'base64');
+    raw[raw.length - 1] ^= 1;
+    assert.equal(isSshKeyLine(`${type} ${raw.toString('base64')}`), false, 'one flipped point byte is off the curve');
+  }
+});
 test('the door\'s 409 busy is a payment already in flight, not a full machine; the host\'s busy still says full', async () => {
   const notFull = (e: unknown) => !/slot is taken/.test((e as Error).message);
   // The door's tick guard: another payment on this lease has not answered yet (src/door/server.ts tickGuard).

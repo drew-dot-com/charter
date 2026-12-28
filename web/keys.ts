@@ -12,7 +12,7 @@ const SSH_KEY = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) ([A-Za-z
  * exactly consume the blob, the first naming the declared type, and the fields that key type requires:
  * ed25519 is exactly one 32-byte field, RSA is exactly the two positive mpints (e, n) with an odd
  * exponent of at least 3 and an odd modulus of at least 1024 bits, and ECDSA is exactly its curve
- * name and one uncompressed point of that curve's length (65/97/133 bytes).
+ * name and one uncompressed point of that curve's length (65/97/133 bytes) that lies on its curve.
  */
 function sshMpintBits(mpint: Uint8Array): number {
   if (mpint.length === 0 || (mpint[0]! & 0x80) !== 0) return 0; // empty or negative
@@ -26,6 +26,34 @@ function sshMpintBits(mpint: Uint8Array): number {
 
 function sshMpintOdd(mpint: Uint8Array): boolean {
   return mpint.length > 0 && (mpint[mpint.length - 1]! & 1) === 1;
+}
+
+// The NIST curves' field prime and b (y^2 = x^3 - 3x + b mod p), for the on-curve check below.
+const ECDSA_CURVES: Record<string, { curve: string; point: number; p: bigint; b: bigint }> = {
+  'ecdsa-sha2-nistp256': {
+    curve: 'nistp256', point: 65,
+    p: 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn,
+    b: 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn,
+  },
+  'ecdsa-sha2-nistp384': {
+    curve: 'nistp384', point: 97,
+    p: 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffffn,
+    b: 0xb3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aefn,
+  },
+  'ecdsa-sha2-nistp521': {
+    curve: 'nistp521', point: 133,
+    p: 0x01ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffn,
+    b: 0x0051953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e156193951ec7e937b1652c0bd3bb1bf073573df883d2c34f1ef451fd46b503f00n,
+  },
+};
+
+/** Whether an uncompressed ECDSA point lies on its curve, as sshd requires: x, y < p and the equation holds. */
+function ecdsaPointOnCurve(point: Uint8Array, p: bigint, b: bigint): boolean {
+  const n = (point.length - 1) / 2;
+  const coord = (bytes: Uint8Array) => BigInt('0x' + [...bytes].map((x) => x.toString(16).padStart(2, '0')).join(''));
+  const x = coord(point.subarray(1, 1 + n));
+  const y = coord(point.subarray(1 + n));
+  return x < p && y < p && (y * y - (x * x * x - 3n * x + b)) % p === 0n;
 }
 
 function isSshKeyBlob(type: string, b64: string): boolean {
@@ -58,15 +86,11 @@ function isSshKeyBlob(type: string, b64: string): boolean {
     return fields.length === 3 && sshMpintBits(exp) >= 2 && sshMpintOdd(exp)
       && sshMpintBits(mod) >= 1024 && sshMpintOdd(mod);
   }
-  const ECDSA: Record<string, { curve: string; point: number }> = {
-    'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65 },
-    'ecdsa-sha2-nistp384': { curve: 'nistp384', point: 97 },
-    'ecdsa-sha2-nistp521': { curve: 'nistp521', point: 133 },
-  };
-  const ecdsa = ECDSA[type];
+  const ecdsa = ECDSA_CURVES[type];
   if (!ecdsa) return false;
   return fields.length === 3 && text.decode(fields[1]) === ecdsa.curve
-    && fields[2].length === ecdsa.point && fields[2][0] === 0x04;
+    && fields[2].length === ecdsa.point && fields[2][0] === 0x04
+    && ecdsaPointOnCurve(fields[2], ecdsa.p, ecdsa.b);
 }
 
 /** One key per line, blank lines skipped: the trimmed lines, or a message naming what is wrong. */
