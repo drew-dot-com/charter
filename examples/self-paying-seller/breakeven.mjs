@@ -50,11 +50,14 @@ export function hourlyEarnings(price, callsPerHour) {
   return Math.round(dollars(price) * callsPerHour * 10 ** USDC_DECIMALS) / 10 ** USDC_DECIMALS;
 }
 
-/** The cheapest home offer with a web address (access.http): the kind this example needs.
- * Cheapest means lowest rent per hour, not lowest tick: hosts set their own interval, so
- * a short-interval offer can have the cheaper tick while costing more per hour. */
+/** The cheapest home offer with a web address (access.http) and a free slot: the kind this
+ * example needs, and one a reader can actually rent. Cheapest means lowest rent per hour,
+ * not lowest tick: hosts set their own interval, so a short-interval offer can have the
+ * cheaper tick while costing more per hour. */
 export function cheapestHttpHomeOffer(offers) {
-  const homes = offers.filter((o) => o.home?.http);
+  const homes = offers.filter(
+    (o) => o.home?.http && o.home.free !== 0 && /^\d+$/.test(String(o.tickPrice)) && Number(o.intervalSeconds) > 0,
+  );
   if (homes.length === 0) return undefined;
   return homes.reduce((a, b) => (rentPerHourFromOffer(a) <= rentPerHourFromOffer(b) ? a : b));
 }

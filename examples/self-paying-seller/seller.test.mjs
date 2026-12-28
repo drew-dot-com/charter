@@ -63,6 +63,13 @@ test("break-even maths", () => {
   ];
   assert.equal(cheapestHttpHomeOffer(mixed).offerId, "hourly");
   assert.equal(cheapestHttpHomeOffer([...mixed].reverse()).offerId, "hourly");
+  // A full home is not the cheapest home a reader can rent, however cheap its tick.
+  const full = [
+    { offerId: "full", tickPrice: "6000", intervalSeconds: 3600, home: { http: true, free: 0 } },
+    { offerId: "open", tickPrice: "12000", intervalSeconds: 3600, home: { http: true, free: 2 } },
+  ];
+  assert.equal(cheapestHttpHomeOffer(full).offerId, "open");
+  assert.equal(cheapestHttpHomeOffer([full[0]]), undefined);
 });
 
 test("parseRent accepts a plain number string and rejects the rest", () => {
