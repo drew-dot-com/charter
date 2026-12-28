@@ -55,7 +55,9 @@ export type Request = { ok: true; script: string; as: 'tenant' | 'root' } | { ok
 /** A request body: `{ "script": "<sh script>", "as": "tenant" | "root" }`, `as` optional. */
 export function parseRequest(body: unknown): Request {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return { ok: false, error: 'the body must be a JSON object with a script' };
-  const { script, as } = body as Record<string, unknown>;
+  const { script, as, ...other } = body as Record<string, unknown>;
+  // A misspelt field would otherwise run as tenant a run asked for as root.
+  if (Object.keys(other).length > 0) return { ok: false, error: 'the fit request takes only script and as' };
   if (typeof script !== 'string' || script.trim() === '') return { ok: false, error: 'script must be a non-empty string: the sh script to run' };
   if (Buffer.byteLength(script, 'utf8') > MAX_SCRIPT_BYTES) return { ok: false, error: `script is over ${MAX_SCRIPT_BYTES} bytes` };
   if (script.includes('\0')) return { ok: false, error: 'script has a NUL byte' };

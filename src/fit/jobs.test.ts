@@ -12,7 +12,7 @@ const REQ = { script: 'echo hi', as: 'tenant' as const };
 test('parseRequest takes a script and an optional as, and refuses the rest', () => {
   assert.deepEqual(parseRequest({ script: 'echo hi' }), { ok: true, script: 'echo hi', as: 'tenant' });
   assert.deepEqual(parseRequest({ script: 'apt-get install -y x', as: 'root' }), { ok: true, script: 'apt-get install -y x', as: 'root' });
-  for (const bad of [null, [], 'x', {}, { script: '' }, { script: '  ' }, { script: 5 }, { script: 'a', as: 'admin' }, { script: 'a\0b' }, { script: 'a'.repeat(MAX_SCRIPT_BYTES + 1) }]) {
+  for (const bad of [null, [], 'x', {}, { script: '' }, { script: '  ' }, { script: 5 }, { script: 'a', as: 'admin' }, { script: 'a\0b' }, { script: 'a'.repeat(MAX_SCRIPT_BYTES + 1) }, { script: 'a', ass: 'root' }, { script: 'a', timeout: 5 }]) {
     assert.equal(parseRequest(bad).ok, false);
   }
   assert.equal(parseRequest({ script: 'a'.repeat(MAX_SCRIPT_BYTES) }).ok, true);
