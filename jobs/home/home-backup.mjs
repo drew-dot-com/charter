@@ -190,6 +190,9 @@ export function mergeInto(from, to, { overwrite = false } = {}) {
       } else if (s.isDirectory() && d.isDirectory()) {
         if ((s.mode & 0o700) !== 0o700) chmodSync(src, 0o700);
         writable(dst, d.mode, () => walk(path));
+        // The folder was already there, so nothing renamed its mode into place: put the restored one on it,
+        // or a private folder comes back as loose as the folder that happened to be standing there.
+        chmodSync(dst, s.mode & 0o7777);
       } else if (same(src, s, dst, d)) {
         r.same++;
       } else if (overwrite && !d.isDirectory()) {
