@@ -264,6 +264,12 @@ test('decodeOutput reads a Rattle result, and refuses a malformed one', () => {
   assert.throws(() => decodeOutput([b64(JSON.stringify({ ...r, status: 'verified' }))]), /Rattle/);
 });
 
+test('parseOffer keeps only the job images the page knows, each once (#3760)', () => {
+  const o = { offerId: 'h:o', cpu: 8, memoryMiB: 16384, intervalSeconds: 3600, tickPrice: '300000', hiddenHost: false, images: ['charter-job-python', 'constructor', 'charter-job-python', 'toString', 'charter-home'] };
+  assert.deepEqual(parseOffer(o)?.images, ['charter-job-python', 'charter-home']);
+  assert.deepEqual(parseOffer({ ...o, images: ['constructor'] })?.images, []);
+});
+
 test('parseOffer keeps what a host does with Rattle, and only the words it knows', () => {
   const o = { offerId: 'h:o', cpu: 8, memoryMiB: 16384, intervalSeconds: 3600, tickPrice: '300000', hiddenHost: false, images: [] };
   assert.deepEqual(parseOffer({ ...o, rattle: ['prove', 'certify'] })?.rattle, ['prove']);

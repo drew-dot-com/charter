@@ -1,5 +1,6 @@
 /** Pure helpers for the storefront: labels, links, tick answers, output decoding. No DOM, no wallet. */
 import { parseRattle, type RattleResult } from '../src/rattle-crate.js';
+import { JOB_IMAGES } from '../src/images.js';
 
 const MIB_PER_GB = 1024;
 
@@ -288,7 +289,13 @@ export function parseOffer(o: unknown): PublicOffer | undefined {
     typeof x.hiddenHost === 'boolean'
   ) {
     const { offerId, cpu, memoryMiB, intervalSeconds, tickPrice, hiddenHost } = x;
-    const images = Array.isArray(x.images) ? x.images.filter((i): i is string => typeof i === 'string') : [];
+    // Keep only the job images the page knows, each once: an unknown name
+    // (e.g. 'constructor') would otherwise reach the offer card, where
+    // JOB_NAME[i] reads the inherited Object.prototype member instead
+    // of a job name. Matches how rattle keeps only the words it knows.
+    const images = Array.isArray(x.images)
+      ? [...new Set(x.images.filter((i): i is string => typeof i === 'string' && (JOB_IMAGES as readonly string[]).includes(i)))]
+      : [];
     const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
     const expiresAt = num(x.expiresAt);
     const leases = num(x.leases);
