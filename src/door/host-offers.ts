@@ -1,6 +1,7 @@
 // The offers the door lists: each listed host's own `GET /v1/offer`, kept fresh.
 import { FIRST_TICK_GRACE_MS } from '../lease.js';
 import { MAX_INTERVAL_SECONDS, offerFromJson } from '../offer.js';
+import { SLEEP_HOURS_PER_PAID_HOUR } from '../sleep.js';
 import type { Offer } from '../types.js';
 import { hostIdOf, normalizeHostUrl, type HostRegistry } from './hosts.js';
 
@@ -14,7 +15,7 @@ export const LISTED_INTERVAL_SECONDS = 3600;
 export const LISTED_MAX_FIRST_TICK_GRACE_SECONDS = FIRST_TICK_GRACE_MS / 1000;
 
 /** Why the door refuses a host's offer. */
-export type OfferRefusal = `status_${number}` | 'pay_to' | 'unparseable' | 'url_mismatch' | 'open_price' | 'status_price' | 'interval' | 'first_tick_grace';
+export type OfferRefusal = `status_${number}` | 'pay_to' | 'unparseable' | 'url_mismatch' | 'open_price' | 'status_price' | 'interval' | 'first_tick_grace' | 'sleep_rate';
 
 /**
  * A host's offer from `GET {url}/v1/offer`, where `url` is the host's normalized URL, or why it is refused: a
@@ -46,6 +47,9 @@ export async function checkHostOffer(url: string, f: typeof fetch): Promise<Offe
   if (o.statusPrice !== 0n) return { refused: 'status_price' };
   if (o.intervalSeconds !== LISTED_INTERVAL_SECONDS) return { refused: 'interval' };
   if (o.firstTickGraceSeconds > LISTED_MAX_FIRST_TICK_GRACE_SECONDS) return { refused: 'first_tick_grace' };
+  // The door counts a sleeping home's paid time at SLEEP_HOURS_PER_PAID_HOUR and the sleep route
+  // refuses any other rate, so listing another rate sells sleep the renter cannot use after paying.
+  if (o.home?.sleep && o.home.sleep.hoursPerPaidHour !== SLEEP_HOURS_PER_PAID_HOUR) return { refused: 'sleep_rate' };
   return o;
 }
 
