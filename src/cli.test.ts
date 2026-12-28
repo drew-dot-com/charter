@@ -877,6 +877,9 @@ test('publish sends nothing without a web address, without a usable ssh login, o
     [fakeDoor({ clock: { t: 0 }, paidIntervals: 1, access: { ssh: HOME_ACCESS.ssh } }), /no web address/],
     [fakeDoor({ clock: { t: 0 }, paidIntervals: 1, access: { ...HOME_ACCESS, ssh: { ...HOME_ACCESS.ssh, host: '-oProxyCommand=x' } } }), /no ssh address/],
     [fakeDoor({ clock: { t: 0 }, paidIntervals: 1, access: { ...HOME_ACCESS, http: { url: 'http://127.0.0.1', port: 8080 } } }), /no web address/],
+    [fakeDoor({ clock: { t: 0 }, paidIntervals: 1, access: { ...HOME_ACCESS, http: { url: 'https://127.0.0.1', port: 8080 } } }), /no web address/],
+    [fakeDoor({ clock: { t: 0 }, paidIntervals: 1, access: { ...HOME_ACCESS, http: { url: 'https://10.0.0.5', port: 8080 } } }), /no web address/],
+    [fakeDoor({ clock: { t: 0 }, paidIntervals: 1, access: { ...HOME_ACCESS, http: { url: 'https://router.local', port: 8080 } } }), /no web address/],
     [fakeDoor({ clock: { t: 0 }, access: HOME_ACCESS }), /awaiting_first_tick/],
   ] as const) {
     const r = await publishCli(['publish', 'd', '--lease', LEASE], door);
