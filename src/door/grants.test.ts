@@ -31,6 +31,15 @@ test('validatePitch accepts a minimal pitch', () => {
   }
 });
 
+test('validatePitch refuses a field it does not take, instead of ignoring it', () => {
+  // imag for image: without this the pitch is taken for the default charter-home.
+  const { image: _i, ...noImage } = good();
+  assert.equal(validatePitch({ ...noImage, imag: 'charter-hermes' }).ok, false);
+  assert.equal(validatePitch({ ...good(), linkk: 'https://example.com/a' }).ok, false);
+  assert.equal(validatePitch({ ...good(), foundvia: 'a friend' }).ok, false);
+  assert.equal(validatePitch({ ...good(), link: 'https://example.com/a', foundVia: 'a friend' }).ok, true);
+});
+
 test('validatePitch refuses a 2001-character pitch', () => {
   assert.equal(validatePitch({ ...good(), pitch: 'x'.repeat(2001) }).ok, false);
   assert.equal(validatePitch({ ...good(), pitch: 'x'.repeat(2000) }).ok, true);

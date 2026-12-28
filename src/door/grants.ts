@@ -64,6 +64,12 @@ export function wellFormed(s: string): boolean {
 export function validatePitch(body: unknown): { ok: true; pitch: NewPitch } | { ok: false; error: string } {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return { ok: false, error: 'body must be a JSON object' };
   const b = body as Record<string, unknown>;
+  // A misspelt field (imag for image) would otherwise be dropped and the pitch
+  // taken for the default charter-home, so the grant opens a different home
+  // than the one asked for; a misspelt link or foundVia would vanish likewise.
+  for (const k of Object.keys(b)) {
+    if (!['name', 'pitch', 'sshKeys', 'image', 'link', 'foundVia'].includes(k)) return { ok: false, error: `unknown field: ${k}` };
+  }
   for (const k of ['name', 'pitch', 'link', 'foundVia'] as const) {
     if (typeof b[k] === 'string' && !wellFormed(b[k] as string)) return { ok: false, error: `${k} is not well-formed text (a lone UTF-16 surrogate)` };
   }
