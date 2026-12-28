@@ -295,7 +295,7 @@ export function parseOffer(o: unknown): PublicOffer | undefined {
     const lastLeaseAt = num(x.lastLeaseAt);
     const h = x.home as Partial<NonNullable<PublicOffer['home']>> | undefined;
     const home = h && pos(h.diskGiB) && pos(h.retentionDays) && pos(h.slots)
-      ? { diskGiB: h.diskGiB, retentionDays: h.retentionDays, ...(pos(h.shortRetentionDays) ? { shortRetentionDays: h.shortRetentionDays } : {}), slots: h.slots, ...(typeof h.tested === 'boolean' ? { tested: h.tested } : {}), ...(h.sleep && pos(h.sleep.hoursPerPaidHour) && pos(h.sleep.places) ? { sleep: { hoursPerPaidHour: h.sleep.hoursPerPaidHour, places: h.sleep.places } } : {}) }
+      ? { diskGiB: h.diskGiB, retentionDays: h.retentionDays, ...(pos(h.shortRetentionDays) && h.shortRetentionDays <= h.retentionDays ? { shortRetentionDays: h.shortRetentionDays } : {}), slots: h.slots, ...(typeof h.tested === 'boolean' ? { tested: h.tested } : {}), ...(h.sleep && pos(h.sleep.hoursPerPaidHour) && pos(h.sleep.places) ? { sleep: { hoursPerPaidHour: h.sleep.hoursPerPaidHour, places: h.sleep.places } } : {}) }
       : undefined;
     const job = x.job && pos(x.job.cpu) && pos(x.job.memoryMiB) ? { cpu: x.job.cpu, memoryMiB: x.job.memoryMiB } : undefined;
     const rattle = Array.isArray(x.rattle) ? x.rattle.filter((w) => w === 'run' || w === 'prove') : [];

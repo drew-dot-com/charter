@@ -219,6 +219,7 @@ test('homeKeptDays: the short hold under 24 paid hours on a host that has one, t
   assert.equal(at(short, 24), 7);
   assert.equal(at(short, 24, 1800), 1);
   assert.equal(at({ diskGiB: 2, retentionDays: 7, slots: 1 }, 1), 7, 'an older host keeps every paid home the long time');
+  assert.equal(at({ diskGiB: 2, retentionDays: 7, shortRetentionDays: 30, slots: 1 }, 1), 7, 'a short hold longer than the long hold is not one (src/offer.ts refuses it in an offer)');
   assert.equal(at(undefined, 1), 7);
   assert.equal(homeKeptDays(undefined, 1), 7);
 });
