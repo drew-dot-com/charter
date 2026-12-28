@@ -48,12 +48,34 @@ export function priceMicro(price: string): number {
   return micro;
 }
 
+/** The most of a `GET /v1/offers` answer read: the whole list is small entries. */
+export const OFFERS_MAX_ANSWER_BYTES = 4 * 1024 * 1024;
+
 /** True when some home offer has two or more free homes, so a run never takes the last one. */
 export async function homeFree(door: string, fetcher: typeof fetch = fetch): Promise<boolean> {
   try {
     const res = await fetcher(`${door}/v1/offers`, { signal: AbortSignal.timeout(20_000) });
-    if (!res.ok) return false;
-    const offers: unknown = await res.json();
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      return false;
+    }
+    // Read no more than the cap: an answer that streams past it is cut off
+    // there, not buffered whole however fast it arrives inside the timeout.
+    const reader = res.body?.getReader();
+    if (!reader) return false;
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > OFFERS_MAX_ANSWER_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        return false;
+      }
+      chunks.push(value);
+    }
+    const offers: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
     if (!Array.isArray(offers)) return false;
     return offers.some((o) => {
       const home = (o as { home?: { free?: unknown } } | null)?.home;
