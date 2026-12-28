@@ -34,13 +34,32 @@ function keyFileEnv(runtime: IAgentRuntime): Record<string, string> {
   return typeof keyFile === "string" && keyFile ? { CHARTER_MCP_KEY_FILE: keyFile } : {};
 }
 
+/**
+ * Tell the user, best effort. The callback is a message transport and can
+ * fail on its own; that failure must not change the action's outcome. A
+ * paid rent whose callback threw used to surface as a handler exception
+ * (or a refusal), with the leaseId nowhere in the result, so a retry
+ * could pay for a second home. The ActionResult carries the same text.
+ */
+async function notify(
+  callback: HandlerCallback | undefined,
+  action: string,
+  text: string,
+): Promise<void> {
+  try {
+    await callback?.({ text, actions: [action] });
+  } catch {
+    // The result below still reports what happened.
+  }
+}
+
 async function refuse(
   callback: HandlerCallback | undefined,
   action: string,
   message: string,
 ): Promise<ActionResult> {
   const text = `Refused: ${message}`;
-  await callback?.({ text, actions: [action] });
+  await notify(callback, action, text);
   return { success: false, text, error: message };
 }
 
@@ -55,7 +74,7 @@ async function unknownOutcome(
   message: string,
 ): Promise<ActionResult> {
   const text = `Outcome unknown: the paid command did not confirm, and it may already have paid. Check the lease and today's spend before retrying; do not pay again on this signal alone. (${message})`;
-  await callback?.({ text, actions: [action] });
+  await notify(callback, action, text);
   return { success: false, text, error: message };
 }
 
@@ -126,7 +145,7 @@ async function done(
   text: string,
   data: Record<string, unknown>,
 ): Promise<ActionResult> {
-  await callback?.({ text, actions: [action] });
+  await notify(callback, action, text);
   return {
     success: true,
     text,

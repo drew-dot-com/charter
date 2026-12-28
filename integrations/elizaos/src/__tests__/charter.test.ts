@@ -490,3 +490,28 @@ test("caps must be plain decimals, and only charter-mcp env names are forwarded"
     delete process.env.CHARTER_DOOR_URL;
   }
 });
+
+test("a callback that throws does not turn a paid rent or extend into a failure", async () => {
+  const { runner } = fakeRunner();
+  const boom = async () => {
+    throw new Error("callback transport down");
+  };
+  const rent = await action("CHARTER_RENT_HOME", runner).handler(
+    fakeRuntime(CAPS),
+    message,
+    undefined,
+    undefined,
+    boom,
+  );
+  assert.equal(rent.success, true);
+  assert.match(rent.text ?? "", new RegExp(LEASE_ID));
+  const extend = await action("CHARTER_EXTEND_HOME", runner).handler(
+    fakeRuntime(CAPS),
+    message,
+    undefined,
+    { parameters: { leaseId: LEASE_ID } },
+    boom,
+  );
+  assert.equal(extend.success, true);
+  assert.match(extend.text ?? "", new RegExp(LEASE_ID));
+});
