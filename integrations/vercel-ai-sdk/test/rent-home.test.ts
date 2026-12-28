@@ -3,7 +3,7 @@
  * A scripted mock model stands in for the LLM. No network, no payment, no real key.
  */
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -325,6 +325,18 @@ test('usage errors exit 2 before charter-mcp starts', async () => {
   const inRepo = await run({ env: { CHARTER_MCP_KEY_FILE: join(ROOT, 'package.json') } });
   assert.equal(inRepo.code, 2);
   assert.match(inRepo.err, /inside the repository/);
+
+  // A key file at the repository root whose name starts with two dots is still inside it.
+  const dotDotKey = join(ROOT, '..', '..', `..key-file-test-${process.pid}`);
+  writeFileSync(dotDotKey, '');
+  try {
+    const dotDot = await run({ env: { CHARTER_MCP_KEY_FILE: dotDotKey } });
+    assert.equal(dotDot.code, 2);
+    assert.match(dotDot.err, /inside the repository/);
+    assert.deepEqual(dotDot.calls, []);
+  } finally {
+    rmSync(dotDotKey, { force: true });
+  }
 
   const priv = await run({ argv: ['--ssh-public-key-file', join(ROOT, 'package.json')] });
   assert.equal(priv.code, 2);
