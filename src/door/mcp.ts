@@ -25,6 +25,8 @@ const CALL_TIMEOUT_MS = 25_000;
 const MAX_PARTS = 16;
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 const MAX_TEXT = 20_000;
+/** The most of one loopback answer read: the offers, residents and bounties lists grow with the door, and this is the door's own memory. The fund and the local MCP stop a door answer at the same size. */
+export const MCP_MAX_ANSWER_BYTES = 16 * 1024 * 1024;
 
 const INSTRUCTIONS =
   'Charter rents a sandboxed machine by the hour, paid in USDC on Base over x402, with no account: a Python or page-fetching job, a Linux home with SSH, or, on a host that offers it, a Rattle job or a home with the Rattle toolchain installed. This remote server is free and read-mostly: it lists the machines on sale, reads a lease, pitches the grant fund for a free month of a home, and reads a grant or a referral address. It holds no wallet and cannot pay. To rent, call charter_how_to_rent: either make one x402 call to POST https://charterhome.dev/v1/rent with your own wallet, or run the local server `npx -y charter-mcp`, which has paid tools and its own capped wallet. Hosts are run by independent operators, not vetted by Charter, and an operator can see what runs on its machine.';
@@ -84,7 +86,23 @@ function doorOf(req: express.Request): Door {
       ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
       signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
     });
-    const text = await res.text();
+    // Read no more than the cap: an answer that streams past it is cut off
+    // there, not buffered whole however fast it arrives inside the timeout.
+    const reader = res.body?.getReader();
+    if (!reader) throw new Error(`the door answered with no body (status ${res.status})`);
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MCP_MAX_ANSWER_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error(`the door answered over ${MCP_MAX_ANSWER_BYTES} bytes; this server reads no more of one answer`);
+      }
+      chunks.push(value);
+    }
+    const text = Buffer.concat(chunks).toString('utf8');
     try {
       return { status: res.status, body: JSON.parse(text) };
     } catch {

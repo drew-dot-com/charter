@@ -358,3 +358,17 @@ test('charter_lease shows a Rattle job\'s verdict without the program, and chart
     await d.close();
   }
 });
+
+test('charter_offers stops reading a loopback answer past the cap instead of buffering it whole', async () => {
+  const huge = { ...OFFER, images: ['charter-job-fetch', 'x'.repeat(17 * 1024 * 1024)] };
+  const d = await start({ offers: async () => [huge] });
+  try {
+    const c = await d.client();
+    const r = await c.callTool({ name: 'charter_offers', arguments: {} });
+    assert.equal(isError(r), true);
+    assert.match(textOf(r), /over 16777216 bytes/);
+    assert.ok(textOf(r).length < 1000, 'the oversize answer is not repeated back');
+  } finally {
+    await d.close();
+  }
+});
