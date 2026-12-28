@@ -35,6 +35,11 @@ const HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-au
 
 function note(res: ServerResponse, status: number, text: string): void {
   if (res.headersSent) return void res.destroy();
+  // No caller asks for 204 or 304 today; those answers carry no body, so no length of one either.
+  if (status === 204 || status === 304) {
+    res.writeHead(status, { 'cache-control': 'no-store' });
+    return void res.end();
+  }
   const body = `${text}\n`;
   res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(body) });
   res.end(body);

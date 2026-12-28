@@ -203,6 +203,11 @@ test('a short answer of the web listener says its length, in both hosts (#3171)'
       assert.equal(it.headers['content-length'], String(Buffer.byteLength(it.body)), `${kind}, ${about}`);
       assert.equal(it.headers['transfer-encoding'], undefined, `${kind}, ${about}`);
     }
+    // A HEAD gets the length a GET would have got, and no body.
+    const head = await call(port, a.name, { method: 'HEAD', path: '/none.txt' });
+    assert.equal(head.status, 404, `${kind}, files HEAD 404`);
+    assert.equal(head.body, '', `${kind}, files HEAD 404`);
+    assert.equal(head.headers['content-length'], String(Buffer.byteLength('Not found.\n')), `${kind}, files HEAD 404`);
     await w.kill();
   }
 });
