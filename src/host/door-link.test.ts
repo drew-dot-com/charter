@@ -84,6 +84,32 @@ test('hostRegistrar waits 10 minutes after a 429, and a change still registers a
   r.stop();
 });
 
+test('hostRegistrar: overlapping tries leave one retry waiting, and stop() cancels it', async () => {
+  const timers: Array<{ fn: () => void; ms: number; cancelled: boolean }> = [];
+  const release: Array<() => void> = [];
+  const r = hostRegistrar({
+    doorUrl: DOOR_URL,
+    hostUrl: 'https://host.example',
+    log: () => undefined,
+    // The door is slow to answer, so the boot try and a free-slots change overlap.
+    fetch: (async () => {
+      await new Promise<void>((res) => release.push(res));
+      return new Response('{}', { status: 500 });
+    }) as typeof fetch,
+    schedule: (fn, ms) => {
+      const t = { fn, ms, cancelled: false };
+      timers.push(t);
+      return () => void (t.cancelled = true);
+    },
+  });
+  const both = Promise.all([r.register(), r.register()]);
+  for (const go of release) go();
+  assert.deepEqual(await both, [false, false]);
+  assert.equal(timers.length, 1, 'only the newest try leaves a retry waiting');
+  r.stop();
+  assert.equal(timers[0]!.cancelled, true, 'stop() cancels that retry');
+});
+
 test('doorWatch and hostRegistrar attach a default AbortSignal to outbound fetches', async () => {
   const signals: Array<AbortSignal | null | undefined> = [];
   const wDefault = doorWatch({

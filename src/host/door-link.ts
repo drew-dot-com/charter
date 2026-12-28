@@ -79,7 +79,12 @@ export function hostRegistrar(o: {
     });
   let cancel: (() => void) | undefined;
   let stopped = false;
+  // Tries can overlap (boot, then a free-slots change while the door is slow to answer): only the
+  // newest try may leave a retry waiting, or each leaves its own chain of retries and stop()
+  // cancels just the last of them.
+  let generation = 0;
   const register = async (): Promise<boolean> => {
+    const mine = ++generation;
     cancel?.();
     cancel = undefined;
     let status = 0;
@@ -98,7 +103,7 @@ export function hostRegistrar(o: {
     if (status === 202) return true;
     const wait = status === 429 ? REGISTER_LIMITED_RETRY_MS : REGISTER_RETRY_MS;
     if (status !== 0) o.log(`register with ${o.doorUrl} answered ${status}; trying again in ${wait / 1000} s`);
-    if (!stopped) cancel = schedule(() => void register(), wait);
+    if (!stopped && mine === generation) cancel = schedule(() => void register(), wait);
     return false;
   };
   return {
