@@ -23,7 +23,7 @@ function fake(door: { payTo?: string; network?: string } = {}, extra?: (url: str
 const mk = (f: typeof fetch, over: Record<string, unknown> = {}) =>
   doorClient({ doorUrl: 'https://door.test/', key: KEY, fundToken: 'tok', maxTickMicro: 10000n, fetch: f, ...over } as never);
 
-const req = (o: Record<string, unknown> = {}) => ({ scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAYTO, amount: '7000', ...o });
+const req = (o: Record<string, unknown> = {}) => ({ scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAYTO, amount: '7000', maxTimeoutSeconds: 300, ...o });
 const policy = onlyDoorExact(PAYTO, 10000n);
 const kept = (o: Record<string, unknown>) => (policy(2, [req(o)] as never) as unknown[]).length;
 
@@ -45,6 +45,16 @@ test('the policy keeps an exact Base USDC price to the payee', () => {
   assert.equal(kept({}), 1);
   assert.equal(kept({ amount: '10000' }), 1);
   assert.equal(kept({ payTo: PAYTO.toUpperCase().replace('0X', '0x') }), 1);
+});
+
+test('the policy drops unbounded signing terms: a long or missing timeout, Permit2, and a zero amount', () => {
+  assert.equal(kept({ maxTimeoutSeconds: 315360000 }), 0);
+  assert.equal(kept({ maxTimeoutSeconds: '300' }), 0);
+  assert.equal(kept({ maxTimeoutSeconds: undefined }), 0);
+  assert.equal(kept({ maxTimeoutSeconds: 0 }), 0);
+  assert.equal(kept({ extra: { assetTransferMethod: 'permit2' } }), 0);
+  assert.equal(kept({ extra: { assetTransferMethod: 'eip3009' } }), 1);
+  assert.equal(kept({ amount: '0' }), 0);
 });
 
 test('the policy drops batch, other payees, other networks, other assets and a price over the cap', () => {
