@@ -663,7 +663,7 @@ interface LeasePage {
   /** The status read in flight, if any. */
   polling: Promise<void> | undefined;
   notice: string | undefined;
-  output: { state: 'idle' | 'loading' | 'done' | 'error'; value?: JobOutput; error?: string };
+  output: { state: 'idle' | 'loading' | 'done' | 'error'; value?: JobOutput; error?: string; retry?: boolean };
   story: Timeline;
   ui: {
     state: HTMLElement;
@@ -869,7 +869,10 @@ async function loadOutput(p: LeasePage): Promise<void> {
     p.output = { state: 'done', value: decodeOutput(data) };
     noteOutput(p.story, Date.now(), data.reduce((n, s) => n + Math.floor((s.length * 3) / 4), 0));
   } catch (e) {
-    p.output = { state: 'error', error: `Could not load the output: ${short(e)}` };
+    // A failed read (network, 429, a host hiccup) is not the output being
+    // gone: mark it retryable, or the settled page never asks again and
+    // the paid result stays hidden until a manual reload.
+    p.output = { state: 'error', error: `Could not load the output: ${short(e)}`, retry: true };
   }
   if (p.alive) render(p);
 }
@@ -1048,9 +1051,19 @@ function render(p: LeasePage): void {
   });
 
   const o = p.output;
-  setRegion(ui.out, `${o.state}|${o.error}`, () => {
+  setRegion(ui.out, `${o.state}|${o.error}|${o.retry}`, () => {
     if (o.state === 'loading') return [el('h2', undefined, 'Result'), el('div', 'panel', ...skeleton(2, 1))];
-    if (o.state === 'error') return [el('h2', undefined, 'Result'), el('div', 'msg bad', o.error)];
+    if (o.state === 'error') {
+      const box = el('div', 'msg bad', o.error);
+      if (o.retry) {
+        const again = button('Try again', () => {
+          p.output = { state: 'idle' };
+          void loadOutput(p);
+        }, true);
+        box.append(el('div', 'actions', again));
+      }
+      return [el('h2', undefined, 'Result'), box];
+    }
     if (o.state !== 'done' || !o.value) return [];
     if (o.value.kind === 'python') return [el('h2', undefined, 'Result'), pythonResult(o.value)];
     if (o.value.kind === 'rattle') return [el('h2', undefined, 'Result'), rattleResult(o.value.result)];
