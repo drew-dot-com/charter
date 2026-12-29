@@ -73,7 +73,12 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2);
   const opt = (name, dflt) => {
     const i = args.indexOf(name);
-    return i === -1 ? dflt : args[i + 1];
+    if (i === -1) return dflt;
+    // A flag with no value after it is a mistake, not an omission: `--rent` alone used to
+    // fall through to the live door's rent and report break-even against a number the
+    // caller never asked for.
+    if (args[i + 1] === undefined || args[i + 1].startsWith("--")) throw new Error(`${name} needs a value`);
+    return args[i + 1];
   };
   const door = opt("--door", DOOR);
   const price = opt("--price", "$0.002");

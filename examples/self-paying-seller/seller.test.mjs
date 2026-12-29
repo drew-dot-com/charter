@@ -89,6 +89,15 @@ test("breakeven CLI runs the documented --rent command", async () => {
   assert.equal(body.breakEvenCallsPerHour, 3);
 });
 
+test("breakeven CLI refuses a flag with no value instead of guessing one", async () => {
+  const run = (args) => execFileAsync(process.execPath, ["breakeven.mjs", ...args], { cwd: here });
+  // `--rent` alone used to fall through to the live door's rent and exit 0.
+  await assert.rejects(run(["--price", "$0.002", "--rent"]), /--rent needs a value/);
+  await assert.rejects(run(["--rent", "0.012", "--price"]), /--price needs a value/);
+  await assert.rejects(run(["--door"]), /--door needs a value/);
+  await assert.rejects(run(["--rent", "--json"]), /--rent needs a value/);
+});
+
 test("breakeven CLI runs the README command exactly as copied, through a shell", async () => {
   // The README single-quotes the price so the shell does not expand $0 (the
   // unquoted form exits 1: `price must look like "$0.002", got sh.005`).
