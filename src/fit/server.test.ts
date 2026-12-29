@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -87,6 +87,26 @@ test('a bad body is 400 and a huge one 413, before any payment is looked at', as
     assert.equal((await s.post('/v1/fit', 'x'.repeat(MAX_BODY_BYTES + 1), true)).status, 413);
     assert.equal(s.settles(), 0);
     assert.equal(s.ran.length, 0);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a body past the cap is answered 413 without waiting for the sender to finish it', async () => {
+  const s = await start();
+  try {
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = request(s.base + '/v1/fit', { method: 'POST', headers: { 'content-type': 'application/json' } }, (res) => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode ?? 0));
+      });
+      req.on('error', reject);
+      req.setTimeout(5_000, () => req.destroy(new Error('no 413 while the body was still open')));
+      // One chunk past the cap, and the body is never ended: the 413 must not wait for it.
+      req.write('x'.repeat(MAX_BODY_BYTES + 1));
+    });
+    assert.equal(status, 413);
+    assert.equal(s.settles(), 0);
   } finally {
     await s.close();
   }

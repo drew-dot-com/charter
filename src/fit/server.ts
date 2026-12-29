@@ -53,14 +53,24 @@ function readBody(req: IncomingMessage): Promise<Buffer | undefined> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let size = 0;
-    let over = false;
+    let done = false;
+    const finish = (body: Buffer | undefined): void => {
+      if (done) return;
+      done = true;
+      resolve(body);
+    };
     req.on('data', (c: Buffer) => {
+      if (done) return;
       size += c.length;
-      if (size > MAX_BODY_BYTES) over = true;
-      else chunks.push(c);
+      // Past the cap the answer is already 413: stop reading instead of draining
+      // however much more the sender chooses to send before it ends the body.
+      if (size > MAX_BODY_BYTES) {
+        req.pause();
+        finish(undefined);
+      } else chunks.push(c);
     });
-    req.on('end', () => resolve(over ? undefined : Buffer.concat(chunks)));
-    req.on('error', () => resolve(undefined));
+    req.on('end', () => finish(Buffer.concat(chunks)));
+    req.on('error', () => finish(undefined));
   });
 }
 
@@ -137,7 +147,7 @@ export function fitHandler(d: FitDeps): (req: IncomingMessage, res: ServerRespon
 
       if (req.method === 'POST' && path === '/v1/fit') {
         const raw = await readBody(req);
-        if (!raw) return send(res, { status: 413, body: { error: 'body_too_large' } });
+        if (!raw) return send(res, { status: 413, headers: { connection: 'close' }, body: { error: 'body_too_large' } });
         let parsed: unknown;
         try {
           parsed = JSON.parse(raw.toString('utf8'));
