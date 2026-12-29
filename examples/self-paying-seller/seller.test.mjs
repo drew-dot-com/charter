@@ -308,3 +308,15 @@ test("the card is served unpaid, with CORS, naming the paid route and payTo", as
   assert.equal((await fetch(`${base}/.well-known/charter-card.json`, { method: "POST" })).status, 404);
   assert.equal(fac.calls.filter((c) => c.url === "/verify").length, verifiesBefore);
 });
+
+test("the run steps in the README can be followed in order on a fresh home", async () => {
+  const readme = await readFile(new URL("./README.md", import.meta.url), "utf8");
+  const run = readme.slice(readme.indexOf("## Run it in a home"), readme.indexOf("## Buy from outside"));
+  // `charter rent` refuses without --max-intervals, and then keeps renewing in that terminal.
+  assert.match(run, /charter rent --home \S+ --max-intervals \d+/);
+  // boot.sh starts the seller, which reads ~/.charter/x402.key at once; only
+  // `charter-x402 address` makes that key, so it has to come before boot.sh runs.
+  assert.ok(run.indexOf("charter-x402 address") < run.indexOf("\n~/.charter/boot.sh"), "address makes the key before boot.sh runs");
+  // The proof trail's buyer needs a wallet too.
+  assert.match(readme, /node buyer\.mjs https:\/\/<home>\.\.\.\/v1\/hello --key-file/);
+});

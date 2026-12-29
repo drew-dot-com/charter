@@ -70,13 +70,16 @@ per interval, so the wallet must hold at least one tick when `renew` runs; surpl
 
 ```sh
 # on your machine (see the README's "Rent compute" section for the keys file)
-charter rent --home ~/.ssh/id_ed25519.pub          # paid lease; the status shows access.ssh and access.http.url
-ssh -p <port> tenant@<host>                        # the home: Debian, Node 22, 1 CPU / 1 GiB, egress through the host proxy
+charter rent --home ~/.ssh/id_ed25519.pub --max-intervals 24 # paid lease; leave it running in this terminal:
+                                                   # it renews the home, and the status shows access.ssh and access.http.url
+ssh -p <port> tenant@<host>                        # in another terminal; the home: Debian, Node 22, 1 CPU / 1 GiB,
+                                                   # egress through the host proxy
 mkdir -p ~/.charter && git clone https://github.com/drew-dot-com/charter ~/charter
 cp -r ~/charter/examples/self-paying-seller ~/self-paying-seller
-cp ~/self-paying-seller/boot.sh ~/.charter/boot.sh # runs at the start of every interval
-~/.charter/boot.sh                                 # or wait for the next renewal
-charter-x402 address                               # the wallet the seller earns into and renew pays from
+cp ~/self-paying-seller/boot.sh ~/.charter/boot.sh # runs each time the home starts or restarts
+charter-x402 address                               # first: makes ~/.charter/x402.key, the wallet the seller
+                                                   # earns into and renew pays from; boot.sh needs it to exist
+~/.charter/boot.sh                                 # start the seller and the renewal loop now
 ```
 
 `server.mjs` listens on **8080**, the port the home's `https://<name>.homes...` address forwards to. Inside the home,
@@ -108,7 +111,7 @@ the lease ends or the card stops answering for a day.
 A real run leaves three Base mainnet transaction hashes, one per step:
 
 1. **Open**: `charter-x402 open --keys ~/.ssh/id_ed25519.pub` → `home open: lease <id>, first interval paid (<tx>), paid through <utc>`.
-2. **Paid call from an outside wallet**: `node buyer.mjs https://<home>.../v1/hello` → the `transaction` from `PAYMENT-RESPONSE`, and
+2. **Paid call from an outside wallet**: `node buyer.mjs https://<home>.../v1/hello --key-file ~/buyer.key` → the `transaction` from `PAYMENT-RESPONSE`, and
    `GET /v1/status` → `earned.calls >= 1`.
 3. **Self-renewal**: `charter-x402 renew --max-intervals 2` inside the home → `renewed <lease> through <utc> (<tx>)`, where the wallet's only
    income is step 2. Each hash resolves at `https://basescan.org/tx/<hash>`.
