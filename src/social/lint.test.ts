@@ -34,6 +34,13 @@ test('rejects exponent notation split into separately-known numbers', () => {
   assert.deepEqual(run('1.5 per hour, 3 slots', { facts: decFacts }), []);
 });
 
+test('rejects a fraction split into separately-known numbers', () => {
+  const fracFacts: FactSheet = { facts: [{ id: 'f1', text: '1 home has 2 slots.' }], txLinks: [], mentionable: [] };
+  rej('1/2 homes', 'number not in the facts: 0.5', { facts: fracFacts });
+  const halfFacts: FactSheet = { facts: [{ id: 'f1', text: 'Rate is 0.5 USDC an hour.' }], txLinks: [], mentionable: [] };
+  assert.deepEqual(run('Rate is 1/2 USDC an hour.', { facts: halfFacts }), []);
+});
+
 test('reads a leading-dot decimal as its own number, not the digits after the dot', () => {
   const sheet: FactSheet = { facts: [{ id: 'f', text: 'Outside renters opened 5 leases yesterday.' }], txLinks: [], mentionable: [] };
   rej('A home costs .5 USDC an hour.', 'number not in the facts: 0.5', { facts: sheet });
