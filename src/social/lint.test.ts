@@ -34,6 +34,21 @@ test('rejects exponent notation split into separately-known numbers', () => {
   assert.deepEqual(run('1.5 per hour, 3 slots', { facts: decFacts }), []);
 });
 
+test('reads a glued multiplier suffix as part of the number, not the count before it', () => {
+  const sheet: FactSheet = { facts: [{ id: 'f', text: '5 homes are listed.' }], txLinks: [], mentionable: [] };
+  for (const draft of ['5k homes are listed.', '5M homes are listed.', '5bn homes are listed.', '5x the homes are listed.']) {
+    rej(draft, 'number not in the facts', { facts: sheet });
+  }
+  // A suffix followed by another letter is a unit or word, not a multiplier.
+  assert.deepEqual(run('5km from 5 homes.', { facts: sheet }), []);
+  assert.deepEqual(run('5 minutes, 5 homes.', { facts: sheet }), []);
+  // The suffixed form itself in the facts covers the same form in a draft, in any case,
+  // and does not cover the plain count.
+  const suffixed: FactSheet = { facts: [{ id: 'f', text: '5k homes are listed.' }], txLinks: [], mentionable: [] };
+  assert.deepEqual(run('5K homes are listed.', { facts: suffixed }), []);
+  rej('5 homes are listed.', 'number not in the facts: 5', { facts: suffixed });
+});
+
 test('reads a leading-dot decimal as its own number, not the digits after the dot', () => {
   const sheet: FactSheet = { facts: [{ id: 'f', text: 'Outside renters opened 5 leases yesterday.' }], txLinks: [], mentionable: [] };
   rej('A home costs .5 USDC an hour.', 'number not in the facts: 0.5', { facts: sheet });
