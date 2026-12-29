@@ -173,6 +173,7 @@ test('a command typed wrong is refused with exit 2 before any action runs', asyn
     ['run-python', 'job.py', '--wait', 'soon'],
     ['run-python', 'job.py', '--pay', 'more'],
     ['fetch'],
+    ['fetch', 'https://a.example', 'https://b.example', 'https://c.example', 'https://d.example', 'https://e.example', 'https://f.example'],
     ['rent-home'],
     ['lease'],
     ['extend', ID],
