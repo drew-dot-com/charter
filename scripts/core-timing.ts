@@ -14,6 +14,12 @@ import type { Offer } from '../src/types.js';
 import { BASE_USDC } from '../src/x402/seller.js';
 
 const TICKS = Number(process.argv[2] ?? 1500);
+// A non-numeric count is NaN, and every loop bound against NaN is false: the
+// run would measure nothing, print NaN medians, and still exit 0.
+if (process.argv.length > 3 || !Number.isInteger(TICKS) || TICKS < 1) {
+  console.error('usage: core-timing.ts [ticks, a positive integer]');
+  process.exit(2);
+}
 const PRICE = 5000n;
 const payTo = `0x${'3'.repeat(40)}`;
 const accepts = [{
