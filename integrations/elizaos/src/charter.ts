@@ -174,7 +174,10 @@ export interface OffersView {
 }
 
 /**
- * The cheapest offer that can take a home, or null when none can. With
+ * The cheapest offer that can take a home, or null when none can. Prices
+ * are compared per hour, not per interval: a half-hour offer at 0.006
+ * USDC costs more per hour than an hourly offer at 0.010 USDC, so the
+ * per-interval price alone would name the dearer home cheapest. With
  * hourlyOnly, only one-hour intervals count: the paid actions buy one
  * hour, and a shorter interval at the same per-interval price would cost
  * more per hour than the caps were checked against.
@@ -185,15 +188,21 @@ export function cheapestHomeOffer(view: OffersView, hourlyOnly = false): Offer |
       o.home !== null &&
       typeof o.home === "object" &&
       (o.home.free ?? 0) > 0 &&
+      Number.isInteger(o.intervalSeconds) &&
+      o.intervalSeconds > 0 &&
       (!hourlyOnly || o.intervalSeconds === 3600) &&
       usdcToMicro(o.usdcPerInterval) !== null,
   );
   if (homes.length === 0) return null;
-  return homes.reduce((best, o) =>
-    (usdcToMicro(o.usdcPerInterval) as bigint) < (usdcToMicro(best.usdcPerInterval) as bigint)
+  return homes.reduce((best, o) => {
+    const price = usdcToMicro(o.usdcPerInterval) as bigint;
+    const bestPrice = usdcToMicro(best.usdcPerInterval) as bigint;
+    // price / intervalSeconds < bestPrice / best.intervalSeconds,
+    // cross-multiplied so the comparison stays exact in BigInt.
+    return price * BigInt(best.intervalSeconds) < bestPrice * BigInt(o.intervalSeconds)
       ? o
-      : best,
-  );
+      : best;
+  });
 }
 
 /**
