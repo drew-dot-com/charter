@@ -22,6 +22,10 @@ export interface HostHttpDeps extends HostDeps {
 export function hostHttpApp(deps: HostHttpDeps): express.Express {
   const app = express();
   app.disable('x-powered-by');
+  // No ETag: these answers are live state (an offer's expiry and free count, a lease's
+  // state), the Rattle host sends no tag, and neither host answers a conditional
+  // request from one. A tag here only invites a cache to reuse an answer that has moved.
+  app.disable('etag');
   // rawJson is the only body parser: the door signature covers the raw body, which it records.
   const door = [rawJson, requireDoor(deps.door, deps.origin, deps.now)];
 
