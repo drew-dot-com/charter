@@ -37,9 +37,11 @@ DATA="${CHARTER_DOOR_DATA:-/root/charter-door/data}"
 mkdir -p "$STATE"
 alert=0; [ "${1:-}" = --alert ] && alert=1
 
-# Python prints one message per event, separated by a NUL, and saves the seen set only with --alert.
-out="$(mktemp)"; trap 'rm -f "$out"' EXIT
-USAGE_ALERT=$alert USAGE_STATE="$STATE/usage-seen.json" USAGE_DATA="$DATA" USAGE_OUT="$out" \
+# Python prints one message per event, separated by a NUL. With --alert it writes the candidate
+# seen set to a side file; the shell installs it only after every message was delivered, so a
+# failed send leaves the event unseen and the next run retries it.
+out="$(mktemp)"; candidate="$(mktemp)"; trap 'rm -f "$out" "$candidate"' EXIT
+USAGE_ALERT=$alert USAGE_STATE="$STATE/usage-seen.json" USAGE_CANDIDATE="$candidate" USAGE_DATA="$DATA" USAGE_OUT="$out" \
   USAGE_SHOW_ALL="${USAGE_SHOW_ALL:-0}" FIRST_PARTY_PAYERS="${FIRST_PARTY_PAYERS:-}" PROBE_PAYERS="${PROBE_PAYERS:-}" \
   USAGE_BILLER="${CHARTER_ALLOW_ADDRESS:-}" python3 -I - <<'EOF'
 import json, os, sys
@@ -181,16 +183,33 @@ for cid, c in sorted(claims.items(), key=lambda kv: kv[1].get("createdAt", 0)):
 if first and not (os.environ["USAGE_SHOW_ALL"] == "1" and not alert):
     out = []  # the first run only records what is already there
 if alert:
-    tmp = state_file + ".tmp"
-    json.dump({k: sorted(v) for k, v in S.items()}, open(tmp, "w"))
-    os.replace(tmp, state_file)
+    json.dump({k: sorted(v) for k, v in S.items()}, open(os.environ["USAGE_CANDIDATE"], "w"))
 open(os.environ["USAGE_OUT"], "w").write("\0".join(out))
 EOF
 
-[ -s "$out" ] || { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) usage: nothing new"; exit 0; }
+if [ ! -s "$out" ]; then
+  # Nothing to send (includes a first run recording what is already there):
+  # install the candidate seen set so those ids stay recorded.
+  if [ "$alert" = 1 ] && [ -s "$candidate" ]; then
+    tmp="$STATE/usage-seen.json.tmp"; cp "$candidate" "$tmp" && mv "$tmp" "$STATE/usage-seen.json"
+  fi
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) usage: nothing new"; exit 0
+fi
+failed=0
 while IFS= read -r -d '' m || [ -n "$m" ]; do
   [ -z "$m" ] && continue
   title="${m%%$'\n'*}"; detail=""; [ "$m" != "$title" ] && detail="${m#*$'\n'}"
-  if [ "$alert" = 1 ]; then "$here/charter-alert.sh" usage event "$title" "$detail"; else printf '%s\n%s\n---\n' "$title" "$detail"; fi
+  if [ "$alert" = 1 ]; then
+    "$here/charter-alert.sh" usage event "$title" "$detail" || failed=1
+  else printf '%s\n%s\n---\n' "$title" "$detail"; fi
 done < "$out"
+if [ "$alert" = 1 ]; then
+  if [ "$failed" = 1 ]; then
+    # At-least-once: the seen file is left untouched, so the next run retries
+    # the batch (a partly delivered batch may repeat its delivered part).
+    echo "usage: a send failed; seen set not recorded, will retry next run" >&2
+    exit 1
+  fi
+  tmp="$STATE/usage-seen.json.tmp"; cp "$candidate" "$tmp" && mv "$tmp" "$STATE/usage-seen.json"
+fi
 exit 0
