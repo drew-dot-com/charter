@@ -9,8 +9,13 @@ import { compare, everyFile, filesOf, HOSTILE_PATHS, type Answered, type Asked, 
 
 const args = process.argv.slice(2);
 const otherTimes = args[0] === '--other-file-times';
-const [a, b, dir = 'web/dist'] = otherTimes ? args.slice(1) : args;
-if (!a || !b || ![a, b].every((it) => /^[^/\s]+:\d+$/.test(it))) {
+const rest = otherTimes ? args.slice(1) : args;
+const [a, b, dir = 'web/dist'] = rest;
+const address = (it: string | undefined): boolean => {
+  const port = /^[^/\s]+:(\d+)$/.exec(it ?? '')?.[1];
+  return port !== undefined && Number(port) >= 1 && Number(port) <= 65_535;
+};
+if (rest.length < 2 || rest.length > 3 || !a || !b || !address(a) || !address(b)) {
   console.error('usage: compare-pages.ts [--other-file-times] <host:port> <host:port> [folder]');
   process.exit(2);
 }
