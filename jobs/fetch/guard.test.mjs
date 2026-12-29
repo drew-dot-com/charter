@@ -60,7 +60,7 @@ test('a non-IP string is refused', () => {
 });
 
 test('blocks localhost names', () => {
-  for (const h of ['localhost', 'LOCALHOST', 'localhost.', 'a.localhost', 'host.docker.internal', 'host.docker.internal.', 'printer.local', 'metadata.internal', 'router.home.arpa', 'home.arpa']) {
+  for (const h of ['localhost', 'LOCALHOST', 'localhost.', 'a.localhost', 'host.docker.internal', 'host.docker.internal.', 'printer.local', 'metadata.internal', 'router.home.arpa', 'home.arpa', 'localhost..', 'a.localhost..', 'printer.local..', 'metadata.internal..', 'router.home.arpa..']) {
     assert.equal(isBlockedHostname(h), true, h);
   }
   assert.equal(isBlockedHostname('example.com'), false);
