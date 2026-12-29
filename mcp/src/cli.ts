@@ -188,6 +188,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'rent-home': {
         const { rest, flags } = parse(args, ['image', 'referral'], ['charter-key']);
         if (rest.length !== (flags['charter-key'] ? 0 : 1)) throw new UsageError('rent-home takes one file of SSH public keys, one a line, or --charter-key and no file');
+        if (flags.image !== undefined && !['charter-home', 'charter-hermes', 'charter-rattle-home'].includes(flags.image)) throw new UsageError('rent-home --image is charter-home, charter-hermes or charter-rattle-home');
         const referral = referralOf(flags);
         if (rest.length === 0) return ok(await io.actions().rentHome(undefined, flags.image, referral));
         const keys = io
