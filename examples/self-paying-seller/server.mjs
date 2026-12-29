@@ -110,12 +110,27 @@ function fail(res, error) {
 }
 
 async function readLedger(path) {
+  let text;
   try {
-    return (await readFile(path, "utf8")).split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    text = await readFile(path, "utf8");
   } catch (err) {
     if (err.code === "ENOENT") return [];
     throw err;
   }
+  // A crash mid-append leaves a torn last line. Skipping lines that do not parse
+  // (or carry no whole-number amount) keeps one torn write from bricking status():
+  // it is awaited outside handle()'s try, so a throw there kills the seller.
+  const entries = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const entry = JSON.parse(line);
+      if (/^\d+$/.test(String(entry?.amount))) entries.push(entry);
+    } catch {
+      // torn line: not a settled call the ledger can vouch for
+    }
+  }
+  return entries;
 }
 
 /**

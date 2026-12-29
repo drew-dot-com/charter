@@ -308,3 +308,12 @@ test("the card is served unpaid, with CORS, naming the paid route and payTo", as
   assert.equal((await fetch(`${base}/.well-known/charter-card.json`, { method: "POST" })).status, 404);
   assert.equal(fac.calls.filter((c) => c.url === "/verify").length, verifiesBefore);
 });
+
+test("a torn ledger line does not brick status: the settled calls still count", async () => {
+  const path = join(await mkdtemp(join(tmpdir(), "seller-torn-")), "seller-ledger.jsonl");
+  await writeFile(path, `${JSON.stringify({ at: "t", amount: "2000", tx: "0xab", payer: BUYER.address })}\n{"at":"t2","amount":"20`);
+  const torn = await createSeller({ payTo: PAY_TO, price: "$0.002", facilitatorUrl: fac.url, ledgerPath: path, log: () => {} });
+  const status = await torn.status();
+  assert.equal(status.earned.calls, 1);
+  assert.equal(status.earned.usdc, 0.002);
+});
