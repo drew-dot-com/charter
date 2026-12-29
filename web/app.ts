@@ -613,6 +613,10 @@ function rentForm(o: PublicOffer, close: () => void): HTMLElement {
         job = { urls };
       }
       start.disabled = true;
+      // Cancel goes off with Start: removing the form would not stop the wallet prompt or the
+      // open below, so a "cancelled" rent still opened its lease (and freed Rent for a second
+      // form beside it). Once opening, the lease is opened or it fails; there is no cancel.
+      cancel.disabled = true;
       try {
         if (!dev) {
           if (!picker && wallets.length > 1) {
@@ -640,6 +644,7 @@ function rentForm(o: PublicOffer, close: () => void): HTMLElement {
         status.textContent = short(e);
       }
       start.disabled = false;
+      cancel.disabled = false;
     })();
   });
   queueMicrotask(() => area.focus());
