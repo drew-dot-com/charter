@@ -129,6 +129,10 @@ const wellFormed = (s: string): boolean => !/[\uD800-\uDFFF]/u.test(s);
 export function validateClaim(bounty: Bounty, body: unknown): { ok: true; claim: NewClaim } | { ok: false; error: string } {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return { ok: false, error: 'body must be a JSON object' };
   const b = body as Record<string, unknown>;
+  // A field this bounty does not take (a proof field it does not ask for, or a misspelling) is refused,
+  // not dropped: the claim is stored without it, and the person checking never sees what was sent.
+  const taken = new Set<string>(['payoutWallet', ...bounty.proof]);
+  for (const k of Object.keys(b)) if (!taken.has(k)) return { ok: false, error: `unknown field ${k}` };
   if (typeof b.payoutWallet !== 'string' || !ADDRESS.test(b.payoutWallet)) return { ok: false, error: 'payoutWallet must be a 0x address on Base' };
   if (typeof b.leaseId !== 'string' || !LEASE.test(b.leaseId)) return { ok: false, error: 'leaseId must be the 32 hex character lease id the door gave you' };
   const claim: NewClaim = { payoutWallet: b.payoutWallet.toLowerCase(), leaseId: b.leaseId };

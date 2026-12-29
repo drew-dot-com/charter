@@ -23,6 +23,9 @@ test('validateClaim lowercases the wallet and tx and keeps the checked url', () 
   assert.equal(v.claim.txHash, TX);
   const w = validateClaim(bountyById('watch-door')!, { payoutWallet: PAYOUT, leaseId: LEASE, url: 'https://user:pw@example.test/' });
   assert.equal(w.ok, false);
+  // A field this bounty does not take is refused, not dropped from the stored claim.
+  const x = validateClaim(bountyById('watch-door')!, { payoutWallet: PAYOUT, leaseId: LEASE, url: 'https://example.test/', txHash: TX });
+  assert.deepEqual(x, { ok: false, error: 'unknown field txHash' });
 });
 
 test('the store survives a reload, pays once per bounty, and the command marks paid and rejected', () => {
