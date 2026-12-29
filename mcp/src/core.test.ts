@@ -276,6 +276,20 @@ test('the reservation comes back only when nothing was signed or the signed paym
   assert.equal(await after(() => { throw new Error('unknown'); }, /unknown/), 7000n);
 });
 
+test('a 200 the door grants without a signed payment burns no day cap and reports nothing paid', async () => {
+  const d = fake({ '/v1/offers': offers }, () => ({ status: 200, body: { leaseId: ID, state: 'running', paidIntervals: 1, paidThrough: Date.UTC(2026, 10, 18, 13) }, signed: false }));
+  const r = await rent(d, { python: { script: 'x' } });
+  assert.equal(r.paidUsdc, '0');
+  assert.equal(d.spend.spent('2026-11-18'), 0n);
+  const e = fake(
+    { [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals: 1, paidThrough: 0 }, offer: OFFER } } },
+    () => ({ status: 200, body: { paidThrough: Date.UTC(2026, 10, 18, 14) }, signed: false }),
+  );
+  const x = await extend(e, ID, 2);
+  assert.equal(x.paidUsdc, '0');
+  assert.equal(e.spend.spent('2026-11-18'), 0n);
+});
+
 test('an offer or lease with no usable price is refused before any payment', async () => {
   for (const tickPrice of ['0', '-5', '7e3', '', undefined, '9'.repeat(13)]) {
     const offer = { ...OFFER, tickPrice };
