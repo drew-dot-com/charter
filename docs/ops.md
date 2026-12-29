@@ -2159,7 +2159,7 @@ units: under a real systemd, with both enabled, a boot started neither of them 2
 |---|---|
 | `charter-host-rattle.service` | the host. It wants the next three, so starting it starts them |
 | `charter-collector.service` | `charter-host collect`: it alone has the claim key. Never beside the TypeScript host, which collects by itself. It has no `[Install]`, so it can't be enabled |
-| `charter-egress.service` | Caddy on 127.0.0.1, ports 3781 (the door) and 3782 (the facilitator), since the host speaks plain HTTP only |
+| `charter-egress.service` | Caddy on 127.0.0.1, ports 3781 (the door), 3782 (the facilitator) and 3783 (the RPC), since the host speaks plain HTTP only |
 | `charter-host-watch.service` | the alerts, below. It takes the place of `charter-host-core-watch`, which the switch turns off and the way back turns on again |
 
 **Once per server, with nothing stopped.** The release's `charter-host` is installed as at any release. Then, as `charter`, from the checkout:

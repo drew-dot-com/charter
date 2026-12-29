@@ -504,6 +504,8 @@ if grep -q '^Conflicts=' "$here/charter-host-watch.service"; then fail 'the watc
 # With -v Docker makes a folder of root's where the file is missing, and then the file can't be put there.
 has charter-egress.service '^ExecStart=.* --mount type=bind,src=%h/\.config/charter/egress\.Caddyfile,dst=/etc/caddy/Caddyfile,ro ' 'a missing Caddyfile is an error, and nothing is made in its place'
 if grep -qE '^Exec.* (-v|--volume)' "$here/charter-egress.service"; then fail 'the way out: nothing is mounted with -v'; else pass 'the way out: nothing is mounted with -v'; fi
+# Every setting the Caddyfile reads has to be forwarded by name, or the one set in egress.env never reaches Caddy.
+has charter-egress.service '^ExecStart=.* -e CHARTER_EGRESS_RPC -e CHARTER_EGRESS_RPC_PATH -e CHARTER_EGRESS_RPC_PORT ' 'the RPC settings of egress.env reach Caddy in the container'
 # The way out counts as started once its port answers. The command of the unit, on a curl that says so after a while, or never.
 fresh; post="$(sed -n "s/^ExecStartPost=\/bin\/sh -c '\(.*\)'$/\1/p" "$here/charter-egress.service" | sed 's/\$\$/$/g')"
 mkdir "$T/bin"; printf '#!/bin/bash\necho "$*" >> "$T/asked"\n[ $(wc -l < "$T/asked") -ge "$READY" ] || exit 7\nexit 28\n' > "$T/bin/curl"; printf '#!/bin/bash\n' > "$T/bin/sleep"; chmod +x "$T/bin"/*
