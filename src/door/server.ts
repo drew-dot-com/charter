@@ -212,6 +212,12 @@ function findOfferExact(offers: Offer[], ref: string): Offer | undefined {
   return offers.find((x) => x.hostId === m[1] && x.id === m[2]);
 }
 
+/** The fields a rent or lease-open body takes. Any other is a misspelling (`referal`, `offerID`) that
+ * would otherwise be dropped after payment: the referral loses its share, or the door's pick rents
+ * instead of the named offer. */
+const RENT_BODY_FIELDS = new Set(['offerId', 'urls', 'python', 'rattle', 'home', 'referral']);
+const hasUnknownRentField = (b: object): boolean => Object.keys(b).some((k) => !RENT_BODY_FIELDS.has(k));
+
 /**
  * An offer as the door shows it: what `GET /v1/offers` lists, and what a lease's status carries. `tickPrice` is
  * what the renter pays: the host's tick plus the door's `fee`. Every host is run by an independent operator.
@@ -470,6 +476,7 @@ export function doorApp(deps: DoorDeps): express.Express {
   const pickRentOffer = (list: Offer[], body: unknown): { offer: Offer; job: JobSpec | null } | 'bad_request' | 'not_found' | 'image_not_offered' | 'home_host_gone' => {
     if (body !== undefined && (typeof body !== 'object' || body === null || Array.isArray(body))) return 'bad_request';
     const b = (body ?? {}) as { offerId?: unknown; urls?: unknown; python?: unknown; rattle?: unknown; home?: unknown };
+    if (hasUnknownRentField(b)) return 'bad_request';
     const empty = Object.keys(b).length === 0;
     const job = empty ? null : jobFromBody(b);
     if (!empty && (!job || (b.offerId !== undefined && typeof b.offerId !== 'string'))) return 'bad_request';
@@ -1017,7 +1024,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     const body = (typeof req.body === 'object' && req.body !== null ? req.body : {}) as { offerId?: unknown; urls?: unknown; python?: unknown; rattle?: unknown; home?: unknown }; // home: { sshKeys, image? }
     const { offerId } = body;
     const job = jobFromBody(body);
-    if (typeof offerId !== 'string' || !job) return void res.status(400).json({ error: 'bad_request' });
+    if (hasUnknownRentField(body) || typeof offerId !== 'string' || !job) return void res.status(400).json({ error: 'bad_request' });
     const named = referralOf(body);
     if (named === 'bad_referral') return void res.status(400).json({ error: named });
     let list: Offer[];

@@ -2794,6 +2794,11 @@ test('rent: a bad body, an unknown offer or an image the offer lacks is refused 
   const d = await start(host);
   try {
     assert.equal((await d.post('/v1/rent', { offerId: OFFER_ID })).status, 400);
+    // A misspelt top-level field is refused, not dropped: `referal` would lose the referral's share
+    // and `offerID` would rent the door's pick instead of the named offer, both after payment.
+    assert.equal((await d.post('/v1/rent', { offerId: OFFER_ID, urls: URLS, referal: '0x' + '11'.repeat(20) })).status, 400);
+    assert.equal((await d.post('/v1/rent', { offerID: OFFER_ID, urls: URLS })).status, 400);
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS, referal: '0x' + '11'.repeat(20) })).status, 400);
     assert.equal((await d.post('/v1/rent', { offerId: OFFER_ID, urls: ['ftp://x'] })).status, 400);
     assert.equal((await d.post('/v1/rent', { offerId: 'nope:o1', urls: URLS })).status, 404);
     const img = await d.post('/v1/rent', { offerId: OFFER_ID, python: { script: 'print(1)' } });
