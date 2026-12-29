@@ -282,6 +282,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'grant': {
         const { rest, flags } = parse(args, ['id', 'token-file']);
         if (rest.length !== 0 || !flags.id || !flags['token-file']) throw new UsageError('grant takes --id <grantId> and --token-file <file>');
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(flags.id)) throw new UsageError('a grantId is letters, digits, - and _ only');
         return ok(await io.actions().grantStatus(flags.id, io.readFile(flags['token-file']).trim()));
       }
       default:
