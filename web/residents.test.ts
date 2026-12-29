@@ -90,3 +90,15 @@ test('a row with paidThrough says when the rent is paid through; one without say
   assert.ok(html.includes('rent paid through 2026-12-14 09:55 UTC'));
   assert.equal(renderResident(ROW, undefined).includes('rent paid through'), false);
 });
+
+test('cutCard does not cut inside a surrogate pair at the limit', () => {
+  const c = cutCard({
+    name: 'n'.repeat(39) + '\u{1F600}x',
+    about: 'a'.repeat(279) + '\u{1F600}',
+    services: [{ name: 's'.repeat(59) + '\u{1F600}', priceMicro: 1 }],
+  });
+  assert.ok(c);
+  assert.equal(c.name, 'n'.repeat(39) + '\u{1F600}');
+  assert.equal(c.about, 'a'.repeat(279) + '\u{1F600}');
+  assert.equal(c.services[0].name, 's'.repeat(59) + '\u{1F600}');
+});
