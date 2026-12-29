@@ -22,6 +22,8 @@ export interface TickState {
   intervalSeconds: number | undefined;
   /** Out-of-sync answers in a row. */
   resyncs: number;
+  /** The index the door last said it expects, after a resync: a host-fed status may not lift nextIndex past it. */
+  doorNextIndex?: number;
   /** After any refused or unsettled tick, no further tick until a fresh status has been read. */
   holdTicks: boolean;
   halt: Halt | undefined;
@@ -71,8 +73,18 @@ function merge(local: Lease | undefined, polled: Lease): Lease {
 
 /** A status read arrived. It lifts the hold on ticks; it does not clear a halt. */
 export function applyStatus(s: TickState, polled: Lease): void {
-  s.lease = merge(s.lease, polled);
+  // The status is host-fed and the door passes paidIntervals and job through: a count that is not a
+  // whole number of intervals, or a job with no image, is the host's word only, so what this page
+  // already knows stands in for it rather than the tick index or the settled check breaking on it.
+  const paidIntervals = Number.isSafeInteger(polled.paidIntervals) && polled.paidIntervals >= 0
+    ? polled.paidIntervals
+    : s.lease?.paidIntervals ?? 0;
+  const job = polled.job && typeof polled.job.image === 'string' ? polled.job : s.lease?.job ?? { image: '', args: {} };
+  s.lease = merge(s.lease, { ...polled, paidIntervals, job });
+  // After a resync the door has named the index it expects: a status claiming more paid intervals
+  // than that is the disagreement itself, so it may not lift the next tick back past the door.
   s.nextIndex = Math.max(s.nextIndex, s.lease.paidIntervals);
+  if (s.doorNextIndex !== undefined) s.nextIndex = Math.min(s.nextIndex, s.doorNextIndex);
   s.holdTicks = false;
 }
 
@@ -80,6 +92,7 @@ export function applyStatus(s: TickState, polled: Lease): void {
 export function clearHalt(s: TickState): void {
   s.halt = undefined;
   s.resyncs = 0;
+  s.doorNextIndex = undefined;
   s.holdTicks = true;
 }
 
@@ -128,6 +141,7 @@ export async function runTick(s: TickState, deps: TickDeps): Promise<void> {
       switch (out.kind) {
         case 'paid': {
           s.resyncs = 0;
+          s.doorNextIndex = undefined;
           // A duplicate answer (another payer already paid this index, and more since) names a paid
           // count past index + 1: the next tick is that count, as in run-lease, or this page sends
           // already-paid indexes until a status read happens to heal it.
@@ -159,6 +173,7 @@ export async function runTick(s: TickState, deps: TickDeps): Promise<void> {
             return;
           }
           s.nextIndex = out.expected;
+          s.doorNextIndex = out.expected;
           s.holdTicks = true;
           deps.requestPoll();
           return;

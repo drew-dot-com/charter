@@ -269,3 +269,27 @@ test('a first state named like an Object.prototype member is overtaken by the fi
   assert.equal(s.lease?.state, 'running');
   assert.equal(s.lease?.paidIntervals, 2);
 });
+
+test('a host status claiming far more paid intervals than the door expects cannot undo a resync', async () => {
+  const s = started({ state: 'running', paidIntervals: 100, paidThrough: 1_000 });
+  assert.equal(s.nextIndex, 100);
+  await runTick(s, rig([err(409, 'out_of_order', { expected: 1 })]).deps);
+  assert.equal(s.nextIndex, 1, 'the door resyncs the page to the index it expects');
+  applyStatus(s, lease({ state: 'running', paidIntervals: 100, paidThrough: 1_000 }));
+  assert.equal(s.nextIndex, 1, 'the same host-fed status does not lift the index back past the door');
+  const t = rig([ok(2, 130_000)]);
+  await runTick(s, t.deps);
+  assert.deepEqual(t.posts, [1], 'the next tick sent is the one the door expects');
+  assert.equal(s.halt, undefined);
+});
+
+test('a host status with a fractional or negative paid count, or no job, does not break the page', () => {
+  const s = started({ state: 'running', paidIntervals: 1, paidThrough: 130_000 });
+  applyStatus(s, lease({ state: 'running', paidIntervals: 1.5, paidThrough: 130_000 }));
+  assert.equal(s.nextIndex, 1);
+  assert.equal(s.lease?.paidIntervals, 1);
+  applyStatus(s, lease({ state: 'running', paidIntervals: -3, paidThrough: 130_000 }));
+  assert.equal(s.nextIndex, 1);
+  applyStatus(s, { ...lease({ state: 'done', paidIntervals: 2 }), job: undefined as never });
+  assert.equal(s.lease?.job.image, 'charter-job-fetch', 'the job this page already knew stands in');
+});
