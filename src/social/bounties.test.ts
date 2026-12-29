@@ -8,7 +8,7 @@ const CLOSE = Date.UTC(2027, 0, 14, 22, 32);
 const NOW = Date.UTC(2026, 11, 29, 15);
 const one = (id: string, o: Record<string, unknown> = {}) => ({ id, title: `T ${id}`, payUsdc: '4.00', summary: 'Do https://charterhome.dev/x.', checks: 'C.', status: 'open', slotsLeft: 1, ...o });
 const weekly = (o: Record<string, unknown> = {}) =>
-  one('weekly-fault', { payUsdc: '3.00', recurring: { periodDays: 7, minPaidHours: 144, maxPeriods: 4 }, period: { number: 2, endsAt: Date.UTC(2027, 0, 4) }, nextPeriodOpensAt: Date.UTC(2027, 0, 4), ...o });
+  one('weekly-fault', { payUsdc: '3.00', recurring: { periodDays: 7, takersPerPeriod: 1, minPaidHours: 144, maxPeriods: 4 }, period: { number: 2, endsAt: Date.UTC(2027, 0, 4) }, nextPeriodOpensAt: Date.UTC(2027, 0, 4), ...o });
 const live = (...bounties: unknown[]) => parseBounties({ closesAt: CLOSE, bounties });
 const OLD = { title: 'Approved', text: 'Approved words' };
 
@@ -67,4 +67,11 @@ test('the facts.md mark stands for the bounties open now, and for nothing when t
     assert.ok(none.some((f) => f.id === 'live:bounties') && none.some((f) => f.id === 'facts.md:3'));
   }
   assert.equal(sheet(live(one('a')), 'A.').some((f) => f.id.startsWith('live:')), false, 'no mark, nothing said');
+});
+
+test('a recurring bounty that pays two agents a week says two, not one', () => {
+  const two = weekly({ recurring: { periodDays: 7, takersPerPeriod: 2, minPaidHours: 144, maxPeriods: 4 }, slotsLeft: 2 });
+  assert.match(bountyFacts(live(two), 's', NOW)[1]!.text, /3 USDC a week, 2 agents a week/);
+  assert.match(bountyPost(OLD, [], live(two), 's', NOW)!.text, /\$3 a week, 2 agents a week/);
+  assert.match(bountyFacts(live(weekly()), 's', NOW)[1]!.text, /one agent a week/);
 });

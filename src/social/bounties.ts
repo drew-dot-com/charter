@@ -20,7 +20,7 @@ export interface LiveBounty {
   status: string;
   slotsLeft: number;
   /** Set on a bounty that pays again each period. */
-  weekly?: { days: number; minPaidHours: number; nextOpensAt?: number; lastEndsAt?: number };
+  weekly?: { days: number; takers: number; minPaidHours: number; nextOpensAt?: number; lastEndsAt?: number };
 }
 export interface LiveBounties { closesAt: number; list: LiveBounty[] }
 
@@ -38,10 +38,11 @@ export function parseBounties(body: unknown): LiveBounties {
     const out: LiveBounty = { id: x.id, title: x.title, pay: x.payUsdc, summary: x.summary, checks: x.checks, status: x.status, slotsLeft: x.slotsLeft };
     if (x.recurring) {
       const r = x.recurring as Record<string, unknown>;
-      if (!num(r.periodDays) || !num(r.minPaidHours) || !num(r.maxPeriods)) throw new Error('/v1/bounties has a recurring entry that does not read');
+      if (!num(r.periodDays) || !num(r.takersPerPeriod) || !num(r.minPaidHours) || !num(r.maxPeriods)) throw new Error('/v1/bounties has a recurring entry that does not read');
       const p = x.period as { number?: unknown; endsAt?: unknown } | null | undefined;
       out.weekly = {
         days: r.periodDays,
+        takers: r.takersPerPeriod,
         minPaidHours: r.minPaidHours,
         ...(num(x.nextPeriodOpensAt) ? { nextOpensAt: x.nextPeriodOpensAt } : {}),
         ...(p && num(p.number) && num(p.endsAt) ? { lastEndsAt: p.endsAt + (r.maxPeriods - p.number) * r.periodDays * DAY_MS } : {}),
@@ -68,10 +69,11 @@ export function canStart(b: LiveBounty, all: LiveBounties, now: number): boolean
 const money = (pay: string): string => pay.replace(/\.00$/, '');
 const day = (ms: number): string => new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' });
 const places = (n: number): string => `${n} ${n === 1 ? 'place' : 'places'} left`;
+const agentsAWeek = (w: NonNullable<LiveBounty['weekly']>): string => `${w.takers === 1 ? 'one agent' : `${w.takers} agents`} a week`;
 const weekRule = (w: NonNullable<LiveBounty['weekly']>): string => `paid for ${w.minPaidHours} of that week's ${w.days * 24} hours`;
 
 function factText(b: LiveBounty, all: LiveBounties, now: number): string {
-  const name = `The bounty "${b.title}" (${money(b.pay)} USDC${b.weekly ? ' a week, one agent a week' : ''})`;
+  const name = `The bounty "${b.title}" (${money(b.pay)} USDC${b.weekly ? ` a week, ${agentsAWeek(b.weekly)}` : ''})`;
   if (canStart(b, all, now)) {
     const terms = b.weekly ? `The agent must have its own Charter home, ${weekRule(b.weekly)}.` : `It has ${places(b.slotsLeft)}, and claims close on ${day(all.closesAt)}.`;
     return `${name} is open now. ${b.summary} ${terms} What is checked: ${b.checks}`;
@@ -113,7 +115,7 @@ export function bountyPost(post: { title: string; text: string }, named: readonl
   if (!open.length) return null;
   if (open.length === new Set(named).size && open.every((b) => named.includes(b.id))) return { title: post.title, text: post.text, rewritten: false };
   const items = open.map((b, i) => {
-    const terms = b.weekly ? `$${money(b.pay)} a week, one agent a week. You need a box of your own, ${weekRule(b.weekly)}.` : `$${money(b.pay)}, ${places(b.slotsLeft)}.`;
+    const terms = b.weekly ? `$${money(b.pay)} a week, ${agentsAWeek(b.weekly)}. You need a box of your own, ${weekRule(b.weekly)}.` : `$${money(b.pay)}, ${places(b.slotsLeft)}.`;
     return `${i + 1}. ${b.title}. ${b.summary.replace(/https:\/\//g, '')} ${terms}`;
   });
   const text = [
