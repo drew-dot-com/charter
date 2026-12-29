@@ -187,6 +187,25 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express reads a quoted charset value', 400, [
+    ['charset=utf-8 in quotes', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset="utf-8"`] })],
+    ['Charset="UTF-8" in capitals and quotes', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; Charset="UTF-8"`] })],
+    ['charset=latin1 in quotes', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset="latin1"`] })],
+  ]],
+  ['Express reads a type with an empty parameter, or with space around the = of its charset', 400, [
+    ['a semicolon with no parameter after it', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE};`] })],
+    ['a semicolon with no parameter after the charset', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8;`] })],
+    ['an empty parameter before the charset', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE};; charset=utf-8`] })],
+    ['space around the = of the charset', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset = utf-8`] })],
+    ['tabs around the = of the charset', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset\t=\tutf-8`] })],
+    ['space before a quoted charset', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset= "utf-8"`] })],
+  ]],
+  ['Express reads a type whose charset comes twice, and takes the first', 400, [
+    ['charset=utf-8 twice', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8; charset=utf-8`] })],
+    ['charset=utf-8 twice with no space', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE};charset=utf-8;charset=utf-8`] })],
+    ['charset=utf-8 twice, in capitals the second time', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8; Charset=UTF-8`] })],
+    ['charset=utf-8 twice, quoted the second time', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8; charset="utf-8"`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
