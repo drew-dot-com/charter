@@ -161,8 +161,12 @@ async function capped(
     if (e instanceof PayError && !e.signed) d.spend.release(today, reserved);
     throw e;
   }
-  if (r.status !== 200 && (r.signed === false || (r.status === 402 && !r.tx))) d.spend.release(today, reserved);
-  return { answer: r, day: today, reserved };
+  // Nothing signed means nothing spent, whatever the status: a 200 the door granted without a 402
+  // challenge (signed === false) must not burn the day's cap or be reported as paid. The reservation
+  // handed back is then 0, so a caller settling the difference cannot release it a second time.
+  const unsigned = r.signed === false;
+  if (unsigned || (r.status !== 200 && r.status === 402 && !r.tx)) d.spend.release(today, reserved);
+  return { answer: r, day: today, reserved: unsigned ? 0n : reserved };
 }
 
 export interface Offer {
@@ -288,7 +292,7 @@ export async function rent(d: Deps, job: Job, referral?: string | null): Promise
   if (r.status !== 200 || !LEASE_ID.test(String(r.body?.leaseId))) throw refusal('the rent', r);
   const settledOffer = r.body?.offer as { offerId?: unknown; tickPrice?: unknown } | undefined;
   const actualOfferId = typeof settledOffer?.offerId === 'string' && settledOffer.offerId.length > 0 ? settledOffer.offerId : offer.offerId;
-  const settled = r.paid !== undefined && r.paid > 0n && r.paid <= reserveCost ? r.paid : reserveCost;
+  const settled = r.signed === false ? 0n : r.paid !== undefined && r.paid > 0n && r.paid <= reserveCost ? r.paid : reserveCost;
   if (settled < reserveCost) d.spend.release(reservedDay, reserveCost - settled);
   return {
     leaseId: r.body.leaseId,
@@ -619,6 +623,7 @@ export async function extend(d: Deps, leaseId: string, hours: number): Promise<E
   if (cost > d.maxHour) throw new CapError(`one interval costs ${microToUsdc(cost)} USDC, over this server's cap of ${microToUsdc(d.maxHour)}. Nothing was paid.`);
   let index = first.view.paidIntervals;
   let paid = 0;
+  let paidMicro = 0n;
   let through = first.view.paidThrough;
   const txs: string[] = [];
   let stopped: string | undefined;
@@ -637,9 +642,10 @@ export async function extend(d: Deps, leaseId: string, hours: number): Promise<E
       break;
     }
     if (r.tx) txs.push(r.tx);
+    if (r.signed !== false) paidMicro += cost;
     through = iso(r.body?.paidThrough);
   }
-  return { leaseId, hoursPaid: paid, paidUsdc: microToUsdc(cost * BigInt(paid)), paidThrough: through, txs, ...(stopped ? { stopped } : {}) };
+  return { leaseId, hoursPaid: paid, paidUsdc: microToUsdc(paidMicro), paidThrough: through, txs, ...(stopped ? { stopped } : {}) };
 }
 
 // The comment, when present, is printable ASCII only: the same rule as the door's normalizeSshKeys
