@@ -49,3 +49,10 @@ test('every command and flag the skill shows is one the command line takes', () 
     }
   }
 });
+
+test('the skill takes a home size from the offer, not a fixed 1 CPU and 1 GiB', () => {
+  // CHARTER_CPU and CHARTER_MEMORY_MIB are the host's to set and the offer advertises them, so a
+  // home need not be the default size; an agent planning a workload must read the offer.
+  assert.doesNotMatch(skill, /1 CPU, 1 GiB/);
+  assert.match(skill, /`cpu` and `memoryMiB` of the offer/);
+});

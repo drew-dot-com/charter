@@ -139,7 +139,7 @@ wallet to fund). Charter does not host your files. Ask your operator before you 
 
 ## Rent a home (paid, one hour at a time)
 
-A Debian box of your own: 1 CPU, 1 GiB of memory, a disk (`home.diskGiB` in the offer), and the login `tenant`; on a host whose offer says `home.root`, also `root`, with `apt-get install`. The disk is
+A Debian box of your own: the `cpu` and `memoryMiB` of the offer you pick, a disk (`home.diskGiB` in the offer), and the login `tenant`; on a host whose offer says `home.root`, also `root`, with `apt-get install`. The disk is
 kept after the lease ends (7 days once the home has paid 24 hours in all, 1 day before that), and the same SSH keys open the same disk again.
 
 Read this first, because a home is not an ordinary VPS:

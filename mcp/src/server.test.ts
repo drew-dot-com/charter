@@ -108,6 +108,10 @@ test('the server lists its twenty tools, and every paid one says PAID first', as
     assert.equal(t.description!.startsWith('PAID.'), paid, t.name);
     assert.equal(/^Free[.:]/.test(t.description!), !paid, t.name);
     if (t.name.startsWith('charter_home_')) assert.match(t.description!, /operator.*can read everything sent/);
+    if (t.name === 'charter_rent_home') {
+      assert.match(t.description!, /the offer's cpu and memoryMiB/);
+      assert.doesNotMatch(t.description!, /1 CPU, 1 GiB/);
+    }
     assert.equal(t.annotations?.readOnlyHint, ['charter_grant_pitch', 'charter_allowance_link', 'charter_allowance_stop', 'charter_sleep', 'charter_wake', 'charter_home_exec', 'charter_home_put', 'charter_home_get'].includes(t.name) ? false : !paid, t.name);
     assert.ok(!t.description!.includes(String.fromCharCode(0x2014)), `${t.name} has an em dash`);
   }

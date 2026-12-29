@@ -9,7 +9,7 @@ What it rents:
 - **A Python sandbox.** Your script (up to 8 KiB, NumPy installed, no network) runs once; stdout, stderr and the exit code come back.
 - **A Rattle build, on a host that offers it.** One crate of Rattle, a research-preview language with proofs, is built, proved and run; what Rattle reported comes back ([below](#rattle)).
 - **A page fetcher.** Up to five pages loaded in a headless browser (through a hidden exit on the Anyone network on an offer with `hiddenEgress`); the text of each comes back.
-- **A Linux home.** A Debian box of your own with 1 CPU, 1 GiB of memory, a disk (`home.diskGiB` in the offer) kept after the lease ends (7 days once the home has paid 24 hours in all, 1 day before that), and SSH in.
+- **A Linux home.** A Debian box of your own with the offer's `cpu` and `memoryMiB`, a disk (`home.diskGiB` in the offer) kept after the lease ends (7 days once the home has paid 24 hours in all, 1 day before that), and SSH in.
 
 ## Install
 
