@@ -71,6 +71,14 @@ const fmt = (d) => `$${d.toFixed(USDC_DECIMALS)}`;
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2);
+  // A mistyped flag must not fall through to the defaults: --prcie would
+  // otherwise report break-even at the default price, exit 0.
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--door" || a === "--price" || a === "--rent") i++;
+    else if (a === "--calls") while (/^\d+$/.test(args[i + 1] ?? "")) i++;
+    else if (a !== "--json") throw new Error(`unknown argument ${a}: usage: breakeven.mjs [--door URL] [--price '$0.002'] [--rent 0.012] [--calls 0 3 6 12] [--json]`);
+  }
   const opt = (name, dflt) => {
     const i = args.indexOf(name);
     return i === -1 ? dflt : args[i + 1];
