@@ -511,3 +511,34 @@ test('homeWebLookup: asleep wins over static and full web, an operator block win
   put(undefined, 'awake');
   assert.deepEqual(look(ID), { port: 23003 });
 });
+
+test('the head of a quiet stream reaches the caller before its first byte of body', async () => {
+  let sendEvent: () => void = () => undefined;
+  const home = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+    res.write('', 'latin1'); // the home puts its head on the wire and then stays quiet
+    sendEvent = () => res.end('data: x\n\n');
+  });
+  const homePort = await listen(home);
+  const r = await router((id) => (id === ID ? { port: homePort } : undefined));
+  try {
+    const head = await new Promise<{ status: number; type: string | undefined; body: Promise<string> }>((resolve, reject) => {
+      // The home sends no event until the caller has the head: if the head were held
+      // for the first body byte, this would wait forever, so fail instead of hanging.
+      const held = setTimeout(() => reject(new Error('the head was held until the first event')), 5_000);
+      const req = request({ host: '127.0.0.1', port: r.port, path: '/events', headers: { host: NAME } }, (res) => {
+        clearTimeout(held);
+        resolve({ status: res.statusCode ?? 0, type: res.headers['content-type'], body: read(res) });
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    assert.equal(head.status, 200);
+    assert.equal(head.type, 'text/event-stream');
+    sendEvent();
+    assert.equal(await head.body, 'data: x\n\n');
+  } finally {
+    await r.close();
+    await new Promise((x) => home.close(x));
+  }
+});
