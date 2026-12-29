@@ -22,6 +22,14 @@ test('parseSshKeys accepts one key per line and names the bad line', () => {
   assert.equal(parseSshKeys('ssh-ed25519 AAAA you@hést'), 'Line 1 is not an SSH public key.', 'non-ASCII comment');
 });
 
+test('parseSshKeys refuses an ECDSA point off the curve', () => {
+  // EC with the last point byte flipped: right shape, off the curve, refused by sshd.
+  assert.equal(
+    parseSshKeys('ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBMbZ5xVLmb2Ms642vHBVD0Vowo7o58tn22VwfSR/UAMuHsQlakALoGBfFg7f/ENjCm1+6ZtsfjYGAoWX5tT39rc='),
+    'Line 1 is not an SSH public key.',
+  );
+});
+
 test('parseSshKeys refuses a base64 payload that is not an SSH key blob', () => {
   // The browser must not pass a line the door then refuses (#44): same blob rules as src/jobs.ts.
   assert.equal(parseSshKeys('ssh-ed25519 AAAA'), 'Line 1 is not an SSH public key.', 'not a wire-format blob');
