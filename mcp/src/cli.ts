@@ -121,6 +121,17 @@ function minutesOf(value: string | undefined, flag: string): number | undefined 
   return Number(m[1]) * { m: 1, h: 60, d: 1440 }[m[2] as 'm' | 'h' | 'd'];
 }
 
+/** The link the door publishes with a grant: https, no credential in it, at most 200 characters. */
+function isPitchLink(value: string): boolean {
+  if (value.length > 200) return false;
+  try {
+    const u = new URL(value);
+    return u.protocol === 'https:' && u.username === '' && u.password === '';
+  } catch {
+    return false;
+  }
+}
+
 function sleepAskOf(flags: Record<string, string>): SleepAsk {
   const wakeInMinutes = minutesOf(flags['wake-in'], '--wake-in');
   const everyMinutes = minutesOf(flags.every, '--every');
@@ -268,6 +279,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'pitch': {
         const { rest, flags } = parse(args, ['name', 'keys', 'pitch-file', 'image', 'link', 'found-via']);
         if (rest.length !== 0 || !flags.name || !flags.keys || !flags['pitch-file']) throw new UsageError('pitch takes --name, --keys <file> and --pitch-file <file>');
+        if (flags.link !== undefined && !isPitchLink(flags.link)) throw new UsageError('pitch --link is https:// only, with no username or password in it, at most 200 characters');
         const sshKeys = io
           .readFile(flags.keys)
           .split('\n')
