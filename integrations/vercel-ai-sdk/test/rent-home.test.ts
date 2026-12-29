@@ -3,7 +3,7 @@
  * A scripted mock model stands in for the LLM. No network, no payment, no real key.
  */
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { Experimental_StdioMCPTransport } from '@ai-sdk/mcp/mcp-stdio';
 import { MockLanguageModelV4 } from 'ai/test';
 import { MODEL_TOOLS, filterModelTools } from '../src/charter-agent.ts';
-import { CHARTER_MCP, charterMcpEnv, main } from '../src/rent-home.ts';
+import { CHARTER_MCP, charterMcpEnv, checkKeyFile, main } from '../src/rent-home.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
@@ -325,6 +325,32 @@ test('usage errors exit 2 before charter-mcp starts', async () => {
   const inRepo = await run({ env: { CHARTER_MCP_KEY_FILE: join(ROOT, 'package.json') } });
   assert.equal(inRepo.code, 2);
   assert.match(inRepo.err, /inside the repository/);
+
+  // A name that merely starts with two dots is still inside the repository.
+  const dotDotFile = join(ROOT, '..payer.key');
+  const dotDotDir = join(ROOT, '..keys');
+  writeFileSync(dotDotFile, '');
+  mkdirSync(dotDotDir, { recursive: true });
+  writeFileSync(join(dotDotDir, 'payer.key'), '');
+  try {
+    for (const p of [dotDotFile, join(dotDotDir, 'payer.key')]) {
+      assert.throws(() => checkKeyFile({ CHARTER_MCP_KEY_FILE: p }, true), /inside the repository/);
+    }
+  } finally {
+    rmSync(dotDotFile, { force: true });
+    rmSync(dotDotDir, { recursive: true, force: true });
+  }
+  // A sibling directory named '..keys' outside the repository stays accepted.
+  const outsideDir = mkdtempSync(join(tmpdir(), 'charter-vercel-out-'));
+  const sibling = join(dirname(outsideDir), '..keys');
+  mkdirSync(sibling, { recursive: true });
+  writeFileSync(join(sibling, 'payer.key'), '');
+  try {
+    assert.equal(checkKeyFile({ CHARTER_MCP_KEY_FILE: join(sibling, 'payer.key') }, true), join(sibling, 'payer.key'));
+  } finally {
+    rmSync(join(sibling, 'payer.key'), { force: true });
+    rmSync(outsideDir, { recursive: true, force: true });
+  }
 
   const priv = await run({ argv: ['--ssh-public-key-file', join(ROOT, 'package.json')] });
   assert.equal(priv.code, 2);

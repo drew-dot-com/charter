@@ -6,7 +6,7 @@
  * Exit codes: 0 success, 2 usage or configuration error (nothing started), 1 refusal or failure.
  */
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import type { MCPTransport } from '@ai-sdk/mcp';
@@ -53,7 +53,9 @@ export function checkKeyFile(env: NodeJS.ProcessEnv, required: boolean): string 
   const root = repoRoot(HERE);
   if (root) {
     const rel = relative(realpathSync(root), realpathSync(p));
-    if (!rel.startsWith('..') && !isAbsolute(rel)) throw new UsageError('CHARTER_MCP_KEY_FILE is inside the repository; keep the key outside it');
+    // Only a whole '..' segment leaves the repository; a name like '..payer.key' is inside it.
+    const outside = rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+    if (!outside) throw new UsageError('CHARTER_MCP_KEY_FILE is inside the repository; keep the key outside it');
   }
   return p;
 }
