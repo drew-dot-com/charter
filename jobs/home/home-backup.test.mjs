@@ -113,6 +113,9 @@ test('the wallet keys, the settings, and what Charter writes for each home are l
     assert.ok(ex.includes(`/root/${f}`), f);
   }
   assert.ok(ex.includes('/home/tenant/keys/a\\[1\\].key'));
+  // A relative key path is resolved against the working directory, as the wallet commands read it.
+  const rel = excludesFor(['/home/tenant'], { CHARTER_X402_KEY_FILE: 'keys/wallet.key' });
+  assert.ok(rel.includes(join(process.cwd(), 'keys/wallet.key')));
 });
 
 // --- putting files in place

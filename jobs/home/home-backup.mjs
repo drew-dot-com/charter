@@ -14,7 +14,7 @@ import {
   renameSync, rmSync, statfsSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const TENANT_HOME = '/home/tenant';
@@ -120,7 +120,10 @@ export function homeFolders(uid, env) {
  */
 export function excludesFor(folders, env) {
   const own = ['.charter/x402.key', '.charter/payer.key', '.charter/payer.address', '.charter/backup.env', '.charter/backup', '.ssh/authorized_keys', '.ssh/environment', '.ssh/host', '.cache', '.npm/_cacache', 'lost+found'];
-  const keys = [env.CHARTER_X402_KEY_FILE, env.CHARTER_KEY_FILE].map((f) => f?.trim()).filter((f) => f?.startsWith('/'));
+  // A relative key path names the file the wallet commands read from this working directory, so it is
+  // resolved the same way here: left relative, restic's pattern would not match the file in the home
+  // and the wallet would be backed up (and restored into another home) after all.
+  const keys = [env.CHARTER_X402_KEY_FILE, env.CHARTER_KEY_FILE].map((f) => f?.trim()).filter(Boolean).map((f) => resolve(f));
   return [
     ...folders.flatMap((d) => [...own.map((f) => join(d, f)), join(d, `${STAGING}*`)]),
     ...keys.map((f) => f.replace(/[\\*?[\]]/g, '\\$&')),
