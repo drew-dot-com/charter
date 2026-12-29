@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { privateKeyToAccount } from "viem/accounts";
 import { createSeller, NETWORK, protectedRoutes, sellerAddress, keyFile, sellerCard } from "./server.mjs";
-import { accountFromArgs, buy, DEFAULT_MAX_MICRO, maxMicroFromArgs, urlFromArgs } from "./buyer.mjs";
+import { accountFromArgs, buy, DEFAULT_MAX_MICRO, maxMicroFromArgs } from "./buyer.mjs";
 import { breakEvenCallsPerHour, parseRent, rentPerHourFromOffer, units, cheapestHttpHomeOffer, breakEvenTable } from "./breakeven.mjs";
 
 const PAY_TO = privateKeyToAccount(`0x${"11".repeat(32)}`).address;
@@ -293,6 +293,15 @@ test("a repeated --max-micro is refused, not silently resolved first-wins", () =
   assert.throws(() => maxMicroFromArgs(["--max-micro=500000", "--max-micro=10000"]), /--max-micro given more than once/);
   assert.throws(() => maxMicroFromArgs(["--max-micro", "500000", "--max-micro=10000"]), /--max-micro given more than once/);
   assert.throws(() => maxMicroFromArgs(["--max-micro=500000", "--max-micro", "10000"]), /--max-micro given more than once/);
+});
+
+test("buyer url is not a flag value that comes before it", () => {
+  const url = "https://seller.example/v1/hello";
+  assert.equal(urlFromArgs([url, "--max-micro", "5000"]), url);
+  assert.equal(urlFromArgs(["--max-micro", "5000", url]), url);
+  assert.equal(urlFromArgs(["--key-file", "buyer.key", url]), url);
+  assert.equal(urlFromArgs(["--max-micro=5000", "--key-file=buyer.key", url]), url);
+  assert.equal(urlFromArgs(["--max-micro", "5000"]), undefined);
 });
 
 test("the card is served unpaid, with CORS, naming the paid route and payTo", async () => {
