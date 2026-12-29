@@ -79,6 +79,7 @@ const HALTS: Record<string, { message: string; retry: boolean; final?: boolean }
   stopped: { message: 'The door stopped this lease. No further payment will be taken.', retry: false, final: true },
   payer_blocked: { message: 'This wallet is blocked after an earlier failed payment. Nothing was charged.', retry: false },
   capacity: { message: 'The door has reached its limit for today. Nothing was charged. Try again later.', retry: true },
+  channel_withdrawing: { message: 'Your payment channel is being refunded, so this payment was not taken. Wait a minute, then try again.', retry: true },
   duplicate: { message: 'The host had already counted this payment, so the door stopped this lease. You were not charged for it.', retry: false, final: true },
   not_found: { message: 'The door does not know this lease.', retry: false },
 };

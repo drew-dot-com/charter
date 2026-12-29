@@ -151,6 +151,7 @@ test('a paid tick ends a run of resyncs', async () => {
 const HALTS: Array<[number, string, boolean]> = [
   [409, 'busy', true], [409, 'lease_done', false], [409, 'not_running', false], [409, 'stopped', false],
   [403, 'payer_blocked', false], [400, 'authorization_window', true], [429, 'rate_limited', true], [402, 'settlement_failed', true],
+  [409, 'channel_withdrawing', true],
 ];
 for (const [status, code, retry] of HALTS) {
   test(`halt ${status} ${code}: one send, no automatic retry, and no tick until the renter retries and a status is read`, async () => {
