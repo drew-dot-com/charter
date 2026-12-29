@@ -356,7 +356,8 @@ fn put_number(out: &mut Vec<u8>, n: u64) {
 pub struct Terms {
     /// The door's address: the only one that may pay, and the only one that may sign.
     pub door: Address,
-    /// `Config::pay_to` as it was written, and what it says.
+    /// `Config::pay_to` in lower case, and what it says. The door copies the `payTo` it is asked for into the
+    /// channel's receiver, and a receiver in capitals is not read back.
     pay_to: String,
     receiver: Address,
     /// The claim key's address.
@@ -371,8 +372,9 @@ impl Terms {
         if price == 0 {
             return None;
         }
-        let receiver = parse_address(pay_to.to_ascii_lowercase().as_str())?;
-        Some(Terms { door, pay_to: pay_to.to_string(), receiver, claim, price })
+        let pay_to = pay_to.to_ascii_lowercase();
+        let receiver = parse_address(pay_to.as_str())?;
+        Some(Terms { door, pay_to, receiver, claim, price })
     }
 }
 

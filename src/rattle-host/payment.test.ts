@@ -138,6 +138,10 @@ test('what this host asks for is what the library asks for, byte for byte', { sk
   // The price times ten is over 64 bits.
   assert.equal(((await one('A', termsOf(2n ** 64n - 1n))) as PaymentRequirements).extra!.minDeposit, '184467440737095516150');
   assert.equal(await one('A', termsOf(0n)), '!None', 'a price of nothing');
+  // A pay-to written in capitals is asked for in lower case: the door copies it into the channel's receiver,
+  // and this host does not read a receiver in capitals back.
+  const shouted = [DOOR.address, `0x${'AB'.repeat(20)}`, CLAIM, '1'];
+  assert.equal(((await one('A', shouted)) as PaymentRequirements).payTo, `0x${'ab'.repeat(20)}`);
 });
 
 test('the door\'s own payments are read, and pay: a deposit first, and then vouchers', { skip }, async () => {
