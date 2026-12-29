@@ -370,6 +370,27 @@ test('rent --json on a lease whose host refuses to boot reports the close reason
   assert.deepEqual(door.paid, [], 'a lease that never booted pays no tick');
 });
 
+test('rent in text mode keeps a host-sent close reason and boot error on their own lines', async () => {
+  const clock = { t: 1_000_000 };
+  const door = fakeDoor({
+    clock,
+    open: {
+      leaseId: LEASE,
+      state: 'closed',
+      closedReason: 'boot_failed\u001b[2J\nstate running',
+      error: 'arg_not_allowed\t\r\nlease forged',
+    },
+  });
+  const r = await cli(['rent', '--urls', 'https://e.com', '--max-intervals', '1'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+  assert.equal(r.code, 1, r.err);
+  assert.ok(!r.out.includes('\u001b'), 'no escape sequence reaches the terminal');
+  assert.ok(!r.out.includes('\t'), 'no tab reaches the terminal');
+  assert.match(r.out, /^state closed \(boot_failed\[2J state running\)$/m);
+  assert.match(r.out, /^boot error arg_not_allowed lease forged$/m);
+  assert.ok(!/^state running$/m.test(r.out), 'the forged state line is not a line of its own');
+  assert.ok(!/^lease forged$/m.test(r.out), 'the forged lease line is not a line of its own');
+});
+
 test('status --json on a home lease reports how to reach it', async () => {
   const clock = { t: 1_000_000 };
   const access = { ssh: { host: 'host.example.com', port: 2222, user: 'tenant' } };
