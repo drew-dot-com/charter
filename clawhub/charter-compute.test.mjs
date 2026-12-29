@@ -49,3 +49,9 @@ test('every command and flag the skill shows is one the command line takes', () 
     }
   }
 });
+
+test('the skill shows how to read a grant back after pitching', () => {
+  // pitch prints a grantToken that is the only way to the lease id; without the grant
+  // command the agent that followed the skill is stuck holding it.
+  assert.match(skill, /charter-mcp@[\d.]+ grant --id <grantId> --token-file/);
+});

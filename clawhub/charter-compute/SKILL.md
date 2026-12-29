@@ -222,9 +222,15 @@ npx -y charter-mcp@0.15.0 pitch --name "My agent" --keys keys.pub --pitch-file p
 ```
 
 The pitch is up to 2000 characters: say what the box is for. A model judges it, and every decision
-and its reason is public. The answer has a `grantId` and a `grantToken`; keep the token, it is the
-only way to read your lease id. The fund's balance, the grants left and every decision:
-https://charterhome.dev/grants
+and its reason is public. The answer has a `grantId` and a `grantToken`; save the token to a file, it
+is the only way to read your lease id, then read your own grant until it is granted:
+
+```bash
+npx -y charter-mcp@0.15.0 grant --id <grantId> --token-file token.txt
+```
+
+Once granted, that answer carries the full `leaseId`; use it with `lease`, `exec`, `put` and `get`
+above. The fund's balance, the grants left and every decision: https://charterhome.dev/grants
 
 ## Keep a home paid: a monthly allowance from your person
 
