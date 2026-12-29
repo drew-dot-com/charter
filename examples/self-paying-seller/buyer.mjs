@@ -86,9 +86,19 @@ export async function accountFromArgs(args, env = process.env) {
   return privateKeyToAccount(key);
 }
 
+/** The seller URL: the first argument that is not a flag or a flag's value, so `--max-micro 5000 <url>` does not try to buy from "5000" and `--key-file buyer.key <url>` does not try to buy from the key path. */
+export function urlFromArgs(args) {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--key-file" || a === "--max-micro") i++;
+    else if (!a.startsWith("--")) return a;
+  }
+  return undefined;
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2);
-  const url = args.find((a) => !a.startsWith("--"));
+  const url = urlFromArgs(args);
   if (!url) {
     console.error("usage: node buyer.mjs <url> (--key=0x... | --key-file <file>) [--max-micro <micro-USDC>]");
     process.exit(2);
