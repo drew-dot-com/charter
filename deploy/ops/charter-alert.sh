@@ -2,7 +2,8 @@
 # charter-alert: one alert on failure, one on recovery, nothing in between.
 #
 #   charter-alert.sh <key> ok|fail <title> [detail]
-#   charter-alert.sh <key> event <title> [detail]   (always sends, keeps no state)
+#   charter-alert.sh <key> event <title> [detail]   (always sends, keeps no state;
+#                                                    exits 1 when no configured channel delivered)
 #
 # <key> names the condition (door, headroom, unpaid). The last state of each key
 # is kept in $CHARTER_OPS_STATE/<key>.state. A fail after an ok (or after no
@@ -69,9 +70,12 @@ send() { # send <text>; returns 0 when a channel delivered it, or when no channe
 
 if [ "$new" = event ]; then
   log "EVENT: $title | $detail"
+  # Exit with send()'s status, like ok/fail: a caller that records the event as
+  # reported (charter-usage-check.sh) must only do so once a channel delivered.
+  # Log-only mode still succeeds, so nothing changes there.
   send "$title${detail:+
 $detail}"
-  exit 0
+  exit $?
 fi
 
 stamp="$STATE/$key.state"
