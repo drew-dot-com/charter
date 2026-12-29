@@ -7,7 +7,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { existsSync, writeFileSync } from 'node:fs';
 
 const out = process.argv[2];
-if (!out) {
+if (!out || out.startsWith('-') || process.argv.length > 3) {
   console.error('usage: new-payer-key.mjs <out file>');
   process.exit(2);
 }
