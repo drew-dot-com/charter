@@ -477,7 +477,11 @@ test('settlement fails on tick 0: output parts answer 409 unpaid and status hide
       jobTicked = true;
       return { paidIntervals: 1, paidThrough: 31_000, duplicate: false };
     },
-    status: async () => (jobTicked ? DONE() : lease({ state: 'awaiting_first_tick', paidIntervals: 0 })),
+    // The host also invents fields of its own naming output/access; neither may ride through unpaid.
+    status: async () =>
+      jobTicked
+        ? ({ ...DONE(), output: 'the answer', sshAccess: 'ssh tenant@host.example.com' } as unknown as Lease)
+        : lease({ state: 'awaiting_first_tick', paidIntervals: 0 }),
   });
   const dJob = await start(jobHost, { testHooks: { settle: () => { throw new Error('facilitator down'); } } });
   try {
@@ -487,6 +491,8 @@ test('settlement fails on tick 0: output parts answer 409 unpaid and status hide
     const st = (await (await dJob.get(`/v1/leases/${LEASE}`)).json()) as { lease: Lease; stopped: boolean };
     assert.equal(st.stopped, true);
     assert.equal(st.lease.outputParts, undefined, 'unpaid lease hides outputParts');
+    assert.equal((st.lease as Record<string, unknown>).output, undefined, 'unpaid lease hides a host-invented output field');
+    assert.equal((st.lease as Record<string, unknown>).sshAccess, undefined, 'unpaid lease hides a host-invented access field');
 
     jobHost.calls.length = 0;
     const out = await dJob.get(`/v1/leases/${LEASE}/output/0`);
