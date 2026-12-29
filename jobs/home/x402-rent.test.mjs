@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BASE, BASE_USDC, DEFAULT_MAX_TICK, onlyDoorExact, renewLoop } from './x402-rent.mjs';
+import { BASE, BASE_USDC, cleanDoorUrl, DEFAULT_MAX_TICK, onlyDoorExact, renewLoop } from './x402-rent.mjs';
 
 const LEASE = 'a'.repeat(32);
 const HOUR = 3_600_000;
@@ -117,6 +117,15 @@ test('renew stops after a paid tick whose answer names no paid time, instead of 
     assert.equal(await renewLoop({ leaseId: LEASE }, w.deps), 'no_paid_through', String(paidThrough));
     assert.equal(pays, 1, String(paidThrough));
     assert.match(w.logs.join('\n'), /named no paid time/);
+  }
+});
+
+test('the door address must be https, or http on loopback, before anything is signed for it', () => {
+  assert.equal(cleanDoorUrl('https://door.example/'), 'https://door.example');
+  assert.equal(cleanDoorUrl('http://127.0.0.1:8080'), 'http://127.0.0.1:8080');
+  assert.equal(cleanDoorUrl('http://localhost:8080/'), 'http://localhost:8080');
+  for (const bad of ['http://door.example', 'http://169.254.169.254', 'https://user:pass@door.example', 'https://door.example/?x=1', 'door.example']) {
+    assert.throws(() => cleanDoorUrl(bad), /door address/, bad);
   }
 });
 

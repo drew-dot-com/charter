@@ -349,6 +349,25 @@ function flags(argv, spec) {
   return out;
 }
 
+/**
+ * The door's address, checked before anything is signed for it: https, or http on loopback for a local
+ * door (the same rule as the door client's cleanUrl in src/fund/door-client.ts). The payee a tick is
+ * signed to is read from this address (`GET /v1/door`), so a plain-http door named by --door or
+ * CHARTER_DOOR_URL would let whoever answers it name their own wallet, up to the tick cap, every tick.
+ */
+export function cleanDoorUrl(u) {
+  let url;
+  try {
+    url = new URL(u);
+  } catch {
+    throw new Error('the door address is not a URL: pass --door https://<door> or set CHARTER_DOOR_URL');
+  }
+  const loopback = url.protocol === 'http:' && (url.hostname === '127.0.0.1' || url.hostname === 'localhost');
+  if (url.protocol !== 'https:' && !loopback) throw new Error('the door address must start with https:// (http only for a loopback door): nothing signed');
+  if (url.username || url.password || url.search || url.hash) throw new Error('the door address takes no keys, query or fragment');
+  return url.origin + url.pathname.replace(/\/+$/, '');
+}
+
 export async function main(argv, env) {
   const [cmd, ...rest] = argv;
   // `receipt` and `pin` take one file before their flags.
@@ -357,7 +376,9 @@ export async function main(argv, env) {
   const f = spec ? flags(takesFile ? rest.slice(1) : rest, spec) : {};
   // Their own file, beside restic in the image: no wallet, no door.
   if (cmd === 'backup' || cmd === 'restore') return (await import('./home-backup.mjs')).main(cmd, f, env);
-  const door = (f.door ?? env.CHARTER_DOOR_URL ?? DEFAULT_DOOR).replace(/\/$/, '');
+  const rawDoor = f.door ?? env.CHARTER_DOOR_URL ?? DEFAULT_DOOR;
+  // Checked only for a command that talks to the door: `address` makes a wallet and needs no door.
+  const door = ['open', 'renew', 'status', 'receipt', 'pin', 'list', 'unlist'].includes(cmd) ? cleanDoorUrl(rawDoor) : rawDoor;
   const log = (line) => console.log(`${utc(Date.now())} ${line}`);
   const get = async (path) => {
     const res = await fetch(`${door}${path}`);
