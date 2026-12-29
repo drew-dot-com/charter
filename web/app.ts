@@ -8,7 +8,7 @@ import { leaseSettled, nextTickAt, pollMs } from './schedule.js';
 import { applyStatus, clearHalt, newTickState, runTick, shouldTick, type TickState } from './ticker.js';
 import { CHOOSE_WALLET, NO_WALLET, announcedWalletsKey, chooseWallet, discoverWallets, onWalletChange, requestAccounts } from './providers.js';
 import { BASE_CHAIN_ID_HEX, type Eip1193 } from './wallet.js';
-import { channelSummary, depositFor, DEPOSIT_TICKS, readChannels, type ChannelSummary } from './channel.js';
+import { channelSummary, depositFor, DEPOSIT_WORDS, readChannels, type ChannelSummary } from './channel.js';
 import { newTimeline, noteOutput, observe, type Timeline } from './timeline.js';
 import { claudeCodeLink, parseSshKeys, sshLine } from './keys.js';
 
@@ -313,7 +313,7 @@ async function showHome(token: number): Promise<void> {
     rattleNote,
     el('p', 'note', 'Hosts are run by independent operators. Charter does not vet them, and an operator can see what runs on its machine. Each host shows its record at this door.'),
     list,
-    el('p', 'note', 'No account. Your wallet signs once to put a deposit of 20 hours at the machine\'s price into an x402 channel on Base. Each interval after that is a voucher this page signs silently, and what you do not use comes back about two hours after the lease goes quiet.'),
+    el('p', 'note', `No account. Your wallet signs once to put a deposit of ${DEPOSIT_WORDS} into an x402 channel on Base. Each interval after that is a voucher this page signs silently, and what you do not use comes back about two hours after the lease goes quiet.`),
     dev ? el('p', 'note', 'Local test mode: payments are skipped.') : null,
     recent,
   );
@@ -498,7 +498,7 @@ function rentForm(o: PublicOffer, close: () => void): HTMLElement {
     proofLabel,
     proof,
     el('label', undefined, prove, ' Check the proofs'),
-    el('p', 'note', `Rattle is a research preview, and what comes back is its report as this host sends it. The crate is always called job. This host's price makes the deposit ${formatUsdc(depositFor(BigInt(o.tickPrice), 0n))} (${DEPOSIT_TICKS} intervals); what you do not use comes back. `, link('Rules, limits and bigger crates', '/agents#rattle', false)));
+    el('p', 'note', `Rattle is a research preview, and what comes back is its report as this host sends it. The crate is always called job. This host's price makes the deposit at least ${formatUsdc(depositFor(BigInt(o.tickPrice), 0n))} (${DEPOSIT_WORDS}); what you do not use comes back. `, link('Rules, limits and bigger crates', '/agents#rattle', false)));
   const show = (m: JobMode) => {
     drafts[mode] = area.value;
     mode = m;
@@ -1034,7 +1034,7 @@ function render(p: LeasePage): void {
     const h = el('h2', undefined, 'Your channel');
     if (dev) return [h, el('div', 'channel', 'Local test mode: no channel, nothing is paid.')];
     if (!wallet) return [h, el('div', 'channel', 'Connect your wallet to see what is in your channel.')];
-    if (!summary) return [h, el('div', 'channel', 'No channel yet. The first interval opens one with a single signature: a deposit of 20 hours at the machine\'s price into the x402 contract on Base. Every interval after that is a voucher this page signs silently.')];
+    if (!summary) return [h, el('div', 'channel', `No channel yet. The first interval opens one with a single signature: a deposit of ${DEPOSIT_WORDS} into the x402 contract on Base. Every interval after that is a voucher this page signs silently.`)];
     const dl = el('dl');
     const row = (k: string, v: string) => dl.append(el('dt', undefined, k), el('dd', undefined, v));
     row('In the channel', formatUsdc(summary.balance));

@@ -15,6 +15,9 @@ export const MIN_DEPOSIT = 100000n;
 /** A deposit covers at least this many ticks, so a short lease never tops up. */
 export const DEPOSIT_TICKS = 20n;
 
+/** How the page says the deposit: twenty intervals is a floor, not the amount, and an interval need not be an hour. */
+export const DEPOSIT_WORDS = `at least ${DEPOSIT_TICKS} intervals at the machine's price, and at least ${(Number(MIN_DEPOSIT) / 1_000_000).toFixed(2)} USDC`;
+
 /** What to deposit now: never under the floor, twenty ticks, or what this tick needs on top of the balance. */
 export function depositFor(tickPrice: bigint, minimum: bigint): bigint {
   let d = MIN_DEPOSIT;

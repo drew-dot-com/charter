@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { channelStorage, channelSummary, depositFor, MIN_DEPOSIT, readChannels, sessionSigner } from './channel.js';
+import { channelStorage, channelSummary, depositFor, DEPOSIT_WORDS, MIN_DEPOSIT, readChannels, sessionSigner } from './channel.js';
 
 /** The part of localStorage the page uses. */
 function memoryStore(): Storage {
@@ -23,6 +23,12 @@ test('depositFor: at least the facilitator floor, at least twenty ticks, at leas
   assert.equal(depositFor(5000n, 0n), 100000n);
   assert.equal(depositFor(10000n, 0n), 200000n);
   assert.equal(depositFor(5000n, 250000n), 250000n);
+  // A cheap interval is floored at MIN_DEPOSIT, so twenty intervals is not the deposit, and an
+  // interval need not be an hour: the page must not promise a deposit of twenty hours.
+  assert.ok(depositFor(1000n, 0n) > 20n * 1000n);
+  assert.match(DEPOSIT_WORDS, /at least 20 intervals/);
+  assert.match(DEPOSIT_WORDS, /at least 0\.10 USDC/);
+  assert.doesNotMatch(DEPOSIT_WORDS, /20 hours/);
 });
 
 test('sessionSigner: one key per wallet address, kept in the store, so a reload keeps the channel', async () => {
