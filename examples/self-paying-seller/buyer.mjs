@@ -70,6 +70,21 @@ export async function buy(url, { account, fetchImpl = globalThis.fetch, maxMicro
   return { status: res.status, headers, body, payment };
 }
 
+/**
+ * A flag the buyer does not take is refused, not ignored: `--max-micor 100` used to fall through
+ * to the default cap, a hundred times the cap the caller asked for, and sign anyway. The same
+ * refusal `--max-micro` already makes when it is given twice.
+ */
+export function refuseUnknownFlags(args) {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (!a.startsWith("--")) continue;
+    if (a === "--key-file" || a === "--max-micro") { i++; continue; } // the next argument is its value
+    if (a.startsWith("--key=") || a.startsWith("--key-file=") || a.startsWith("--max-micro=")) continue;
+    throw new Error(`unknown flag ${a}: usage: node buyer.mjs <url> (--key=0x... | --key-file <file>) [--max-micro <micro-USDC>]`);
+  }
+}
+
 export async function accountFromArgs(args, env = process.env) {
   const inline = args.find((a) => a.startsWith("--key="))?.slice(6);
   const eqFile = args.find((a) => a.startsWith("--key-file="))?.slice(11);
@@ -88,6 +103,7 @@ export async function accountFromArgs(args, env = process.env) {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2);
+  refuseUnknownFlags(args);
   const url = args.find((a) => !a.startsWith("--"));
   if (!url) {
     console.error("usage: node buyer.mjs <url> (--key=0x... | --key-file <file>) [--max-micro <micro-USDC>]");
