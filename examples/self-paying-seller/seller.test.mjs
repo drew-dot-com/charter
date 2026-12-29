@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { privateKeyToAccount } from "viem/accounts";
 import { createSeller, NETWORK, protectedRoutes, sellerAddress, keyFile, sellerCard } from "./server.mjs";
-import { accountFromArgs, buy, DEFAULT_MAX_MICRO, maxMicroFromArgs } from "./buyer.mjs";
+import { accountFromArgs, buy, DEFAULT_MAX_MICRO, MAX_ANSWER_BYTES, maxMicroFromArgs, readAnswer } from "./buyer.mjs";
 import { breakEvenCallsPerHour, parseRent, rentPerHourFromOffer, units, cheapestHttpHomeOffer, breakEvenTable } from "./breakeven.mjs";
 
 const PAY_TO = privateKeyToAccount(`0x${"11".repeat(32)}`).address;
@@ -307,4 +307,15 @@ test("the card is served unpaid, with CORS, naming the paid route and payTo", as
   assert.deepEqual(card.services, [{ name: "hello", method: "GET", path: "/v1/hello", priceMicro: 2000 }]);
   assert.equal((await fetch(`${base}/.well-known/charter-card.json`, { method: "POST" })).status, 404);
   assert.equal(fac.calls.filter((c) => c.url === "/verify").length, verifiesBefore);
+});
+
+test("the buyer stops reading a seller answer past the cap, instead of buffering it whole", async () => {
+  assert.equal(await readAnswer(new Response('{"hello":"stranger"}')), '{"hello":"stranger"}');
+  let cancelled = false;
+  const endless = new Response(new ReadableStream({
+    pull(controller) { controller.enqueue(new Uint8Array(64 * 1024)); },
+    cancel() { cancelled = true; },
+  }));
+  await assert.rejects(readAnswer(endless), new RegExp(`over ${MAX_ANSWER_BYTES} bytes`));
+  assert.equal(cancelled, true);
 });

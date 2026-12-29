@@ -50,6 +50,32 @@ export function maxMicroFromArgs(args) {
   return BigInt(raw);
 }
 
+/** The most of a seller's answer read: the greeting this example buys is a few hundred bytes. */
+export const MAX_ANSWER_BYTES = 1024 * 1024;
+
+/**
+ * A seller's answer as text, stopped at MAX_ANSWER_BYTES. The seller is a stranger's
+ * service the caller named by URL, so its answer is not buffered whole however much
+ * it chooses to send after being paid.
+ */
+export async function readAnswer(res) {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > MAX_ANSWER_BYTES) {
+      await reader.cancel();
+      throw new Error(`the seller's answer is over ${MAX_ANSWER_BYTES} bytes; stopped reading it`);
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 /** One paid request: 402 -> sign -> retry. Resolves to { status, body, payment } (payment = settlement receipt). */
 export async function buy(url, { account, fetchImpl = globalThis.fetch, maxMicro = DEFAULT_MAX_MICRO } = {}) {
   const payFetch = wrapFetchWithPaymentFromConfig(fetchImpl, {
@@ -59,7 +85,7 @@ export async function buy(url, { account, fetchImpl = globalThis.fetch, maxMicro
   const res = await payFetch(url, { headers: { accept: "application/json" } });
   const header = res.headers.get("payment-response") ?? res.headers.get("x-payment-response");
   const payment = header ? decodePaymentResponseHeader(header) : null;
-  const text = await res.text();
+  const text = await readAnswer(res);
   let body;
   try {
     body = JSON.parse(text);
