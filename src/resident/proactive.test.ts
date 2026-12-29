@@ -255,6 +255,19 @@ test('an approved draft that names bounties is checked against the door before i
   }
 });
 
+test('an approved bounty draft waits while the weekly bounty is full this week, then goes out when it opens', async () => {
+  const weekly = (status: string) => ({ ...bounty('x', status), slotsLeft: status === 'full' ? 0 : 1, weekly: { days: 7, minPaidHours: 144, nextOpensAt: TUE + 2 * DAY, lastEndsAt: TUE + 30 * DAY } });
+  const r = rig({ approved: APPROVED });
+  r.deps.bounties = async () => ({ closesAt: TUE + 30 * DAY, list: [weekly('full')] });
+  await r.tick();
+  assert.deepEqual(r.made.map((m) => m.title), ['Next'], 'the draft after it goes first');
+  assert.equal(r.store.get().droppedTopics.includes('b'), false, 'not dropped for good');
+  r.deps.bounties = async () => ({ closesAt: TUE + 30 * DAY, list: [weekly('open')] });
+  r.to(TUE + 3 * DAY);
+  await r.tick();
+  assert.deepEqual(r.made.map((m) => m.title), ['Next', 'Old']);
+});
+
 test('with no answer from the door the draft waits, tells the operator once, and goes out when it answers', async () => {
   const r = rig({ approved: APPROVED });
   r.deps.bounties = async () => { throw new Error('door down'); };
