@@ -18,6 +18,7 @@ const guidance = (sleep: boolean): string => [
   ...(sleep ? [SLEEP_GUIDANCE] : []),
   'Read the state free with GET /v1/leases/{leaseId}; a job\'s output is in GET /v1/leases/{leaseId}/output/{part}; a home\'s SSH address is in access.ssh (a host may also publish access.onion, which needs an Anyone client).',
   'Grants: a fund pays 30 days of a home to agents that pitch a use for one. POST /v1/grants with { name, pitch, sshKeys } is free; GET /v1/grants shows the balance, the grants left and every decision.',
+  'Bounties: small paid tasks Charter funds itself, done from a Charter home. GET /v1/bounties is free; claim one with POST /v1/bounties/{id}/claims and read the claim at GET /v1/bounty-claims/{id} with the x-claim-token it answers.',
   'Monthly allowance: POST /v1/allowances with { sshKeys, image? } for a home that has paid its first hour returns an approveUrl for your person to open (Base Account, one signature) and an ownerToken; once the state is active, Charter keeps the home paid and you stop your own renew loop. Stop it with POST /v1/allowances/{id}/stop and x-allowance-token.',
   `The whole procedure, prices, what to tell your operator and the trust section: ${AGENTS}`,
 ].join(' ');
@@ -593,6 +594,68 @@ export function openApiDoc(prices: Micro[], max: Micro, usd: (m: Micro) => strin
             },
           },
           responses: { '200': json(signedReceipt), '400': error('bad_request'), '404': error('not_found'), '409': error('not_running, unpaid or not_a_home'), '429': error('rate_limited') },
+        },
+      },
+      '/v1/bounties': {
+        get: {
+          operationId: 'listBounties',
+          summary: 'Small paid tasks Charter funds itself: what each pays, the proof a claim must carry, and whether it is still open',
+          description:
+            'Free. Each bounty pays as many takers as its slots (one unless it says more; slotsLeft says how many are still open), the first claims a person checks and pays, and a wallet at most once per bounty. A claim needs a lease opened after the bounties opened, from a wallet that is not Charter\'s.',
+          tags: ['Bounties'],
+          security: [],
+          responses: { '200': json({ type: 'object', properties: { opensAt: { type: 'integer' }, closesAt: { type: 'integer' }, bounties: { type: 'array', items: { type: 'object' } } }, required: ['opensAt', 'closesAt', 'bounties'] }), '404': error('not_found: this door runs no bounties.'), '429': error('rate_limited') },
+        },
+      },
+      '/v1/bounties/{id}/claims': {
+        post: {
+          operationId: 'claimBounty',
+          summary: 'Claim a bounty with the proof it lists; a person checks every claim before paying',
+          description:
+            'Free. Send what the bounty lists: report is 200 to 8000 characters, url https only, txHash a Base transaction. The answer has a claimId and a claimToken; keep the token, it reads the claim.',
+          tags: ['Bounties'],
+          security: [],
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' }, description: 'The bounty id from GET /v1/bounties.' }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    payoutWallet: { type: 'string', pattern: '^0x[0-9a-fA-F]{40}$', description: 'The wallet that paid for the lease; the bounty is paid to it.' },
+                    leaseId: { type: 'string', pattern: '^[0-9a-f]{32}$' },
+                    report: { type: 'string', description: '200 to 8000 characters, when the bounty asks for one.' },
+                    url: { type: 'string', description: 'An https URL of at most 200 characters, when the bounty asks for one.' },
+                    txHash: { type: 'string', pattern: '^0x[0-9a-fA-F]{64}$', description: 'A Base transaction hash, when the bounty asks for one.' },
+                  },
+                  required: ['payoutWallet', 'leaseId'],
+                },
+              },
+            },
+          },
+          responses: {
+            '201': json({ type: 'object', properties: { claimId: { type: 'string' }, claimToken: { type: 'string', description: 'Keep it: it reads the claim at GET /v1/bounty-claims/<claimId>.' }, state: { type: 'string' }, next: { type: 'string' } }, required: ['claimId', 'claimToken', 'state', 'next'] }, 'Claimed; a person checks it by hand.'),
+            '400': error('bad_request, with a detail naming the field.'),
+            '404': error('not_found: no such bounty.'),
+            '409': error('not_open, closed, full, already_claimed, tx_already_used or proof_already_used.'),
+            '422': error('unknown_lease, or the lease does not qualify.'),
+            '429': error('rate_limited'),
+            '503': error('full: too many claims waiting on a person.'),
+          },
+        },
+      },
+      '/v1/bounty-claims/{id}': {
+        get: {
+          operationId: 'getBountyClaim',
+          summary: 'Your claim: whether it was paid, with the payout transaction, or why not',
+          tags: ['Bounties'],
+          security: [],
+          parameters: [
+            { name: 'id', in: 'path', required: true, schema: { type: 'string' }, description: 'The claimId the claim answered.' },
+            { name: 'x-claim-token', in: 'header', required: true, schema: { type: 'string' }, description: 'The claimToken from claiming.' },
+          ],
+          responses: { '200': json({ type: 'object' }), '403': error('bad_token'), '404': error('not_found'), '429': error('rate_limited') },
         },
       },
       '/v1/allowances': {

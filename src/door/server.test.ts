@@ -3022,6 +3022,26 @@ test('GET /openapi.json documents GET /v1/door and GET /v1/recent as free routes
   }
 });
 
+test('GET /openapi.json documents the free bounty routes', async () => {
+  const d = await start(fakeHost());
+  try {
+    const doc = (await (await d.get('/openapi.json')).json()) as {
+      info: { 'x-guidance': string };
+      paths: Record<string, Record<string, { security?: unknown[]; 'x-payment-info'?: unknown }>>;
+    };
+    // The bounty routes are free like grants and residents (src/door/server.ts bounty routes);
+    // an agent reading only this document has to be able to find and claim one.
+    for (const [path, method] of [['/v1/bounties', 'get'], ['/v1/bounties/{id}/claims', 'post'], ['/v1/bounty-claims/{id}', 'get']] as const) {
+      const op = doc.paths[path]![method]!;
+      assert.deepEqual(op.security, [], `${method.toUpperCase()} ${path} is public`);
+      assert.equal(op['x-payment-info'], undefined);
+    }
+    assert.match(doc.info['x-guidance'], /\/v1\/bounties/);
+  } finally {
+    d.close();
+  }
+});
+
 test('GET /openapi.json requires a job for POST /v1/leases and lists its errors', async () => {
   const d = await start(fakeHost());
   try {
