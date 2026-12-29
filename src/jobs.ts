@@ -43,6 +43,20 @@ function sshMpintOdd(mpint: Buffer): boolean {
   return mpint.length > 0 && (mpint[mpint.length - 1]! & 1) === 1;
 }
 
+/** Whether an uncompressed ECDSA point lies on y^2 = x^3 - 3x + b (mod p), with x, y < p: a right-shaped point off the curve is a key sshd refuses, so it is refused here before anything is paid (#3712). */
+function ecdsaPointOnCurve(point: Uint8Array, p: bigint, b: bigint): boolean {
+  const half = (point.length - 1) / 2;
+  const coord = (off: number): bigint => {
+    let v = 0n;
+    for (let i = 0; i < half; i++) v = (v << 8n) | BigInt(point[off + i]!);
+    return v;
+  };
+  const x = coord(1);
+  const y = coord(1 + half);
+  if (x >= p || y >= p) return false;
+  return (y * y) % p === (((x * x * x - 3n * x + b) % p) + p) % p;
+}
+
 function isSshKeyBlob(type: string, b64: string): boolean {
   const raw = Buffer.from(b64, 'base64');
   if (raw.toString('base64') !== b64) return false; // non-canonical base64
@@ -66,15 +80,16 @@ function isSshKeyBlob(type: string, b64: string): boolean {
       && sshMpintBits(mod) >= 1024 && sshMpintOdd(mod);
   }
   // ecdsa-sha2-nistp{256,384,521}: the curve name, then one uncompressed point.
-  const ECDSA: Record<string, { curve: string; point: number }> = {
-    'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65 },
-    'ecdsa-sha2-nistp384': { curve: 'nistp384', point: 97 },
-    'ecdsa-sha2-nistp521': { curve: 'nistp521', point: 133 },
+  const ECDSA: Record<string, { curve: string; point: number; p: bigint; b: bigint }> = {
+    'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65, p: 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn, b: 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn },
+    'ecdsa-sha2-nistp384': { curve: 'nistp384', point: 97, p: 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffffn, b: 0xb3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aefn },
+    'ecdsa-sha2-nistp521': { curve: 'nistp521', point: 133, p: (1n << 521n) - 1n, b: 0x51953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e156193951ec7e937b1652c0bd3bb1bf073573df883d2c34f1ef451fd46b503f00n },
   };
   const ecdsa = ECDSA[type];
   if (!ecdsa) return false;
   return fields.length === 3 && fields[1].toString('utf8') === ecdsa.curve
-    && fields[2].length === ecdsa.point && fields[2][0] === 0x04;
+    && fields[2].length === ecdsa.point && fields[2][0] === 0x04
+    && ecdsaPointOnCurve(fields[2], ecdsa.p, ecdsa.b);
 }
 
 /**
