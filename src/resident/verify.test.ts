@@ -37,7 +37,7 @@ test('agreement is judged after rounding to two decimals', async () => {
 });
 
 test('one answer is not a number, is NaN, or is Infinity: no answer', async () => {
-  const bad: unknown[] = [{ answer: 'fifteen' }, { answer: '15 apples' }, { answer: '1e3' }, { answer: '' }, { answer: '0x10' }, { answer: NaN }, { answer: Infinity }, { answer: null }, {}, null, 'x'];
+  const bad: unknown[] = [{ answer: 'fifteen' }, { answer: '15 apples' }, { answer: '1e3' }, { answer: '' }, { answer: '0x10' }, { answer: '9'.repeat(400) }, { answer: NaN }, { answer: Infinity }, { answer: null }, {}, null, 'x'];
   for (const b of bad) {
     for (const order of [[{ answer: 15 }, b], [b, { answer: 15 }]]) {
       const r = await solveChallenge(fake(...order), 'w', 'c', TEXT);
