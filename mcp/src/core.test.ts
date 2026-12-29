@@ -317,6 +317,8 @@ test('a lease view gives no ssh command for an address that is not a valid login
     { host: '0.0.0.0', port: 22003, user: 'tenant' },
     { host: 'localhost', port: 22003, user: 'tenant' },
     { host: 'router.local', port: 22003, user: 'tenant' },
+    { host: 'metadata.google.internal', port: 22003, user: 'tenant' },
+    { host: 'router.home.arpa', port: 22003, user: 'tenant' },
     { host: '127.1', port: 22003, user: 'tenant' },
     { host: '0x7f.0.0.1', port: 22003, user: 'tenant' },
     { host: '0x7f.1', port: 22003, user: 'tenant' },

@@ -361,7 +361,7 @@ function isPublicIPv4(host: string): boolean {
  */
 function isPublicHostname(host: string): boolean {
   const lower = host.toLowerCase();
-  if (lower === 'localhost' || lower.endsWith('.localhost') || lower.endsWith('.local')) return false;
+  if (lower === 'localhost' || lower === 'home.arpa' || lower.endsWith('.localhost') || lower.endsWith('.local') || lower.endsWith('.internal') || lower.endsWith('.home.arpa')) return false;
   const labels = lower.split('.');
   if (labels.length < 2) return false;
   if (labels.every((l) => /^\d+$/.test(l) || /^0x[0-9a-f]+$/.test(l))) return false;
