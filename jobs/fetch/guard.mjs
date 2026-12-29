@@ -89,7 +89,7 @@ export function isBlockedAddress(addr) {
 
 /** URL.hostname form: lowercase, no brackets, no trailing dot. */
 function cleanHost(h) {
-  return h.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  return h.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
 }
 
 export function isBlockedHostname(host) {
