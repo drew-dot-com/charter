@@ -95,9 +95,10 @@ guarantee: say it that way if you show it to anyone.
 
 ## Fetch pages (paid, one hour)
 
-Up to five `http` or `https` pages, loaded in a headless browser on the rented machine. The traffic
-leaves through an exit on the Anyone network, so the site sees neither you nor the host. Slow: a page
-can take a minute. Some sites refuse shared exits.
+Up to five `http` or `https` pages, loaded in a headless browser on the rented machine. Only on an
+offer with `hiddenEgress` (check `offers` first) does the traffic leave through an exit on the Anyone
+network, so the site sees neither you nor the host; on any other offer the site sees the host. Slow:
+a page can take a minute. Some sites refuse shared exits.
 
 ```bash
 npx -y charter-mcp@0.15.0 fetch https://example.com --wait 180

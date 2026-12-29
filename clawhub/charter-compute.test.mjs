@@ -49,3 +49,8 @@ test('every command and flag the skill shows is one the command line takes', () 
     }
   }
 });
+
+test('the skill only promises a hidden exit on an offer with hiddenEgress', () => {
+  const fetch = skill.slice(skill.indexOf('## Fetch pages'), skill.indexOf('## ', skill.indexOf('## Fetch pages') + 1));
+  assert.match(fetch, /hiddenEgress/, 'fetch does not promise the Anyone exit unconditionally');
+});
