@@ -22,6 +22,13 @@ export interface HostHttpDeps extends HostDeps {
 export function hostHttpApp(deps: HostHttpDeps): express.Express {
   const app = express();
   app.disable('x-powered-by');
+  // Node keeps the first Host and passes over the rest; a request that names it twice could be read as
+  // going to either, so it is refused, as the Rattle host refuses it (RFC 9110).
+  app.use((req, res, next) => {
+    const hosts = req.rawHeaders.filter((name, i) => i % 2 === 0 && name.toLowerCase() === 'host').length;
+    if (hosts > 1) return void res.status(400).json({ error: 'bad_request' });
+    next();
+  });
   // rawJson is the only body parser: the door signature covers the raw body, which it records.
   const door = [rawJson, requireDoor(deps.door, deps.origin, deps.now)];
 
