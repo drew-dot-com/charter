@@ -79,6 +79,8 @@ export const USDC_BASE = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 export function validateRequest(body: unknown): { ok: true; sshKeys: string[]; image: Allowance['image'] } | { ok: false; error: string } {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return { ok: false, error: 'body must be a JSON object' };
   const b = body as Record<string, unknown>;
+  // A misspelt field (`imag`) would otherwise mint an approval link for the default image.
+  for (const k of Object.keys(b)) if (k !== 'sshKeys' && k !== 'image') return { ok: false, error: `unknown field ${k}` };
   const image = b.image === undefined ? 'charter-home' : b.image;
   if (image !== 'charter-home' && image !== 'charter-hermes') return { ok: false, error: 'image must be charter-home or charter-hermes' };
   const keys = normalizeSshKeys(b.sshKeys);

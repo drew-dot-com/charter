@@ -104,6 +104,9 @@ test('validateRequest takes keys and defaults the image', () => {
   if (v.ok) assert.equal(v.image, 'charter-home');
   assert.equal(validateRequest({ sshKeys: [KEY], image: 'x' }).ok, false);
   assert.equal(validateRequest({ sshKeys: [KEY], image: 'charter-hermes' }).ok, true);
+  // A misspelt field is refused, not dropped: `imag` would mint an approval link for the default
+  // charter-home, and the owner would sign a spend permission for a home image they did not ask for.
+  assert.equal(validateRequest({ sshKeys: [KEY], imag: 'charter-hermes' }).ok, false);
   // Nine real keys: the refusal is the count, not the key bytes.
   const keyN = (i: number) => {
     const field = (b: Buffer) => {
