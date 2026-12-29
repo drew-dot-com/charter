@@ -44,6 +44,17 @@ test('reads a leading-dot decimal as its own number, not the digits after the do
   assert.deepEqual(run('And the total is...5 leases.', { facts: sheet }), []);
 });
 
+test('a percent is its own number, not the count before it', () => {
+  const sheet: FactSheet = { facts: [{ id: 'f', text: '50 homes are listed.' }], txLinks: [], mentionable: [] };
+  rej('50% of homes are full.', 'number not in the facts: 50%', { facts: sheet });
+  rej('50 % of homes are full.', 'number not in the facts: 50%', { facts: sheet });
+  rej('50 percent of homes are full.', 'number not in the facts: 50%', { facts: sheet });
+  assert.deepEqual(run('50 homes are listed.', { facts: sheet }), []);
+  const pctSheet: FactSheet = { facts: [{ id: 'f', text: '50 percent of homes are full.' }], txLinks: [], mentionable: [] };
+  assert.deepEqual(run('50% of homes are full.', { facts: pctSheet }), []);
+  rej('50 homes are listed.', 'number not in the facts: 50', { facts: pctSheet });
+});
+
 test('rejects every dash code point and --', () => {
   for (const d of ['\u2012', '\u2013', '\u2014', '\u2015', '--']) rej(`a ${d} b`, 'contains a dash');
 });
