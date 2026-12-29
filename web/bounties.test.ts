@@ -41,6 +41,8 @@ test('a recurring bounty shows its period, places left, next opening and limits'
   assert.match(h, /1 of 2 places left/);
   assert.match(h, /Next period opens 2027-01-11 00:00 UTC/);
   assert.match(h, /144 paid hours/);
+  assert.match(h, /A wallet and a home are each paid once a period/);
+  assert.match(h, /The wallet that claims must itself have paid for the home/);
   assert.match(h, /24\.00 USDC in all/);
   assert.equal(h.includes('slots left'), false);
   assert.equal(h.includes('—'), false);

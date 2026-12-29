@@ -35,7 +35,7 @@ function renderPeriod(b: BountyRow, r: NonNullable<BountyRow['recurring']>): str
     p ? `Period ${esc(p.number)} of ${esc(r.maxPeriods)}: ${utc(p.opensAt)} to ${utc(p.endsAt)} UTC. ${esc(p.placesLeft)} of ${esc(r.takersPerPeriod)} places left.` : '',
     p && c && c.number !== p.number ? `Claims sent now count for period ${esc(c.number)} (${places(c.placesLeft)}), until ${utc(c.claimBy)} UTC.` : '',
     typeof b.nextPeriodOpensAt === 'number' ? `${p ? 'Next' : 'First'} period opens ${utc(b.nextPeriodOpensAt)} UTC.` : '',
-    `A wallet is paid once a period, for a home it kept paid: ${esc(r.minPaidHours)} paid hours in the ${esc(r.periodDays)} days. A place is held by a claim, not by starting the work. At most ${esc(r.capUsdc)} USDC in all, ${esc(r.paidUsdc)} paid so far.`,
+    `A wallet and a home are each paid once a period. The wallet that claims must itself have paid for the home: ${esc(r.minPaidHours)} paid hours in the ${esc(r.periodDays)} days. A place is held by a claim, not by starting the work. At most ${esc(r.capUsdc)} USDC in all, ${esc(r.paidUsdc)} paid so far.`,
   ];
   return lines.filter((l) => l !== '').map((l) => `<p>${l}</p>`).join('');
 }
