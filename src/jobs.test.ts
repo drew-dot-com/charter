@@ -97,6 +97,15 @@ test('normalizeSshKeys takes ecdsa-sha2-nistp384 and ecdsa-sha2-nistp521', () =>
   assert.deepEqual(normalizeSshKeys([p384, p521]), [p384, p521]);
 });
 
+test('normalizeSshKeys refuses an ECDSA point off the curve', () => {
+  // The real keys above with the last point byte flipped: right shape, off the curve, refused by sshd.
+  for (const k of [
+    'ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBHt7GpVzPt4+kVo4+9CGPk+wIaaZDudWGnoHtwR/EcQQPaQqUn4/HnOLlNohJjDLYMSwjzL7hkxYWsLX81tAiNA=',
+    'ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBIdXcrG70OPBH05TgwIFmC7Hh9kLC1pj+orv+iFBvwqxWTvJTMhUhOvclTkF1rW9V7OF+m3ALzHnqQ3twOj7uxnLuhGNv84fDKJp9gTTOLfQtrnZT+6LHKZF+LOxeXTEQA==',
+    'ecdsa-sha2-nistp521 AAAAE2VjZHNhLXNoYTItbmlzdHA1MjEAAAAIbmlzdHA1MjEAAACFBAEWmD1VJvYj3EzGNF3rfXPr+6q1I2OGmhnFh+rTtGqt+M61Ke8fpouy0qkq4CH9EMbf0o+6yWXV3+3oC3TTM68MBwAF0YuVdaK8S6sk/9LhwWqFBXF5O+HVl09X5Yra2rdAMkYKduBc33+scc8pDRmyrwyV7kfAg6+AIcz677eFS65OFA==',
+  ]) assert.equal(normalizeSshKeys([k]), null, k.split(' ')[0]);
+});
+
 test('normalizeSshKeys without the blob check takes keys the strict check refuses (host restart)', () => {
   // A live home opened with a junk key before the blob check: the host re-validates the stored job on
   // every create, including a restart, so the legacy shape must still pass it.
