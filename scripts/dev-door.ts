@@ -17,8 +17,22 @@ import type { Lease, Offer } from '../src/types.js';
 import { listedRegistry } from '../src/tenant/test-host.js';
 import { SAMPLE_JPEG_BASE64 } from './dev-door-sample.js';
 
-const port = Number(process.env.DEV_DOOR_PORT ?? 8787);
-const intervalSeconds = Math.max(12, Number(process.env.DEV_INTERVAL_SECONDS ?? 30));
+function refuseEnv(name: string, value: string, want: string): never {
+  console.error(`${name}=${value} is not ${want}; refusing to start the dev door on a guess`);
+  process.exit(2);
+}
+const rawPort = process.env.DEV_DOOR_PORT ?? '8787';
+const port = /^\d+$/.test(rawPort) && Number(rawPort) >= 1 && Number(rawPort) <= 65_535
+  ? Number(rawPort)
+  : refuseEnv('DEV_DOOR_PORT', rawPort, 'a port from 1 to 65535');
+const rawInterval = process.env.DEV_INTERVAL_SECONDS ?? '30';
+const intervalSeconds = Number.isFinite(Number(rawInterval)) && Number(rawInterval) > 0
+  ? Math.max(12, Number(rawInterval))
+  : refuseEnv('DEV_INTERVAL_SECONDS', rawInterval, 'a positive number of seconds');
+// Only DEV_RATTLE=1 adds the Rattle offer: DEV_RATTLE=0 is off, not a truthy string.
+const rawRattle = process.env.DEV_RATTLE;
+if (rawRattle !== undefined && rawRattle !== '0' && rawRattle !== '1') refuseEnv('DEV_RATTLE', rawRattle, '0 or 1');
+const devRattle = rawRattle === '1';
 /** Intervals the fake job runs for. */
 const JOB_INTERVALS = 3;
 const BOOT_MS = 2_000;
@@ -35,7 +49,7 @@ const offer = (id: string, key: string, cpu: number, memoryMiB: number, hiddenHo
 const OFFERS = [
   offer('small', 'ab', 1, 1024, true, ['charter-job-fetch', 'charter-job-python', 'charter-home', 'charter-hermes']),
   offer('medium', 'cd', 2, 4096, false, ['charter-job-fetch', 'charter-home']),
-  ...(process.env.DEV_RATTLE ? [{ ...offer('large', 'ef', 8, 16384, false, ['charter-job-rattle', 'charter-rattle-home']), tickPrice: 300_000n, rattle: ['run' as const, 'prove' as const] }] : []),
+  ...(devRattle ? [{ ...offer('large', 'ef', 8, 16384, false, ['charter-job-rattle', 'charter-rattle-home']), tickPrice: 300_000n, rattle: ['run' as const, 'prove' as const] }] : []),
 ];
 const RUN_PY = join(dirname(fileURLToPath(import.meta.url)), '..', 'jobs', 'python', 'run.py');
 
