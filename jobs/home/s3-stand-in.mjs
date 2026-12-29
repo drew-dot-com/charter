@@ -107,7 +107,9 @@ export function connectProxy({ route = (h) => h } = {}) {
   });
   server.on('connect', (req, socket, head) => {
     seen.push(req.url);
-    const [host, port] = req.url.split(':');
+    const authority = /^\[(.+)\]:(\d+)$/.exec(req.url) ?? /^(.+):(\d+)$/.exec(req.url);
+    if (!authority) return socket.destroy();
+    const [, host, port] = authority;
     const out = connect(Number(port), route(host), () => {
       socket.write('HTTP/1.1 200 OK\r\n\r\n');
       out.write(head);
