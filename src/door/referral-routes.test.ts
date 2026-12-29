@@ -105,7 +105,7 @@ async function start(o: Opts = {}) {
   const post = (path: string, body: unknown, payer = PAYER) =>
     fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-test-payer': payer }, body: JSON.stringify(body) });
   return {
-    base, dir, ledger, store, log, storeFile, host, settle, post,
+    base, dir, ledger, store, log, storeFile, host, settle, post, clock,
     get: (path: string) => fetch(base + path),
     close: () => void server.close(),
     rent: (b: Record<string, unknown>, payer?: string) => post('/v1/rent', { offerId: OFFER_ID, urls: URLS, ...b }, payer),
@@ -113,6 +113,9 @@ async function start(o: Opts = {}) {
     tick: (leaseId: string, index: number, payer?: string) => post(`/v1/leases/${leaseId}/ticks`, { index }, payer),
   };
 }
+
+/** Past the paid time of a home rented for an hour or two: the door opens no second lease before. */
+const HOURLONG = 3 * 3_600_000;
 
 type Door = Awaited<ReturnType<typeof start>>;
 async function withDoor(o: Opts, run: (d: Door) => Promise<void>): Promise<void> {
@@ -289,11 +292,13 @@ test('a home is bound to the referral of its first paid hour, and every later ho
     assert.equal(first.referral, A);
     assert.equal(d.store.homeReferrer(HOME), A);
     assert.equal(d.store.get(A)!.earned, 700n);
+    d.clock.t += HOURLONG;
     const named = (await (await d.rentHome({ referral: B })).json()) as { leaseId: string; referral?: string };
     assert.equal(named.referral, A, 'the bound address, not the one named');
     assert.equal(d.ledger.get(named.leaseId)!.referral, B, 'the lease keeps what was named');
     assert.equal(d.store.get(A)!.earned, 1400n);
     assert.equal(d.store.get(B), undefined);
+    d.clock.t += HOURLONG;
     const none = (await (await d.rentHome()).json()) as { leaseId: string; referral?: string };
     assert.equal(none.referral, A);
     assert.equal(d.store.get(A)!.earned, 2100n);
@@ -304,6 +309,7 @@ test('a home is bound to the referral of its first paid hour, and every later ho
 test('a home with a paid hour and no binding cannot be bound by a request; an operator binding earns from then on', async () => {
   await withDoor({}, async (d) => {
     assert.equal((await d.rentHome()).status, 200);
+    d.clock.t += HOURLONG;
     const r = await d.rentHome({ referral: A });
     assert.equal(r.status, 200);
     const j = (await r.json()) as { leaseId: string; referral?: string };
@@ -325,6 +331,7 @@ test('a paid hour scans the ledger for the home\'s first paid hour only when the
     assert.equal((await d.tick(plain.leaseId, 1)).status, 200);
     assert.equal(scans, 0, 'no referral on the lease: no scan');
     d.store.setHome(HOME, A);
+    d.clock.t += HOURLONG;
     const named = (await (await d.rentHome({ referral: B })).json()) as { leaseId: string };
     scans = 0;
     assert.equal((await d.tick(named.leaseId, 1)).status, 200);

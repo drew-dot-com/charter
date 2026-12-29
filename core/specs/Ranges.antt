@@ -1,0 +1,73 @@
+-- Kind 2: one price per tick across attempts, restarts and channels.
+--
+-- The door writes down which tick owns each part of a channel's total (src/door/tick-ranges.ts). Before it signs one more
+-- voucher for a tick, it asks this: given what the tick owns elsewhere and its parts of this channel so far, does the tick
+-- still own no more than its price once the voucher is signed? A part (from, to] is every amount above `from`, up to `to`.
+
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, leb, length, ltb, max, min, true, ℕ, ◌&&◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.job.types use Big, Late, Many, Order, Price, Ranged, Take
+
+-- One question, without its id. `mine` is the tick's parts of this channel, each as two numbers: from1 to1 from2 to2 ...
+pub record Question : Type 0 where
+  pub price : ℕ
+  -- What the tick owns in the host's other channels.
+  pub elsewhere : ℕ
+  -- The most any voucher on this channel is signed on top of: what is charged, or booked as spent.
+  pub floor : ℕ
+  -- The voucher about to be signed.
+  pub voucher : ℕ
+  -- Not 0 when a later tick of the same lease is already on record.
+  pub late : ℕ
+  pub mine : List ℕ
+
+abbrev pub question : (price elsewhere floor voucher late : ℕ) → List ℕ → Question
+question price elsewhere floor voucher late mine = record {
+  price = price; elsewhere = elsewhere; floor = floor; voucher = voucher; late = late; mine = mine
+}
+
+-- The parts are well ordered: each from < to, each starts at or after the end of the one before, and none is left half.
+abbrev pub ordered_after : (last : ℕ) → List ℕ → Bool
+ordered_after _ [] = true
+ordered_after _ [ _ ] = false
+ordered_after last (from ∷ to ∷ rest) = leb last from && ltb from to && ordered_after to rest
+
+abbrev pub ordered : List ℕ → Bool
+ordered mine = ordered_after 0 mine
+
+-- The size of the part (a, b] without (floor, voucher]: its size less that of their overlap.
+abbrev pub kept : (floor voucher a b : ℕ) → ℕ
+kept floor voucher a b = (b - a) - (min b voucher - max a floor)
+
+-- The size of all the parts without (floor, voucher].
+abbrev pub left : (floor voucher : ℕ) → List ℕ → ℕ
+left _ _ [] = 0
+left _ _ [ _ ] = 0
+left floor voucher (a ∷ b ∷ rest) = kept floor voucher a b + left floor voucher rest
+
+-- What the tick owns in this channel once the voucher is signed: its parts without (floor, voucher], and (floor, voucher].
+abbrev pub owned : Question → ℕ
+owned q = left q.floor q.voucher q.mine + (q.voucher - q.floor)
+
+-- At most 8 parts.
+abbrev pub MANY : ℕ
+MANY = 16
+
+abbrev pub decide : Question → Ranged
+decide q =
+    cond (eqb q.late 0)
+      (cond (ltb MANY (length q.mine)) Many
+        (cond (ordered q.mine)
+          (cond (ltb (q.elsewhere + owned q) (2 ^ 64))
+            (cond (leb (q.elsewhere + owned q) q.price) (Take (owned q)) Price)
+            Big)
+          Order))
+      Late
+
+-- The rule itself: a tick may own `owned` only when no later tick is on record, its parts are well ordered and at most 8,
+-- and with what it owns elsewhere that is at most its price.
+abbrev pub Owned : Question → (owned : ℕ) → Type 0
+Owned q owned =
+    (q.late ≡ 0) × (ordered q.mine ≡ true) × (length q.mine ≤ MANY)
+    × (owned ≡ left q.floor q.voucher q.mine + (q.voucher - q.floor))
+    × (q.elsewhere + owned ≤ q.price)

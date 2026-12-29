@@ -1,0 +1,32 @@
+{
+  "name": "charter-vercel-ai-sdk-example",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A Vercel AI SDK agent that rents a Charter Linux home through charter-mcp.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "rent": "tsx src/rent-home.ts",
+    "offers": "npx -y charter-mcp@0.10.0 offers",
+    "wallet": "npx -y charter-mcp@0.10.0 wallet",
+    "test": "node --test --import tsx 'test/**/*.test.ts'",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": "4.0.120",
+    "@ai-sdk/mcp": "2.0.115",
+    "@ai-sdk/openai": "4.0.134",
+    "@ai-sdk/openai-compatible": "3.0.105",
+    "ai": "7.1.5",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@types/node": "22.20.8",
+    "tsx": "4.23.16",
+    "typescript": "7.0.2"
+  }
+}

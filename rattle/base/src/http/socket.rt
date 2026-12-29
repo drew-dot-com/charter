@@ -1,0 +1,223 @@
+//! What the server and the client do with a socket: connect it, read it and write it, each until a time that the caller
+//! gives, and take the head or the chunks of a message from what comes.
+
+use std::io::{self, ErrorKind, Read, Write};
+use std::mem;
+use std::net::{SocketAddr, TcpStream};
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::linux;
+use std::os::unix::net::UnixStream;
+use std::time::{Duration, Instant};
+
+use super::body::{BodyBad, Chunks};
+
+/// Why what was wanted did not come.
+#[derive(Clone, Copy)]
+pub enum Stop {
+    /// The other side said that it sends no more.
+    End,
+    /// It left in another way, or the time is over.
+    Gone,
+    /// As many bytes came as a head may have, and no blank line.
+    Endless,
+    /// The chunks were refused.
+    Body(BodyBad),
+}
+
+// ---- Time
+
+/// The time that is `ms` from now.
+#[unconfined]
+pub fn after(ms: u64) -> Result<Instant, Stop> {
+    let Ok(now) = Instant::try_now() else { return Err(Stop::Gone); };
+    match now.checked_add(Duration::from_millis(ms)) {
+        Some(it) => Ok(it),
+        None => Err(Stop::Gone),
+    }
+}
+
+/// How long it is until then, for a timeout of the socket, which can't be 0. `Gone` once the time has come.
+#[unconfined]
+fn left(until: Instant) -> Result<Duration, Stop> {
+    let Ok(now) = Instant::try_now() else { return Err(Stop::Gone); };
+    let left = until.saturating_duration_since(now);
+    if left.is_zero() {
+        return Err(Stop::Gone);
+    }
+    let least = Duration::from_millis(1);
+    Ok(if left < least { least } else { left })
+}
+
+// ---- Connecting
+
+/// A connection to a loopback address and a port, such as `127.0.0.1:80` or `[::1]:80`. Any other address is refused, since
+/// nothing here has TLS, and so is a name: to look one up takes time that nothing here could bound.
+#[unconfined]
+pub fn connect_tcp(address: &str, until: Instant) -> Result<TcpStream, Stop> {
+    let Ok(address) = address.parse::<SocketAddr>() else { return Err(Stop::Gone); };
+    // `::ffff:127.0.0.1` is 127.0.0.1 too.
+    if !address.ip().to_canonical().is_loopback() {
+        return Err(Stop::Gone);
+    }
+    let Ok(stream) = TcpStream::connect_timeout(&address, left(until)?) else { return Err(Stop::Gone); };
+    if stream.set_nodelay(true).is_err() {
+        return Err(Stop::Gone);
+    }
+    Ok(stream)
+}
+
+/// A connection to a Unix socket, by its path. It is a `TcpStream` in name only: to read, to write and to set a timeout are
+/// the same calls on any socket.
+///
+/// `UnixStream::connect` waits without end when as many wait to be accepted as may. Linux ends that wait at the timeout
+/// for writing, so this sets it before it connects.
+#[unconfined]
+pub fn connect_unix(path: &str, until: Instant) -> Result<TcpStream, Stop> {
+    // With the zero at its end it has at most 108 bytes. One that starts with a zero would be no file.
+    if path.len() == 0 || path.len() > 107 || path.as_bytes().contains(&0) {
+        return Err(Stop::Gone);
+    }
+    // `sockaddr_un`: AF_UNIX as 2 bytes, and the path.
+    let mut address: Vec<u8> = Vec::new();
+    address.extend_from_slice(&[1, 0]);
+    address.extend_from_slice(path.as_bytes());
+    address.push(0);
+    let Some((stream, descriptor)) = unix_socket() else { return Err(Stop::Gone); };
+    loop {
+        if stream.set_write_timeout(Some(left(until)?)).is_err() {
+            return Err(Stop::Gone);
+        }
+        match linux::connect(descriptor, Some(address.as_slice()), address.len() as u32) {
+            0 => return Ok(stream),
+            // EINTR: a signal ended it.
+            -4 => {}
+            _ => return Err(Stop::Gone),
+        }
+    }
+}
+
+/// A Unix socket that is not connected yet, and its descriptor. Rattle's library makes only connected ones, and its way from
+/// a descriptor to a stream, `from_raw_fd`, may panic. So this takes a stream that is there, and puts the new socket in its
+/// place.
+#[unconfined]
+fn unix_socket() -> Option<(TcpStream, u32)> {
+    let Ok((placeholder, _)) = UnixStream::pair() else { return None; };
+    let stream = TcpStream::from(OwnedFd::from(placeholder));
+    let Ok(descriptor) = u32::try_from(stream.as_raw_fd()) else { return None; };
+    // AF_UNIX, and SOCK_STREAM with SOCK_CLOEXEC.
+    let Ok(made) = u32::try_from(linux::socket(1, 0x80001, 0)) else { return None; };
+    // Only `stream` owns the first descriptor, and only this function the second. The flag is O_CLOEXEC.
+    let moved = unsafe { linux::dup3(made, descriptor, 0x80000) };
+    unsafe { linux::close(made) };
+    if moved < 0 { None } else { Some((stream, descriptor)) }
+}
+
+// ---- Reading and writing
+
+/// Adds what comes next to `buffer`, at least one byte.
+///
+/// After a write that failed, `End` may be a reset: Linux tells of a reset once, and that write was told.
+#[unconfined]
+pub fn read_some(mut stream: &TcpStream, buffer: &mut Vec<u8>, until: Instant) -> Result<(), Stop> {
+    let mut room = [0; 8192];
+    loop {
+        if stream.set_read_timeout(Some(left(until)?)).is_err() {
+            return Err(Stop::Gone);
+        }
+        match stream.read(&mut room) {
+            Ok(0) => return Err(Stop::End),
+            Ok(count) => {
+                buffer.extend_from_slice(room.split_at(count).0);
+                return Ok(());
+            }
+            Err(error) if !is_passing(&error) => return Err(Stop::Gone),
+            Err(_) => {}
+        }
+    }
+}
+
+/// Writes all the bytes. The error is how many Linux took before the other side left or the time was over: with 0, none of
+/// them can have reached it.
+#[unconfined]
+pub fn write_by(mut stream: &TcpStream, bytes: &[u8], until: Instant) -> Result<(), usize> {
+    let mut rest = bytes;
+    while rest.len() > 0 {
+        let written = bytes.len().saturating_sub(rest.len());
+        let Ok(left) = left(until) else { return Err(written); };
+        if stream.set_write_timeout(Some(left)).is_err() {
+            return Err(written);
+        }
+        match stream.write(rest) {
+            Ok(0) => return Err(written),
+            Ok(count) => rest = rest.split_at(count).1,
+            Err(error) if !is_passing(&error) => return Err(written),
+            Err(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// Whether the call may be made again: a signal ended it, or its timeout did, and then the time that is left says more.
+fn is_passing(error: &io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock)
+}
+
+// ---- The parts of a message
+
+/// Takes a head with its blank line from `buffer`, and from the connection until it is whole. It stops at `most` bytes
+/// without a blank line, but the head may be longer if its end came with the bytes that passed `most`.
+#[unconfined]
+pub fn take_head(stream: &TcpStream, buffer: &mut Vec<u8>, most: usize, until: Instant) -> Result<Vec<u8>, Stop> {
+    let mut looked = 0;
+    loop {
+        if let Some(end) = blank_line(buffer.as_slice(), looked) {
+            return Ok(take(buffer, end));
+        }
+        if buffer.len() >= most {
+            return Err(Stop::Endless);
+        }
+        looked = buffer.len().saturating_sub(3);
+        read_some(stream, buffer, until)?;
+    }
+}
+
+/// Takes a body in chunks. Each byte leaves the buffer once, so what is read again is at most the start of a line.
+#[unconfined]
+pub fn take_chunks(stream: &TcpStream, buffer: &mut Vec<u8>, limit: usize, until: Instant) -> Result<Vec<u8>, Stop> {
+    let mut chunks = Chunks::new(limit);
+    loop {
+        let (used, is_whole) = match chunks.add(buffer.as_slice()) {
+            Ok(it) => it,
+            Err(bad) => return Err(Stop::Body(bad)),
+        };
+        let _ = take(buffer, used);
+        if is_whole {
+            return Ok(chunks.body);
+        }
+        read_some(stream, buffer, until)?;
+    }
+}
+
+/// Where the first blank line ends, with the end of the line before it.
+pub fn head_end(bytes: &[u8]) -> Option<usize> {
+    blank_line(bytes, 0)
+}
+
+/// Where the first blank line ends that starts at `from` or later, with the end of the line before it.
+fn blank_line(bytes: &[u8], from: usize) -> Option<usize> {
+    let mut i = from;
+    while i < bytes.len() && bytes.len() - i >= 4 {
+        if bytes[i] == b'\r' && bytes[i + 1] == b'\n' && bytes[i + 2] == b'\r' && bytes[i + 3] == b'\n' {
+            return Some(i + 4);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The first `count` bytes, which leave the buffer. All of them if there are fewer.
+pub fn take(buffer: &mut Vec<u8>, count: usize) -> Vec<u8> {
+    let count = if count < buffer.len() { count } else { buffer.len() };
+    let rest = buffer.split_off(count);
+    mem::replace(buffer, rest)
+}

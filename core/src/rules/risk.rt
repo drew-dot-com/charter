@@ -1,0 +1,37 @@
+//! Kind 11: what the door has at risk in its hosts' channels. What the rule means is specs/Risk.antt.
+
+use crate::Risked;
+
+/// The rule. `before` is the total of the hosts already counted, and `pairs` two numbers for each host counted now: what
+/// the door has deposited with it and not withdrawn, and what it has charged.
+#[total]
+pub fn decide(before: u64, pairs: &[u64]) -> Risked
+    ensures decides { result ≡ specs.decide_risk before pairs.now }
+    ensures counts { (total : ℕ) → result ≡ types.Risk total → specs.Counts before pairs.now total }
+{
+    let Some(total) = total_of(before, pairs) else {
+        return Risked::RiskBig;
+    };
+    Risked::Risk(total)
+}
+
+/// `before` and what is at risk with every host of `pairs`, or None when that is 2^64 or more.
+#[total]
+fn total_of(before: u64, pairs: &[u64]) -> Option<u64>
+    ensures some { (n : ℕ) → result ≡ Some n → n ≡ before + specs.at_risk pairs.now }
+    ensures none { result ≡ None → 2 ^ 64 ≤ before + specs.at_risk pairs.now }
+{
+    let mut rest = pairs;
+    let mut sum: u64 = before;
+    while rest.len() >= 2 {
+        let deposited = rest[0];
+        let charged = rest[1];
+        let risk = if deposited > charged { deposited - charged } else { 0 };
+        if risk > u64::MAX - sum {
+            return None;
+        }
+        sum = sum + risk;
+        rest = rest.split_at(2).1;
+    }
+    Some(sum)
+}

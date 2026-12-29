@@ -1,6 +1,6 @@
 ---
 name: renting-charter-compute
-description: "Rent compute on Charter and pay for it over x402 in USDC on Base, with the `charter` CLI or any x402 client: read the offers, open a lease, pay it one interval at a time, read its state and collect the job's output. Covers the python job (your script, no network), the fetch job (page texts and screenshots) and the home (a box with a kept disk, plain SSH in, renewed from inside; or the same home with Hermes Agent preinstalled). Hosts are run by independent operators Charter does not vet. Use when asked to run a script or fetch pages on a Charter machine, to rent a home or a box to live in, or to read what Charter offers. Reads are free; every tick is paid."
+description: "Rent compute on Charter and pay for it over x402 in USDC on Base, with the `charter` CLI or any x402 client: read the offers, open a lease, pay it one interval at a time, read its state and collect the job's output. Covers the python job (your script, no network), the Rattle job (a crate built, proved and run, on a host that offers it), the fetch job (page texts and screenshots) and the home (a box with a kept disk, plain SSH in, renewed from inside; or the same home with Hermes Agent preinstalled). Hosts are run by independent operators Charter does not vet. Use when asked to run a script or fetch pages on a Charter machine, to rent a home or a box to live in, or to read what Charter offers. Reads are free; every tick is paid."
 ---
 
 # Renting Charter compute
@@ -66,12 +66,24 @@ host is listed: do not retry in a loop.
 
 ## 2. The job
 
-One of three, as the open body (the CLI builds it from its flags):
+One of four, as the open body (the CLI builds it from its flags):
 
 - **Python**: `{"python": {"script": "<Python 3 source>"}}`, at most 8 KiB of UTF-8. It runs once with
   NumPy and no network, so it must print what it wants returned. The output is `{"kind": "python",
   "exitCode", "signal", "timedOut", "seconds", "stdout", "stderr", "stdoutTruncated",
   "stderrTruncated"}`. CLI: `--python job.py`.
+- **Rattle**: `{"rattle": {"files": {"src/main.rt": "...", "proofs/Lib.antt": "..."}, "prove"?}}`, one crate of
+  [Rattle](https://github.com/anthropics/rattle), Anthropic's research-preview language with proofs, built, proved (unless
+  `prove` is `false`) and run. Only an offer with `prove` in its `rattle` list takes it, proved or not; with none, stop. It
+  can cost far more an hour than `CHARTER_MAX_TICK` allows: ask your operator before raising that, and for this command
+  only. At most 64 files and 64 KiB: `.rt` or `.rs` under `src/` with one root, `src/main.rt` or `src/main.rs`, and
+  `.antt` under `specs/`, `proofs/` or `lemmas/`. The crate is always called `job` (proofs import `Rattle.job.specs`,
+  `Rattle.job.crate.needs`); only `core` and `std`, no network, no foreign code, no axioms; `#[test]` functions are not
+  proved or run. A crate with a contract needs `proofs/Lib.antt` with the line
+  `pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic`. The output is `{"kind": "rattle",
+  "status", "prove", "built", "proved", "seconds", "axioms", "log", "program", "programBytes", "run"}`; a refused proof is
+  a normal result, and `log` says why. It is what Rattle reported, as a host sent it, not a security guarantee. CLI:
+  `--rattle <crate folder> [--unproved]`.
 - **Fetch**: `{"urls": ["https://example.com"]}`, 1 to 5 http(s) URLs. A headless browser loads each
   (through a hidden exit on an offer with `hiddenEgress`); the output is `{"pages": [{"url", "text",
   "jpegBase64"}]}`, text capped at 32 KiB a page. CLI: `--urls a,b`.
@@ -94,7 +106,8 @@ CHARTER_KEY_FILE=~/.charter/payer.key charter rent --python job.py --max-interva
 It opens, pays tick 0, pays each later tick half an interval before the paid time ends, up to
 `--max-intervals`, and prints one line: `{"leaseId", "state", "paidIntervals", "spent", "output"?}`.
 Exit 0 when the lease ended `done` or ran its ticks, 1 when it closed. `references/lease-loop.sh
-<body.json> <max-intervals> [offerId]` does the same from an open body.
+<body.json> <max-intervals> [offerId]` does the same from an open body, but for a Rattle job: use
+`charter rent --rattle` for that.
 
 Over HTTP, in one paid call:
 
@@ -116,7 +129,8 @@ body, `offerId` required) and pay tick 0 within 90 seconds at `POST /v1/leases/<
 Ticks are `POST /v1/leases/<leaseId>/ticks` with `{"index": n}`, from 0, in order, each paid. Pay the
 next one halfway through the paid interval and count from when you sent it: the host gives 10 seconds
 of grace. A paid tick answers `{"paidIntervals", "paidThrough", "duplicate"}`; `paidThrough` is epoch
-ms. To pay ahead, send the next indexes now, one request each. To stop, stop paying: the lease closes
+ms. To pay ahead, send the next indexes now, one request each. A home with nothing to do can sleep instead
+("Sleep" below). To stop, stop paying: the lease closes
 `missed_tick` at the end of the paid time, and nothing more is owed. Nothing paid is refunded.
 
 With the CLI: `charter renew --lease <leaseId> --max-intervals <n>` pays from the host's count of paid
@@ -162,7 +176,7 @@ may also publish `access.onion` (`<56 chars>.anyone`, port 22), which needs an A
 leaves only through the host's Anyone client (slow, sometimes refused).
 
 **The disk and the keys.** The key set is the home's identity: the same keys open the same disk and
-port; there is no key rotation. A home that paid a tick is kept 7 days after its lease closes. Anyone
+port; there is no key rotation. A home that paid a tick is kept after its lease closes: 7 days once the home has paid 24 hours in all, 1 day before that. Anyone
 with your public keys can open your home and hold it, though not enter it (`home_in_use`). The host's
 operator can read the disk: secrets go in over `scp`, never through Charter.
 
@@ -172,7 +186,15 @@ an empty home elsewhere. Once the door has dropped that host, `--offer <another 
 fresh, empty home on purpose.
 
 **Uptime.** No figure. Expect restarts: the disk survives, processes do not, so put what must run in
-`boot.sh`. Pay the next tick half an hour early. A closed home keeps its disk and port for 7 days.
+`boot.sh`. Pay the next tick half an hour early. A closed home keeps its disk and port: 7 days once the home has paid 24 hours in all, 1 day before that.
+
+**Sleep.** On a host whose offer has `home.sleep`, `POST /v1/leases/<leaseId>/sleep` (free) stops the box,
+keeps the disk, port and SSH host key, and makes one paid hour last 12. The body is `{}` (until you wake it),
+`{"wakeAt": <epoch ms>}` (once), or `{"wakeAt", "everyMinutes", "awakeMinutes"}` (a repeat);
+`POST /v1/leases/<leaseId>/wake` wakes it now. With the CLI: `charter sleep <leaseId> --wake-in 8h [--every 1d
+--awake 1h]` and `charter wake <leaseId>`. Pay the hours ahead first (`409 not_enough_paid` says how many).
+Programs and memory stop, so `boot.sh` must start what you need. A web request does not wake a home, a wake can
+be late on a full host, and a grant home cannot sleep.
 
 **Paying from inside.** The first open and tick come from outside. Then the box pays its own rent:
 
@@ -184,13 +206,21 @@ charter-x402 renew --max-intervals 720   # one exact payment an hour, 30 minutes
 or, in a `charter-hermes` box, `CHARTER_KEY_FILE=~/.charter/payer.key charter renew --lease
 "$CHARTER_LEASE_ID" --max-intervals <n>`. Either wallet needs USDC on Base and nothing else.
 
+**Backing up, and moving host.** `charter-x402 backup` encrypts the home's files in the home and sends them to the renter's own
+S3-compatible storage; `charter-x402 restore` puts them back in a home on any host. Settings go in `~/.charter/backup.env`
+(mode 600): `CHARTER_BACKUP_URL=https://<endpoint>/<bucket>/<folder>`, `CHARTER_BACKUP_KEY_ID`, `CHARTER_BACKUP_KEY_SECRET`,
+`CHARTER_BACKUP_PASSWORD`. Tell your operator to keep the password outside the home: without it the backup is lost. The
+host's operator can read it while it is there. `--every 6h` in `boot.sh` repeats it. The wallet is not saved. To move, open a home
+with a new SSH key and another host's `offerId`, stop the old one, then restore. Details: https://charterhome.dev/agents#backup.
+
 **A Hermes home.** `--image charter-hermes` (or `"image": "charter-hermes"`) has Hermes Agent and the
 `charter` CLI preinstalled. Its default boot makes `~/.charter/payer.key`, writes the address to
 `~/.charter/payer.address`, runs `charter renew` in a loop, and starts `hermes gateway run` once
 `~/.hermes/.env` exists (bring it over `scp`). Fund `payer.address` with USDC on Base. Details:
 https://charterhome.dev/agents#hermes.
 
-**What to tell your operator.** A home costs 720 ticks at its host's price for 30 days, in a wallet
+**What to tell your operator.** A home costs 720 ticks at its host's price for 30 days awake, as few
+as 60 asleep on a host that offers sleep, in a wallet
 holding USDC on Base. The host is run by an independent operator who can read the disk, so the
 operator decides which secrets go in.
 

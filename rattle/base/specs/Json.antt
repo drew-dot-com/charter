@@ -1,0 +1,190 @@
+-- What JSON is, for src/json.rt: how a value is written, and which values are well formed.
+--
+-- A text, a string and a key are each a list of bytes. `Items` is what an array holds, and `Members` what an object
+-- holds.
+
+from Prim.Native.Nat use max
+pub from Rattle.core.specs.Numbers.Decimal use of_integer
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.job.types use
+    Arr, Fraction, Int, Mark, Minus, Null, Obj, Point, Power, Raw, Sign, Start, Str, Whole, Zero,
+    Bool as Truth, base-json-Json as Json, base-json-Json-Obj-pair as Member,
+    base-json-Json-Obj-pair-list as Members, base-json-Json-Obj-pair-list-cons as Members-cons,
+    base-json-Json-Obj-pair-list-nil as Members-nil, base-json-Json-Obj-pair-make as Member-make,
+    base-json-Json-list as Items, base-json-Json-list-cons as Items-cons, base-json-Json-list-nil as Items-nil,
+    base-json-Place as Place
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, ltb, pos, true, ⊤, ℕ, ℤ,
+    ◌%◌, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌⊎◌
+from text.TextBytes use bytes
+
+-- ---- How a value is written
+--
+-- As `JSON.stringify` does it, but a `Raw` number keeps its text, and an object keeps every member in its order, also
+-- when a key comes twice.
+
+-- 0 to 9, then a to f.
+abbrev pub hex_digit : ℕ → ℕ
+hex_digit n = cond (ltb n 10) (48 + n) (87 + n)
+
+-- One byte of a string: a quote is 34, a `\` 92, and those under 32 are the control characters.
+abbrev pub escaped : ℕ → List ℕ
+escaped byte =
+    cond (eqb byte 34) (bytes "\\\"")
+      (cond (eqb byte 92) (bytes "\\\\")
+        (cond (leb 32 byte) [ byte ]
+          (cond (eqb byte 8) (bytes "\\b")
+            (cond (eqb byte 12) (bytes "\\f")
+              (cond (eqb byte 10) (bytes "\\n")
+                (cond (eqb byte 13) (bytes "\\r")
+                  (cond (eqb byte 9) (bytes "\\t")
+                    (bytes "\\u00" ++ [ hex_digit (byte / 16), hex_digit (byte % 16) ]))))))))
+
+abbrev pub escapes : List ℕ → List ℕ
+escapes [] = []
+escapes (byte ∷ rest) = escaped byte ++ escapes rest
+
+abbrev pub quoted : List ℕ → List ℕ
+quoted text = 34 ∷ escapes text ++ [ 34 ]
+
+abbrev mutual
+  pub written : Json → List ℕ
+  written Null = bytes "null"
+  written (Truth true) = bytes "true"
+  written (Truth false) = bytes "false"
+  written (Int n) = of_integer n
+  written (Raw text) = text
+  written (Str text) = quoted text
+  written (Arr items) = 91 ∷ written_items items ++ [ 93 ]
+  written (Obj members) = 123 ∷ written_members members ++ [ 125 ]
+
+  -- With a comma between each two.
+  pub written_items : Items → List ℕ
+  written_items Items-nil = []
+  written_items (Items-cons item rest) = written item ++ later_items rest
+
+  pub later_items : Items → List ℕ
+  later_items Items-nil = []
+  later_items (Items-cons item rest) = 44 ∷ written item ++ later_items rest
+
+  pub written_members : Members → List ℕ
+  written_members Members-nil = []
+  written_members (Members-cons member rest) = written_member member ++ later_members rest
+
+  pub later_members : Members → List ℕ
+  later_members Members-nil = []
+  later_members (Members-cons member rest) = 44 ∷ written_member member ++ later_members rest
+
+  pub written_member : Member → List ℕ
+  written_member (Member-make key item) = quoted key ++ 58 ∷ written item
+
+-- ---- What a number is
+
+abbrev pub is_digit : ℕ → Bool
+is_digit byte = leb 48 byte && leb byte 57
+
+-- `e` or `E`.
+abbrev pub is_mark : ℕ → Bool
+is_mark byte = eqb byte 101 || eqb byte 69
+
+-- The first digit. No other may follow a `0`.
+abbrev pub first : ℕ → Option Place
+first byte = cond (eqb byte 48) (Some Zero) (cond (is_digit byte) (Some Whole) None)
+
+-- Where a number stands after one more byte, or None if no number goes on so. A `-` is 45, a `.` 46 and a `+` 43.
+abbrev pub step : Place → ℕ → Option Place
+step Start byte = cond (eqb byte 45) (Some Minus) (first byte)
+step Minus byte = first byte
+step Zero byte = cond (eqb byte 46) (Some Point) (cond (is_mark byte) (Some Mark) None)
+step Whole byte =
+    cond (is_digit byte) (Some Whole) (cond (eqb byte 46) (Some Point) (cond (is_mark byte) (Some Mark) None))
+step Point byte = cond (is_digit byte) (Some Fraction) None
+step Fraction byte = cond (is_digit byte) (Some Fraction) (cond (is_mark byte) (Some Mark) None)
+step Mark byte = cond (is_digit byte) (Some Power) (cond (eqb byte 43 || eqb byte 45) (Some Sign) None)
+step Sign byte = cond (is_digit byte) (Some Power) None
+step Power byte = cond (is_digit byte) (Some Power) None
+
+abbrev pub steps : Place → List ℕ → Option Place
+steps place [] = Some place
+steps place (byte ∷ rest) = elim (step place byte) [ None ↦ None | Some after ↦ steps after rest ]
+
+-- Whether a number may end there.
+abbrev pub may_end : Option Place → Bool
+may_end (Some Zero) = true
+may_end (Some Whole) = true
+may_end (Some Fraction) = true
+may_end (Some Power) = true
+may_end _ = false
+
+abbrev pub is_number : List ℕ → Bool
+is_number text = may_end (steps Start text)
+
+-- What `Int` may hold: from -(2^53 - 1) to 2^53 - 1.
+abbrev pub IsSmall : ℤ → Type 0
+IsSmall n = (pos 0 -ℤ pos 9007199254740991 ≤ℤ n) × (n ≤ℤ pos 9007199254740991)
+
+-- What `Raw` may hold: a number that is not what an `Int` is written as.
+abbrev pub IsRaw : List ℕ → Type 0
+IsRaw text = (is_number text ≡ true) × ((n : ℤ) → IsSmall n → text ≢ of_integer n)
+
+-- ---- Which values are well formed
+
+-- Each number and string in it is one that its variant may hold. A Rust `String` is always UTF-8.
+abbrev mutual
+  pub Values : Json → Type 0
+  Values Null = ⊤
+  Values (Truth _) = ⊤
+  Values (Int n) = IsSmall n
+  Values (Raw text) = IsRaw text
+  Values (Str text) = IsUtf8 text
+  Values (Arr items) = ItemValues items
+  Values (Obj members) = MemberValues members
+
+  pub ItemValues : Items → Type 0
+  ItemValues Items-nil = ⊤
+  ItemValues (Items-cons item rest) = Values item × ItemValues rest
+
+  pub MemberValues : Members → Type 0
+  MemberValues Members-nil = ⊤
+  MemberValues (Members-cons (Member-make key item) rest) = (IsUtf8 key × Values item) × MemberValues rest
+
+-- How many arrays and objects stand one inside another.
+abbrev mutual
+  pub depth : Json → ℕ
+  depth (Arr items) = 1 + item_depth items
+  depth (Obj members) = 1 + member_depth members
+  depth _ = 0
+
+  pub item_depth : Items → ℕ
+  item_depth Items-nil = 0
+  item_depth (Items-cons item rest) = max (depth item) (item_depth rest)
+
+  pub member_depth : Members → ℕ
+  member_depth Members-nil = 0
+  member_depth (Members-cons (Member-make _ item) rest) = max (depth item) (member_depth rest)
+
+abbrev pub WellFormed : Json → Type 0
+WellFormed v = depth v ≤ 64 × Values v
+
+-- No byte under 32, so no line feed: written into a file of lines, it stays one line. The byte 127, a control character too,
+-- may be there.
+abbrev pub IsLine : List ℕ → Type 0
+IsLine [] = ⊤
+IsLine (byte ∷ rest) = 32 ≤ byte × IsLine rest
+
+-- ---- Looking up a key
+
+-- What an object holds. Nothing else has members.
+abbrev pub members : Json → Members
+members (Obj all) = all
+members _ = Members-nil
+
+abbrev pub HasNone : List ℕ → Members → Type 0
+HasNone key Members-nil = ⊤
+HasNone key (Members-cons (Member-make name _) rest) = (name ≢ key) × HasNone key rest
+
+-- `it` is the value of a member with the key, and no member after that one has the key.
+abbrev pub IsLast : List ℕ → Json → Members → Type 0
+IsLast key it Members-nil = ⊥
+IsLast key it (Members-cons (Member-make name item) rest) =
+    ((name ≡ key) × (item ≡ it) × HasNone key rest) ⊎ IsLast key it rest

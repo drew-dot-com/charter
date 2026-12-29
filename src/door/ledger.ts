@@ -1,6 +1,7 @@
 import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Micro, Offer } from '../types.js';
+import type { SleepRecord } from './sleep-record.js';
 
 /** One line per paid exact hour: the Base transaction that settled it. Lives beside the ledger file. */
 export const TICK_TXS_FILE = 'tick-txs.jsonl';
@@ -76,8 +77,12 @@ export interface DoorLease {
   referral?: string;
   /** Epoch ms of the newest tick the host accepted. */
   lastTickAt?: number;
-  /** Epoch ms the paid time runs out, as the host answered the newest accepted tick. Absent until a tick after the ledger kept it. */
+  /** Epoch ms the paid time runs out, as the renter was shown it after the newest accepted tick (src/door/floor-rule.ts). Absent until a tick after the ledger kept it. */
   paidThrough?: number;
+  /** The lease was asked to sleep: its host may have rescaled the paid time since, so `paidThrough` here is no guide to when it ends. */
+  slept?: boolean;
+  /** When its home was surely asleep, from the sleep and wake calls the door passed on (src/door/sleep-record.ts). */
+  sleeping?: SleepRecord;
   /** How the lease went for its host, once known: told to the host registry once. */
   outcome?: LeaseOutcome;
 }
@@ -113,6 +118,16 @@ export function utcDay(at: number): string {
   return new Date(at).toISOString().slice(0, 10);
 }
 
+/** The leases of a ledger file's text. */
+export function leasesIn(raw: string): DoorLease[] {
+  return (JSON.parse(raw) as Array<Stored & Partial<Pick<DoorLease, 'nextIndex' | 'hostReads'>>>).map((s) => ({
+    ...s,
+    losses: BigInt(s.losses),
+    nextIndex: s.nextIndex ?? s.ticksPaidToHost,
+    hostReads: s.hostReads ?? 0,
+  }));
+}
+
 /** The door's books: a JSON file, rewritten whole through a temp file and a rename. */
 export class DoorLedger {
   private readonly leases = new Map<string, DoorLease>();
@@ -132,7 +147,7 @@ export class DoorLedger {
   /** Door spend no renter paid for (opens, free reads, losses the host is not to blame for) in one UTC day. */
   private unpaid: { day: string; micro: Micro } = { day: '', micro: 0n };
   /** host_refused losses per hostId in one UTC day: each host's own budget, apart from `unpaid`. */
-  private hostLoss: { day: string; hosts: Map<string, Micro> } = { day: '', hosts: new Map() };
+  private hostLoss: { day: string; hosts: Map<string, Micro>; event?: number } = { day: '', hosts: new Map() };
   /**
    * Deposit timeouts per hostId in one UTC day (the first is door spend, later ones count against the host), and
    * the door-wide `deposit_timeout` spend that day (held under the door's sub-cap).
@@ -165,11 +180,11 @@ export class DoorLedger {
     }
     const hostLoss = readIfThere(this.hostLossFile);
     if (hostLoss !== undefined) {
-      const h = JSON.parse(hostLoss) as { day?: unknown; hosts?: Record<string, unknown> };
+      const h = JSON.parse(hostLoss) as { day?: unknown; hosts?: Record<string, unknown>; event?: unknown };
       if (typeof h.day === 'string' && h.hosts && typeof h.hosts === 'object') {
         const hosts = new Map<string, Micro>();
         for (const [id, v] of Object.entries(h.hosts)) if (typeof v === 'string' && /^\d+$/.test(v)) hosts.set(id, BigInt(v));
-        this.hostLoss = { day: h.day, hosts };
+        this.hostLoss = { day: h.day, hosts, ...(Number.isSafeInteger(h.event) ? { event: h.event as number } : {}) };
       }
     }
     const unpaid = readIfThere(this.unpaidFile);
@@ -179,13 +194,8 @@ export class DoorLedger {
     }
     const raw = readIfThere(file);
     if (raw !== undefined) {
-      for (const s of JSON.parse(raw) as Array<Stored & Partial<Pick<DoorLease, 'nextIndex' | 'hostReads'>>>) {
-        this.leases.set(s.leaseId, {
-          ...s,
-          losses: BigInt(s.losses),
-          nextIndex: s.nextIndex ?? s.ticksPaidToHost,
-          hostReads: s.hostReads ?? 0,
-        });
+      for (const s of leasesIn(raw)) {
+        this.leases.set(s.leaseId, s);
         if (s.lossKind === 'settle_failed' && s.payer) this.lossPayers.set(s.payer, Math.max(this.lossPayers.get(s.payer) ?? 0, s.lossAt ?? 0));
       }
     }
@@ -260,6 +270,21 @@ export class DoorLedger {
     } catch {
       // Dropped on purpose.
     }
+  }
+
+  /** How many paid exact hours of a lease settled from `from` up to `to` (epoch ms), from the receipts tickTx kept. A receipt that was not written is not counted. */
+  ticksSettledIn(leaseId: string, from: number, to: number): number {
+    const seen = new Set<string>();
+    for (const line of (readIfThere(join(dirname(this.file), TICK_TXS_FILE)) ?? '').split('\n')) {
+      if (!line.includes(leaseId)) continue;
+      try {
+        const r = JSON.parse(line) as { leaseId?: unknown; tx?: unknown; at?: unknown };
+        if (r.leaseId === leaseId && typeof r.tx === 'string' && typeof r.at === 'number' && r.at >= from && r.at < to) seen.add(r.tx);
+      } catch {
+        // A torn line is no receipt.
+      }
+    }
+    return seen.size;
   }
 
   /**
@@ -415,16 +440,32 @@ export class DoorLedger {
     return this.hostLoss.day === utcDay(at) ? (this.hostLoss.hosts.get(hostId) ?? 0n) : 0n;
   }
 
+  /**
+   * The chain has `amount` more on a channel of this host than was booked: a host_refused loss of that host's day, on no lease. `event`: its number in
+   * the key program's log (docs/ops.md), and one that is not above the last one taken counts nothing.
+   */
+  hostClaimed(hostId: string, amount: Micro, at: number, event?: number): void {
+    if (event !== undefined && event <= (this.hostLoss.event ?? 0)) return;
+    // Of a day that is over, there is nothing left to count.
+    if (utcDay(at) >= this.hostLoss.day) this.addHostLoss(hostId, amount, at, event);
+    else if (event !== undefined) this.saveHostLoss({ ...this.hostLoss, event });
+  }
+
   /** Adds a host_refused loss to that host's UTC day of `at`. Kept across a restart. */
-  private addHostLoss(hostId: string, amount: Micro, at: number): void {
+  private addHostLoss(hostId: string, amount: Micro, at: number, event = this.hostLoss.event): void {
     if (amount <= 0n) return;
     const day = utcDay(at);
-    if (this.hostLoss.day !== day) this.hostLoss = { day, hosts: new Map() };
-    this.hostLoss.hosts.set(hostId, (this.hostLoss.hosts.get(hostId) ?? 0n) + amount);
+    const hosts = new Map(this.hostLoss.day === day ? this.hostLoss.hosts : []);
+    hosts.set(hostId, (hosts.get(hostId) ?? 0n) + amount);
+    this.saveHostLoss({ day, hosts, ...(event === undefined ? {} : { event }) });
+  }
+
+  private saveHostLoss(next: { day: string; hosts: Map<string, Micro>; event?: number }): void {
+    this.hostLoss = next;
     const rows = Object.fromEntries([...this.hostLoss.hosts].map(([k, v]) => [k, v.toString()]));
     mkdirSync(dirname(this.hostLossFile), { recursive: true, mode: 0o700 });
     const tmp = `${this.hostLossFile}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ day, hosts: rows }), { mode: 0o600 });
+    writeFileSync(tmp, JSON.stringify({ day: next.day, hosts: rows, ...(next.event === undefined ? {} : { event: next.event }) }), { mode: 0o600 });
     renameSync(tmp, this.hostLossFile);
   }
 
@@ -456,6 +497,26 @@ export class DoorLedger {
 
   stop(leaseId: string): void {
     this.update(leaseId, (l) => void (l.stopped = true));
+  }
+
+  /** The lease was asked to sleep (src/sleep.ts). */
+  markSlept(leaseId: string): boolean {
+    if (this.leases.get(leaseId)?.slept) return false;
+    this.update(leaseId, (l) => void (l.slept = true));
+    return true;
+  }
+
+  /** The mark was set for a sleep the host then refused. */
+  unmarkSlept(leaseId: string): void {
+    this.update(leaseId, (l) => void delete l.slept);
+  }
+
+  /** What the door knows of the home's sleep (src/door/sleep-record.ts); undefined takes the record away. */
+  setSleeping(leaseId: string, r: SleepRecord | undefined): void {
+    this.update(leaseId, (l) => {
+      if (r) l.sleeping = r;
+      else delete l.sleeping;
+    });
   }
 
   private update(leaseId: string, fn: (l: DoorLease) => void): void {

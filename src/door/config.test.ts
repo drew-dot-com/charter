@@ -46,7 +46,7 @@ test('parsePayerKey: one 0x-prefixed 64-hex key; refusals name CHARTER_DOOR_PAYE
 
 test('doorFunding applies the defaults and reads overrides', () => {
   assert.deepEqual(doorFunding({}), {
-    probesPerDay: 10, probeMaxTick: 20_000n, probeDeposit: 100_000n, probeCap: 1_000_000n,
+    largeHosts: [], probesPerDay: 10, probeMaxTick: 20_000n, probeDeposit: 100_000n, probeCap: 1_000_000n,
     hostDeposit: 500_000n, hostCap: 10_000_000n, selfAddrs: [], doorFee: 0n, hostDailyLoss: 50_000n,
     depositTimeoutDailyCap: 100_000n,
   });
@@ -56,7 +56,7 @@ test('doorFunding applies the defaults and reads overrides', () => {
     CHARTER_DOOR_FEE: '500', CHARTER_HOST_DAILY_LOSS: '20000', CHARTER_DEPOSIT_TIMEOUT_DAILY_CAP: '30000',
   });
   assert.deepEqual(f, {
-    probesPerDay: 3, probeMaxTick: 7000n, probeDeposit: 200_000n, probeCap: 2_000_000n,
+    largeHosts: [], probesPerDay: 3, probeMaxTick: 7000n, probeDeposit: 200_000n, probeCap: 2_000_000n,
     hostDeposit: 1_000_000n, hostCap: 20_000_000n, selfAddrs: ['37.27.86.235', '2a01:4f9::/64'], doorFee: 500n, hostDailyLoss: 20_000n,
     depositTimeoutDailyCap: 30_000n,
   });
@@ -126,4 +126,11 @@ test('checkReferralFund refuses only a paying rate with the fund on and no CHART
   assert.doesNotThrow(() => checkReferralFund(on, true, '0x' + 'ab'.repeat(20)));
   assert.doesNotThrow(() => checkReferralFund(on, false, undefined));
   assert.doesNotThrow(() => checkReferralFund(off, true, undefined));
+});
+
+test('CHARTER_LARGE_HOSTS takes host ids only, and a host deposit that covers a large tick', () => {
+  const id = 'ab'.repeat(32);
+  assert.deepEqual(doorFunding({ CHARTER_LARGE_HOSTS: ` ${id}, ` }).largeHosts, [id]);
+  assert.throws(() => doorFunding({ CHARTER_LARGE_HOSTS: 'https://big.example' }), /host ids/);
+  assert.throws(() => doorFunding({ CHARTER_LARGE_HOSTS: id, CHARTER_HOST_DEPOSIT: '399999' }), /CHARTER_HOST_DEPOSIT/);
 });

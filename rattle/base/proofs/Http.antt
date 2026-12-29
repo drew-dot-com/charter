@@ -1,0 +1,151 @@
+-- Why each function of src/http keeps its contract, where the default tactic does not see it.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Http ⦃this_target : ThisTarget⦄ where
+
+from Rattle.job.crate.needs use
+    base-http-head-write_headers-returns-clause-no_injection-goal,
+    base-http-head-write_headers-returns-clause-one_length-goal,
+    base-http-head-write_request-write_headers-requires-goal,
+    base-http-head-write_response-write_headers-requires-goal
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Numbers.Decimal use of_natural
+from Rattle.job.crate.proofs.Base.Numbers use AreIn, integer_is_number, number_is_in
+from Rattle.job.specs.Base.Http use
+    AreFine, Clean, Header, IsName, cut, head, header_line, header_lines, joined, length_line, length_lines, lines,
+    name_of, names_length, request_line, status_line
+from RattleGenerated.Prelude use
+    List, [], drop, false, pos, refl, ⊤, ℕ, ◌++◌, ◌∷◌, ◌≡◌
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+from text.TextBytes use bytes
+
+-- ---- Text with no end of a line in it
+
+clean_append : (a b : List ℕ) → Clean a → Clean b → Clean (a ++ b)
+clean_append [] _ _ after = after
+clean_append (_ ∷ rest) b (first, later) after = (first, clean_append rest b later after)
+
+name_is_clean : (name : List ℕ) → IsName name → Clean name
+name_is_clean [] _ = tt
+name_is_clean (_ ∷ rest) (first, later) = ((first.0, first.1), name_is_clean rest later)
+
+in_is_clean : (text : List ℕ) → AreIn text → Clean text
+in_is_clean [] _ = tt
+in_is_clean (byte ∷ rest) (first, later) = ((grind_qf only first, grind_qf only first), in_is_clean rest later)
+
+natural_is_clean : (n : ℕ) → Clean (of_natural n)
+natural_is_clean n = in_is_clean (of_natural n) (number_is_in (of_natural n) (integer_is_number (pos n)))
+
+status_is_clean : (status : ℕ) → Clean (status_line status)
+status_is_clean status = clean_append (bytes "HTTP/1.1 ") (of_natural status ++ [ 32 ]) grind_qf
+    (clean_append (of_natural status) [ 32 ] (natural_is_clean status) grind_qf)
+
+request_is_clean : (method target : List ℕ) → IsName method → Clean target → Clean (request_line method target)
+request_is_clean method target is_name clean =
+    clean_append method (32 ∷ target ++ bytes " HTTP/1.1") (name_is_clean method is_name)
+      (grind_qf, clean_append target (bytes " HTTP/1.1") clean grind_qf)
+
+-- ---- Lines that were joined are cut into the same
+
+abbrev AreClean : List (List ℕ) → Type 0
+AreClean [] = ⊤
+AreClean (line ∷ rest) = Clean line × AreClean rest
+
+cut_line : (before line rest : List ℕ) → Clean line
+    → cut false before (line ++ 13 ∷ 10 ∷ rest) ≡ (before ++ line) ∷ cut false [] rest
+cut_line before [] rest _ = ap (◌∷ cut false [] rest) (sym (append-nil before))
+cut_line before (byte ∷ line) rest (first, later) =
+    let on : cut false before (byte ∷ line ++ 13 ∷ 10 ∷ rest) ≡ cut false (before ++ [ byte ]) (line ++ 13 ∷ 10 ∷ rest) =
+      grind_qf only (first.0, first.1) in
+    on ∙ cut_line (before ++ [ byte ]) line rest later
+    ∙ ap (◌∷ cut false [] rest) (append_assoc before [ byte ] line)
+
+lines_joined : (all : List (List ℕ)) → AreClean all → lines (joined all) ≡ all
+lines_joined [] _ = refl
+lines_joined (line ∷ rest) (first, later) =
+    cut_line [] line (joined rest) first ∙ ap (line ∷◌) (lines_joined rest later)
+
+joined_append : (a b : List (List ℕ)) → joined (a ++ b) ≡ joined a ++ joined b
+joined_append [] _ = refl
+joined_append (line ∷ rest) b =
+    ap (λ it. line ++ 13 ∷ 10 ∷ it) (joined_append rest b)
+    ∙ sym (append_assoc line (13 ∷ 10 ∷ joined rest) (joined b))
+
+headers_are_clean : (headers : List Header) (n : ℕ) → AreFine headers
+    → AreClean (header_lines headers ++ [ length_line n, [] ])
+headers_are_clean [] n _ = (clean_append (bytes "Content-Length: ") (of_natural n) grind_qf (natural_is_clean n), (tt, tt))
+headers_are_clean (it ∷ rest) n (first, later) =
+    (clean_append it.0.now (bytes ": " ++ it.1.now) (name_is_clean it.0.now first.0)
+        (clean_append (bytes ": ") it.1.now grind_qf first.1),
+      headers_are_clean rest n later)
+
+pub lines_of_head : (first : List ℕ) (headers : List Header) (n : ℕ) → Clean first → AreFine headers
+    → lines (joined (head first headers n)) ≡ head first headers n
+lines_of_head first headers n clean fine =
+    lines_joined (head first headers n) (clean, headers_are_clean headers n fine)
+
+-- ---- One line of a head says a length
+
+name_stops : (name rest : List ℕ) → IsName name → name_of (name ++ 58 ∷ rest) ≡ name
+name_stops [] rest _ = refl
+name_stops (byte ∷ name) rest (first, later) =
+    let on : name_of (byte ∷ name ++ 58 ∷ rest) ≡ byte ∷ name_of (name ++ 58 ∷ rest) = grind_qf only (first.2, first.3, first.4) in
+    on ∙ ap (byte ∷◌) (name_stops name rest later)
+
+pub one_says_length : (headers : List Header) (n : ℕ) → AreFine headers
+    → length_lines (header_lines headers ++ [ length_line n, [] ]) ≡ [ length_line n ]
+one_says_length [] n _ = refl
+one_says_length (it ∷ rest) n (first, later) =
+    let name_is : name_of (header_line it) ≡ it.0.now = name_stops it.0.now (32 ∷ it.1.now) first.0 in
+    let says_none : names_length (name_of (header_line it)) ≡ false = ap names_length name_is ∙ first.2 in
+    grind_qf only (says_none, one_says_length rest n later)
+
+-- ---- The goals
+
+pub base-http-head-write_response-write_headers-requires {𝓁} :
+    base-http-head-write_response-write_headers-requires-goal {𝓁}
+base-http-head-write_response-write_headers-requires known =
+    let is : known.borrow-push.new ≡ status_line known.args.status = grind (auto, append_assoc) in
+    subst Clean (sym is) (status_is_clean known.args.status)
+
+pub base-http-head-write_request-write_headers-requires {𝓁} :
+    base-http-head-write_request-write_headers-requires-goal {𝓁}
+base-http-head-write_request-write_headers-requires known =
+    let is : known.borrow-extend_from_slice-3.new ≡ request_line known.args.method.now known.args.target.now =
+      grind (auto, append_assoc) in
+    subst Clean (sym is) (request_is_clean known.args.method.now known.args.target.now grind grind)
+
+-- The rest of the head is joined to its headers.
+written_whole : (first before all : List ℕ) (headers : List Header) (n : ℕ)
+    → before ≡ first ++ 13 ∷ 10 ∷ joined (header_lines headers)
+    → all ≡ before ++ joined [ length_line n, [] ] → all ≡ joined (head first headers n)
+written_whole first before all headers n before_is all_is =
+    all_is ∙ ap (◌++ joined [ length_line n, [] ]) before_is
+    ∙ append_assoc first (13 ∷ 10 ∷ joined (header_lines headers)) (joined [ length_line n, [] ])
+    ∙ ap (λ it. first ++ 13 ∷ 10 ∷ it) (sym (joined_append (header_lines headers) [ length_line n, [] ]))
+
+pub base-http-head-write_headers-returns-clause-no_injection {𝓁} :
+    base-http-head-write_headers-returns-clause-no_injection-goal {𝓁}
+base-http-head-write_headers-returns-clause-no_injection known all is =
+    let first = known.args.out in
+    let headers = known.args.headers.now in
+    let n = known.args.body_len in
+    let none_left : known.loop-name.name-iterator ≡ [] =
+      grind_qf only (known.next.ensures.value, known.in-None.is) in
+    let before_is : known.loop-name.out ≡ first ++ 13 ∷ 10 ∷ joined (header_lines headers) =
+      sym (append-nil known.loop-name.out)
+      ∙ ap (λ it. known.loop-name.out ++ joined (header_lines it)) (sym none_left) ∙ known.loop-name.invariant.0 in
+    let fine : AreFine headers = known.loop-name.invariant.1 (subst AreFine (sym none_left) tt) in
+    let all_is : all ≡ known.loop-name.out ++ joined [ length_line n, [] ] = grind (auto, append_assoc) in
+    let whole = written_whole first known.loop-name.out all headers n before_is all_is in
+    (whole, ap lines whole ∙ lines_of_head first headers n known.requires fine)
+
+pub base-http-head-write_headers-returns-clause-one_length {𝓁} :
+    base-http-head-write_headers-returns-clause-one_length-goal {𝓁}
+base-http-head-write_headers-returns-clause-one_length known all is =
+    let whole = base-http-head-write_headers-returns-clause-no_injection known all is in
+    let none_left : known.loop-name.name-iterator ≡ [] =
+      grind_qf only (known.next.ensures.value, known.in-None.is) in
+    let fine : AreFine known.args.headers.now = known.loop-name.invariant.1 (subst AreFine (sym none_left) tt) in
+    ap (λ it. length_lines (drop 1 it)) whole.1 ∙ one_says_length known.args.headers.now known.args.body_len fine

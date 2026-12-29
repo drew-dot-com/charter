@@ -1,0 +1,55 @@
+name: Tangled only
+
+# From 1 January 2027 new pull requests are taken on Tangled (CONTRIBUTING.md, "Contributing through
+# Tangled"). This closes each newer one here once, with a pointer. One opened before that date, one from
+# the owner, a member, a collaborator or a bot, and one a maintainer reopened are left alone.
+# It runs on a schedule because a pull request from a fork gets a read-only token.
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+    inputs:
+      list_since:
+        description: Only list what would be closed if the rule had started at this UTC time (2026-12-20T00:00:00Z)
+        default: ''
+
+permissions:
+  pull-requests: write
+
+concurrency:
+  group: tangled-only
+
+jobs:
+  close:
+    if: github.repository == 'drew-dot-com/charter'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      LIST_SINCE: ${{ inputs.list_since }}
+    steps:
+      - name: Close pull requests that belong on Tangled
+        shell: bash
+        run: |
+          set -euo pipefail
+          since="${LIST_SINCE:-2027-01-01T00:00:00Z}"
+          [[ "$since" =~ ^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || { echo "list_since is not a UTC time"; exit 1; }
+          numbers="$(gh api --paginate "repos/$GH_REPO/pulls?state=open&sort=created&direction=desc&per_page=100" | jq -rs --arg since "$since" '
+            add | .[]
+            | select(.created_at >= $since and .user.type == "User")
+            | select(.author_association | IN("OWNER", "MEMBER", "COLLABORATOR") | not)
+            | .number')"
+          closed=0
+          for number in $numbers; do
+            already="$(gh api --paginate "repos/$GH_REPO/issues/$number/events?per_page=100" | jq -s '
+              add | any(.[]; .event == "closed" and .actor.login == "github-actions[bot]")')"
+            if [ "$already" = true ]; then echo "#$number was closed here once and reopened; left alone"; continue; fi
+            if [ -n "$LIST_SINCE" ]; then echo "#$number would be closed"; continue; fi
+            gh pr close "$number" --comment "Thank you for this. Since 1 January 2027 Charter takes new pull requests on Tangled only, so this one is closed here without review.
+
+          To send it there, follow [Contributing through Tangled](https://github.com/$GH_REPO/blob/main/CONTRIBUTING.md#contributing-through-tangled). The same branch works, and an agent can do it without a browser."
+            closed=$((closed + 1))
+          done
+          echo "closed $closed"

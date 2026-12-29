@@ -52,7 +52,7 @@ test('F-C3: create emits docker create (nothing runs yet) with the limits, the o
     );
   has('--name', 'charter-l1');
   has('--cpus', '1');
-  has('--memory', '1g');
+  has('--memory', '1024m');
   has('--pids-limit', '256');
   has('--read-only');
   has('--tmpfs', '/tmp');
@@ -215,8 +215,8 @@ test('the python job keeps the v1 limits and adds a capped /tmp, no swap and a p
   const has = (...seq: string[]) =>
     assert.ok(a.some((_, i) => seq.every((s, j) => a[i + j] === s)), `argv missing ${seq.join(' ')}: ${a.join(' ')}`);
   has('--cpus', '1');
-  has('--memory', '1g');
-  has('--memory-swap', '1g');
+  has('--memory', '1024m');
+  has('--memory-swap', '1024m');
   has('--pids-limit', '256');
   has('--read-only');
   has('--cap-drop', 'ALL');
@@ -628,6 +628,17 @@ test('a hermes home is created with the home args and the hermes image last', as
   assert.equal(a[a.length - 1], 'charter-hermes');
 });
 
+test('a Rattle home is a home in every way: the same flags, its own system folders on the disk', async () => {
+  const t = await homeSetup(undefined, undefined, undefined, ['charter-home', 'charter-rattle-home']);
+  t.home.root = true;
+  await t.r.ensureHome(HOME_ID);
+  await t.r.create('l1', HOME);
+  const plain = t.calls.at(-1)!.args;
+  await t.r.create('l1', homeJob(normalizeSshKeys([KEY])!, 'charter-rattle-home'));
+  assert.deepEqual(t.homes.get(HOME_ID)?.sys, ['charter-home', 'charter-rattle-home']);
+  assert.deepEqual(t.calls.at(-1)!.args, plain.map((a) => (a === 'charter-home' ? 'charter-rattle-home' : a.replace('sys/charter-home/', 'sys/charter-rattle-home/'))).map((a, i) => (plain[i - 1] === '--network' ? 'charter-home' : a)));
+});
+
 test('a hermes home on a host that allows only charter-home is image_not_allowed', async () => {
   const t = await homeSetup();
   await t.r.ensureHome(HOME_ID);
@@ -666,7 +677,7 @@ test('ensureHome makes the disk and volume once and refuses a new disk under the
   const t = await homeSetup();
   const disk = join(t.homesDir, HOME_ID, 'disk.img');
   const rec = await t.r.ensureHome(HOME_ID);
-  assert.deepEqual(rec, { homeId: HOME_ID, port: 22000, createdAt: 1_700_000_000_000, paidOnce: false });
+  assert.deepEqual(rec, { homeId: HOME_ID, port: 22000, createdAt: 1_700_000_000_000, paidOnce: false, shortHold: true });
   assert.deepEqual(t.homes.get(HOME_ID), rec);
   assert.deepEqual(t.tools, [`truncate -s 2G ${disk}`, `mkfs -F -q -m 0 -E root_owner=10001:10001 ${disk}`]);
   const vol = `charter-home-${HOME_ID}`;
@@ -694,7 +705,7 @@ test('ensureHome makes the disk and volume once and refuses a new disk under the
   const low = await homeSetup(2 * GIB);
   await assert.rejects(
     low.r.ensureHome(HOME_ID),
-    (e: unknown) => e instanceof RunnerError && e.code === 'boot_failed' && e.message.includes('no disk'),
+    (e: unknown) => e instanceof RunnerError && e.code === 'no_disk',
   );
   assert.deepEqual(low.tools, []);
   assert.equal(low.homes.get(HOME_ID), undefined);
@@ -715,7 +726,7 @@ test('a host with a bigger home disk makes disks that size and keeps the free-sp
   low.home.diskGib = 10;
   await assert.rejects(
     low.r.ensureHome(HOME_ID),
-    (e: unknown) => e instanceof RunnerError && e.code === 'boot_failed' && e.message.includes('no disk'),
+    (e: unknown) => e instanceof RunnerError && e.code === 'no_disk',
   );
   assert.deepEqual(low.tools, []);
 });
@@ -727,7 +738,7 @@ test('space the existing sparse disks may still grow into counts against a new d
   t.home.pendingGrowthBytes = async (dir) => ((asked = dir), 16 * GIB);
   await assert.rejects(
     t.r.ensureHome(HOME_ID),
-    (e: unknown) => e instanceof RunnerError && e.code === 'boot_failed' && e.message.includes('no disk'),
+    (e: unknown) => e instanceof RunnerError && e.code === 'no_disk',
   );
   assert.equal(asked, t.homesDir);
   assert.deepEqual(t.tools, []);
@@ -1002,6 +1013,10 @@ test('web domain: a home the door opened with WEB=0 (a grant\'s, or a blocked on
   assert.equal(a[0], 'create');
   assert.ok(a.includes(`SSH_KEYS=${KEYS.join('\n')}`));
   assert.ok(!a.some((x) => x.startsWith('WEB=')), 'WEB is the host\'s, not an env of the box');
+  t.calls.length = 0;
+  await t.r.create('l2', { ...HOME, args: { ...HOME.args, WEB: 'static' } });
+  assert.equal(t.calls[0]!.args[0], 'create');
+  assert.ok(!t.calls[0]!.args.some((x) => x.startsWith('WEB=')));
 });
 
 test('WEB is taken only as the door sets it, on a home: any other value, or on a job, is refused', async () => {
@@ -1024,4 +1039,44 @@ test('web domain: homeAccess carries the home\'s https address', async () => {
     ssh: { host: PUBLIC_IP, port: 22000, user: 'tenant' },
     http: { url: `https://h${HOME_ID}.${WEB_DOMAIN}`, port: 8080 },
   });
+});
+
+test('a container gets the CPUs and memory the offer advertises, and the python job still no swap', async () => {
+  const { exec, calls } = fake();
+  const r = dockerRunner({ exec, outRoot: await outRoot(), allow: ['charter-job-python'], cpu: 8, memoryMiB: 16_384 });
+  await r.create('l1', PY);
+  const a = calls[0]!.args;
+  assert.equal(a[a.indexOf('--cpus') + 1], '8');
+  assert.equal(a[a.indexOf('--memory') + 1], '16384m');
+  assert.equal(a[a.indexOf('--memory-swap') + 1], '16384m');
+});
+
+test('the Rattle job has no network, no swap, and takes only its two args', async () => {
+  const { exec, calls } = fake();
+  const r = dockerRunner({ exec, outRoot: await outRoot(), allow: ['charter-job-rattle'], memoryMiB: 16_384, runtime: 'runsc' });
+  const args = { FILES: '{"src/main.rt":"fn main() {}"}', PROVE: '1' };
+  await r.create('l1', { image: 'charter-job-rattle', args });
+  const a = calls[0]!.args;
+  assert.equal(a[a.indexOf('--network') + 1], 'none');
+  assert.equal(a[a.indexOf('--memory-swap') + 1], '16384m');
+  assert.equal(a[a.indexOf('--runtime') + 1], 'runsc');
+  assert.ok(a.includes(`FILES=${args.FILES}`));
+  await assert.rejects(r.create('l2', { image: 'charter-job-rattle', args: { ...args, CHARTER_RATTLE_DRIVER: '/tmp/x' } }), (e: unknown) => e instanceof RunnerError && e.code === 'arg_not_allowed');
+});
+
+test('with a job size, every job gets it and a home keeps the host size', async () => {
+  const jobSize = { cpu: 4, memoryMiB: 4096 };
+  const { exec, calls } = fake();
+  const r = dockerRunner({ exec, outRoot: await outRoot(), allow: ['charter-job-python', 'charter-job-rattle'], cpu: 8, memoryMiB: 16_384, jobSize });
+  await r.create('l1', PY);
+  await r.create('l2', { image: 'charter-job-rattle', args: { FILES: '{"src/main.rt":"fn main() {}"}', PROVE: '1' } });
+  for (const { args: a } of calls.filter((c) => c.args[0] === 'create')) {
+    assert.deepEqual([a[a.indexOf('--cpus') + 1], a[a.indexOf('--memory') + 1], a[a.indexOf('--memory-swap') + 1]], ['4', '4096m', '4096m']);
+  }
+  const t = await homeSetup();
+  const homes = dockerRunner({ exec, outRoot: join(t.root, 'out3'), allow: ['charter-home'], cpu: 8, memoryMiB: 16_384, jobSize, home: t.home });
+  await t.r.ensureHome(HOME_ID);
+  await homes.create('l3', HOME);
+  const a = calls.at(-1)!.args;
+  assert.deepEqual([a[a.indexOf('--cpus') + 1], a[a.indexOf('--memory') + 1]], ['8', '16384m']);
 });

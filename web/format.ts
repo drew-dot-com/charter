@@ -1,4 +1,5 @@
 /** Pure helpers for the storefront: labels, links, tick answers, output decoding. No DOM, no wallet. */
+import { parseRattle, type RattleResult } from '../src/rattle-crate.js';
 
 const MIB_PER_GB = 1024;
 
@@ -22,9 +23,11 @@ export function pricePerHour(tickPrice: string, intervalSeconds: number): bigint
   return (BigInt(tickPrice) * 3600n) / BigInt(intervalSeconds);
 }
 
-/** The offer card's "an hour" note, or nothing when the interval is an hour and the note would repeat the price. */
+/** The offer card's "an hour" note, or nothing when the interval is an hour and the note would repeat the price, or when the price is under one micro-USDC an hour and the note would read $0.00 (the card already shows the tick price and its interval). */
 export function perHourNote(tickPrice: string, intervalSeconds: number): string | undefined {
-  return intervalSeconds === 3600 ? undefined : `${formatUsdc(pricePerHour(tickPrice, intervalSeconds))} an hour`;
+  if (intervalSeconds === 3600) return undefined;
+  const perHour = pricePerHour(tickPrice, intervalSeconds);
+  return perHour === 0n ? undefined : `${formatUsdc(perHour)} an hour`;
 }
 
 export interface Landing {
@@ -99,7 +102,7 @@ export function tickOutcome(status: number, body: unknown): TickOutcome {
   if (status === 409 && code === 'out_of_order' && typeof b.expected === 'number' && Number.isSafeInteger(b.expected) && b.expected >= 0) {
     return { kind: 'resync', expected: b.expected };
   }
-  const known = HALTS[code];
+  const known = Object.hasOwn(HALTS, code) ? HALTS[code] : undefined;
   if (known) return { kind: 'halt', code, message: known.message, retry: known.retry, final: known.final ?? false };
   if (status === 429) return { kind: 'halt', code, ...HALTS.rate_limited!, final: false };
   if (status === 402) return { kind: 'halt', code, ...HALTS.settlement_failed!, final: false };
@@ -132,7 +135,12 @@ export interface PythonOutput {
   stderrTruncated: boolean;
 }
 
-export type JobOutput = FetchOutput | PythonOutput;
+export interface RattleOutput {
+  kind: 'rattle';
+  result: RattleResult;
+}
+
+export type JobOutput = FetchOutput | PythonOutput | RattleOutput;
 
 function pythonOutput(o: Record<string, unknown>): PythonOutput {
   const { exitCode, signal, seconds, stdout, stderr } = o;
@@ -160,7 +168,7 @@ function bytesOf(b64: string): Uint8Array {
   return out;
 }
 
-/** Joins the base64 output parts as bytes, then reads result.json: a fetch's pages or a python run. Throws on any other shape. */
+/** Joins the base64 output parts as bytes, then reads result.json: a fetch's pages, a python run or a Rattle result. Throws on any other shape. */
 export function decodeOutput(parts: string[]): JobOutput {
   const chunks = parts.map(bytesOf);
   const all = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
@@ -172,6 +180,11 @@ export function decodeOutput(parts: string[]): JobOutput {
   const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(all)) as unknown;
   if (typeof parsed === 'object' && parsed !== null && (parsed as { kind?: unknown }).kind === 'python') {
     return pythonOutput(parsed as Record<string, unknown>);
+  }
+  if (typeof parsed === 'object' && parsed !== null && (parsed as { kind?: unknown }).kind === 'rattle') {
+    const result = parseRattle(parsed);
+    if (!result) throw new Error('the output has a malformed Rattle result');
+    return { kind: 'rattle', result };
   }
   const pages = (parsed as { pages?: unknown } | null)?.pages;
   if (!Array.isArray(pages)) throw new Error('the output has no pages');
@@ -200,6 +213,8 @@ export interface PublicOffer {
   offerId: string;
   cpu: number;
   memoryMiB: number;
+  /** What a job that is not a home gets, when the host gives it another size. */
+  job?: { cpu: number; memoryMiB: number };
   intervalSeconds: number;
   /** USDC micro-units as a decimal string. */
   tickPrice: string;
@@ -214,7 +229,9 @@ export interface PublicOffer {
   /** Epoch ms the newest of those opened. */
   lastLeaseAt?: number;
   /** Set when the host runs homes. `tested`: a paid home on this host has reached running. */
-  home?: { diskGiB: number; retentionDays: number; slots: number; tested?: boolean };
+  home?: { diskGiB: number; retentionDays: number; shortRetentionDays?: number; slots: number; tested?: boolean; sleep?: { hoursPerPaidHour: number; places: number } };
+  /** What the host does with Rattle: `prove` takes a Rattle job, `run` runs a compiled program in a home. Absent: neither. */
+  rattle?: Array<'run' | 'prove'>;
   /** Who runs the host: always an independent operator, when the door said. */
   operator?: 'independent';
   /** The host's track record at this door, when the door said. */
@@ -278,20 +295,35 @@ export function parseOffer(o: unknown): PublicOffer | undefined {
     const lastLeaseAt = num(x.lastLeaseAt);
     const h = x.home as Partial<NonNullable<PublicOffer['home']>> | undefined;
     const home = h && pos(h.diskGiB) && pos(h.retentionDays) && pos(h.slots)
-      ? { diskGiB: h.diskGiB, retentionDays: h.retentionDays, slots: h.slots, ...(typeof h.tested === 'boolean' ? { tested: h.tested } : {}) }
+      ? { diskGiB: h.diskGiB, retentionDays: h.retentionDays, ...(pos(h.shortRetentionDays) ? { shortRetentionDays: h.shortRetentionDays } : {}), slots: h.slots, ...(typeof h.tested === 'boolean' ? { tested: h.tested } : {}), ...(h.sleep && pos(h.sleep.hoursPerPaidHour) && pos(h.sleep.places) ? { sleep: { hoursPerPaidHour: h.sleep.hoursPerPaidHour, places: h.sleep.places } } : {}) }
       : undefined;
+    const job = x.job && pos(x.job.cpu) && pos(x.job.memoryMiB) ? { cpu: x.job.cpu, memoryMiB: x.job.memoryMiB } : undefined;
+    const rattle = Array.isArray(x.rattle) ? x.rattle.filter((w) => w === 'run' || w === 'prove') : [];
     const record = parseRecord((x as { record?: unknown }).record);
     return {
       offerId, cpu, memoryMiB, intervalSeconds, tickPrice, hiddenHost, hiddenEgress: x.hiddenEgress === true, images,
       ...(expiresAt !== undefined ? { expiresAt } : {}),
       ...(leases !== undefined ? { leases } : {}),
       ...(lastLeaseAt !== undefined ? { lastLeaseAt } : {}),
+      ...(job ? { job } : {}),
       ...(home ? { home } : {}),
+      ...(rattle.length > 0 ? { rattle } : {}),
       ...(x.operator === 'independent' ? { operator: 'independent' as const } : {}),
       ...(record ? { record } : {}),
     };
   }
   return undefined;
+}
+
+/**
+ * How many days this closed home's disk is kept, from what the page knows: this lease's own paid time. A home that
+ * also paid on earlier leases may be kept longer, never shorter.
+ */
+export function homeKeptDays(offer: Pick<PublicOffer, 'home' | 'intervalSeconds'> | undefined, paidIntervals: number): number {
+  const home = offer?.home;
+  if (!offer || !home) return 7;
+  const short = home.shortRetentionDays !== undefined && paidIntervals * offer.intervalSeconds < 86_400;
+  return short ? home.shortRetentionDays! : home.retentionDays;
 }
 
 /** The price could not be checked (a failed lookup), as opposed to a payment request that does not match it. */

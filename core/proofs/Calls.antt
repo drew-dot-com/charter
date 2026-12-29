@@ -1,0 +1,172 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Modified for Charter: adapted from Rattle's tests/programs/cat.
+
+-- What one more read or write does to the claim.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.job.specs.Calls use
+    AllAnswered, Answering, Exits, HasFailed, IsDone, Owes, Prompt, SameInput, is_answering
+from Rattle.job.specs.Text use answers, held_after
+from Rattle.job.crate.proofs.Lines use answers_append
+from Rattle.std.specs.System.Io use
+    Exchange, Reads, StartsWith, Writes, bytes_in, bytes_out, bytes_read, count_of, decode, is_transfer
+from Rattle.std.specs.Lemmas.Io use
+    all_and_one_more, append_assoc, append_nothing, count_is, is_a_read, is_a_write, or_true,
+    read_adds_input, read_adds_no_output, take-drop, write_adds_no_input, write_adds_output
+from Rattle.std.types use io-Errno
+from RattleGenerated.Prelude use
+    Bool, Err, List, Ok, Result, [], drop, false, inl, inr, length, pos, refl, take, true, ℕ, ℤ,
+    ◌++◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleGuarantees.Calls use is_named
+from RattleIntegers.Integer use negsuc
+from RattleLanguage.Options use all
+from native.List use length-replicate as replicated, replicate
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub as_error : ℕ → Result ℕ io-Errno
+as_error error = Err (record { field-0 = error })
+
+pub length-replicate : (count byte : ℕ) → length (replicate count byte) ≡ count
+length-replicate count byte = replicated count byte
+
+pub empty_if_no_length : (bytes : List ℕ) → length bytes ≡ 0 → bytes ≡ []
+empty_if_no_length [] _ = refl
+empty_if_no_length (_ ∷ _) empty = absurd omega
+
+-- ---- Reading only when nothing is owed
+
+mod _ (call : Exchange) (later : List Exchange) (last : Exchange) where
+  -- A call of `io ++ [ last ]` is one of `io`, or is the last.
+  abbrev Splits : (io earlier : List Exchange) → Type 0
+  Splits io earlier =
+      ((before_last : List Exchange) × (earlier ++ call ∷ before_last ≡ io))
+      ⊎ ((earlier ≡ io) × (call ≡ last))
+
+  splits : (io earlier : List Exchange) → earlier ++ call ∷ later ≡ io ++ [ last ] → Splits io earlier
+  splits [] [] is = inr (refl, cc only is)
+  splits [] (_ ∷ []) is = absurd (cc only is)
+  splits [] (_ ∷ _ ∷ _) is = absurd (cc only is)
+  splits (first ∷ rest) [] is =
+      let same : call ≡ first = cc only is in inl (rest, ap (◌∷ rest) same)
+  splits (first ∷ rest) (one ∷ more) is =
+      let same : one ≡ first = cc only is in
+      let tails : more ++ call ∷ later ≡ rest ++ [ last ] = cc only is in
+      elim (splits rest more tails) [
+        | inl (before_last, it) ↦ inl (before_last, λ i. same i ∷ it i)
+        | inr (it, is_last) ↦ inr ((λ i. same i ∷ it i), is_last)
+      ]
+
+one_more_call : {io after : List Exchange} (last : Exchange)
+    → io ++ [ last ] ≡ after
+    → Prompt io
+    → (is_transfer "read" 0 last ≡ true → AllAnswered io)
+    → Prompt after
+one_more_call {io} last is_next prompt if_read earlier call later is reads =
+    elim (splits call later last io earlier (is ∙ sym is_next)) [
+      | inl (before_last, it) ↦ prompt earlier call before_last it reads
+      | inr (same, is_last) ↦
+          subst AllAnswered (sym same) (if_read (ap (is_transfer "read" 0) (sym is_last) ∙ reads))
+    ]
+
+write_is_no_read : (call : Exchange) → call.request.name ≡ "write" → is_transfer "read" 0 call ≡ false
+write_is_no_read call named =
+    ap (λ name. is_transfer "read" 0 (record call { request = record call.request { name = name } })) named
+
+-- ---- One more call
+
+mod _ (io after : List Exchange) where
+  still_answering : (call : Exchange)
+      → io ++ [ call ] ≡ after
+      → is_answering call ≡ true
+      → all is_answering after ≡ all is_answering io
+  still_answering call is_next fine =
+      ap (all is_answering) (sym is_next) ∙ all_and_one_more is_answering io call fine
+
+  reading_is_fine : {size : ℕ} (it : Reads 0 size io after) → is_answering it.call ≡ true
+  reading_is_fine it = ap (◌|| is_transfer "write" 1 it.call) (is_a_read it)
+
+  writing_is_fine : {bytes : List ℕ} (it : Writes 1 bytes io after) → is_answering it.call ≡ true
+  writing_is_fine it = ap (is_transfer "read" 0 it.call ||◌) (is_a_write it) ∙ or_true _
+
+  after_read : {size : ℕ} (it : Reads 0 size io after) → AllAnswered io
+      → Owes after (answers (held_after [] (bytes_in 0 io)) (bytes_read it.call))
+  after_read it before =
+      let chunk = bytes_read it.call in
+      (still_answering it.call it.is_next (reading_is_fine it) ∙ before.0,
+        ap (◌++ answers (held_after [] (bytes_in 0 io)) chunk) (read_adds_no_output it 1 ∙ before.1)
+        ∙ sym (answers_append [] (bytes_in 0 io) chunk)
+        ∙ ap (answers []) (sym (read_adds_input it)))
+
+  after_write : {waiting : List ℕ} (it : Writes 1 waiting io after)
+      → Owes io waiting
+      → Owes after (drop (count_of it.call) waiting)
+  after_write {waiting} it before =
+      let count = count_of it.call in
+      (still_answering it.call it.is_next (writing_is_fine it) ∙ before.0,
+        ap (◌++ drop count waiting) (write_adds_output it)
+        ∙ append_assoc (bytes_out 1 io) _ _
+        ∙ ap (bytes_out 1 io ++◌) (take-drop count waiting)
+        ∙ before.1
+        ∙ ap (answers []) (sym (write_adds_no_input it 0 ∙ append_nothing (bytes_in 0 io))))
+
+  pub same_input : {waiting : List ℕ} → Writes 1 waiting io after → SameInput io after
+  same_input it = write_adds_no_input it 0 ∙ append_nothing (bytes_in 0 io)
+
+  prompt_read : {size : ℕ} → Prompt io → AllAnswered io → Reads 0 size io after → Prompt after
+  prompt_read prompt answered it = one_more_call it.call it.is_next prompt λ _. answered
+
+  prompt_write : {waiting : List ℕ} → Prompt io → Writes 1 waiting io after → Prompt after
+  prompt_write prompt it = one_more_call it.call it.is_next prompt
+      λ reads. absurd (cc only (reads, write_is_no_read it.call it.name))
+
+  pub read_answers : (size : ℕ) → AllAnswered io → Prompt io → Reads 0 size io after → Answering after
+  read_answers size answered prompt it = ((_, after_read it answered), prompt_read prompt answered it)
+
+  pub write_answers : (waiting : List ℕ) → Owes io waiting → Prompt io → Writes 1 waiting io after → Answering after
+  write_answers waiting owed prompt it = ((_, after_write it owed), prompt_write prompt it)
+
+  mod _ (result : Result ℕ io-Errno) where
+    abbrev pub Outcome : (IfOk : ℕ → Type 0) → Type 0
+    Outcome IfOk =
+        ((count : ℕ) × (result ≡ Ok count) × IfOk count)
+        ⊎ ((error : io-Errno) × (result ≡ Err error) × HasFailed after)
+
+    by_answer : (IfOk : ℕ → Type 0) (call : Exchange) (answer : ℤ)
+        → io ++ [ call ] ≡ after
+        → is_answering call ≡ true
+        → call.result ≡ answer
+        → result ≡ decode Ok as_error answer
+        → ((count : ℕ) → call.result ≡ pos count → IfOk count)
+        → Outcome IfOk
+    by_answer _ _ (pos count) _ _ answered is if_ok = inl (count, is, if_ok count answered)
+    by_answer _ call (negsuc error) is_next fine answered is _ =
+        inr (_, is, (io, call, is_next, (fine, error, answered)))
+
+    pub was_read : (size : ℕ) (buffer : List ℕ)
+        → AllAnswered io → Prompt io
+        → (it : Reads 0 size io after) × StartsWith buffer it.call
+          × (result ≡ decode Ok as_error it.call.result)
+        → Outcome λ count.
+            Owes after (answers (held_after [] (bytes_in 0 io)) (take count buffer))
+            × Prompt after
+            × (bytes_in 0 after ≡ bytes_in 0 io ++ take count buffer)
+            × (count ≡ 0 → IsDone after)
+    was_read _ buffer before prompt (it, starts, is) =
+        by_answer _ it.call it.call.result it.is_next (reading_is_fine it) refl is λ count answered.
+          let same : bytes_read it.call ≡ take count buffer =
+            sym starts ∙ ap (λ n. take n buffer) (count_is it.call count answered) in
+          let owed = subst (λ chunk. Owes after (answers (held_after [] (bytes_in 0 io)) chunk)) same (after_read it before) in
+          (owed, prompt_read prompt before it,
+            read_adds_input it ∙ ap (bytes_in 0 io ++◌) same,
+            λ is_zero. ((io, it.call, it.is_next, (is_a_read it, answered ∙ ap pos is_zero)),
+              subst (λ n. Owes after (answers (held_after [] (bytes_in 0 io)) (take n buffer))) is_zero owed))
+
+    pub was_written : (waiting : List ℕ)
+        → Owes io waiting → Prompt io
+        → (it : Writes 1 waiting io after) × (result ≡ decode Ok as_error it.call.result)
+        → Outcome λ count. Owes after (drop count waiting) × Prompt after × SameInput io after
+    was_written waiting before prompt (it, is) =
+        by_answer _ it.call it.call.result it.is_next (writing_is_fine it) refl is λ count answered.
+          (subst (λ n. Owes after (drop n waiting)) (count_is it.call count answered) (after_write it before),
+            prompt_write prompt it, same_input it)

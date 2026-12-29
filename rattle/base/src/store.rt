@@ -1,0 +1,196 @@
+//! Files that hold what a service has to keep: one JSON value, replaced whole (`replace`, `load`), or a record on each
+//! line, added one at a time (`append`, `records`).
+//!
+//! **One writer for each file is the caller's duty.** Two calls that write the same file must never overlap, in one process
+//! or in two, and `records` is one of them, since it ends a torn line. Nothing here locks. `load` may run beside a `replace`.
+//!
+//! What is written is synced before the call returns. The folder has to be there. No contract speaks of any of this: that it
+//! does not panic is proved, and what it does to a file is tested.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+
+use super::json::{self, Json};
+use super::lines;
+
+/// The most bytes in a file: 64 MiB. A longer one is not read, and no call here makes one.
+pub const LONGEST: usize = 67108864;
+
+/// Puts these bytes in the file's place, with mode 0600. They go to `<path>.tmp-rt` first, so whoever opens `path` finds the
+/// old bytes or the new ones, whole.
+///
+/// After an error the file is the old one, but for one case: if the last step fails, the sync of the folder, it is the new
+/// one, and a power cut may bring the old one back. A `<path>.tmp-rt` that a stopped process left is removed first.
+#[unconfined]
+pub fn replace(path: &str, bytes: &[u8]) -> io::Result<()> {
+    if bytes.len() > LONGEST {
+        return Err(io::Error::from(ErrorKind::FileTooLarge));
+    }
+    // Opened before anything changes, so that only its sync can fail after the rename.
+    let folder = open_folder(path)?;
+    let mut temporary = path.to_string();
+    temporary.push_str(".tmp-rt");
+    let temporary = temporary.as_str();
+    match fs::remove_file(temporary) {
+        Err(error) if !is_absent(&error) => return Err(error),
+        _ => {}
+    }
+    if let Err(error) = move_in(temporary, path, bytes) {
+        let _ = fs::remove_file(temporary);
+        return Err(error);
+    }
+    folder.sync_all()
+}
+
+/// Writes a new file and gives it the name of the old one.
+#[unconfined]
+fn move_in(temporary: &str, path: &str, bytes: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(temporary)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(temporary, path)
+}
+
+/// The value that the file holds. None only when there is no file of that name. One that is not JSON is an error,
+/// `InvalidData`, and so is an empty one.
+#[unconfined]
+pub fn load(path: &str) -> io::Result<Option<Json>> {
+    let Some(bytes) = load_bytes(path)? else { return Ok(None); };
+    match json::read(bytes.as_slice()) {
+        Ok(v) => Ok(Some(v)),
+        Err(_) => Err(io::Error::from(ErrorKind::InvalidData)),
+    }
+}
+
+/// The bytes of the file, whatever they are. None only when there is no file of that name.
+#[unconfined]
+pub fn load_bytes(path: &str) -> io::Result<Option<Vec<u8>>> {
+    let Some(mut file) = open(path)? else { return Ok(None); };
+    Ok(Some(read(&mut file)?))
+}
+
+/// Adds a record on a line of its own, in one write, and makes the file with mode 0600 if there is none. If the last line is
+/// torn, the write starts with the line feed that ends it.
+///
+/// Nothing was written if the error is `FileTooLarge`, or came from opening the file or from syncing its folder. **After any
+/// other the record may be in the file or not**, whole or in part. `WriteZero` is the error of a write that took only some of
+/// the bytes.
+///
+/// `records` shows what can be read, and not what is on the disk. After a sync that failed, Linux may show the record and never
+/// write it, and a later sync that succeeds does not prove that it did. So the caller appends the record again under the same
+/// id, and drops repeats when it reads, or it stops and treats the file as suspect.
+///
+/// The record has to be well formed (specs/Json.antt), or it may be lost when it is read, and an array or an object: of a
+/// bare number that was cut short, what is left is another number.
+#[unconfined]
+pub fn append(path: &str, record: &Json) -> io::Result<()> {
+    let mut file = match OpenOptions::new().read(true).append(true).open(path) {
+        Err(error) if is_absent(&error) => {
+            OpenOptions::new().read(true).append(true).create_new(true).mode(0o600).open(path)?
+        }
+        opened => opened?,
+    };
+    let (length, is_torn) = end_of(&mut file)?;
+    if length == 0 {
+        // Before the first record, so that a file made here has its name on the disk once it has one. One that was made
+        // elsewhere, and has some already, is left to whoever made it.
+        open_folder(path)?.sync_all()?;
+    }
+    add(&mut file, length, lines::line(record, is_torn).as_slice())
+}
+
+/// The records of the file, in order, and how many lines could not be read. No file is no records. A torn last line is ended
+/// first, in the file too, and then it is read as any other: a record that lacks only its line feed is not lost.
+///
+/// A line that is not JSON or not UTF-8 is lost and counted. One with nothing in it but space is neither, as in `GrantStore`.
+///
+/// The file is synced before its records are given, so one that a stopped process wrote and did not sync is on the disk by
+/// then. That does not hold for one whose sync failed (`append`). If this sync fails, that is the error.
+#[unconfined]
+pub fn records(path: &str) -> io::Result<(Vec<Json>, usize)> {
+    let Some(mut file) = open(path)? else { return Ok((Vec::new(), 0)); };
+    let mut bytes = read(&mut file)?;
+    match bytes.as_slice().last() {
+        Some(&last) if last != b'\n' => {
+            let mut end = OpenOptions::new().append(true).open(path)?;
+            add(&mut end, bytes.len(), b"\n")?;
+            bytes.push(b'\n');
+        }
+        _ => file.sync_data()?,
+    }
+    Ok(lines::parse(bytes.as_slice()))
+}
+
+/// Adds bytes to the end of a file that has `length`, in one write, and syncs them.
+#[unconfined]
+fn add(file: &mut File, length: usize, bytes: &[u8]) -> io::Result<()> {
+    if length > LONGEST || bytes.len() > LONGEST - length {
+        return Err(io::Error::from(ErrorKind::FileTooLarge));
+    }
+    if file.write(bytes)? < bytes.len() {
+        return Err(io::Error::from(ErrorKind::WriteZero));
+    }
+    file.sync_data()
+}
+
+/// How long a file is, and whether its last byte is something other than a line feed.
+#[unconfined]
+fn end_of(file: &mut File) -> io::Result<(usize, bool)> {
+    let Ok(length) = usize::try_from(file.seek(SeekFrom::End(0))?) else {
+        return Err(io::Error::from(ErrorKind::FileTooLarge));
+    };
+    if length == 0 {
+        return Ok((0, false));
+    }
+    file.seek(SeekFrom::End(-1))?;
+    let mut last = [0; 1];
+    file.read_exact(&mut last)?;
+    Ok((length, last[0] != b'\n'))
+}
+
+/// The file, to read it, or None when there is no file of that name.
+#[unconfined]
+fn open(path: &str) -> io::Result<Option<File>> {
+    match File::open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if is_absent(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// All the bytes of a file that was just opened.
+#[unconfined]
+fn read(file: &mut File) -> io::Result<Vec<u8>> {
+    if file.metadata()?.len() > LONGEST as u64 {
+        return Err(io::Error::from(ErrorKind::FileTooLarge));
+    }
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut room = [0; 8192];
+    loop {
+        let count = file.read(&mut room)?;
+        if count == 0 {
+            return Ok(bytes);
+        }
+        // It may have grown since.
+        if bytes.len() > LONGEST || count > LONGEST - bytes.len() {
+            return Err(io::Error::from(ErrorKind::FileTooLarge));
+        }
+        bytes.extend_from_slice(room.split_at(count).0);
+    }
+}
+
+/// The folder that the file is in, to sync it.
+#[unconfined]
+fn open_folder(path: &str) -> io::Result<File> {
+    match Path::new(path).parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => File::open(folder),
+        _ => File::open("."),
+    }
+}
+
+fn is_absent(error: &io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::NotFound)
+}

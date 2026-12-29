@@ -35,10 +35,12 @@ lease() { # lease <id> <homeId> <startedAt> [access json]
   lease l2 bbbb2222bbbb2222 "$old" '{"ssh":{"host":"bbbb.anyone","port":22,"user":"tenant"}}'; echo ,
   lease l3 cccc3333cccc3333 "$old"; echo ,
   lease l4 dddd4444dddd4444 "$fresh" '{"ssh":{"host":"203.0.113.7","port":22001,"user":"tenant"}}'; echo ,
-  lease l5 eeee5555eeee5555 "$old"
+  lease l5 eeee5555eeee5555 "$old"; echo ,
+  lease l6 ffff6666ffff6666 "$old" '{"ssh":{"host":"203.0.113.7","port":22002,"user":"tenant"}},"sleep":{"phase":"asleep","hoursPerPaidHour":12}'; echo ,
+  lease l7 abab7777abab7777 "$old" '{"ssh":{"host":"203.0.113.7","port":22003,"user":"tenant"}},"sleep":{"phase":"awake","hoursPerPaidHour":12}'
   echo ']'
 } > "$D/leases.json"
-echo '[{"homeId":"aaaa1111aaaa1111"},{"homeId":"bbbb2222bbbb2222"},{"homeId":"cccc3333cccc3333"},{"homeId":"dddd4444dddd4444"},{"homeId":"eeee5555eeee5555"}]' > "$D/homes.json"
+echo '[{"homeId":"aaaa1111aaaa1111"},{"homeId":"bbbb2222bbbb2222"},{"homeId":"cccc3333cccc3333"},{"homeId":"dddd4444dddd4444"},{"homeId":"eeee5555eeee5555"},{"homeId":"ffff6666ffff6666"},{"homeId":"abab7777abab7777"}]' > "$D/homes.json"
 
 # The fake probes log what they were given.
 printf '#!/bin/sh\necho "$@" >> %s/probed\necho SSH-2.0-OpenSSH_10.0p2\n' "$T" > "$T/up"
@@ -53,6 +55,9 @@ want "$out" '^ok onion-bbbb2222bbbb2222 .*: SSH answers at bbbb\.anyone$' "onion
 want "$out" '^ok onion-cccc3333cccc3333 .*: SSH answers at cccc\.anyone$' "onion home with no access falls back to its hostname"
 want "$out" '^skip ssh dddd4444: started under 15 min ago$' "fresh home skipped"
 want "$out" '^skip reach eeee5555: no address yet$' "home with no address skipped"
+want "$out" '^skip reach ffff6666: asleep$' "sleeping home not probed: it has no box to answer"
+want "$out" '^ok ssh-abab7777abab7777 ' "home awake on a sleep schedule is probed"
+if grep -q 22002 "$T/probed"; then echo '  FAIL: the sleeping home was probed'; fails=$((fails + 1)); fi
 want "$(cat "$T/probed")" '^203\.0\.113\.7 22000$' "public probe given host and port"
 want "$(cat "$T/probed")" '^bbbb\.anyone 22$' "onion probe given host and port 22"
 for n in 1 2; do

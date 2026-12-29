@@ -1,0 +1,25 @@
+-- Kind 7: how much the allowance biller pulls from a person's spend permission.
+--
+-- A person approves a spend permission once; the biller pulls USDC from it into its own wallet, a day of ticks at a time,
+-- and pays the home's ticks from that credit (src/allow/biller.ts). It asks this before every pull, with the credit it
+-- holds for the allowance, the tick, and what the chain says the permission has left this period.
+
+from RattleGenerated.Prelude use cond, ltb, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.job.types use Pull, PullBig, Pulled
+
+-- Nothing when the credit covers a tick; else a day of ticks less the credit, or what is left when that is less, and
+-- nothing when what is left does not make the tick. `tick * 24` must be under 2^64, or the answer is PullBig.
+abbrev pub decide_pull : (credit tick remaining : ℕ) → Pulled
+decide_pull credit tick remaining =
+    cond (ltb (tick * 24) (2 ^ 64))
+      (cond (ltb credit tick)
+        (cond (ltb remaining (tick * 24 - credit))
+          (cond (ltb remaining (tick - credit)) (Pull 0) (Pull remaining))
+          (Pull (tick * 24 - credit)))
+        (Pull 0))
+      PullBig
+
+-- The rule itself: a pull is at most what the permission has left, at most a day of ticks, and a pull of more than
+-- nothing leaves the credit with at least a tick.
+abbrev pub Pulls : (credit tick remaining amount : ℕ) → Type 0
+Pulls credit tick remaining amount = (amount ≤ remaining) × (amount ≤ tick * 24) × (0 < amount → tick ≤ credit + amount)

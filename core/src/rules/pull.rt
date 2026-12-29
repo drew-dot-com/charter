@@ -1,0 +1,24 @@
+//! Kind 7: how much the allowance biller pulls from a person's spend permission. What the rule means is specs/Pull.antt.
+
+use crate::Pulled;
+
+/// The rule. `credit` is what the biller holds for the allowance, `tick` the price of an hour, and `remaining` what the
+/// permission has left this period.
+#[total]
+pub fn decide(credit: u64, tick: u64, remaining: u64) -> Pulled
+    ensures decides { result ≡ specs.decide_pull credit tick remaining }
+    ensures pulls { (amount : ℕ) → result ≡ types.Pull amount → specs.Pulls credit tick remaining amount }
+{
+    let Some(most) = tick.checked_mul(24) else { return Pulled::PullBig; };
+    if credit >= tick {
+        return Pulled::Pull(0);
+    }
+    let want = most - credit;
+    if remaining < want {
+        if remaining < tick - credit {
+            return Pulled::Pull(0);
+        }
+        return Pulled::Pull(remaining);
+    }
+    Pulled::Pull(want)
+}

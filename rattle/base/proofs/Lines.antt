@@ -1,0 +1,244 @@
+-- Why each function of src/lines.rt keeps its contract, where the default tactic does not see it.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Lines ⦃this_target : ThisTarget⦄ where
+
+from Rattle.job.crate.needs use
+    base-lines-first-split_at-line-requires-goal, base-lines-first-returns-then-len-eq0-goal,
+    base-lines-first-returns-goal, base-lines-line-returns-clause-one_line-goal,
+    base-lines-line-returns-clause-one_more-goal, base-lines-parse-loop-line-init-goal,
+    base-lines-parse-loop-line-preserved-goal, base-lines-parse-returns-clause-reads_back-goal, base-lines-split-each-preserved-goal,
+    base-lines-split-returns-else-first-clause-split_joined-goal
+from Rattle.job.crate.proofs.Base.Values use written_is_line
+from Rattle.job.specs.Base.Json use IsLine, WellFormed, written
+from Rattle.job.specs.Base.Lines use
+    AreLines, AreRecords, IsOne, ended, held, is_some, joined, run, texts
+from Rattle.job.types use base-json-Json as Json
+from RattleGenerated.Prelude use
+    List, [], cond, drop, inl, inr, length, refl, take, ℕ, ◌+◌, ◌++◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from RattleOwnership.References use RefValue
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- The first line of a text
+
+run_is_within : (text : List ℕ) → run text ≤ length text
+run_is_within [] = omega
+run_is_within (byte ∷ rest) = grind (run_is_within rest)
+
+-- What stands at the first line feed, and before it.
+abbrev Found : List ℕ → Type 0
+Found text = ((drop (run text) text ≡ []) × IsOne text)
+    ⊎ ((drop (run text) text ≡ 10 ∷ drop 1 (drop (run text) text)) × IsOne (take (run text) text)
+        × (text ≡ take (run text) text ++ drop (run text) text))
+
+found : (text : List ℕ) → Found text
+found [] = inl (refl, tt)
+found (byte ∷ rest) =
+    let cases : (byte ≡ 10) ⊎ (byte ≢ 10) = omega in
+    elim cases [
+      | inl is ↦
+          let none : run (byte ∷ rest) ≡ 0 = grind_qf only is in
+          subst (λ it. ((drop it (byte ∷ rest) ≡ []) × IsOne (byte ∷ rest))
+              ⊎ ((drop it (byte ∷ rest) ≡ 10 ∷ drop 1 (drop it (byte ∷ rest))) × IsOne (take it (byte ∷ rest))
+                  × (byte ∷ rest ≡ take it (byte ∷ rest) ++ drop it (byte ∷ rest))))
+            (sym none) (inr (ap (◌∷ rest) is, tt, refl))
+      | inr not ↦
+          let on : run (byte ∷ rest) ≡ 1 + run rest = grind_qf only not in
+          let front : take (run (byte ∷ rest)) (byte ∷ rest) ≡ byte ∷ take (run rest) rest = grind only on in
+          let back : drop (run (byte ∷ rest)) (byte ∷ rest) ≡ drop (run rest) rest = grind only on in
+          elim (found rest) [
+            | inl (ends, one) ↦ inl (back ∙ ends, (not, one))
+            | inr (feed, one, whole) ↦ inr (
+                back ∙ feed ∙ ap (λ it. 10 ∷ drop 1 it) (sym back),
+                subst IsOne (sym front) (not, one), grind_qf only (front, back, whole))
+          ]
+    ]
+
+pub base-lines-first-split_at-line-requires {𝓁} : base-lines-first-split_at-line-requires-goal {𝓁}
+base-lines-first-split_at-line-requires known =
+    grind_qf only (known.run.ensures.value, run_is_within known.args.text.now)
+
+pub base-lines-first-returns-then-len-eq0 {𝓁} : base-lines-first-returns-then-len-eq0-goal {𝓁}
+base-lines-first-returns-then-len-eq0 known =
+    let text = known.args.text.now in
+    let rest_is : known.split_at-line.result.1.now ≡ drop (run text) text =
+      known.split_at-line.ensures.rest ∙ ap (λ it. drop it text) known.run.ensures.value in
+    elim (found text) [
+      | inl (_, one) ↦ one
+      | inr (feed, _, _) ↦ absurd (grind only (rest_is, feed, known.len.ensures.value, known.if-len-eq0.is))
+    ]
+
+pub base-lines-first-returns {𝓁} : base-lines-first-returns-goal {𝓁}
+base-lines-first-returns known =
+    let text = known.args.text.now in
+    let line_is : known.split_at-line.result.0.now ≡ take (run text) text =
+      known.split_at-line.ensures.front ∙ ap (λ it. take it text) known.run.ensures.value in
+    let rest_is : known.split_at-line.result.1.now ≡ drop (run text) text =
+      known.split_at-line.ensures.rest ∙ ap (λ it. drop it text) known.run.ensures.value in
+    let after_is : known.split_at.result.1.now ≡ drop 1 (drop (run text) text) =
+      known.split_at.ensures.rest ∙ ap (drop 1) rest_is in
+    elim (found text) [
+      | inl (none, _) ↦ absurd (grind only (rest_is, none, known.len.ensures.value, known.if-len-eq0.is))
+      | inr (feed, one, whole) ↦ (subst IsOne (sym line_is) one, grind_qf only (line_is, after_is, feed, whole))
+    ]
+
+-- ---- Lines, joined and split
+
+joined_append : (a b : List (List ℕ)) → joined (a ++ b) ≡ joined a ++ joined b
+joined_append [] _ = refl
+joined_append (line ∷ rest) b =
+    ap (λ it. line ++ 10 ∷ it) (joined_append rest b) ∙ sym (append_assoc line (10 ∷ joined rest) (joined b))
+
+held_append : (a b : List (RefValue (List ℕ))) → held (a ++ b) ≡ held a ++ held b
+held_append [] _ = refl
+held_append (it ∷ rest) b = ap (it.now ∷◌) (held_append rest b)
+
+lines_append : (a b : List (List ℕ)) → AreLines a → AreLines b → AreLines (a ++ b)
+lines_append [] _ _ after = after
+lines_append (_ ∷ rest) b (first, later) after = (first, lines_append rest b later after)
+
+-- Two texts that start with a line start with the same one.
+same_first : (a b x y : List ℕ) → IsOne a → IsOne b → a ++ 10 ∷ x ≡ b ++ 10 ∷ y → (a ≡ b) × (x ≡ y)
+same_first [] [] x y _ _ is = (refl, cc only is)
+same_first [] (byte ∷ b) x y _ (not, _) is = absurd (not (cc only is))
+same_first (byte ∷ a) [] x y (not, _) _ is = absurd (not (cc only is))
+same_first (one ∷ a) (other ∷ b) x y (_, first) (_, second) is =
+    let (same, rest) = same_first a b x y first second (cc only is) in
+    let start : one ≡ other = cc only is in
+    (cc only (start, same), rest)
+
+no_line_in : (a x end : List ℕ) → IsOne end → a ++ 10 ∷ x ≢ end
+no_line_in [] x [] _ is = absurd (cc only is)
+no_line_in [] x (byte ∷ end) (not, _) is = absurd (not (cc only is))
+no_line_in (_ ∷ _) x [] _ is = absurd (cc only is)
+no_line_in (_ ∷ a) x (_ ∷ end) (_, later) is = no_line_in a x end later (cc only is)
+
+-- A text is joined of lines in one way only, and with nothing after them.
+one_way : (all some : List (List ℕ)) (end : List ℕ) → AreLines all → AreLines some → IsOne end
+    → joined all ≡ joined some ++ end → (some ≡ all) × (end ≡ [])
+one_way [] [] end _ _ _ is = (refl, sym is)
+one_way [] ([] ∷ _) end _ _ _ is = absurd (cc only is)
+one_way [] ((_ ∷ _) ∷ _) end _ _ _ is = absurd (cc only is)
+one_way (line ∷ all) [] end _ _ one is = absurd (no_line_in line (joined all) end one is)
+one_way (line ∷ all) (other ∷ some) end (first, later) (second, others) one is =
+    let (same, rest) = same_first line other (joined all) (joined some ++ end) first second
+          (is ∙ append_assoc other (10 ∷ joined some) end) in
+    let (same_rest, none) = one_way all some end later others one rest in
+    (cc only (same, same_rest), none)
+
+pub base-lines-split-each-preserved {𝓁} : base-lines-split-each-preserved-goal {𝓁}
+base-lines-split-each-preserved known =
+    let found_before = held known.each.found in
+    let line = known.in-Some.field-0.0.now in
+    let after = known.in-Some.field-0.1.now in
+    let first : IsOne line × (known.each.rest.now ≡ line ++ 10 ∷ after) =
+      (grind_qf only (known.first-line.ensures.value, known.in-Some.is),
+        grind_qf only (known.first-line.ensures.value, known.in-Some.is)) in
+    let held_is : held known.borrow-push.new ≡ found_before ++ [ line ] =
+      ap held known.push.ensures.value ∙ held_append known.each.found [ known.in-Some.field-0.0 ] in
+    let joined_is : joined (held known.borrow-push.new) ++ after ≡ joined found_before ++ (line ++ 10 ∷ after) =
+      ap (λ it. joined it ++ after) held_is ∙ ap (◌++ after) (joined_append found_before [ line ])
+      ∙ append_assoc (joined found_before) (line ++ [ 10 ]) after
+      ∙ ap (joined found_before ++◌) (append_assoc line [ 10 ] after) in
+    (known.each.invariant.0 ∙ ap (joined found_before ++◌) first.1 ∙ sym joined_is,
+      subst AreLines (sym held_is) (lines_append found_before [ line ] known.each.invariant.1 (first.0, tt)))
+
+pub base-lines-split-returns-else-first-clause-split_joined {𝓁} :
+    base-lines-split-returns-else-first-clause-split_joined-goal {𝓁}
+base-lines-split-returns-else-first-clause-split_joined known all are is =
+    let rest = known.each.rest.now in
+    let one : IsOne rest = grind_qf only (known.first-line.ensures.value, known.in-None.is) in
+    let (same, none) = one_way all (held known.each.found) rest are known.each.invariant.1 one
+          (sym is ∙ known.each.invariant.0) in
+    (same, grind only (known.len.ensures.value, none))
+
+-- ---- Records
+
+line_is_one : (text : List ℕ) → IsLine text → IsOne text
+line_is_one [] _ = tt
+line_is_one (_ ∷ rest) (first, later) = (grind_qf only first, line_is_one rest later)
+
+records_are_lines : (all : List Json) → AreRecords all → AreLines (texts all)
+records_are_lines [] _ = tt
+records_are_lines (it ∷ rest) (first, later) =
+    (line_is_one (written it) (written_is_line it first.1), records_are_lines rest later)
+
+-- The record that the next line was written of.
+next_record : (it : RefValue (List ℕ)) (rest : List (RefValue (List ℕ))) (left : List Json) → AreRecords left
+    → held (it ∷ rest) ≡ texts left
+    → (v : Json) × (later : List Json) × (left ≡ v ∷ later) × WellFormed v × AreRecords later × (it.now ≡ written v)
+        × (held rest ≡ texts later)
+next_record it rest [] _ is = absurd (cc only is)
+next_record it rest (v ∷ later) (first, others) is = (v, later, refl, first, others, cc only is, cc only is)
+
+no_record : (left : List Json) → [] ≡ texts left → left ≡ []
+no_record [] _ = refl
+no_record (_ ∷ _) is = absurd (cc only is)
+
+pub base-lines-parse-loop-line-init {𝓁} : base-lines-parse-loop-line-init-goal {𝓁}
+base-lines-parse-loop-line-init known = λ all are is.
+    let split_is = known.split-lines.ensures.split_joined (texts all) (records_are_lines all are) is in
+    (all, grind_qf only known.new-records.ensures.value, are,
+      grind_qf only (split_is.0, known.as_slice.ensures.value, known.into_iter.ensures.value),
+      elim known.if-is_torn.branch [
+        | inl way ↦ absurd (cc only (split_is.1, way.if-is_torn.is))
+        | inr way ↦ way.lost-is
+      ])
+
+pub base-lines-parse-loop-line-preserved {𝓁} : base-lines-parse-loop-line-preserved-goal {𝓁}
+base-lines-parse-loop-line-preserved known = λ all are is.
+    let (left, all_is, left_are, held_is, lost_is) = known.loop-line.invariant all are is in
+    let line = known.in-Some.field-0.now in
+    let next_is : known.loop-line.line-iterator ≡ line ∷ known.borrow-next.new =
+      grind_qf only (known.next.ensures.value, known.in-Some.is) in
+    let (v, later, left_is, fine, later_are, line_is, rest_is) =
+      next_record line known.borrow-next.new left left_are (ap held (sym next_is) ∙ held_is) in
+    let read = known.read.ensures.round_trip v fine line_is in
+    elim known.match-read.branch [
+      | inl way ↦
+          let records_is : known.match-read.records ≡ known.loop-line.records ++ [ v ] =
+            grind_qf only (way.records-is, way.push.ensures.value, way.in-Ok.is, read) in
+          (later,
+            all_is ∙ ap (known.loop-line.records ++◌) left_is ∙ sym (append_assoc known.loop-line.records [ v ] later)
+              ∙ ap (◌++ later) (sym records_is),
+            later_are, rest_is, way.lost-is ∙ lost_is)
+      | inr way ↦ absurd (cc only (read, way.in-Err.is))
+    ]
+
+pub base-lines-parse-returns-clause-reads_back {𝓁} : base-lines-parse-returns-clause-reads_back-goal {𝓁}
+base-lines-parse-returns-clause-reads_back known all are is =
+    let (left, all_is, left_are, held_is, lost_is) = known.loop-line.invariant all are is in
+    let none_left : known.loop-line.line-iterator ≡ [] = grind_qf only (known.next.ensures.value, known.in-None.is) in
+    let none = no_record left (ap held (sym none_left) ∙ held_is) in
+    let all_read : all ≡ known.loop-line.records =
+      all_is ∙ ap (known.loop-line.records ++◌) none ∙ append-nil known.loop-line.records in
+    cc only (all_read, lost_is)
+
+-- ---- One record more
+
+-- What `line` adds, by whether the end before it is torn.
+one_more : (before : List (List ℕ)) (end text : List ℕ)
+    → (joined before ++ end) ++ (cond (is_some end) [ 10 ] [] ++ (text ++ [ 10 ]))
+      ≡ joined (before ++ (ended end ++ [ text ]))
+one_more before [] text =
+    ap (◌++ (text ++ [ 10 ])) (append-nil (joined before)) ∙ sym (joined_append before [ text ])
+one_more before (byte ∷ end) text =
+    append_assoc (joined before) (byte ∷ end) (10 ∷ text ++ [ 10 ]) ∙ sym (joined_append before [ byte ∷ end, text ])
+
+pub base-lines-line-returns-clause-one_more {𝓁} : base-lines-line-returns-clause-one_more-goal {𝓁}
+base-lines-line-returns-clause-one_more known before end is =
+    let text = written known.args.record.now in
+    let start : known.if-is_torn.out ≡ cond known.args.is_torn [ 10 ] [] = elim known.if-is_torn.branch [
+          | inl way ↦ grind_qf only (way.out-is, way.push.ensures.value, known.new-out.ensures.value, way.if-is_torn.is)
+          | inr way ↦ grind_qf only (way.out-is, known.new-out.ensures.value, way.if-is_torn.is)
+        ] in
+    let whole : known.borrow-push-2.new ≡ cond (is_some end) [ 10 ] [] ++ (text ++ [ 10 ]) =
+      known.push-2.ensures.value ∙ ap (◌++ [ 10 ]) known.write.ensures.writes
+      ∙ append_assoc known.if-is_torn.out text [ 10 ]
+      ∙ ap (◌++ (text ++ [ 10 ])) (start ∙ ap (λ it. cond it [ 10 ] []) is) in
+    ap ((joined before ++ end) ++◌) whole ∙ one_more before end text
+
+pub base-lines-line-returns-clause-one_line {𝓁} : base-lines-line-returns-clause-one_line-goal {𝓁}
+base-lines-line-returns-clause-one_line known fine =
+    line_is_one (written known.args.record.now) (known.write.ensures.one_line fine)

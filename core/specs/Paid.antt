@@ -1,0 +1,23 @@
+-- Kind 10: paid time.
+--
+-- A host credits a paid tick by moving the lease's paid time on by one interval at the rate in force: one paid hour lasts
+-- an hour awake and 12 asleep (src/lease.ts, src/sleep.ts). The host asks this in its tick handler, before it answers the
+-- door and so before the door's voucher settles (src/host/server.ts), with the paid time so far (or the time of the first
+-- tick), the offer's interval and the rate, all from its own lease record.
+
+from RattleGenerated.Prelude use cond, eqb, ltb, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≡◌
+from Rattle.job.types use Credited, NoRate, Until, UntilBig
+
+-- The paid time plus one interval at the rate; a rate of 0 is refused, and the product and the sum must be under 2^64, or
+-- the answer is UntilBig.
+abbrev pub decide_paid : (from interval rate : ℕ) → Credited
+decide_paid from interval rate =
+    cond (eqb rate 0) NoRate
+      (cond (ltb (interval * rate) (2 ^ 64))
+        (cond (ltb (from + interval * rate) (2 ^ 64)) (Until (from + interval * rate)) UntilBig)
+        UntilBig)
+
+-- The rule itself: the rate is more than nothing, and the paid time after the tick is exactly one interval at that rate
+-- past the paid time before it.
+abbrev pub Credits : (from interval rate until : ℕ) → Type 0
+Credits from interval rate until = (0 < rate) × (until ≡ from + interval * rate)

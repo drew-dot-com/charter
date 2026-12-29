@@ -1,0 +1,20 @@
+//! Kind 9: the daily sweep to the operator's address. What the rule means is specs/Sweep.antt.
+
+use crate::Swept;
+
+/// The rule. `balance` is the door's wallet, `keep` the float it keeps, and `reserve` what referrers are owed, which stays
+/// in the wallet too.
+#[total]
+pub fn decide(balance: u64, keep: u64, reserve: u64) -> Swept
+    ensures decides { result ≡ specs.decide_sweep balance keep reserve }
+    ensures sweeps { (amount : ℕ) → result ≡ types.Sweep amount → specs.Sweeps balance keep reserve amount }
+{
+    if keep > u64::MAX - reserve {
+        return Swept::SweepBig;
+    }
+    let held = keep + reserve;
+    if balance <= held {
+        return Swept::AllKept;
+    }
+    Swept::Sweep(balance - held)
+}

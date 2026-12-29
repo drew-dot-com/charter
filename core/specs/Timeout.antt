@@ -1,0 +1,16 @@
+-- Kind 4: deposits lost to timeouts stay inside the day's cap.
+--
+-- A tick that carries a deposit may time out while the deposit lands on chain; the door may then have paid without an
+-- answer. A host's first such timeout of the UTC day is the door's own wait, while what all of them have cost the door that
+-- day stays at or under a cap. The door's ledger keeps that day's total (src/door/ledger.ts) and asks this before it books
+-- one more as its own.
+
+from RattleGenerated.Prelude use cond, leb, ltb, ℕ, ◌+◌, ◌^◌, ◌≤◌
+from Rattle.job.types use InCap, LostBig, OverCap, Timed
+
+abbrev pub decide : (spent lost cap : ℕ) → Timed
+decide spent lost cap = cond (ltb (spent + lost) (2 ^ 64)) (cond (leb (spent + lost) cap) InCap OverCap) LostBig
+
+-- The rule itself: what the day's such losses have cost, with this one, is at most the cap.
+abbrev pub Within : (spent lost cap : ℕ) → Type 0
+Within spent lost cap = spent + lost ≤ cap

@@ -25,6 +25,11 @@
 # It ends by printing the steps left: the claim key, the env, the build, the unit, and the
 # install-home.sh line that uses the pinned anon.
 #
+# Last it builds or pulls the images that the host runs: those of CHARTER_ALLOW_IMAGES in the env, and charter-disk, which the Rattle
+# host needs for homes. That host pulls none by itself. On a server that is set up already, that part alone, as any user who may use Docker:
+#   bash deploy/host/install-host.sh images
+# It leaves an image that is there as it is.
+#
 # Trust: every repository key is checked against the fingerprint below before apt is
 # told about it, and each key is trusted for its own repository only (signed-by),
 # never for the whole system. apt then checks every package against the repository's
@@ -42,13 +47,13 @@ set -euo pipefail
 # fingerprint is the release-signing ID published in the README of
 # github.com/anyone-protocol/ator-protocol ("Keys that can sign a release").
 # The sha256 values are the ones the repository's signed index gives for that
-# version's .deb (amd64 on 2026-11-21, arm64 on 2026-12-06). anon is one .deb per
+# version's .deb (both architectures on 2026-12-14, index signed by the key below). anon is one .deb per
 # architecture, so the pin is chosen below for the machine's; anon-geoipdb is one
 # .deb for all of them (Architecture: all).
-ANON_VERSION=0.4.10.2-live-1~noble+1
-ANON_DEB_SHA256_amd64=0031cac5a51e394408af28433234be70ce37ffeaee5db7c3b82b6a4ef9991eb0
-ANON_DEB_SHA256_arm64=bf0a7df492b998f093a019e90540037659dea1c2488389a60c71fa10ed8c9d12
-ANON_GEOIPDB_SHA256=0e9197056e468d3ad5db56fa5340ce9445a1dd5f2cf85e0ded46c151df98aa1d
+ANON_VERSION=0.4.11.1-live-1~noble+1
+ANON_DEB_SHA256_amd64=67d68c053d1f9eb4faa57e7f0275bc845b64a3db917b37ef18becfc98be37e1b
+ANON_DEB_SHA256_arm64=711d31f8701966a7b810bdb437601a821b038ef0d72059e37b148c2a50df324e
+ANON_GEOIPDB_SHA256=74d3bf029e7190dbb74d630a7810fe6baf2ed1ee50cc1ba1f638a11118f77e4e
 ANON_KEY_FPR=DC73B31AA1F797B180A87CBC7571AA42A0CBEFE9
 # Docker Release (CE deb), gVisor Authors, NodeSource (NSolid): primary key fingerprints.
 DOCKER_KEY_FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
@@ -64,6 +69,32 @@ here=$(cd "$(dirname "$0")" && pwd)
 
 say() { echo "install-host: $*"; }
 die() { echo "install-host: $*" >&2; exit 1; }
+
+# images <env file>: builds or pulls each image that the env names and is not there. An image named charter-* is ours and is never pulled.
+images() {
+  local list name repo missing=0
+  [ -r "$1" ] || die "there is no env file $1 that can be read, so which images it allows is not known. CHARTER_ENV_FILE names another"
+  repo=$(cd "$here/../.." && pwd)
+  list=$(sed -n 's/^CHARTER_ALLOW_IMAGES=//p' "$1" 2>/dev/null | tail -1 | tr -d "\"'" | tr ',' ' ')
+  for name in charter-disk $list; do
+    if docker image inspect "$name" >/dev/null 2>&1; then continue; fi
+    say "no image $name yet"
+    # The host's network, since charter-job-egress drops what a build would fetch over docker0.
+    case "$name" in
+      charter-disk) docker build -q --network host -t "$name" "$repo/jobs/disk" >/dev/null ;;
+      charter-home) docker build -q --network host -t "$name" "$repo/jobs/home" >/dev/null ;;
+      charter-job-python|charter-job-fetch) docker build -q --network host -t "$name" "$repo/jobs/${name#charter-job-}" >/dev/null ;;
+      charter-*) false ;;
+      *) docker pull -q "$name" >/dev/null ;;
+    esac || { say "$name is not made here: docs/ops.md says how"; missing=1; }
+  done
+  [ "$missing" = 0 ] || return 1
+  say "the images are all there"
+}
+if [ "${1:-}" = images ]; then
+  images "${CHARTER_ENV_FILE:-$HOME/.config/charter/env}"
+  exit
+fi
 
 [ "$(id -u)" = 0 ] || die "run as root (sudo bash install-host.sh)"
 # shellcheck disable=SC1091
@@ -240,7 +271,15 @@ CADDY
 # Written by install-host.sh: TLS for https://$HOST_NAME, in front of charter-host.
 $HOST_NAME {
 	header -Server
-	reverse_proxy 127.0.0.1:$HOST_PORT
+	# A request goes to the host once all of its body is here, so a stranger who sends one slowly holds none of the host's places. 160KiB is the
+	# most that the host reads. The buffer is larger, or a body of just that length would go on before its end.
+	request_body {
+		max_size 160KiB
+		read_timeout 30s
+	}
+	reverse_proxy 127.0.0.1:$HOST_PORT {
+		request_buffers 164KiB
+	}
 }
 CADDY
   if [ -n "$HOME_WEB_DOMAIN" ]; then
@@ -302,13 +341,16 @@ elif [ -f "$here/env.example" ]; then
   say "wrote $env_file from env.example: set CHARTER_HOST_PAY_TO and check the rest"
 fi
 
+images "$env_file" || true
+
 echo
 say "done: $(docker --version), $(runsc --version | sed -n 1p), node $node_v, $anon_v"
 echo "Next, as $HOST_USER (README.md, \"Run a host\"):"
-echo "  npm ci && npm run build && npm install -g --prefix ~/.local . && docker build -t charter-job-python jobs/python"
+echo "  npm ci && npm run build && npm install -g --prefix ~/.local ."
 echo "  node deploy/door/new-claim-key.mjs $host_home/.config/charter/claim-key   # the x402 claim key, holds no funds"
 echo "  edit $env_file   # CHARTER_HOST_URL, CHARTER_HOST_PAY_TO (your Base address), the rest as docs/env.md says"
 echo "  mkdir -p ~/.config/systemd/user && cp deploy/host/charter-host.service ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now charter-host"
+echo "For the Rattle host in its place (docs/ops.md, \"Switching a server to the Rattle host\"): its program and units, then switch-host.sh"
 echo "For homes, from this directory as root (the anon below is copied, so an upgrade of the package never touches the running one):"
 echo "  SUDO_USER=$HOST_USER ANON_BIN=$anon_bin ANON_GEOIP=$geoip ANON_GEOIP6=$geoip6 ./install-home.sh"
 echo "With ANON_BIN set, install-home.sh also writes charter-socks.service's drop-in (CHARTER_SOCKS_UPSTREAM=127.0.0.1:9152)."

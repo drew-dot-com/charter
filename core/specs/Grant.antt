@@ -1,0 +1,44 @@
+-- Kinds 5 and 6: the grant fund's day cap and its commitment.
+--
+-- The fund pays a granted home an hour at a time from its own wallet (src/fund/paymaster.ts). Before each open, re-open and
+-- tick it asks kind 5 with what it has paid on that grant so far that UTC day; before it opens a new grant it asks kind 6
+-- with its balance and the hours it has promised, which it counts itself.
+
+from RattleGenerated.Prelude use cond, eqb, leb, ltb, ℕ, ◌*◌, ◌+◌, ◌^◌, ◌||◌, ◌≤◌
+from Rattle.job.types use GrantBig, GrantCap, GrantInput, GrantOk, Granted
+
+-- Kind 5. Each step of `live * 24 * tick * 3` and of `(spent + cost) * 2` must be under 2^64, or the answer is GrantBig.
+abbrev pub decide_day_cap : (spent live tick cost : ℕ) → Granted
+decide_day_cap spent live tick cost =
+    cond (eqb live 0 || eqb tick 0) GrantInput
+      (cond (ltb (live * 24) (2 ^ 64))
+        (cond (ltb (live * 24 * tick) (2 ^ 64))
+          (cond (ltb (live * 24 * tick * 3) (2 ^ 64))
+            (cond (ltb (spent + cost) (2 ^ 64))
+              (cond (ltb ((spent + cost) * 2) (2 ^ 64))
+                (cond (leb ((spent + cost) * 2) (live * 24 * tick * 3)) GrantOk GrantCap)
+                GrantBig)
+              GrantBig)
+            GrantBig)
+          GrantBig)
+        GrantBig)
+
+-- The rule itself: the day's spend on the grant, with this cost, is at most `live` x 24 x tick x 1.5.
+abbrev pub InDayCap : (spent live tick cost : ℕ) → Type 0
+InDayCap spent live tick cost = (spent + cost) * 2 ≤ live * 24 * tick * 3
+
+-- Kind 6. Each step of `balance * 10` and of `hours * tick * 11` must be under 2^64, or the answer is GrantBig.
+abbrev pub decide_commitment : (balance hours tick : ℕ) → Granted
+decide_commitment balance hours tick =
+    cond (eqb tick 0) GrantInput
+      (cond (ltb (balance * 10) (2 ^ 64))
+        (cond (ltb (hours * tick) (2 ^ 64))
+          (cond (ltb (hours * tick * 11) (2 ^ 64))
+            (cond (leb (hours * tick * 11) (balance * 10)) GrantOk GrantCap)
+            GrantBig)
+          GrantBig)
+        GrantBig)
+
+-- The rule itself: the balance covers the hours at the tick, with a tenth more.
+abbrev pub Covers : (balance hours tick : ℕ) → Type 0
+Covers balance hours tick = hours * tick * 11 ≤ balance * 10

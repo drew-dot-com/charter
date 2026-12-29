@@ -1,0 +1,577 @@
+//! JSON: `read` and `write`. What they promise is their contracts and specs/Json.antt.
+//!
+//! `read` takes what `JSON.parse` takes, but for a half of a surrogate pair standing alone in a `\u` escape, and more
+//! than 64 arrays and objects one inside another. It keeps every member of an object, in order, also when a key comes
+//! twice. The contracts speak of what `write` writes; of any other JSON they do not say that it is taken.
+//!
+//! A contract holds of a call that returns. That each call does return is not claimed.
+
+ghost { use Rattle.job.specs.Base.Json as json };
+ghost { use Rattle.job.specs.Base.Reading as reading };
+
+/// The most arrays and objects that may be open at once.
+pub const DEPTH: usize = 64;
+
+/// The largest whole number, either side of 0, that a JavaScript number holds with none of its neighbours lost.
+const LARGEST: i64 = 9007199254740991;
+
+#[derive(Drop)]
+#[partial]
+#[never_panics]
+pub enum Json {
+    Null,
+    Bool(bool),
+    /// A whole number from -(2^53 - 1) to 2^53 - 1.
+    Int(i64),
+    /// Any other number, as it was written: `1.50`, `1e3`, `-0`, `9007199254740992`.
+    Raw(String),
+    Str(String),
+    Arr(Vec<Json>),
+    Obj(Vec<(String, Json)>),
+}
+
+/// Why a text was refused.
+#[derive(Clone, Copy)]
+pub enum Bad {
+    /// It is not JSON.
+    Syntax,
+    /// More than 64 arrays and objects are open at once.
+    Depth,
+    /// A string is not UTF-8, or a `\u` escape in it is half of a surrogate pair, alone.
+    Utf8,
+    /// Something other than space follows the value.
+    Trailing,
+}
+
+// ---- Reading
+
+/// The value that a text holds, with nothing but space around it. There is no limit on the length of the
+/// text, and what is read of it takes memory in proportion, so the caller has to limit it.
+pub fn read(text: &[u8]) -> Result<Json, Bad>
+    ensures round_trip { (v : types.base-json-Json) → json.WellFormed v → text.now ≡ json.written v → result ≡ Ok v }
+    ensures reads_well_formed { (v : types.base-json-Json) → result ≡ Ok v → json.WellFormed v }
+{
+    let (v, rest) = value(text, 0)?;
+    if skip(rest).len() > 0 {
+        return Err(Bad::Trailing);
+    }
+    Ok(v)
+}
+
+/// The last member of an object that has the key, which is the one that `JSON.parse` keeps. None if there is none, and for
+/// anything but an object.
+pub fn get<'a>(v: &'a Json, key: &str) -> Option<&'a Json>
+    ensures gives_the_last {
+        elim result [ None ↦ json.HasNone key.now (json.members v.now) | Some it ↦ json.IsLast key.now it.now (json.members v.now) ]
+    }
+{
+    let Json::Obj(members) = v else { return None; };
+    let mut found = None;
+    for (name, item) in members.as_slice() {
+        if name.as_bytes() == key.as_bytes() {
+            found = Some(item);
+        }
+    }
+    found
+}
+
+/// The first byte, and what follows it.
+pub fn next(text: &[u8]) -> Option<(u8, &[u8])>
+    ensures { text.now ≡ elim result [ None ↦ [] | Some it ↦ it.0 ∷ it.1.now ] }
+{
+    if text.len() == 0 {
+        return None;
+    }
+    Some((text[0], text.split_at(1).1))
+}
+
+/// The text without the space that it starts with.
+fn skip(text: &[u8]) -> &[u8]
+    ensures { result.now ≡ reading.skip text.now }
+{
+    let mut rest = text;
+    while rest.len() > 0 {
+        let byte = rest[0];
+        if byte != b' ' && byte != b'\n' && byte != b'\r' && byte != b'\t' {
+            return rest;
+        }
+        rest = rest.split_at(1).1;
+    }
+    rest
+}
+
+/// The value that the text starts with, and what follows it. It stands inside `outer` arrays and objects.
+fn value(text: &[u8], outer: usize) -> Result<(Json, &[u8]), Bad>
+    requires { outer ≤ 64 }
+    ensures reads { reading.Reads json.written (reading.Fits outer) reading.IsEnd text.now result }
+    ensures gives { reading.Gives (reading.Fits outer) result }
+{
+    let text = skip(text);
+    let Some((first, rest)) = next(text) else { return Err(Bad::Syntax); };
+    if first == b'"' {
+        let (s, rest) = string(rest)?;
+        return Ok((Json::Str(s), rest));
+    }
+    if first == b'[' {
+        return array(rest, outer);
+    }
+    if first == b'{' {
+        return object(rest, outer);
+    }
+    if first == b'n' {
+        let rest = word(text, b"null")?;
+        return Ok((Json::Null, rest));
+    }
+    if first == b't' {
+        let rest = word(text, b"true")?;
+        return Ok((Json::Bool(true), rest));
+    }
+    if first == b'f' {
+        let rest = word(text, b"false")?;
+        return Ok((Json::Bool(false), rest));
+    }
+    number(text)
+}
+
+/// What follows `expected`, which the text has to start with.
+fn word<'a>(text: &'a [u8], expected: &[u8]) -> Result<&'a [u8], Bad>
+    ensures { (tail : List ℕ) → text.now ≡ expected.now ++ tail → result ≡ Ok (reading.at tail) }
+{
+    if !text.starts_with(expected) {
+        return Err(Bad::Syntax);
+    }
+    Ok(text.split_at(expected.len()).1)
+}
+
+/// The rest of an array whose `[` was read.
+fn array(text: &[u8], outer: usize) -> Result<(Json, &[u8]), Bad>
+    ensures reads { reading.Reads json.written (reading.Fits outer) reading.IsEnd (91 ∷ text.now) result }
+    ensures gives { reading.Gives (reading.Fits outer) result }
+{
+    if outer >= DEPTH {
+        return Err(Bad::Depth);
+    }
+    let mut items: Vec<Json> = Vec::new();
+    let mut rest = skip(text);
+    if let Some((b']', after)) = next(rest) {
+        return Ok((Json::Arr(items), after));
+    }
+    'each: loop {
+        let (item, after) = value(rest, outer + 1)?;
+        items.push(item);
+        let Some((byte, after)) = next(skip(after)) else { return Err(Bad::Syntax); };
+        if byte == b']' {
+            return Ok((Json::Arr(items), after));
+        }
+        if byte != b',' {
+            return Err(Bad::Syntax);
+        }
+        rest = after;
+    }
+}
+
+/// The rest of an object whose `{` was read.
+fn object(text: &[u8], outer: usize) -> Result<(Json, &[u8]), Bad>
+    ensures reads { reading.Reads json.written (reading.Fits outer) reading.IsEnd (123 ∷ text.now) result }
+    ensures gives { reading.Gives (reading.Fits outer) result }
+{
+    if outer >= DEPTH {
+        return Err(Bad::Depth);
+    }
+    let mut members: Vec<(String, Json)> = Vec::new();
+    let mut rest = skip(text);
+    if let Some((b'}', after)) = next(rest) {
+        return Ok((Json::Obj(members), after));
+    }
+    'each: loop {
+        let (member, after) = member(rest, outer + 1)?;
+        members.push(member);
+        let Some((byte, after)) = next(skip(after)) else { return Err(Bad::Syntax); };
+        if byte == b'}' {
+            return Ok((Json::Obj(members), after));
+        }
+        if byte != b',' {
+            return Err(Bad::Syntax);
+        }
+        rest = after;
+    }
+}
+
+/// One member of an object: its key, its value, and what follows them.
+fn member(text: &[u8], outer: usize) -> Result<((String, Json), &[u8]), Bad>
+    requires { outer ≤ 64 }
+    ensures reads { reading.Reads reading.member (reading.FitsMember outer) reading.IsEnd text.now result }
+    ensures gives { reading.Gives (reading.FitsMember outer) result }
+{
+    let Some((quote, rest)) = next(skip(text)) else { return Err(Bad::Syntax); };
+    if quote != b'"' {
+        return Err(Bad::Syntax);
+    }
+    let (key, rest) = string(rest)?;
+    let Some((colon, rest)) = next(skip(rest)) else { return Err(Bad::Syntax); };
+    if colon != b':' {
+        return Err(Bad::Syntax);
+    }
+    let (item, rest) = value(rest, outer)?;
+    Ok(((key, item), rest))
+}
+
+// ---- Strings
+
+/// The rest of a string whose opening quote was read, and what follows its closing one.
+fn string(text: &[u8]) -> Result<(String, &[u8]), Bad>
+    ensures reads { reading.Reads reading.closed reading.IsText reading.Any text.now result }
+    ensures gives { reading.Gives reading.IsText result }
+{
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut rest = text;
+    'each: loop {
+        let Some((byte, after)) = next(rest) else { return Err(Bad::Syntax); };
+        if byte == b'"' {
+            let Ok(s) = String::from_utf8(bytes) else { return Err(Bad::Utf8); };
+            return Ok((s, after));
+        }
+        if byte < 0x20 {
+            return Err(Bad::Syntax);
+        }
+        if byte == b'\\' {
+            rest = escape(after, &mut bytes)?;
+        } else {
+            bytes.push(byte);
+            rest = after;
+        }
+    }
+}
+
+/// Adds the character that an escape stands for, whose `\` was read, and gives what follows it.
+fn escape<'a>(text: &'a [u8], bytes: &mut Vec<u8>) -> Result<&'a [u8], Bad>
+    ensures {
+        (byte : ℕ) (tail : List ℕ) → 92 ∷ text.now ≡ json.escaped byte ++ tail
+          → (result ≡ Ok (reading.at tail)) × (bytes.new ≡ bytes.old ++ [ byte ])
+    }
+{
+    let Some((letter, rest)) = next(text) else { return Err(Bad::Syntax); };
+    if letter == b'u' {
+        return code(rest, bytes);
+    }
+    let byte = match letter {
+        b'"' => b'"',
+        b'\\' => b'\\',
+        b'/' => b'/',
+        b'b' => 0x08,
+        b'f' => 0x0c,
+        b'n' => b'\n',
+        b'r' => b'\r',
+        b't' => b'\t',
+        _ => return Err(Bad::Syntax),
+    };
+    bytes.push(byte);
+    Ok(rest)
+}
+
+/// Adds the character of a `\u` escape, whose `\u` was read. One past U+FFFF takes two escapes, a surrogate pair.
+fn code<'a>(text: &'a [u8], bytes: &mut Vec<u8>) -> Result<&'a [u8], Bad>
+    ensures {
+        (byte : ℕ) (tail : List ℕ) → byte < 32
+          → text.now ≡ 48 ∷ 48 ∷ json.hex_digit (byte / 16) ∷ json.hex_digit (byte % 16) ∷ tail
+          → (result ≡ Ok (reading.at tail)) × (bytes.new ≡ bytes.old ++ [ byte ])
+    }
+{
+    let (high, rest) = hex(text)?;
+    if high < 0xd800 || high > 0xdbff {
+        return character(high, rest, bytes);
+    }
+    let Ok(rest) = word(rest, b"\\u") else { return Err(Bad::Utf8); };
+    let (low, rest) = hex(rest)?;
+    if low < 0xdc00 || low > 0xdfff {
+        return Err(Bad::Utf8);
+    }
+    character(0x10000 + (high - 0xd800) * 0x400 + (low - 0xdc00), rest, bytes)
+}
+
+/// Adds a character by its number, and gives `rest` back. A surrogate alone is no character.
+fn character<'a>(n: u32, rest: &'a [u8], bytes: &mut Vec<u8>) -> Result<&'a [u8], Bad>
+    ensures { n < 128 → (result ≡ Ok rest) × (bytes.new ≡ bytes.old ++ [ n ]) }
+{
+    let Some(c) = char::from_u32(n) else { return Err(Bad::Utf8); };
+    let mut one = String::new();
+    one.push(c);
+    bytes.extend_from_slice(one.as_bytes());
+    Ok(rest)
+}
+
+/// The number that four hex digits write, and what follows them.
+fn hex(text: &[u8]) -> Result<(u32, &[u8]), Bad>
+    ensures reads {
+        (a b c d : ℕ) (tail : List ℕ) → a < 16 → b < 16 → c < 16 → d < 16
+          → text.now ≡ json.hex_digit a ∷ json.hex_digit b ∷ json.hex_digit c ∷ json.hex_digit d ∷ tail
+          → result ≡ Ok (a * 4096 + b * 256 + c * 16 + d, reading.at tail)
+    }
+    ensures gives { reading.Gives (λ n. n < 65536) result }
+{
+    if text.len() < 4 {
+        return Err(Bad::Syntax);
+    }
+    let (Some(a), Some(b), Some(c), Some(d)) = (nibble(text[0]), nibble(text[1]), nibble(text[2]), nibble(text[3]))
+    else {
+        return Err(Bad::Syntax);
+    };
+    Ok((a * 0x1000 + b * 0x100 + c * 0x10 + d, text.split_at(4).1))
+}
+
+/// What a hex digit stands for, in either case.
+pub fn nibble(byte: u8) -> Option<u32>
+    ensures reads { (n : ℕ) → n < 16 → byte ≡ json.hex_digit n → result ≡ Some n }
+    ensures gives { (n : ℕ) → result ≡ Some n → n < 16 }
+{
+    if byte >= b'0' && byte <= b'9' {
+        return Some((byte - b'0') as u32);
+    }
+    if byte >= b'a' && byte <= b'f' {
+        return Some((byte - b'a') as u32 + 10);
+    }
+    if byte >= b'A' && byte <= b'F' {
+        return Some((byte - b'A') as u32 + 10);
+    }
+    None
+}
+
+// ---- Numbers
+
+/// Where in a number a byte stands, by what was read before it.
+#[derive(Clone, Copy)]
+pub enum Place {
+    Start,
+    /// After the `-`.
+    Minus,
+    /// After a `0` that starts the number.
+    Zero,
+    /// After a digit of its whole part.
+    Whole,
+    /// After the `.`.
+    Point,
+    /// After a digit that follows the `.`.
+    Fraction,
+    /// After the `e`.
+    Mark,
+    /// After the sign that follows the `e`.
+    Sign,
+    /// After a digit of the exponent.
+    Power,
+}
+
+/// The number that the text starts with, and what follows it.
+fn number(text: &[u8]) -> Result<(Json, &[u8]), Bad>
+    ensures reads { reading.Reads json.written reading.IsNumeric reading.IsEnd text.now result }
+    ensures gives { reading.Gives reading.IsNumeric result }
+{
+    let (front, rest) = text.split_at(run(text));
+    if !is_number(front) {
+        return Err(Bad::Syntax);
+    }
+    if let Some(n) = whole(front) {
+        return Ok((Json::Int(n), rest));
+    }
+    let mut copy: Vec<u8> = Vec::new();
+    copy.extend_from_slice(front);
+    let Ok(raw) = String::from_utf8(copy) else { return Err(Bad::Syntax); };
+    Ok((Json::Raw(raw), rest))
+}
+
+/// How many bytes at the start of the text may be part of a number.
+fn run(text: &[u8]) -> usize
+    ensures { result ≡ reading.run text.now }
+{
+    let mut n = 0;
+    for &byte in text {
+        if !in_number(byte) {
+            return n;
+        }
+        n += 1;
+    }
+    n
+}
+
+fn in_number(byte: u8) -> bool
+    ensures { result ≡ reading.in_number byte }
+{
+    is_digit(byte) || byte == b'-' || byte == b'+' || byte == b'.' || byte == b'e' || byte == b'E'
+}
+
+pub fn is_digit(byte: u8) -> bool
+    ensures { result ≡ json.is_digit byte }
+{
+    byte >= b'0' && byte <= b'9'
+}
+
+/// Whether the text is one JSON number, and nothing else.
+fn is_number(text: &[u8]) -> bool
+    ensures { result ≡ json.is_number text.now }
+{
+    let mut place = Place::Start;
+    for &byte in text {
+        let Some(after) = step(place, byte) else { return false; };
+        place = after;
+    }
+    matches!(place, Place::Zero | Place::Whole | Place::Fraction | Place::Power)
+}
+
+/// Where the next byte stands. None if no number goes on so.
+fn step(place: Place, byte: u8) -> Option<Place>
+    ensures { result ≡ json.step place byte }
+{
+    let digit = is_digit(byte);
+    let mark = byte == b'e' || byte == b'E';
+    match place {
+        Place::Start => if byte == b'-' { Some(Place::Minus) } else { first(byte) },
+        Place::Minus => first(byte),
+        Place::Zero => if byte == b'.' { Some(Place::Point) } else if mark { Some(Place::Mark) } else { None },
+        Place::Whole => {
+            if digit {
+                Some(Place::Whole)
+            } else if byte == b'.' {
+                Some(Place::Point)
+            } else if mark {
+                Some(Place::Mark)
+            } else {
+                None
+            }
+        }
+        Place::Point => if digit { Some(Place::Fraction) } else { None },
+        Place::Fraction => if digit { Some(Place::Fraction) } else if mark { Some(Place::Mark) } else { None },
+        Place::Mark => {
+            if digit { Some(Place::Power) } else if byte == b'+' || byte == b'-' { Some(Place::Sign) } else { None }
+        }
+        Place::Sign => if digit { Some(Place::Power) } else { None },
+        Place::Power => if digit { Some(Place::Power) } else { None },
+    }
+}
+
+/// The first digit of a number. No other may follow a `0`.
+fn first(byte: u8) -> Option<Place>
+    ensures { result ≡ json.first byte }
+{
+    if byte == b'0' { Some(Place::Zero) } else if is_digit(byte) { Some(Place::Whole) } else { None }
+}
+
+/// The whole number that the text is, if `Json::Int` covers it and is written as this very text. `-0` is written `0`.
+fn whole(text: &[u8]) -> Option<i64>
+    ensures reads { (n : ℤ) → json.IsSmall n → text.now ≡ json.of_integer n → result ≡ Some n }
+    ensures gives { (n : ℤ) → result ≡ Some n → json.IsSmall n × (text.now ≡ json.of_integer n) }
+{
+    let Ok(s) = str::from_utf8(text) else { return None; };
+    let Ok(n) = s.parse::<i64>() else { return None; };
+    if n < -LARGEST || n > LARGEST {
+        return None;
+    }
+    if n.to_string().as_str().as_bytes() != text {
+        return None;
+    }
+    Some(n)
+}
+
+// ---- Writing
+
+/// Adds the text of a value, as `JSON.stringify` writes it: no space, and in a string only the escapes that it needs. But
+/// a `Raw` number keeps its text, and an object keeps every member in its order, also when a key comes twice.
+///
+/// `writes`, with `round_trip` of `read`, gives read(write(v)) = Ok(v) for each well-formed v.
+pub fn write(v: &Json, out: &mut Vec<u8>)
+    ensures writes { out.new ≡ out.old ++ json.written v.now }
+    ensures one_line { json.Values v.now → json.IsLine (json.written v.now) }
+{
+    match v {
+        Json::Null => out.extend_from_slice(b"null"),
+        Json::Bool(true) => out.extend_from_slice(b"true"),
+        Json::Bool(false) => out.extend_from_slice(b"false"),
+        Json::Int(n) => out.extend_from_slice(n.to_string().as_str().as_bytes()),
+        Json::Raw(text) => out.extend_from_slice(text.as_bytes()),
+        Json::Str(text) => write_string(text.as_bytes(), out),
+        Json::Arr(items) => {
+            out.push(b'[');
+            write_items(items.as_slice(), out);
+            out.push(b']');
+        }
+        Json::Obj(members) => {
+            out.push(b'{');
+            write_members(members.as_slice(), out);
+            out.push(b'}');
+        }
+    }
+}
+
+/// Adds what an array holds, with a comma between each two.
+fn write_items(items: &[Json], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ json.written_items (types.base-json-Json-list-back items.now) }
+{
+    let mut later = false;
+    for item in items {
+        if later {
+            out.push(b',');
+        }
+        write(item, out);
+        later = true;
+    }
+}
+
+/// Adds what an object holds, with a comma between each two.
+fn write_members(members: &[(String, Json)], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ json.written_members (types.base-json-Json-Obj-pair-list-back members.now) }
+{
+    let mut later = false;
+    for (key, item) in members {
+        if later {
+            out.push(b',');
+        }
+        write_string(key.as_bytes(), out);
+        out.push(b':');
+        write(item, out);
+        later = true;
+    }
+}
+
+/// Adds a string in its quotes.
+fn write_string(text: &[u8], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ json.quoted text.now }
+{
+    out.push(b'"');
+    for &byte in text {
+        write_byte(byte, out);
+    }
+    out.push(b'"');
+}
+
+/// Adds one byte of a string, or its escape.
+fn write_byte(byte: u8, out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ json.escaped byte }
+{
+    if byte == b'"' {
+        out.extend_from_slice(b"\\\"");
+    } else if byte == b'\\' {
+        out.extend_from_slice(b"\\\\");
+    } else if byte >= 0x20 {
+        out.push(byte);
+    } else if byte == 0x08 {
+        out.extend_from_slice(b"\\b");
+    } else if byte == 0x0c {
+        out.extend_from_slice(b"\\f");
+    } else if byte == b'\n' {
+        out.extend_from_slice(b"\\n");
+    } else if byte == b'\r' {
+        out.extend_from_slice(b"\\r");
+    } else if byte == b'\t' {
+        out.extend_from_slice(b"\\t");
+    } else {
+        out.extend_from_slice(b"\\u00");
+        out.push(hex_digit(byte / 16));
+        out.push(hex_digit(byte % 16));
+    }
+}
+
+/// The hex digit for a number under 16, in lower case.
+pub fn hex_digit(n: u8) -> u8
+    requires { n < 16 }
+    ensures { result ≡ json.hex_digit n }
+{
+    if n < 10 { b'0' + n } else { b'a' + (n - 10) }
+}
