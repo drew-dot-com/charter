@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BOUNTIES, BountyStore, bountiesCommand, bountyById, bountyStatus, publicBounty, slotsOf, validateClaim } from './bounties.js';
@@ -81,4 +81,62 @@ test('watch-door is open again after its first payout, for a second wallet only'
   s.markPaid(second!.claimId, '0x' + '2'.repeat(64));
   assert.equal(bountyStatus(s, b, 0, 10), 'taken');
   assert.throws(() => s.markPaid(third!.claimId, '0x' + '3'.repeat(64)), /already paid to claim/);
+});
+
+test('a record the other process appends during add() is seen by the next read, not counted as read', () => {
+  const d = dir();
+  const file = join(d, 'bounty-claims.jsonl');
+  let t = 1;
+  const s = new BountyStore(file, () => t++);
+  const a = s.add('paid-inference', { payoutWallet: PAYOUT, leaseId: LEASE, txHash: TX }, 'tok');
+  // The command process marks a paid while this store is inside add() for b: after its load, before its
+  // append. The now() call sits exactly there, so it stands in for the other process.
+  let raced = false;
+  const racing = new BountyStore(file, () => {
+    if (!raced) {
+      raced = true;
+      appendFileSync(file, JSON.stringify({ ...a, state: 'paid', payoutTx: '0x' + 'ab'.repeat(32), updatedAt: 99 }) + '\n');
+    }
+    return t++;
+  });
+  racing.add('paid-inference', { payoutWallet: '0x' + '88'.repeat(20), leaseId: 'b'.repeat(32), txHash: TX }, 'tok2');
+  assert.equal(racing.get(a.claimId)!.state, 'paid');
+  assert.throws(() => racing.markPaid(a.claimId, '0x' + 'cd'.repeat(32)), /not pending/);
+});
+
+test('a record the other process appends during markPaid() is seen by the next read', () => {
+  const d = dir();
+  const file = join(d, 'bounty-claims.jsonl');
+  let t = 1;
+  const s = new BountyStore(file, () => t++);
+  const a = s.add('paid-inference', { payoutWallet: PAYOUT, leaseId: LEASE, txHash: TX }, 'tok');
+  const b = s.add('paid-inference', { payoutWallet: '0x' + '88'.repeat(20), leaseId: 'b'.repeat(32), txHash: TX }, 'tok2');
+  // set() stamps updatedAt with now() just before append(): the other process rejects b in that window.
+  let raced = false;
+  const racing = new BountyStore(file, () => {
+    if (!raced) {
+      raced = true;
+      appendFileSync(file, JSON.stringify({ ...b, state: 'rejected', reason: 'taken', updatedAt: 99 }) + '\n');
+    }
+    return t++;
+  });
+  racing.markPaid(a.claimId, '0x' + 'ab'.repeat(32));
+  assert.equal(racing.get(b.claimId)!.state, 'rejected');
+});
+
+test('a last line with no newline is still ended, and later records are read', () => {
+  const d = dir();
+  const file = join(d, 'bounty-claims.jsonl');
+  let t = 1;
+  const s = new BountyStore(file, () => t++);
+  const a = s.add('paid-inference', { payoutWallet: PAYOUT, leaseId: LEASE, txHash: TX }, 'tok');
+  // A crash after the record but before its newline.
+  writeFileSync(file, readFileSync(file, 'utf8').trimEnd());
+  const again = new BountyStore(file, () => t++);
+  assert.equal(again.get(a.claimId)!.state, 'pending');
+  assert.ok(readFileSync(file, 'utf8').endsWith('\n'));
+  const b = again.add('paid-inference', { payoutWallet: '0x' + '88'.repeat(20), leaseId: 'b'.repeat(32), txHash: TX }, 'tok2');
+  assert.equal(again.get(b.claimId)!.state, 'pending');
+  appendFileSync(file, JSON.stringify({ ...a, state: 'paid', payoutTx: '0x' + 'ab'.repeat(32), updatedAt: 99 }) + '\n');
+  assert.equal(again.get(a.claimId)!.state, 'paid');
 });
