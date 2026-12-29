@@ -9,7 +9,11 @@ import { coreRunsHere } from '../src/door/test-core.js';
 import { answerText, tickVoucher } from '../src/door/tick-voucher.js';
 
 type Line = Record<string, string> & { same?: boolean };
-const lines = readFileSync(process.argv[2]!, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Line);
+if (process.argv.length !== 3) {
+  console.error('usage: core-replay.ts <core-shadow.jsonl>');
+  process.exit(2);
+}
+const lines = readFileSync(process.argv[2]!, 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l) as Line);
 const asked = lines.filter((l) => l.price !== undefined);
 const n = (l: Line, k: string): bigint => BigInt(l[k]!);
 const rule = asked.map((l) => answerText(tickVoucher({ price: n(l, 'price'), amount: n(l, 'amount'), start: n(l, 'start'), charged: n(l, 'charged'), unanswered: n(l, 'unanswered') })));
