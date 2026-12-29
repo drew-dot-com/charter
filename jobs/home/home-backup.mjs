@@ -40,6 +40,7 @@ export function parseSettings(text) {
     if (!m || !(NAMES.includes(m[1]) || m[1] === REGION)) {
       throw new Error(`backup.env line ${i + 1} is not one of the settings (${NAMES.join(', ')}, ${REGION}), written NAME=value`);
     }
+    if (Object.hasOwn(v, m[1])) throw new Error(`backup.env line ${i + 1} sets ${m[1]} again: keep one line for it`);
     const quoted = /^(["'])(.*)\1$/.exec(m[2].trim());
     v[m[1]] = quoted ? quoted[2] : m[2].trim();
   });

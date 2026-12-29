@@ -52,6 +52,12 @@ test('settings: the four values are read, quotes and export are taken off, and r
 test('settings: a line that cannot be read is named by its number and never shown', () => {
   assert.throws(() => parseSettings(`${GOOD}\nhunter2 is my password\n`), (e) => /line 7/.test(e.message) && !/hunter2/.test(e.message));
   assert.throws(() => parseSettings(`${GOOD}CHARTER_BACKUP_PASWORD=hunter2hunter2\n`), (e) => /line 6/.test(e.message) && !/hunter2/.test(e.message));
+  // A setting written twice is refused, not silently resolved to the last line: a stale
+  // second URL would send the backup to another bucket than the one first written.
+  assert.throws(
+    () => parseSettings(`${GOOD}CHARTER_BACKUP_URL=https://other.example.com/bucket/home\n`),
+    (e) => /line 6/.test(e.message) && /CHARTER_BACKUP_URL/.test(e.message) && !/other\.example/.test(e.message),
+  );
 });
 
 test('settings: a missing value, a short password, and an address that is not https to a bucket are refused', () => {
