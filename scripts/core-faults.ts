@@ -41,7 +41,15 @@ if (process.argv[2] === 'door') {
   await door(process.argv[3]!, process.argv[4]!, Number(process.argv[5]));
 }
 
-const until = Date.now() + Number(process.argv[2] ?? 40) * 1000;
+const seconds = Number(process.argv[2] ?? 40);
+// A non-numeric duration is NaN and `Date.now() < NaN` is false, so the run
+// loop never ran and the summary crashed reading a core-state.json no door
+// ever wrote, as if the state were corrupt rather than the argument mistyped.
+if (process.argv[2] !== 'door' && (process.argv.length > 3 || !Number.isFinite(seconds) || seconds <= 0)) {
+  console.error('usage: core-faults.ts [seconds, a positive number]');
+  process.exit(2);
+}
+const until = Date.now() + seconds * 1000;
 const dir = mkdtempSync(join(tmpdir(), 'core-faults-'));
 writeFileSync(join(dir, 'claimed'), '0');
 const accepts = [{
