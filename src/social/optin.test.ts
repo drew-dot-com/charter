@@ -414,6 +414,24 @@ test('a lease stop also clears the poster\'s unrelated orphaned binding: nothing
   assert.deepEqual(Object.keys(w.selfOptins.read().renters), [siblingPayer], 'own and unrelated orphan bindings cleared, named sibling survives');
 });
 
+test('a lease stop clears the poster\'s binding for a lease whose record is missing: missing reads as orphaned', async () => {
+  // Accepted blast radius, pinned: the ledger is one JSON list and a torn read retries the whole
+  // tick (readSources), so a record absent here is genuinely absent, not a partial read — but the
+  // orphan arm still cannot tell "record missing" from "payer changed", and clears that binding too.
+  const missingPayer = '0x' + '3'.repeat(40);
+  const siblingPayer = '0x' + '5'.repeat(40);
+  const w = world({ leases: [lease(), lease({ leaseId: 'L2', payer: missingPayer }), lease({ leaseId: 'L3', payer: siblingPayer })] });
+  const code1 = w.door.codeFor('lease', 'L1');
+  await handleMention(w.deps, mention({ text: `@charterbox ${code1}` }));
+  await handleMention(w.deps, mention({ id: 'm2', conversationId: 'c2', text: `@charterbox ${w.door.codeFor('lease', 'L2')}` }));
+  await handleMention(w.deps, mention({ id: 'm3', conversationId: 'c3', text: `@charterbox ${w.door.codeFor('lease', 'L3')}` }));
+  assert.deepEqual(Object.keys(w.selfOptins.read().renters).sort(), [RENTER, missingPayer, siblingPayer].sort());
+  // L1 changes payer and L2's record is gone from the ledger; L3 still names its payer.
+  writeFileSync(join(w.dataDir, 'door-ledger.json'), JSON.stringify([lease({ payer: '0x' + '2'.repeat(40) }), lease({ leaseId: 'L3', payer: siblingPayer })]));
+  await handleMention(w.deps, mention({ id: 'm4', conversationId: 'c4', text: `@charterbox ${code1} stop` }));
+  assert.deepEqual(Object.keys(w.selfOptins.read().renters), [siblingPayer], 'own and missing-record bindings cleared, named sibling survives');
+});
+
 test('a mixed-case stored key does not defeat the sibling protection, and a mixed-case own key still stops', async () => {
   const ownPayer = '0x' + 'cd'.repeat(20);
   const siblingPayer = '0x' + 'ab'.repeat(20);
