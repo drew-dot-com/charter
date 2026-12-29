@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cutCard, renderResident, type ResidentRow } from './residents.js';
+import { cardText, cutCard, renderResident, type ResidentRow } from './residents.js';
 
 const ROW: ResidentRow = {
   web: 'https://abc.sslip.io',
@@ -89,4 +89,12 @@ test('a row with paidThrough says when the rent is paid through; one without say
   const html = renderResident({ ...ROW, paidThrough: Date.UTC(2026, 11, 14, 9, 55) }, undefined);
   assert.ok(html.includes('rent paid through 2026-12-14 09:55 UTC'));
   assert.equal(renderResident(ROW, undefined).includes('rent paid through'), false);
+});
+
+test('cardText drops a body past the card limit instead of holding it whole', async () => {
+  const big = new Response(new ReadableStream({
+    start(c) { c.enqueue(new TextEncoder().encode('x'.repeat(20_000))); c.close(); },
+  }));
+  assert.equal(await cardText(big), undefined);
+  assert.equal(await cardText(new Response('{"name":"n"}')), '{"name":"n"}');
 });

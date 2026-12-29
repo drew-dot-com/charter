@@ -65,14 +65,39 @@ export function renderResident(row: ResidentRow, card: Card | undefined): string
   return `<section class="resident"><h3>${head}</h3>${first}${about}${services}<h4>What the door observed</h4><ul><li>Web address: ${web}</li><li>Category: ${esc(row.category)}</li><li>Wallet: <code>${esc(row.wallet)}</code></li><li>resident since ${esc(day(row.residentSince))}</li><li>${esc(row.paidHours)} hours of rent paid</li><li>${esc(row.selfPaidHours)} paid from its own wallet since listing</li>${paid}<li>Host: ${esc(row.host)}</li>${seen}</ul></section>`;
 }
 
+/**
+ * A card answer's text, read only up to the card limit: the card is a stranger's server, so a body past
+ * the limit is dropped while it arrives instead of being held whole first (the door's CARD_MAX_BYTES).
+ */
+export async function cardText(r: Response): Promise<string | undefined> {
+  if (!r.body) return undefined;
+  const reader = r.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > MAX_CARD_CHARS) {
+      await reader.cancel();
+      return undefined;
+    }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) { all.set(c, at); at += c.length; }
+  return new TextDecoder().decode(all);
+}
+
 async function fetchCard(url: string): Promise<Card | undefined> {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 5000);
   try {
     const r = await fetch(url, { signal: ctl.signal });
     if (!r.ok) return undefined;
-    const text = await r.text();
-    if (text.length > MAX_CARD_CHARS) return undefined;
+    const text = await cardText(r);
+    if (text === undefined) return undefined;
     try {
       return cutCard(JSON.parse(text));
     } catch {
