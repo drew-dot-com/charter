@@ -88,6 +88,7 @@ export function s3Server({ dir, tls, hook = () => false } = {}) {
       const head = { etag: '"0"', 'last-modified': 'Thu, 01 Jan 2026 00:00:00 GMT', 'accept-ranges': 'bytes', 'content-type': 'application/octet-stream' };
       const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '');
       const from = range ? Number(range[1]) : 0;
+      if (range && (from >= body.length || (range[2] && Number(range[2]) < from))) return xml(416, '<Error><Code>InvalidRange</Code><Message>range not satisfiable</Message></Error>');
       const to = range && range[2] ? Math.min(Number(range[2]) + 1, body.length) : body.length;
       const cut = body.subarray(from, to);
       res.writeHead(range ? 206 : 200, { ...head, 'content-length': cut.length, ...(range ? { 'content-range': `bytes ${from}-${to - 1}/${body.length}` } : {}) });
