@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { privateKeyToAccount } from "viem/accounts";
 import { createSeller, NETWORK, protectedRoutes, sellerAddress, keyFile, sellerCard } from "./server.mjs";
-import { accountFromArgs, buy, DEFAULT_MAX_MICRO, maxMicroFromArgs } from "./buyer.mjs";
+import { accountFromArgs, buy, DEFAULT_MAX_MICRO, maxMicroFromArgs, refuseUnknownFlags } from "./buyer.mjs";
 import { breakEvenCallsPerHour, parseRent, rentPerHourFromOffer, units, cheapestHttpHomeOffer, breakEvenTable } from "./breakeven.mjs";
 
 const PAY_TO = privateKeyToAccount(`0x${"11".repeat(32)}`).address;
@@ -293,6 +293,14 @@ test("a repeated --max-micro is refused, not silently resolved first-wins", () =
   assert.throws(() => maxMicroFromArgs(["--max-micro=500000", "--max-micro=10000"]), /--max-micro given more than once/);
   assert.throws(() => maxMicroFromArgs(["--max-micro", "500000", "--max-micro=10000"]), /--max-micro given more than once/);
   assert.throws(() => maxMicroFromArgs(["--max-micro=500000", "--max-micro", "10000"]), /--max-micro given more than once/);
+});
+
+test("a mistyped buyer flag is refused, not ignored into the default cap", () => {
+  // --max-micor 100 used to sign under the 10000 default, a hundred times the intended cap.
+  assert.throws(() => refuseUnknownFlags(["http://127.0.0.1:8080/v1/hello", "--max-micor", "100"]), /unknown flag --max-micor/);
+  assert.throws(() => refuseUnknownFlags(["--key", "0xabc"]), /unknown flag --key:/);
+  assert.doesNotThrow(() => refuseUnknownFlags(["http://127.0.0.1:8080/v1/hello", "--key-file", "buyer.key", "--max-micro", "100"]));
+  assert.doesNotThrow(() => refuseUnknownFlags(["http://127.0.0.1:8080/v1/hello", "--key=0xabc", "--max-micro=100"]));
 });
 
 test("the card is served unpaid, with CORS, naming the paid route and payTo", async () => {
