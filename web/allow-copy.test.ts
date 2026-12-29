@@ -108,3 +108,9 @@ test('a state or error named like an Object.prototype member reads the fallback 
   }
   assert.equal(stateWords('active'), 'On. Charter pays for the home hour by hour from your allowance.', 'control: a known state');
 });
+
+test('already_live says the home already has an allowance, not to try again or ask for a new link', () => {
+  const words = errorWords('already_live');
+  assert.match(words, /already has an approved allowance/);
+  assert.doesNotMatch(words, /Try again, or ask the agent for a new link/);
+});

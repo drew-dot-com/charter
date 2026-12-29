@@ -56,6 +56,7 @@ export function stateWords(state: string): string {
 
 const ERRORS: Record<string, string> = {
   not_waiting: 'This link was already used or has ended. Ask the agent for a new one if you still want to approve.',
+  already_live: 'This home already has an approved allowance, so this link cannot be used. Nothing was charged. A new link can be asked for once that allowance has ended.',
   permission_in_use: 'That permission was already used for another home. Please start again and sign a fresh one.',
   not_found: 'This link is not valid. Ask the agent for a new one.',
   rate_limited: 'Too many tries. Wait a minute and try again.',
