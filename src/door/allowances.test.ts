@@ -144,6 +144,9 @@ test('validatePermission refuses', () => {
   bad(withPerm({}, { signature: '0x' }), 'signature');
   bad(withPerm({ account: 'nope' }), 'account');
   bad(null, 'body');
+  // A field the door does not take is refused, not dropped: a misspelt permissionHash was stored without it.
+  bad(withPerm({}, { permissionHashh: '0x' + 'cd'.repeat(32) }), 'unknown field permissionHashh');
+  bad(withPerm({ allowancee: '5208000' }), 'unknown field allowancee');
 });
 
 test('validatePermission bounds every field to its Solidity type', () => {

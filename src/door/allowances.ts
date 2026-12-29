@@ -108,6 +108,8 @@ export function validatePermission(
   const no = (error: string) => ({ ok: false as const, error });
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return no('body must be a JSON object');
   const b = body as Record<string, unknown>;
+  // A misspelt field (permissionHashh) would otherwise be stored without the field the sender meant to send.
+  for (const k of Object.keys(b)) if (!['signature', 'chainId', 'permissionHash', 'permission'].includes(k)) return no(`unknown field ${k}`);
   if (typeof b.signature !== 'string' || b.signature.length < 4 || b.signature.length > MAX_SIGNATURE_CHARS || !BYTES.test(b.signature)) {
     return no(`signature must be 0x and whole bytes of hex, at most ${MAX_SIGNATURE_CHARS} characters`);
   }
@@ -116,6 +118,9 @@ export function validatePermission(
   const p = b.permission;
   if (typeof p !== 'object' || p === null || Array.isArray(p)) return no('permission must be an object');
   const q = p as Record<string, unknown>;
+  for (const k of Object.keys(q)) {
+    if (!['account', 'spender', 'token', 'allowance', 'period', 'start', 'end', 'salt', 'extraData'].includes(k)) return no(`unknown field ${k}`);
+  }
   if (typeof q.account !== 'string' || !ADDRESS.test(q.account)) return no('account must be a 0x address');
   if (typeof q.spender !== 'string' || q.spender.toLowerCase() !== o.spender.toLowerCase()) return no('spender is not this door\'s spender');
   if (typeof q.token !== 'string' || q.token.toLowerCase() !== USDC_BASE.toLowerCase()) return no('token must be USDC on Base');
