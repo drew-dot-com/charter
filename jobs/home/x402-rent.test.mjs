@@ -300,6 +300,8 @@ test('main refuses an unknown or valueless flag instead of silently using a defa
   await assert.rejects(main(['renew', '--lease', LEASE, '--lease', 'b'.repeat(32)], closed), /--lease given more than once/);
   await assert.rejects(main(['renew', '--lease', LEASE, '--max-intervals', '5', '--max-intervals', '720'], closed), /--max-intervals given more than once/);
   await assert.rejects(main(['renew', '--once', '--once'], closed), /--once given more than once/);
+  // A command named like an Object.prototype member is unknown, not a spec: usage (2), not a crash.
+  for (const cmd of ['constructor', 'toString', '__proto__']) assert.equal(await main([cmd, '--help'], env), 2, cmd);
 });
 
 const WALLET = '0x' + 'ab'.repeat(20);

@@ -353,7 +353,8 @@ export async function main(argv, env) {
   const [cmd, ...rest] = argv;
   // `receipt` and `pin` take one file before their flags.
   const takesFile = (cmd === 'receipt' || cmd === 'pin') && rest[0] !== undefined && !rest[0].startsWith('--');
-  const spec = COMMAND_FLAGS[cmd];
+  // Own keys only: a command named `constructor` would otherwise take Object's, and crash in flags().
+  const spec = Object.hasOwn(COMMAND_FLAGS, cmd) ? COMMAND_FLAGS[cmd] : undefined;
   const f = spec ? flags(takesFile ? rest.slice(1) : rest, spec) : {};
   // Their own file, beside restic in the image: no wallet, no door.
   if (cmd === 'backup' || cmd === 'restore') return (await import('./home-backup.mjs')).main(cmd, f, env);
