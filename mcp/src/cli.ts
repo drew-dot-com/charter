@@ -121,13 +121,20 @@ function minutesOf(value: string | undefined, flag: string): number | undefined 
   return Number(m[1]) * { m: 1, h: 60, d: 1440 }[m[2] as 'm' | 'h' | 'd'];
 }
 
+/** An ISO wake time with its zone; a time with no zone would be read in this machine's own. */
+function wakeAtOf(value: string): string {
+  if (!/T.*(Z|[+-]\d\d:\d\d)$/.test(value) || !Number.isFinite(Date.parse(value)))
+    throw new UsageError('--wake-at takes an ISO time with its zone, such as 2027-01-31T08:00:00Z');
+  return value;
+}
+
 function sleepAskOf(flags: Record<string, string>): SleepAsk {
   const wakeInMinutes = minutesOf(flags['wake-in'], '--wake-in');
   const everyMinutes = minutesOf(flags.every, '--every');
   const awakeMinutes = minutesOf(flags.awake, '--awake');
   return {
     ...(wakeInMinutes !== undefined ? { wakeInMinutes } : {}),
-    ...(flags['wake-at'] !== undefined ? { wakeAt: flags['wake-at'] } : {}),
+    ...(flags['wake-at'] !== undefined ? { wakeAt: wakeAtOf(flags['wake-at']) } : {}),
     ...(everyMinutes !== undefined ? { everyMinutes } : {}),
     ...(awakeMinutes !== undefined ? { awakeMinutes } : {}),
   };
