@@ -99,6 +99,7 @@ export function parseSocialConfig(env: NodeJS.ProcessEnv, readFile: (p: string) 
   const spendCapUsdDay = positive(env.SPEND_CAP_USD_DAY, 2, 'SPEND_CAP_USD_DAY', missing);
   if (spendCapUsdDay < MIN_SPEND_CAP) missing.push(`SPEND_CAP_USD_DAY must be at least ${MIN_SPEND_CAP}, the cost of one post with a link`);
   const geminiCallsCapDay = positive(env.GEMINI_CALLS_CAP_DAY, 200, 'GEMINI_CALLS_CAP_DAY', missing);
+  if (!Number.isSafeInteger(geminiCallsCapDay)) missing.push('GEMINI_CALLS_CAP_DAY must be a positive whole number of calls');
 
   // Leases paid by these wallets never produce a post; an empty list would make Drew's own leases outsiders.
   const firstParty = payers('FIRST_PARTY_PAYERS', env.FIRST_PARTY_PAYERS, missing);

@@ -66,6 +66,8 @@ test('SPEND_CAP_USD_DAY defaults to 2 and GEMINI_CALLS_CAP_DAY can be set', () =
   assert.equal(parseSocialConfig(good, read).config?.spendCapUsdDay, 2);
   assert.equal(parseSocialConfig({ ...good, SPEND_CAP_USD_DAY: '0.5' }, read).config?.spendCapUsdDay, 0.5);
   assert.equal(parseSocialConfig({ ...good, GEMINI_CALLS_CAP_DAY: '50' }, read).config?.geminiCallsCapDay, 50);
+  // A cap is a count of calls: a fraction of a call is a setting the operator did not mean.
+  assert.equal(parseSocialConfig({ ...good, GEMINI_CALLS_CAP_DAY: '2.5' }, read).config, undefined);
 });
 
 test('a bad number is reported, not defaulted', () => {

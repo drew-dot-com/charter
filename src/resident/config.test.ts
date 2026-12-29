@@ -91,6 +91,8 @@ test('the same write and check model is refused', () => {
 
 test('a bad GEMINI_CALLS_CAP_DAY is named in missing', () => {
   const r = parseResidentConfig({ ...good, GEMINI_CALLS_CAP_DAY: '0' }, read);
+  // A cap is a count of calls: a fraction of a call is a setting the operator did not mean.
+  assert.equal(parseResidentConfig({ ...good, GEMINI_CALLS_CAP_DAY: '2.5' }, read).config, undefined);
   assert.equal(r.config, undefined);
   assert.ok(r.missing.some((m) => m.startsWith('GEMINI_CALLS_CAP_DAY')));
 });

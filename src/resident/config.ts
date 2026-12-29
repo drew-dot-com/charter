@@ -86,8 +86,8 @@ export function parseResidentConfig(env: NodeJS.ProcessEnv, readFile: (p: string
   const cap = get('GEMINI_CALLS_CAP_DAY');
   if (cap) {
     const n = Number(cap);
-    if (Number.isFinite(n) && n > 0) geminiCallsCapDay = n;
-    else missing.push('GEMINI_CALLS_CAP_DAY must be a positive number');
+    if (Number.isSafeInteger(n) && n > 0) geminiCallsCapDay = n;
+    else missing.push('GEMINI_CALLS_CAP_DAY must be a positive whole number of calls');
   }
 
   const wallet = get('RESIDENT_WALLET_ADDRESS').toLowerCase();
