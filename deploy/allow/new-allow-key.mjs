@@ -7,7 +7,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { privateKeyToAccount } from 'viem/accounts';
 
 const out = process.argv[2];
-if (!out) {
+if (!out || out.startsWith('-') || process.argv.length > 3) {
   console.error('usage: new-allow-key.mjs <out file>');
   process.exit(2);
 }
