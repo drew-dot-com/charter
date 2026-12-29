@@ -121,6 +121,12 @@ function minutesOf(value: string | undefined, flag: string): number | undefined 
   return Number(m[1]) * { m: 1, h: 60, d: 1440 }[m[2] as 'm' | 'h' | 'd'];
 }
 
+/** A leaseId as core checks it: 32 lowercase hex characters. */
+function leaseIdOf(value: string): string {
+  if (!/^[0-9a-f]{32}$/.test(value)) throw new UsageError('a leaseId is 32 lowercase hex characters');
+  return value;
+}
+
 function sleepAskOf(flags: Record<string, string>): SleepAsk {
   const wakeInMinutes = minutesOf(flags['wake-in'], '--wake-in');
   const everyMinutes = minutesOf(flags.every, '--every');
@@ -225,34 +231,34 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'lease': {
         const { rest } = parse(args, []);
         if (rest.length !== 1) throw new UsageError('lease takes one leaseId');
-        return ok(await io.actions().lease(rest[0]!));
+        return ok(await io.actions().lease(leaseIdOf(rest[0]!)));
       }
       case 'receipt': {
         const { rest } = parse(args, []);
         if (rest.length !== 1) throw new UsageError('receipt takes one leaseId');
-        return ok(await io.actions().receipt(rest[0]!));
+        return ok(await io.actions().receipt(leaseIdOf(rest[0]!)));
       }
       case 'extend': {
         const { rest } = parse(args, []);
         if (rest.length !== 2) throw new UsageError('extend takes a leaseId and a number of intervals, 1 to 24');
         const hours = extendHoursOf(rest[1]!);
-        return ok(await io.actions().extend(rest[0]!, hours));
+        return ok(await io.actions().extend(leaseIdOf(rest[0]!), hours));
       }
       case 'sleep': {
         const { rest, flags } = parse(args, ['wake-in', 'wake-at', 'every', 'awake']);
         if (rest.length !== 1) throw new UsageError('sleep takes one leaseId');
-        return ok(await io.actions().sleep(rest[0]!, sleepAskOf(flags)));
+        return ok(await io.actions().sleep(leaseIdOf(rest[0]!), sleepAskOf(flags)));
       }
       case 'wake': {
         const { rest } = parse(args, []);
         if (rest.length !== 1) throw new UsageError('wake takes one leaseId');
-        return ok(await io.actions().wake(rest[0]!));
+        return ok(await io.actions().wake(leaseIdOf(rest[0]!)));
       }
       // A command and not an MCP tool: it makes a local folder public, so it is typed with the folder's name.
       case 'publish': {
         const { rest, flags } = parse(args, ['lease', 'identity']);
         if (rest.length !== 1 || !flags.lease) throw new UsageError('publish takes one folder and --lease <leaseId>');
-        const { lease } = (await io.actions().lease(flags.lease)) as { lease: LeaseView };
+        const { lease } = (await io.actions().lease(leaseIdOf(flags.lease))) as { lease: LeaseView };
         if (lease.state !== 'running') throw new Error(`the lease is ${lease.state}, not running; nothing was sent`);
         if (lease.asleep) throw new Error('the home is asleep; wake it first. Nothing was sent');
         // `how` is a plain ssh line only for an address that passed sshHow's checks.
