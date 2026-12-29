@@ -7,6 +7,14 @@ import { build } from 'esbuild';
 import { buildRattlePage } from './rattle-page.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+// One optional output folder, nothing else: a flag-like argument (a mistyped --out=dist, say)
+// is not a folder the operator meant to build into, and a second argument is not read at all,
+// so both are refused before anything is written instead of building into a folder named
+// for the flag or silently dropping the extra argument.
+if (process.argv.length > 3 || (process.argv[2] ?? '').startsWith('-')) {
+  console.error('usage: build-web.mjs [output folder]');
+  process.exit(2);
+}
 const out = process.argv[2] ?? join(root, 'web', 'dist');
 mkdirSync(out, { recursive: true });
 
