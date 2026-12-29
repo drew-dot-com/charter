@@ -173,7 +173,9 @@ export function homeWebHandler(deps: HomeWebDeps): RequestListener {
         up.setTimeout(0);
         res.writeHead(answer.statusCode ?? 502, passed(answer.headers));
         answer.pipe(res);
-        answer.on('error', () => res.destroy());
+        answer.on('error', () => {
+          if (!answer.complete) res.destroy();
+        });
       },
     );
     up.on('timeout', () => {
@@ -182,7 +184,12 @@ export function homeWebHandler(deps: HomeWebDeps): RequestListener {
     });
     let timedOut = false;
     up.on('error', () => {
-      if (res.headersSent || res.destroyed) return void res.destroy();
+      // Once the answer has begun, its stream says how it ends, above. Bytes a home sends after a whole
+      // answer -- a body after the head of a HEAD answer, or more after a length -- are read by Node as
+      // another answer and fail here, before the body is handed over; destroying the visitor's answer
+      // for that would lose a whole one, which the Rattle host answers whole.
+      if (res.headersSent) return;
+      if (res.destroyed) return void res.destroy();
       const nothing = () => note(res, 502, `Nothing in this home is answering on port ${HOME_WEB_PORT}.`);
       if (timedOut || (req.method !== 'GET' && req.method !== 'HEAD')) return nothing();
       void serve(nothing);
