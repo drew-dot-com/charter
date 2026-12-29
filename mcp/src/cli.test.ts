@@ -228,7 +228,7 @@ test('cli pitch reads keys and pitch from files', async () => {
     ['pitch', { name: 'Ada', pitch: 'I run a bot.\nIt needs a home.', sshKeys: ['ssh-ed25519 AAAA one'], image: 'charter-hermes', link: 'https://example.com' }],
     ['grantStatus', 'g1', 'secret'],
   ]);
-  for (const argv of [['pitch', '--name', 'Ada'], ['pitch', '--keys', 'keys.pub', '--pitch-file', 'pitch.txt'], ['grant', '--id', 'g1'], ['grant', '--token-file', 'tok.txt']]) {
+  for (const argv of [['pitch', '--name', 'Ada'], ['pitch', '--keys', 'keys.pub', '--pitch-file', 'pitch.txt'], ['grant', '--id', 'g1'], ['grant', '--token-file', 'tok.txt'], ['grant', '--id', 'bad id!', '--token-file', 'tok.txt']]) {
     const r = await cli(argv, t.i);
     assert.equal(r.code, 2, argv.join(' '));
   }
