@@ -83,6 +83,42 @@ test("read offers is free and reports the cheapest home", async () => {
   assert.deepEqual(calls.map((c) => c.args), [["offers"]]);
 });
 
+test("read offers names the cheapest home per hour, not per interval", async () => {
+  const { runner } = fakeRunner({
+    offers: {
+      offers: [
+        {
+          offerId: "host:half-hour",
+          usdcPerInterval: "0.006",
+          intervalSeconds: 1800,
+          home: { slots: 6, free: 3 },
+        },
+        {
+          offerId: "host:hourly",
+          usdcPerInterval: "0.010",
+          intervalSeconds: 3600,
+          home: { slots: 6, free: 3 },
+        },
+        {
+          offerId: "host:broken-interval",
+          usdcPerInterval: "0.001",
+          intervalSeconds: 0,
+          home: { slots: 6, free: 3 },
+        },
+      ],
+      spentTodayUsdc: "0",
+    },
+  });
+  const result = await action("CHARTER_READ_OFFERS", runner).handler(
+    fakeRuntime({}),
+    message,
+  );
+  assert.equal(result.success, true);
+  // 0.006 per half hour is 0.012 per hour, dearer than 0.010 per hour;
+  // the zero-interval offer is not a price per hour at all.
+  assert.match(result.text ?? "", /cheapest home 0\.010 USDC per 1 hour interval/);
+});
+
 test("rent refuses before payment when no cap is set", async () => {
   const { runner, calls } = fakeRunner();
   const result = await action("CHARTER_RENT_HOME", runner).handler(
