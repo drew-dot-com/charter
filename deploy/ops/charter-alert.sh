@@ -69,9 +69,12 @@ send() { # send <text>; returns 0 when a channel delivered it, or when no channe
 
 if [ "$new" = event ]; then
   log "EVENT: $title | $detail"
+  # Exit with send()'s status: 0 when a channel delivered (or log-only mode,
+  # where send() succeeds), 1 when every configured channel failed, so the
+  # caller can leave the event unrecorded and retry it next run.
   send "$title${detail:+
 $detail}"
-  exit 0
+  exit $?
 fi
 
 stamp="$STATE/$key.state"
