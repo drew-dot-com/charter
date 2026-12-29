@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isBlockedAddress, isBlockedHostname, checkUrl } from './guard.mjs';
+import { isBlockedAddress, isBlockedHostname, checkUrl, makeVerdictFor } from './guard.mjs';
 
 test('blocks loopback, private, link-local, CGNAT and unspecified IPv4', () => {
   for (const a of [
@@ -115,4 +115,38 @@ test('checkUrl refuses other schemes but lets data and about through', async () 
   assert.equal((await checkUrl('ftp://example.com/', { lookup })).ok, false);
   assert.equal((await checkUrl('data:text/plain,hi', { lookup })).ok, true);
   assert.equal((await checkUrl('about:blank', { lookup })).ok, true);
+});
+
+test('makeVerdictFor asks DNS again on every request to a hostname', async () => {
+  // The name answers public for the first page, then its DNS is flipped to a private address:
+  // the first verdict must not vouch for the later request.
+  let answers = ['93.184.216.34'];
+  const lookup = async () => answers.map((address) => ({ address, family: 4 }));
+  const verdictFor = makeVerdictFor({ lookup });
+  assert.equal((await verdictFor('https://rebind.test/')).ok, true);
+  answers = ['169.254.169.254'];
+  assert.equal((await verdictFor('https://rebind.test/latest/meta-data')).ok, false);
+});
+
+test('makeVerdictFor does not keep a failed lookup for the rest of the job', async () => {
+  let down = true;
+  const lookup = async () => {
+    if (down) throw new Error('EAI_AGAIN');
+    return [{ address: '93.184.216.34', family: 4 }];
+  };
+  const verdictFor = makeVerdictFor({ lookup });
+  assert.equal((await verdictFor('https://flaky.test/')).ok, false);
+  down = false;
+  assert.equal((await verdictFor('https://flaky.test/')).ok, true);
+});
+
+test('makeVerdictFor keeps only verdicts that cannot change', async () => {
+  let lookups = 0;
+  const lookup = async () => { lookups++; return [{ address: '93.184.216.34', family: 4 }]; };
+  const verdictFor = makeVerdictFor({ lookup });
+  assert.equal((await verdictFor('http://127.0.0.1:8080/')).ok, false);
+  assert.equal((await verdictFor('http://127.0.0.1:8080/other')).ok, false);
+  assert.equal((await verdictFor('http://printer.local/')).ok, false);
+  assert.equal((await verdictFor('data:text/plain,hi')).ok, true);
+  assert.equal(lookups, 0);
 });

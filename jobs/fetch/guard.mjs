@@ -134,3 +134,37 @@ export async function checkUrl(url, { lookup = dnsLookup, lookupFailure = 'block
   }
   return { ok: true };
 }
+
+/**
+ * The guard as fetch.mjs calls it, once per request. Only a verdict that cannot change is kept for the
+ * job: an IP literal, a blocked name, or a scheme checkUrl lets through without a lookup. A hostname's
+ * verdict is its DNS answer at that moment, so it is asked again on every request: kept for the whole
+ * job, the first answer would still vouch for the name after its DNS has been flipped to a private
+ * address (the fetch job takes up to five URLs, and a page load is time enough for a short TTL to run
+ * out between the first check and a later request to the same host). A lookup that failed once is
+ * likewise not kept, so a transient DNS failure does not block the host for the rest of the job.
+ */
+export function makeVerdictFor(opts = {}) {
+  const decisions = new Map();
+  return async (url) => {
+    let u;
+    try {
+      u = new URL(url);
+    } catch {
+      return { ok: false, host: url, reason: 'bad url' };
+    }
+    const host = cleanHost(u.hostname);
+    const settled =
+      u.protocol === 'data:' || u.protocol === 'blob:' || u.protocol === 'about:' ||
+      (u.protocol !== 'http:' && u.protocol !== 'https:') ||
+      isIP(host) !== 0 || isBlockedHostname(host);
+    if (!settled) return checkUrl(url, opts);
+    const key = `${u.protocol}//${u.host}`;
+    let verdict = decisions.get(key);
+    if (!verdict) {
+      verdict = await checkUrl(url, opts);
+      decisions.set(key, verdict);
+    }
+    return verdict;
+  };
+}
