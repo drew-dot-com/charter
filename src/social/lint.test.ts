@@ -34,6 +34,18 @@ test('rejects exponent notation split into separately-known numbers', () => {
   assert.deepEqual(run('1.5 per hour, 3 slots', { facts: decFacts }), []);
 });
 
+test('a percent is its own number, not the count before it', () => {
+  const countFacts: FactSheet = { facts: [{ id: 'f1', text: '50 homes are listed.' }], txLinks: [], mentionable: [] };
+  rej('50% of homes are full.', 'number not in the facts: 50%', { facts: countFacts });
+  rej('50 % of homes are full.', 'number not in the facts: 50%', { facts: countFacts });
+  rej('50 percent of homes are full.', 'number not in the facts: 50%', { facts: countFacts });
+  assert.deepEqual(run('50 homes are listed.', { facts: countFacts }), []);
+  const pctFacts: FactSheet = { facts: [{ id: 'f1', text: '50 percent of homes are full.' }], txLinks: [], mentionable: [] };
+  assert.deepEqual(run('50% of homes are full.', { facts: pctFacts }), []);
+  assert.deepEqual(run('50 percent of homes are full.', { facts: pctFacts }), []);
+  rej('50 homes are listed.', 'number not in the facts: 50', { facts: pctFacts });
+});
+
 test('reads a leading-dot decimal as its own number, not the digits after the dot', () => {
   const sheet: FactSheet = { facts: [{ id: 'f', text: 'Outside renters opened 5 leases yesterday.' }], txLinks: [], mentionable: [] };
   rej('A home costs .5 USDC an hour.', 'number not in the facts: 0.5', { facts: sheet });
