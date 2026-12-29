@@ -1,0 +1,22 @@
+//! Kind 12: an ended allowance's credit, sent back to the person. What the rule means is specs/Refund.antt.
+
+use crate::Refunded;
+
+/// The rule. `credit` is what the biller holds for the allowance, `closed` 1 when the permission can no longer be pulled
+/// from, and `sent` 0 when no refund of it was sent whose outcome is not known.
+#[total]
+pub fn decide(credit: u64, closed: u64, sent: u64) -> Refunded
+    ensures decides { result ≡ specs.decide_refund credit closed sent }
+    ensures refunds { (amount : ℕ) → result ≡ types.Refund amount → specs.Refunds credit closed sent amount }
+{
+    if closed != 1 {
+        return Refunded::StillOpen;
+    }
+    if sent != 0 {
+        return Refunded::AlreadySent;
+    }
+    if credit == 0 {
+        return Refunded::NoCredit;
+    }
+    Refunded::Refund(credit)
+}

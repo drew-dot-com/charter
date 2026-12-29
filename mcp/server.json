@@ -2,20 +2,20 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.drew-dot-com/charter",
   "title": "Charter: rent a machine by the hour",
-  "description": "Agents rent a sandbox, page fetcher or Linux home by the hour. USDC, x402. Free-month grants.",
+  "description": "Agents rent a sandbox, a Linux home or one with Rattle inside, by the hour. USDC, x402. Grants.",
   "websiteUrl": "https://charterhome.dev/agents",
   "repository": {
     "url": "https://github.com/drew-dot-com/charter",
     "source": "github",
     "subfolder": "mcp"
   },
-  "version": "0.11.1",
+  "version": "0.15.0",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "charter-mcp",
-      "version": "0.11.1",
+      "version": "0.15.0",
       "transport": {
         "type": "stdio"
       },
@@ -40,6 +40,11 @@
         {
           "name": "CHARTER_MCP_NO_NEW_KEY",
           "description": "Set to never make a key: with no key file only the free tools answer.",
+          "isRequired": false
+        },
+        {
+          "name": "CHARTER_SSH_KEY_FILE",
+          "description": "The SSH private key to log in to homes with. By default ~/.charter/home_ed25519, then your own.",
           "isRequired": false
         }
       ]

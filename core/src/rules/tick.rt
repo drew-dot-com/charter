@@ -1,0 +1,22 @@
+//! Kind 1: what the door may sign for one tick. What the rule means is specs/Tick.antt.
+
+use crate::{Ask, Verdict};
+
+/// The rule.
+#[total]
+pub fn decide(ask: Ask) -> Verdict
+    ensures decides { result ≡ specs.decide ask }
+    ensures bounded { (voucher : ℕ) → result ≡ types.Sign voucher → specs.Bounded ask voucher }
+{
+    if ask.amount == 0 || ask.amount > ask.price {
+        return Verdict::Amount;
+    }
+    let booked = if ask.start < ask.unanswered { ask.unanswered } else { ask.start };
+    if ask.charged > booked {
+        return Verdict::Charged;
+    }
+    if ask.charged > u64::MAX - ask.amount {
+        return Verdict::TooBig;
+    }
+    Verdict::Sign(ask.charged + ask.amount)
+}

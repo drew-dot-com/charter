@@ -1,0 +1,127 @@
+//! SHA-256 (FIPS 180-4). No contract says that the digest is right: src/rattle-base/message.test.ts compares it with
+//! node:crypto. That it never panics is checked, as for all of this crate.
+
+use super::json::{hex_digit, nibble};
+
+/// The first 32 bits of the fractional parts of the cube roots of the first 64 primes.
+const ROUND: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+/// The first 32 bits of the fractional parts of the square roots of the first 8 primes.
+const START: [u32; 8] = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+];
+
+/// The digest of the bytes.
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+    let mut state = START;
+    let mut rest = bytes;
+    while let Some((block, after)) = rest.split_first_chunk::<64>() {
+        state = compress(state, block);
+        rest = after;
+    }
+    // What is left, a one bit, zeros, and the length in bits, which ends a block. No slice is so long that it wraps.
+    let mut last: Vec<u8> = Vec::new();
+    last.extend_from_slice(rest);
+    last.push(0x80);
+    while last.len() % 64 != 56 {
+        last.push(0);
+    }
+    last.extend_from_slice(&(bytes.len() as u64).wrapping_mul(8).to_be_bytes());
+    let mut rest = last.as_slice();
+    while let Some((block, after)) = rest.split_first_chunk::<64>() {
+        state = compress(state, block);
+        rest = after;
+    }
+    let [a, b, c, d, e, f, g, h] = state;
+    let [a0, a1, a2, a3] = a.to_be_bytes();
+    let [b0, b1, b2, b3] = b.to_be_bytes();
+    let [c0, c1, c2, c3] = c.to_be_bytes();
+    let [d0, d1, d2, d3] = d.to_be_bytes();
+    let [e0, e1, e2, e3] = e.to_be_bytes();
+    let [f0, f1, f2, f3] = f.to_be_bytes();
+    let [g0, g1, g2, g3] = g.to_be_bytes();
+    let [h0, h1, h2, h3] = h.to_be_bytes();
+    [
+        a0, a1, a2, a3, b0, b1, b2, b3, c0, c1, c2, c3, d0, d1, d2, d3,
+        e0, e1, e2, e3, f0, f1, f2, f3, g0, g1, g2, g3, h0, h1, h2, h3,
+    ]
+}
+
+/// The state after one more block.
+fn compress(state: [u32; 8], block: &[u8; 64]) -> [u32; 8] {
+    let mut words = [0; 64];
+    let mut i = 0;
+    while i < 16 {
+        words[i] = u32::from_be_bytes([block[4 * i], block[4 * i + 1], block[4 * i + 2], block[4 * i + 3]]);
+        i += 1;
+    }
+    // Each word past the first 16, from four before it.
+    let mut i = 0;
+    while i < 48 {
+        let (x, y) = (words[i + 1], words[i + 14]);
+        let s0 = x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3);
+        let s1 = y.rotate_right(17) ^ y.rotate_right(19) ^ (y >> 10);
+        words[i + 16] = words[i].wrapping_add(s0).wrapping_add(words[i + 9]).wrapping_add(s1);
+        i += 1;
+    }
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = state;
+    let mut i = 0;
+    while i < 64 {
+        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+        let choice = (e & f) ^ (!e & g);
+        let one = h.wrapping_add(s1).wrapping_add(choice).wrapping_add(ROUND[i]).wrapping_add(words[i]);
+        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+        let majority = (a & b) ^ (a & c) ^ (b & c);
+        h = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(one);
+        d = c;
+        c = b;
+        b = a;
+        a = one.wrapping_add(s0).wrapping_add(majority);
+        i += 1;
+    }
+    let [a0, b0, c0, d0, e0, f0, g0, h0] = state;
+    [
+        a0.wrapping_add(a), b0.wrapping_add(b), c0.wrapping_add(c), d0.wrapping_add(d),
+        e0.wrapping_add(e), f0.wrapping_add(f), g0.wrapping_add(g), h0.wrapping_add(h),
+    ]
+}
+
+/// The bytes in hex, in lower case.
+pub fn hex(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for &byte in bytes {
+        out.push(hex_digit(byte / 16) as char);
+        out.push(hex_digit(byte % 16) as char);
+    }
+    out
+}
+
+/// The bytes that `hex` writes as this very text. None for any other text, so also for one with a capital in it.
+pub fn unhex(text: &str) -> Option<Vec<u8>> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut rest = text.as_bytes();
+    while let Some((&[high, low], after)) = rest.split_first_chunk::<2>() {
+        if high.is_ascii_uppercase() || low.is_ascii_uppercase() {
+            return None;
+        }
+        let [_, _, _, byte] = ((nibble(high)? << 4) | nibble(low)?).to_be_bytes();
+        out.push(byte);
+        rest = after;
+    }
+    if rest.len() > 0 {
+        return None;
+    }
+    Some(out)
+}

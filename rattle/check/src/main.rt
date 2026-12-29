@@ -1,0 +1,397 @@
+//! base-check: answers questions about rattle/base, one after another, so that a test can compare it with JavaScript on
+//! the same bytes (src/rattle-base/check.ts). Nothing else uses it.
+//!
+//! What a question and an answer are is in base/src/framed.rt. The operations are in `answer`, and any other is refused as `op`.
+//!
+//!     base-check [folder]
+//!
+//! The operations on files work on those under the folder, and are refused without one.
+//!
+//! It exits with 0 when its input ends after a question, and with 2 when a length is over 4 MiB, when the input ends
+//! inside a question, when it can't be read or written, or when there are more arguments. No contract speaks of any of this.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use std::env;
+use std::io::{self, ErrorKind};
+
+mod base;
+
+use base::base64;
+use base::door_message::door_message;
+use base::framed;
+use base::hmac::hmac_sha256;
+use base::http::body::{BodyBad, Length, length_of, unchunk};
+use base::http::head::{HeadBad, cut, read_request, read_response, write_request, write_response};
+use base::json::{self, Bad, Json};
+use base::keccak::keccak256;
+use base::sha256::{hex, sha256, unhex};
+use base::signer::{self, Address};
+use base::store;
+
+/// The most bytes that a body may have, when a head says how many.
+const LONGEST_BODY: usize = 163840;
+
+/// What an operation makes of its bytes, or the name of its refusal.
+#[unconfined]
+fn answer(operation: u8, bytes: &[u8], folder: Option<&str>) -> Result<Vec<u8>, &'static str> {
+    match operation {
+        b'j' => rewrite(bytes),
+        b's' => Ok(hex(&sha256(bytes)).into_bytes()),
+        b'h' => mac(bytes),
+        b'm' => message(bytes),
+        b'g' => get(bytes),
+        b'b' => Ok(base64::encode(bytes).into_bytes()),
+        b'B' => decode(bytes),
+        b'k' => Ok(hex(&keccak256(bytes)).into_bytes()),
+        b'e' => message_signer(bytes),
+        b'E' => digest_signer(bytes),
+        b'A' => address(bytes),
+        b'q' => request(bytes),
+        b'p' => response(bytes),
+        b'w' => head(bytes),
+        b'c' => chunks(bytes),
+        b'r' => replace(bytes, folder),
+        b'l' => load(bytes, folder),
+        b'a' => append(bytes, folder),
+        b'd' => records(bytes, folder),
+        _ => Err("op"),
+    }
+}
+
+/// Reads JSON and writes it back.
+fn rewrite(text: &[u8]) -> Result<Vec<u8>, &'static str> {
+    Ok(written(read(text)?))
+}
+
+/// The HMAC-SHA256 in hex, for `[key, message]`, both in hex.
+fn mac(text: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let Json::Arr(items) = read(text)? else { return Err("shape"); };
+    let [Json::Str(key), Json::Str(message)] = items.as_slice() else { return Err("shape"); };
+    let (Some(key), Some(message)) = (unhex(key.as_str()), unhex(message.as_str())) else { return Err("shape"); };
+    Ok(hex(&hmac_sha256(key.as_slice(), message.as_slice())).into_bytes())
+}
+
+/// The door's message for `[origin, method, path, body, ts]`.
+fn message(text: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let Json::Arr(items) = read(text)? else { return Err("shape"); };
+    let [Json::Str(origin), Json::Str(method), Json::Str(path), Json::Str(body), ts] = items.as_slice() else {
+        return Err("shape");
+    };
+    let ts = match ts {
+        Json::Int(n) => *n,
+        Json::Raw(_) => return Err("ts"),
+        _ => return Err("shape"),
+    };
+    let Ok(ts) = u64::try_from(ts) else { return Err("ts"); };
+    if !method.as_str().is_ascii() {
+        return Err("method");
+    }
+    Ok(door_message(origin.as_str(), method.as_str(), path.as_str(), body.as_bytes(), ts).into_bytes())
+}
+
+/// The value of a key, for `[value, key]`.
+fn get(text: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let Json::Arr(items) = read(text)? else { return Err("shape"); };
+    let [v, Json::Str(key)] = items.as_slice() else { return Err("shape"); };
+    let Some(found) = json::get(v, key.as_str()) else { return Err("None"); };
+    let mut out: Vec<u8> = Vec::new();
+    json::write(found, &mut out);
+    Ok(out)
+}
+
+/// The bytes that base64 stands for.
+fn decode(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let Ok(text) = str::from_utf8(bytes) else { return Err("Utf8"); };
+    match base64::decode(text) {
+        Some(out) => Ok(out),
+        None => Err("None"),
+    }
+}
+
+/// Who signed, for `[message, signature]`.
+fn message_signer(text: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let Json::Arr(items) = read(text)? else { return Err("shape"); };
+    let [Json::Str(message), Json::Str(signature)] = items.as_slice() else { return Err("shape"); };
+    written_address(signer::of_message(message.as_str(), signature.as_str()))
+}
+
+/// Who signed, for `[digest, signature]`. The digest is `0x` and 64 hex digits in lower case.
+fn digest_signer(text: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let Json::Arr(items) = read(text)? else { return Err("shape"); };
+    let [Json::Str(digest), Json::Str(signature)] = items.as_slice() else { return Err("shape"); };
+    let Some(digits) = digest.as_str().strip_prefix("0x") else { return Err("shape"); };
+    let Some(digest) = unhex(digits) else { return Err("shape"); };
+    let Some((digest, [])) = digest.as_slice().split_first_chunk::<32>() else { return Err("shape"); };
+    written_address(signer::of_digest(digest, signature.as_str()))
+}
+
+/// Reads an address and writes it back.
+fn address(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let Ok(text) = str::from_utf8(bytes) else { return Err("Utf8"); };
+    written_address(signer::parse_address(text))
+}
+
+fn written_address(address: Option<Address>) -> Result<Vec<u8>, &'static str> {
+    let Some(address) = address else { return Err("None"); };
+    let mut out = "0x".to_string();
+    out.push_str(hex(&address).as_str());
+    Ok(out.into_bytes())
+}
+
+/// The head of a request, as `{"method":..,"target":..,"headers":[[name,value],..],"length":..}`. The length is a number,
+/// `"chunked"`, or null if none is said.
+fn request(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let it = match read_request(bytes) {
+        Ok(it) => it,
+        Err(bad) => return Err(head_bad(bad)),
+    };
+    let length = length(it.headers.as_slice())?;
+    let mut members: Vec<(String, Json)> = Vec::new();
+    members.push(("method".to_string(), Json::Str(it.method)));
+    members.push(("target".to_string(), Json::Str(it.target)));
+    members.push(("headers".to_string(), pairs(it.headers)));
+    members.push(("length".to_string(), length));
+    Ok(written(Json::Obj(members)))
+}
+
+/// The head of a response, in the same way, with `"status"` in place of the method and the target.
+fn response(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let it = match read_response(bytes) {
+        Ok(it) => it,
+        Err(bad) => return Err(head_bad(bad)),
+    };
+    let length = length(it.headers.as_slice())?;
+    let mut members: Vec<(String, Json)> = Vec::new();
+    members.push(("status".to_string(), Json::Int(it.status as i64)));
+    members.push(("headers".to_string(), pairs(it.headers)));
+    members.push(("length".to_string(), length));
+    Ok(written(Json::Obj(members)))
+}
+
+/// Writes a head: of a response for `[status, headers, body_len]`, of a request for `[method, target, headers, body_len]`.
+fn head(text: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let Json::Arr(items) = read(text)? else { return Err("shape"); };
+    let out = match items.as_slice() {
+        [Json::Int(status), Json::Arr(headers), Json::Int(body_len)] => {
+            let (Ok(status), Ok(body_len)) = (u16::try_from(*status), usize::try_from(*body_len)) else {
+                return Err("shape");
+            };
+            write_response(status, borrowed(headers.as_slice())?.as_slice(), body_len)
+        }
+        [Json::Str(method), Json::Str(target), Json::Arr(headers), Json::Int(body_len)] => {
+            let Ok(body_len) = usize::try_from(*body_len) else { return Err("shape"); };
+            write_request(method.as_str(), target.as_str(), borrowed(headers.as_slice())?.as_slice(), body_len)
+        }
+        _ => return Err("shape"),
+    };
+    match out {
+        Some(out) => Ok(out),
+        None => Err("None"),
+    }
+}
+
+/// The body that chunks hold. Its limit is the first 4 bytes, the lowest first. How many bytes the chunks took comes the
+/// same way before the body, and nothing at all if they have not all come.
+fn chunks(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let Some((limit, bytes)) = bytes.split_first_chunk::<4>() else { return Err("shape"); };
+    let mut out: Vec<u8> = Vec::new();
+    match unchunk(bytes, u32::from_le_bytes(*limit) as usize) {
+        Ok(Some((body, used))) => {
+            let Ok(used) = u32::try_from(used) else { return Err("shape"); };
+            out.extend_from_slice(&used.to_le_bytes());
+            out.extend_from_slice(body.as_slice());
+            Ok(out)
+        }
+        Ok(None) => Ok(out),
+        Err(bad) => Err(body_bad(bad)),
+    }
+}
+
+// ---- Files
+
+/// Replaces a file: its path, a line feed, and the bytes that it is to have.
+#[unconfined]
+fn replace(bytes: &[u8], folder: Option<&str>) -> Result<Vec<u8>, &'static str> {
+    let Some((path, content)) = cut(bytes, b'\n') else { return Err("shape"); };
+    done(store::replace(under(folder, path)?.as_str(), content))
+}
+
+/// The value that a file holds, and nothing at all if there is no file.
+#[unconfined]
+fn load(path: &[u8], folder: Option<&str>) -> Result<Vec<u8>, &'static str> {
+    match store::load(under(folder, path)?.as_str()) {
+        Ok(Some(v)) => Ok(written(v)),
+        Ok(None) => Ok(Vec::new()),
+        Err(error) => Err(kind(error.kind())),
+    }
+}
+
+/// Adds a record to a file: its path, a line feed, and the record.
+#[unconfined]
+fn append(bytes: &[u8], folder: Option<&str>) -> Result<Vec<u8>, &'static str> {
+    let Some((path, record)) = cut(bytes, b'\n') else { return Err("shape"); };
+    let record = read(record)?;
+    done(store::append(under(folder, path)?.as_str(), &record))
+}
+
+/// The records of a file and how many lines were lost, as `[[record, ..], lost]`.
+#[unconfined]
+fn records(path: &[u8], folder: Option<&str>) -> Result<Vec<u8>, &'static str> {
+    let (records, lost) = match store::records(under(folder, path)?.as_str()) {
+        Ok(it) => it,
+        Err(error) => return Err(kind(error.kind())),
+    };
+    let Ok(lost) = i64::try_from(lost) else { return Err("shape"); };
+    let mut items: Vec<Json> = Vec::new();
+    items.push(Json::Arr(records));
+    items.push(Json::Int(lost));
+    Ok(written(Json::Arr(items)))
+}
+
+/// The path under the folder. It may not be empty, start with `/`, or have a part `..`.
+fn under(folder: Option<&str>, path: &[u8]) -> Result<String, &'static str> {
+    let Some(folder) = folder else { return Err("folder"); };
+    let Ok(text) = str::from_utf8(path) else { return Err("path"); };
+    if text.len() == 0 || path.starts_with(b"/") {
+        return Err("path");
+    }
+    let mut rest = path;
+    while let Some((part, after)) = cut(rest, b'/') {
+        if part == b".." {
+            return Err("path");
+        }
+        rest = after;
+    }
+    if rest == b".." {
+        return Err("path");
+    }
+    let mut whole = folder.to_string();
+    whole.push('/');
+    whole.push_str(text);
+    Ok(whole)
+}
+
+fn done(result: io::Result<()>) -> Result<Vec<u8>, &'static str> {
+    match result {
+        Ok(()) => Ok(Vec::new()),
+        Err(error) => Err(kind(error.kind())),
+    }
+}
+
+/// The name of an error that a test asks for, and `io` for any other.
+fn kind(kind: ErrorKind) -> &'static str {
+    match kind {
+        ErrorKind::NotFound => "NotFound",
+        ErrorKind::PermissionDenied => "PermissionDenied",
+        ErrorKind::IsADirectory => "IsADirectory",
+        ErrorKind::InvalidData => "InvalidData",
+        ErrorKind::FileTooLarge => "FileTooLarge",
+        ErrorKind::StorageFull => "StorageFull",
+        ErrorKind::WriteZero => "WriteZero",
+        _ => "io",
+    }
+}
+
+fn length(headers: &[(String, String)]) -> Result<Json, &'static str> {
+    match length_of(headers, LONGEST_BODY) {
+        Ok(Length::None) => Ok(Json::Null),
+        Ok(Length::Chunked) => Ok(Json::Str("chunked".to_string())),
+        Ok(Length::Fixed(n)) => {
+            let Ok(n) = i64::try_from(n) else { return Err("TooLong"); };
+            Ok(Json::Int(n))
+        }
+        Err(bad) => Err(body_bad(bad)),
+    }
+}
+
+fn pairs(headers: Vec<(String, String)>) -> Json {
+    let mut items: Vec<Json> = Vec::new();
+    for (name, value) in headers {
+        let mut pair: Vec<Json> = Vec::new();
+        pair.push(Json::Str(name));
+        pair.push(Json::Str(value));
+        items.push(Json::Arr(pair));
+    }
+    Json::Arr(items)
+}
+
+fn borrowed(items: &[Json]) -> Result<Vec<(&str, &str)>, &'static str> {
+    let mut headers: Vec<(&str, &str)> = Vec::new();
+    for item in items {
+        let Json::Arr(pair) = item else { return Err("shape"); };
+        let [Json::Str(name), Json::Str(value)] = pair.as_slice() else { return Err("shape"); };
+        headers.push((name.as_str(), value.as_str()));
+    }
+    Ok(headers)
+}
+
+fn head_bad(bad: HeadBad) -> &'static str {
+    match bad {
+        HeadBad::Syntax => "Syntax",
+        HeadBad::TooLong => "TooLong",
+        HeadBad::Version => "Version",
+    }
+}
+
+fn body_bad(bad: BodyBad) -> &'static str {
+    match bad {
+        BodyBad::Conflict => "Conflict",
+        BodyBad::Syntax => "Syntax",
+        BodyBad::TooLong => "TooLong",
+    }
+}
+
+fn written(v: Json) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    json::write(&v, &mut out);
+    out
+}
+
+/// The value that the text holds, or the name of its refusal.
+fn read(text: &[u8]) -> Result<Json, &'static str> {
+    match json::read(text) {
+        Ok(v) => Ok(v),
+        Err(Bad::Syntax) => Err("Syntax"),
+        Err(Bad::Depth) => Err("Depth"),
+        Err(Bad::Utf8) => Err("Utf8"),
+        Err(Bad::Trailing) => Err("Trailing"),
+    }
+}
+
+/// The folder that the only argument names, if there is one. None if the arguments are not these. The program's own name is
+/// the first.
+fn read_arguments() -> Option<Option<String>> {
+    let mut arguments = env::args();
+    let _ = arguments.next_bytes()?;
+    let Some(bytes) = arguments.next_bytes() else { return Some(None); };
+    let Ok(folder) = str::from_utf8(bytes) else { return None; };
+    if arguments.next_bytes().is_some() {
+        return None;
+    }
+    Some(Some(folder.to_string()))
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let Some(folder) = read_arguments() else { return 2; };
+    let folder = match &folder {
+        Some(folder) => Some(folder.as_str()),
+        None => None,
+    };
+    loop {
+        let (operation, bytes) = match framed::question() {
+            Ok(Some(it)) => it,
+            Ok(None) => return 0,
+            Err(_) => return 2,
+        };
+        let sent = match answer(operation, bytes.as_slice(), folder) {
+            Ok(out) => framed::reply(0, out.as_slice()),
+            Err(name) => framed::reply(1, name.as_bytes()),
+        };
+        if !sent {
+            return 2;
+        }
+    }
+}

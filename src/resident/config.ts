@@ -15,6 +15,10 @@ export interface ResidentConfig {
   stateDir: string;
   configDir: string;
   dryRun: boolean;
+  /** Until when (epoch ms, with the setting's own text) the resident posts and comments unasked. Absent: replies only. */
+  proactiveUntil?: { at: number; text: string };
+  /** Wallets of the operator (lowercased): a fit run they paid for is not an outside sale. */
+  operatorWallets: string[];
   /** Lowercased. */
   walletAddress?: string;
   baseRpcUrl: string;
@@ -89,6 +93,13 @@ export function parseResidentConfig(env: NodeJS.ProcessEnv, readFile: (p: string
   const wallet = get('RESIDENT_WALLET_ADDRESS').toLowerCase();
   if (wallet && !ADDRESS.test(wallet)) missing.push('RESIDENT_WALLET_ADDRESS must be a 0x address (40 hex characters)');
 
+  const untilText = get('RESIDENT_PROACTIVE_UNTIL');
+  const untilAt = /^\d{4}-\d{2}-\d{2}$/.test(untilText) ? Date.parse(`${untilText}T00:00:00Z`) : NaN;
+  if (untilText && !Number.isFinite(untilAt)) missing.push('RESIDENT_PROACTIVE_UNTIL must be a date like 2027-01-15');
+
+  const operatorWallets = get('RESIDENT_OPERATOR_WALLETS').toLowerCase().split(',').map((s) => s.trim()).filter(Boolean);
+  if (operatorWallets.some((w) => !ADDRESS.test(w))) missing.push('RESIDENT_OPERATOR_WALLETS must be 0x addresses, comma separated');
+
   if (missing.length) return { missing };
   return {
     missing,
@@ -104,6 +115,8 @@ export function parseResidentConfig(env: NodeJS.ProcessEnv, readFile: (p: string
       stateDir: get('STATE_DIR') || join(homedir(), '.charter', 'resident', 'state'),
       configDir: get('CONFIG_DIR') || join(homedir(), '.charter', 'resident', 'config'),
       dryRun: env.RESIDENT_DRY_RUN !== '0',
+      ...(untilText ? { proactiveUntil: { at: untilAt, text: untilText } } : {}),
+      operatorWallets,
       ...(wallet ? { walletAddress: wallet } : {}),
       baseRpcUrl: get('BASE_RPC_URL') || 'https://mainnet.base.org',
     },

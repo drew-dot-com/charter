@@ -89,8 +89,24 @@ test('a numeric string answer is parsed as that number', async () => {
 
 test('noAnswer reasons are fixed strings and never carry a thrown message', async () => {
   const secret = 'sk-SECRET-123';
-  const r = await solveChallenge(fake(new Error(secret), { answer: 1 }), 'w', 'c', TEXT);
+  const thrown = new Error(secret);
+  const r = await solveChallenge(fake(thrown, thrown, thrown), 'w', 'c', TEXT, async () => undefined);
   assert.deepEqual(r, { noAnswer: 'a model call failed' });
   assert.deepEqual(await solveChallenge(fake({ answer: 1 }, { answer: 2 }), 'w', 'c', TEXT), { noAnswer: 'the models disagree' });
   assert.deepEqual(await solveChallenge(fake({ answer: 'x' }, { answer: 2 }), 'w', 'c', TEXT), { noAnswer: 'an answer is not a number' });
+});
+
+test('a thrown model call is tried again, but only SOLVE_TRIES times', async () => {
+  let calls = 0;
+  const model = (failures: number): Model => ({
+    async json<T>(): Promise<T> {
+      if (calls++ < failures) throw new Error('503');
+      return { answer: 60 } as T;
+    },
+  });
+  const none = async (): Promise<void> => undefined;
+  assert.deepEqual(await solveChallenge(model(2), 'w', 'c', 'x', none), { answer: '60.00' });
+  calls = 0;
+  assert.deepEqual(await solveChallenge(model(99), 'w', 'c', 'x', none), { noAnswer: 'a model call failed' });
+  assert.equal(calls, 3);
 });

@@ -1,0 +1,72 @@
+-- What the private functions of src/json.rt promise one another. No promise of `read` or `write` cites this file.
+
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.job.specs.Base.Json use IsRaw, IsSmall, Values, depth, escapes, is_digit, is_mark, quoted, written
+from Rattle.job.types use Int, Raw, base-json-Bad as Bad, base-json-Json as Json
+from RattleGenerated.Prelude use Bool, List, Ok, Result, [], cond, eqb, false, ⊤, ℕ, ◌+◌, ◌++◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from RattleOwnership.References use RefValue
+
+-- A slice, by what it holds.
+abbrev pub at : List ℕ → RefValue (List ℕ)
+at bytes = record { now = bytes }
+
+-- What is written by `form`, and then ends well, is read as what it was, and leaves the end.
+abbrev pub Reads : {A : Type 0} (form : A → List ℕ) (IsFine : A → Type 0) (EndsWell : List ℕ → Type 0) (text : List ℕ)
+    → Result (A × RefValue (List ℕ)) Bad → Type 0
+Reads {A} form IsFine EndsWell text result =
+    (it : A) (tail : List ℕ) → IsFine it → EndsWell tail → text ≡ form it ++ tail → result ≡ Ok (it, at tail)
+
+-- Whatever is read is fine.
+abbrev pub Gives : {A : Type 0} (IsFine : A → Type 0) → Result (A × RefValue (List ℕ)) Bad → Type 0
+Gives {A} IsFine result = (it : A) (rest : RefValue (List ℕ)) → result ≡ Ok (it, rest) → IsFine it
+
+abbrev pub Any : List ℕ → Type 0
+Any _ = ⊤
+
+-- ---- Values
+
+-- A value that may stand inside `outer` arrays and objects.
+abbrev pub Fits : (outer : ℕ) → Json → Type 0
+Fits outer v = (outer + depth v ≤ 64) × Values v
+
+abbrev pub is_space : ℕ → Bool
+is_space byte = eqb byte 32 || (eqb byte 10 || (eqb byte 13 || eqb byte 9))
+
+abbrev pub skip : List ℕ → List ℕ
+skip [] = []
+skip (byte ∷ rest) = cond (is_space byte) (skip rest) (byte ∷ rest)
+
+abbrev pub member : List ℕ × Json → List ℕ
+member it = quoted it.0 ++ 58 ∷ written it.1
+
+abbrev pub FitsMember : (outer : ℕ) → List ℕ × Json → Type 0
+FitsMember outer it = IsUtf8 it.0 × Fits outer it.1
+
+-- ---- Strings
+
+-- A string without its opening quote.
+abbrev pub closed : List ℕ → List ℕ
+closed text = escapes text ++ [ 34 ]
+
+abbrev pub IsText : List ℕ → Type 0
+IsText text = IsUtf8 text
+
+-- ---- Numbers
+
+abbrev pub in_number : ℕ → Bool
+in_number byte = is_digit byte || (eqb byte 45 || (eqb byte 43 || (eqb byte 46 || is_mark byte)))
+
+-- How many bytes at the start may be part of a number.
+abbrev pub run : List ℕ → ℕ
+run [] = 0
+run (byte ∷ rest) = cond (in_number byte) (1 + run rest) 0
+
+-- Nothing in it could go on with a number that stands before it.
+abbrev pub IsEnd : List ℕ → Type 0
+IsEnd [] = ⊤
+IsEnd (byte ∷ _) = in_number byte ≡ false
+
+abbrev pub IsNumeric : Json → Type 0
+IsNumeric (Int n) = IsSmall n
+IsNumeric (Raw text) = IsRaw text
+IsNumeric _ = ⊥

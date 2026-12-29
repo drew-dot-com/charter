@@ -25,7 +25,8 @@ Everything here is MIT (see LICENSE) and lives in `examples/self-paying-seller/`
 
 Rent is the door's `tickPrice` per `intervalSeconds`. On 2026-12-06 `GET https://charterhome.dev/v1/offers`
 listed one offer, `hel1-1`: 1 CPU, 1024 MiB, `intervalSeconds: 3600`, `tickPrice: "12000"` micro-USDC, with
-`home: { http: true, ... }` (the web address this example needs; grant homes have none). That is
+`home: { http: true, ... }` (the web address this example needs; a grant home serves only static files there until its
+grantee pays an hour). That is
 **$0.012 per hour**.
 
 ```
@@ -133,7 +134,7 @@ Run on hel1 from this example, following the steps above:
 
 ## Caveats
 
-- Needs a `home.http` host (the offers' `home.http: true`): grant homes have no web address, so nothing could call the service.
+- Needs a `home.http` host (the offers' `home.http: true`): a grant home serves only static files until its grantee pays an hour, so nothing could call the service before that.
 - Prices are x402 syntax (`"$0.002"`, USDC dollars). Amounts are base units (6 decimals).
 - The renewal loop and the seller share one key file; keep it that way, or `renew` cannot see the earnings.
 - `@x402/*` 2.28 and viem 2.x come from the repository's `node_modules` when run from a checkout; in a home, `npm install` in this

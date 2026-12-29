@@ -1,0 +1,26 @@
+//! HTTP/1.1, as bytes: what a head says, how long its body is, and what a body in chunks holds. What the contracts mean is
+//! in specs/Http.antt.
+//!
+//! Two readers of one connection who disagree where a message ends can be made to take a part of one for another. So
+//! what others read in more than one way is refused here.
+
+/// How long a body is, and a body in chunks.
+pub mod body;
+
+/// A client: one request on a connection of its own, and its answer, and one message to a signer.
+pub mod client;
+
+/// The head of a request and of a response: reading it, and writing it.
+pub mod head;
+
+/// A request that is passed on to a port of this machine, and its answer, in pieces.
+pub mod relay;
+
+/// A server: a thread for each connection, with limits on time, size and number.
+pub mod server;
+
+/// A socket whose every wait has an end, for the server and the client.
+pub mod socket;
+
+/// Values of headers with bytes from 0x80 up, for a server that passes them on.
+pub mod wide;

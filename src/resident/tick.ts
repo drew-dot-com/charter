@@ -22,14 +22,17 @@ import { OWN_POSTS_MAX, type ResidentState } from './store.js';
 
 export const TICK_MS = 5 * 60_000, MAX_PER_TICK = 2, SEND_GAP_MS = 60_000;
 
+/** How often the posts of others that hold a comment of ours are read for replies to it, and for how long. */
+export const OUTSIDE_READ_MS = 3_600_000, OUTSIDE_FOLLOW_MS = 7 * 24 * 3_600_000;
+
 /** A reply younger than this is not yet checked for removal. */
 const REMOVED_CHECK_AGE_MS = 4 * 60_000;
 /** Unchecked replies looked at per tick; each check reads a whole comment list. */
 const REMOVED_CHECKS_PER_TICK = 5;
 /** Told when a tick finds a halt whose pause was never confirmed, and pauses it again. */
 export const HALT_NOT_CONFIRMED = "the halt's pause was not confirmed; paused again, send /resume to continue";
-/** The most Gemini calls one comment can take: classify, write, three checks, and two to solve the challenge. */
-export const GEMINI_CALLS_PER_COMMENT = 7;
+/** The most Gemini calls one comment can take: classify, write, three checks, and up to six to solve the challenge. */
+export const GEMINI_CALLS_PER_COMMENT = 11;
 
 const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 const realSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -123,10 +126,18 @@ export async function residentTick(deps: ResidentDeps, sleep: (ms: number) => Pr
     const own = new Set([...ownIds, ...cfg.postIds]);
     const postIds = activity.filter((id) => own.has(id));
     if (fullRead) postIds.push(...own);
+    // Posts of others where we left a comment: only direct replies to our own words are ever answered there.
+    const at = deps.now();
+    const followed = new Set(store.get().outside.filter((r) => at - r.at <= OUTSIDE_FOLLOW_MS && !own.has(r.postId)).map((r) => r.postId));
+    if (followed.size && !cfg.dryRun && at - (store.get().lastOutsideReadAt ?? 0) >= OUTSIDE_READ_MS) {
+      store.update((s) => void (s.lastOutsideReadAt = at));
+      postIds.push(...followed);
+    }
 
     // 7. The comments on each post, oldest first.
     let sends = 0;
-    // The full read is done when every post was read or answered with a 4xx (one that will not change by retrying).
+    // The full read is done when every post was read or answered with a 4xx that will not change by retrying.
+    // A 408 or 429 is transient (the send path treats a 429 the same way), so it leaves the full read unfinished.
     let complete = true;
     for (const postId of [...new Set(postIds)]) {
       let all: MbComment[];
@@ -135,14 +146,14 @@ export async function residentTick(deps: ResidentDeps, sleep: (ms: number) => Pr
       } catch (e) {
         // One post failing never stops the posts after it.
         if (!(e instanceof MoltbookError)) throw e;
-        if (!(e.status >= 400 && e.status < 500)) complete = false;
+        if (!(e.status >= 400 && e.status < 500) || e.status === 408 || e.status === 429) complete = false;
         log('error', `post ${postId} skipped: Moltbook ${e.message}`);
         continue;
       }
       const self = cfg.agentName.trim().toLowerCase();
       const isOwn = (c: MbComment): boolean => c.authorName.trim().toLowerCase() === self;
       const ours = new Set([...store.get().sent.filter((r) => r.postId === postId).map((r) => r.replyId), ...all.filter(isOwn).map((c) => c.id)]);
-      const read = all.filter((c) => !c.parentId || ours.has(c.parentId)).sort((a, b) => a.createdAt - b.createdAt);
+      const read = all.filter((c) => (c.parentId ? ours.has(c.parentId) : !followed.has(postId))).sort((a, b) => a.createdAt - b.createdAt);
       /** Not yet decided, and never out for good. A comment the gate refuses for now (a cap, the blocklist) stays here. */
       const unhandled = (c: MbComment, s: ResidentState): boolean =>
         !isOwn(c) &&
@@ -188,7 +199,7 @@ export async function residentTick(deps: ResidentDeps, sleep: (ms: number) => Pr
 }
 
 /** Paused, halted, or the kill switch's heartbeat is stale (or unreadable): nothing more this tick. */
-function stopped(deps: ResidentDeps): boolean {
+export function stopped(deps: ResidentDeps): boolean {
   try {
     const k = deps.kill.get();
     if (k.paused || deps.store.get().haltedAt !== undefined) return true;

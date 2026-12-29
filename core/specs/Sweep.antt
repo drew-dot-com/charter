@@ -1,0 +1,20 @@
+-- Kind 9: the daily sweep to the operator's address.
+--
+-- Once a day the door sends what its wallet holds above a float and above what referrers are owed to the operator's address
+-- (src/door/sweep.ts). It reads the balance from the chain, and asks this before the transfer, with the balance, the float
+-- and what is owed.
+
+from RattleGenerated.Prelude use cond, ltb, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≡◌
+from Rattle.job.types use AllKept, Sweep, SweepBig, Swept
+
+-- The balance less the float and what is owed, when that is more than nothing; the float and what is owed together must be
+-- under 2^64, or the answer is SweepBig.
+abbrev pub decide_sweep : (balance keep reserve : ℕ) → Swept
+decide_sweep balance keep reserve =
+    cond (ltb (keep + reserve) (2 ^ 64))
+      (cond (ltb (keep + reserve) balance) (Sweep (balance - (keep + reserve))) AllKept)
+      SweepBig
+
+-- The rule itself: a sweep is more than nothing, and with the float and what is owed it is exactly the balance.
+abbrev pub Sweeps : (balance keep reserve amount : ℕ) → Type 0
+Sweeps balance keep reserve amount = (0 < amount) × (amount + keep + reserve ≡ balance)

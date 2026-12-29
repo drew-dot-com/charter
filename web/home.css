@@ -7,12 +7,13 @@
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--text);font:17px/1.55 var(--sans);overflow-wrap:anywhere}
 .wrap{max-width:46rem;margin:0 auto;padding:0 16px}
-header{padding:22px 0 14px;display:flex;align-items:center;gap:14px;border-bottom:1px solid var(--line)}
+header{padding:22px 0 14px;display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;border-bottom:1px solid var(--line)}
 .brand{font:700 1.45rem/1 var(--condensed);letter-spacing:-.01em;color:var(--text);text-decoration:none}
 .chip{display:inline-flex;align-items:center;gap:.45em;font:400 .72rem/1.4 var(--mono);text-transform:uppercase;letter-spacing:.06em;padding:2px 8px;border:1px solid var(--line-strong);color:var(--chip-text);white-space:nowrap}
 .chip.live::before{content:"";width:.5em;height:.5em;background:var(--ok)}
-header nav{margin-left:auto;display:flex;gap:16px;font-size:.9rem}
-header nav a{color:var(--muted);text-decoration:none}
+header nav{margin-left:auto;display:flex;flex-wrap:wrap;gap:4px 16px;font-size:.9rem}
+@media (max-width:639px){header nav{margin-left:0;flex-basis:100%}}
+header nav a{color:var(--muted);text-decoration:none;white-space:nowrap}
 header nav a:hover{color:var(--text);text-decoration:underline}
 h1{font:700 2.3rem/1.1 var(--condensed);letter-spacing:-.01em;margin:32px 0 12px}
 h2{font:700 1.35rem/1.2 var(--condensed);margin:40px 0 10px}

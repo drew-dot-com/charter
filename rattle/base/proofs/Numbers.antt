@@ -1,0 +1,196 @@
+-- Numbers: what the text of one is made of, and that an `Int` is written as one.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Numbers.Decimal use digit, digits_within, of_integer
+from Rattle.core.specs.Text.Utf8 use AreScalars, IsUtf8, encode_all
+from Rattle.job.specs.Base.Json use IsLine, IsSmall, is_digit, is_number, may_end, step, steps, written
+from Rattle.job.specs.Base.Reading use IsEnd, IsNumeric, in_number, run
+from Rattle.job.types use
+    Fraction, Int, Mark, Minus, Null, Obj, Arr, Point, Power, Raw, Sign, Start, Str, Whole, Zero, Bool as Truth,
+    base-json-Json as Json, base-json-Place as Place
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], drop, eqb, take, inl, inr, length, pos, refl, true, ⊤, ℕ, ℤ, ◌%◌, ◌||◌,
+    ◌≢◌, ◌++◌, ◌+◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use negsuc
+from std.Path use ap, ◌∙◌
+
+-- Each byte may be part of a number.
+abbrev pub AreIn : List ℕ → Type 0
+AreIn [] = ⊤
+AreIn (byte ∷ rest) = (in_number byte ≡ true) × AreIn rest
+
+pub run_stops : (front tail : List ℕ) → AreIn front → IsEnd tail → run (front ++ tail) ≡ length front
+run_stops [] [] _ _ = refl
+run_stops [] (byte ∷ tail) _ ends = grind_qf only ends
+run_stops (byte ∷ front) tail (first, later) ends = grind (first, run_stops front tail later ends)
+
+pub run_is_within : (text : List ℕ) → run text ≤ length text
+run_is_within [] = omega
+run_is_within (byte ∷ rest) = grind (run_is_within rest)
+
+step_is_in : (place : Place) (byte : ℕ) (after : Place) → step place byte ≡ Some after → in_number byte ≡ true
+step_is_in Start byte after is = grind_qf
+step_is_in Minus byte after is = grind_qf
+step_is_in Zero byte after is = grind_qf
+step_is_in Whole byte after is = grind_qf
+step_is_in Point byte after is = grind_qf
+step_is_in Fraction byte after is = grind_qf
+step_is_in Mark byte after is = grind_qf
+step_is_in Sign byte after is = grind_qf
+step_is_in Power byte after is = grind_qf
+
+steps_are_in : (place : Place) (text : List ℕ) → may_end (steps place text) ≡ true → AreIn text
+steps_are_in _ [] _ = tt
+steps_are_in place (byte ∷ rest) ends = by_step (λ after. steps_are_in after rest) (step place byte) refl ends
+  where
+    by_step : ((after : Place) → may_end (steps after rest) ≡ true → AreIn rest)
+        → (it : Option Place) → step place byte ≡ it
+        → may_end (elim it as (λ _. Option Place) [ None ↦ None | Some after ↦ steps after rest ]) ≡ true
+        → AreIn (byte ∷ rest)
+    by_step _ None _ never = absurd (cc only never)
+    by_step go_on (Some after) is later = (step_is_in place byte after is, go_on after later)
+
+pub number_is_in : (text : List ℕ) → is_number text ≡ true → AreIn text
+number_is_in text = steps_are_in Start text
+
+-- ---- What is written of a whole number is a number
+
+steps_append : (place : Place) (text : List ℕ) (byte : ℕ) (at : Place)
+    → steps place text ≡ Some at → steps place (text ++ [ byte ]) ≡ step at byte
+steps_append place [] byte at is = grind_qf
+steps_append place (one ∷ text) byte at is = by_step (λ after. steps_append after text byte at) (step place one) is
+  where
+    by_step : ((after : Place) → steps after text ≡ Some at → steps after (text ++ [ byte ]) ≡ step at byte)
+        → (it : Option Place)
+        → elim it as (λ _. Option Place) [ None ↦ None | Some after ↦ steps after text ] ≡ Some at
+        → elim it as (λ _. Option Place) [ None ↦ None | Some after ↦ steps after (text ++ [ byte ]) ] ≡ step at byte
+    by_step _ None never = absurd (cc only never)
+    by_step go_on (Some after) later = go_on after later
+
+-- `Start` or `Minus`: where the digits of a whole number begin.
+abbrev Begins : Place → Type 0
+Begins Start = ⊤
+Begins Minus = ⊤
+Begins _ = ⊥
+
+first_digit : (place : Place) → Begins place → (d : ℕ) → 0 < d → d < 10 → step place (digit d) ≡ Some Whole
+first_digit Start _ d some few = grind_qf
+first_digit Minus _ d some few = grind_qf
+first_digit Zero never _ _ _ = absurd never
+first_digit Whole never _ _ _ = absurd never
+first_digit Point never _ _ _ = absurd never
+first_digit Fraction never _ _ _ = absurd never
+first_digit Mark never _ _ _ = absurd never
+first_digit Sign never _ _ _ = absurd never
+first_digit Power never _ _ _ = absurd never
+
+digits_are_whole : (place : Place) → Begins place → (fuel n : ℕ) → 0 < n → n ≤ fuel
+    → steps place (digits_within fuel n) ≡ Some Whole
+digits_are_whole _ _ zero n some none = absurd omega
+digits_are_whole place begins (suc fuel) n some few =
+    let cases : (n < 10) ⊎ (10 ≤ n) = omega in
+    elim cases [
+      | inl small ↦
+          let is : digits_within (suc fuel) n ≡ [ digit n ] = grind only small in
+          ap (steps place) is ∙ grind_qf (first_digit place begins n some small)
+      | inr large ↦
+          let is : digits_within (suc fuel) n ≡ digits_within fuel (n / 10) ++ [ digit (n % 10) ] = grind only large in
+          ap (steps place) is
+          ∙ steps_append place (digits_within fuel (n / 10)) (digit (n % 10)) Whole
+              (digits_are_whole place begins fuel (n / 10) omega omega)
+          ∙ (let few : n % 10 < 10 = omega in grind_qf)
+    ]
+
+pub integer_is_number : (n : ℤ) → is_number (of_integer n) ≡ true
+integer_is_number (pos zero) = refl
+integer_is_number (pos (suc n)) = ap may_end (digits_are_whole Start tt (suc n) (suc n) omega omega)
+integer_is_number (negsuc n) = ap may_end (digits_are_whole Minus tt (suc n) (suc n) omega omega)
+
+-- Its text ends in its whole part, so it is not that of a number with a `.`.
+pub integer_has_no_point : (n : ℤ) → steps Start (of_integer n) ≢ Some Fraction
+integer_has_no_point (pos zero) is = absurd (cc only is)
+integer_has_no_point (pos (suc n)) is =
+    absurd (cc only (is, digits_are_whole Start tt (suc n) (suc n) omega omega))
+integer_has_no_point (negsuc n) is =
+    absurd (cc only (is, digits_are_whole Minus tt (suc n) (suc n) omega omega))
+
+pub numeric_is_number : (v : Json) → IsNumeric v → is_number (written v) ≡ true
+numeric_is_number Null never = absurd never
+numeric_is_number (Truth _) never = absurd never
+numeric_is_number (Int n) _ = integer_is_number n
+numeric_is_number (Raw _) is = is.0
+numeric_is_number (Str _) never = absurd never
+numeric_is_number (Arr _) never = absurd never
+numeric_is_number (Obj _) never = absurd never
+
+-- ---- Such a text is ASCII
+
+itself : (text : List ℕ) → AreIn text → AreScalars text × (text ≡ encode_all text)
+itself [] _ = (tt, refl)
+itself (byte ∷ rest) (first, later) =
+    let (scalars, same) = itself rest later in
+    let small : byte < 128 = grind_qf only first in
+    ((inl omega, scalars), grind_qf only (small, same))
+
+pub in_is_utf8 : (text : List ℕ) → AreIn text → IsUtf8 text
+in_is_utf8 text are = let it = itself text are in (text, it.0, it.1)
+
+pub in_is_line : (text : List ℕ) → AreIn text → IsLine text
+in_is_line [] _ = tt
+in_is_line (byte ∷ rest) (first, later) = (grind_qf only first, in_is_line rest later)
+
+-- It starts with a digit or a `-`.
+pub number_starts : (byte : ℕ) (rest : List ℕ) → is_number (byte ∷ rest) ≡ true → (is_digit byte || eqb byte 45) ≡ true
+number_starts byte rest is = by_step (step Start byte) refl is
+  where
+    by_step : (it : Option Place) → step Start byte ≡ it
+        → may_end (elim it as (λ _. Option Place) [ None ↦ None | Some after ↦ steps after rest ]) ≡ true
+        → (is_digit byte || eqb byte 45) ≡ true
+    by_step None _ never = absurd (cc only never)
+    by_step (Some after) first _ = grind_qf only first
+
+-- There is a first byte.
+pub no_number : is_number [] ≢ true
+no_number is = absurd (cc only is)
+
+-- ---- A number's text, split from what follows it
+
+pub take_front : (front rest : List ℕ) → take (length front) (front ++ rest) ≡ front
+take_front [] rest = grind_qf
+take_front (byte ∷ front) rest = grind (take_front front rest)
+
+pub drop_front : (front rest : List ℕ) → drop (length front) (front ++ rest) ≡ rest
+drop_front [] rest = grind_qf
+drop_front (byte ∷ front) rest = grind (drop_front front rest)
+
+pub split_number : (v : Json) (tail text : List ℕ) (middle : ℕ) → IsNumeric v → IsEnd tail → text ≡ written v ++ tail
+    → middle ≡ run text → (take middle text ≡ written v) × (drop middle text ≡ tail)
+split_number v tail text middle fine ends is runs =
+    let stops = run_stops (written v) tail (number_is_in (written v) (numeric_is_number v fine)) ends in
+    let middle_is : middle ≡ length (written v) = runs ∙ ap run is ∙ stops in
+    let front = take_front (written v) tail in
+    let rest = drop_front (written v) tail in
+    (cc only (middle_is, is, front), cc only (middle_is, is, rest))
+
+pub integer_is_utf8 : (n : ℤ) → IsUtf8 (of_integer n)
+integer_is_utf8 n = in_is_utf8 (of_integer n) (number_is_in (of_integer n) (integer_is_number n))
+
+-- A number that `Int` covers is not one that `Raw` holds.
+pub is_int : (v : Json) (n : ℤ) → IsNumeric v → written v ≡ of_integer n → IsSmall n
+    → ((m : ℤ) → IsSmall m → written v ≡ of_integer m → m ≡ n) → v ≡ Int n
+is_int Null _ never _ _ _ = absurd never
+is_int (Truth _) _ never _ _ _ = absurd never
+is_int (Int m) n fine is small same = ap Int (same m fine refl)
+is_int (Raw text) n fine is small same = absurd (fine.1 n small is)
+is_int (Str _) _ never _ _ _ = absurd never
+is_int (Arr _) _ never _ _ _ = absurd never
+is_int (Obj _) _ never _ _ _ = absurd never
+
+pub is_raw : (v : Json) → IsNumeric v → ((m : ℤ) → IsSmall m → written v ≢ of_integer m) → v ≡ Raw (written v)
+is_raw Null never _ = absurd never
+is_raw (Truth _) never _ = absurd never
+is_raw (Int m) fine none = absurd (none m fine refl)
+is_raw (Raw text) _ _ = refl
+is_raw (Str _) never _ = absurd never
+is_raw (Arr _) never _ = absurd never
+is_raw (Obj _) never _ = absurd never

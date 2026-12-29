@@ -1,0 +1,54 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Modified for Charter: adapted from Rattle's tests/programs/cat.
+
+-- What the whole program claims of its system calls. `Own` in `main`'s contract leaves out those that Rattle's runtime makes
+-- to start, to get memory and to exit.
+
+from Rattle.job.specs.Text use answers
+from Rattle.std.specs.System.Io use Exchange, bytes_in, bytes_out, is_transfer
+from RattleGenerated.Prelude use Bool, List, [], false, pos, true, ℕ, ◌++◌, ◌||◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from RattleIntegers.Integer use negsuc
+from RattleLanguage.Options use all
+
+-- It reads its input and writes its output, and makes no other call of its own.
+abbrev pub is_answering : Exchange → Bool
+is_answering call = is_transfer "read" 0 call || is_transfer "write" 1 call
+
+-- What it has written is the answers to what it has read, but for `waiting`.
+abbrev pub Owes : List Exchange → (waiting : List ℕ) → Type 0
+Owes calls waiting =
+    (all is_answering calls ≡ true) × (bytes_out 1 calls ++ waiting ≡ answers [] (bytes_in 0 calls))
+
+abbrev pub SameInput : (before after : List Exchange) → Type 0
+SameInput before after = bytes_in 0 after ≡ bytes_in 0 before
+
+abbrev pub AllAnswered : List Exchange → Type 0
+AllAnswered calls = Owes calls []
+
+-- It reads again only when it owes nothing.
+abbrev pub Prompt : List Exchange → Type 0
+Prompt calls =
+    (earlier : List Exchange) (call : Exchange) (later : List Exchange)
+    → earlier ++ call ∷ later ≡ calls
+    → is_transfer "read" 0 call ≡ true
+    → AllAnswered earlier
+
+-- True after every system call, so it never writes a byte that is not part of a right answer.
+abbrev pub Answering : List Exchange → Type 0
+Answering calls = ((waiting : List ℕ) × Owes calls waiting) × Prompt calls
+
+abbrev pub EndsWith : List Exchange → (Exchange → Type 0) → Type 0
+EndsWith calls Holds =
+    (earlier : List Exchange) × (last : Exchange) × (earlier ++ [ last ] ≡ calls) × Holds last
+
+abbrev pub HasFailed : List Exchange → Type 0
+HasFailed calls =
+    EndsWith calls λ last. (is_answering last ≡ true) × (error : ℕ) × (last.result ≡ negsuc error)
+
+abbrev pub IsDone : List Exchange → Type 0
+IsDone calls =
+    EndsWith calls (λ last. (is_transfer "read" 0 last ≡ true) × (last.result ≡ pos 0)) × AllAnswered calls
+
+abbrev pub Exits : (status : ℕ) → List Exchange → Type 0
+Exits status calls = ((status ≡ 0) × IsDone calls) ⊎ ((status ≡ 1) × HasFailed calls)

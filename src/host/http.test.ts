@@ -169,6 +169,11 @@ test('the door turns a lease\'s web address off and on again: POST /v1/leases/:i
     const on = await t.signed('POST', `/v1/leases/${LID}/web`, { web: true });
     assert.deepEqual(on, { status: 200, body: { web: true } });
     assert.equal('WEB' in t.store.get(LID)!.job.args, false);
+    const fixed = await t.signed('POST', `/v1/leases/${LID}/web`, { web: 'static' });
+    assert.deepEqual(fixed, { status: 200, body: { web: 'static' } });
+    assert.equal(t.store.get(LID)!.job.args.WEB, 'static');
+    assert.deepEqual((await t.signed('POST', `/v1/leases/${LID}/web`, { web: true })).body, { web: true });
+    assert.equal('WEB' in t.store.get(LID)!.job.args, false, 'static gives way to full web');
     assert.equal(t.store.get(LID)!.job.args.SSH_KEYS, HOME_JOB.args.SSH_KEYS, 'nothing else about the job changes');
   } finally {
     t.done();

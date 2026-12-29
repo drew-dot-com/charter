@@ -1,0 +1,795 @@
+//! charter-core: answers several kinds of question, the first number of each line saying which. Kind 1 is what the
+//! door may sign for one tick (src/rules/tick.rt), kind 2 whether a tick keeps one price across attempts
+//! (src/rules/ranges.rt), kind 3 how much the door deposits into a host's channel (src/rules/deposit.rt), kind 4 whether a deposit lost to a
+//! timeout stays inside the day's cap (src/rules/timeout.rt), kinds 5 and 6 the grant fund's day cap and commitment
+//! (src/rules/grant.rt), kind 7 how much the allowance biller pulls (src/rules/pull.rt), kind 8 what one referral payout may
+//! send (src/rules/payout.rt), kind 9 the daily sweep (src/rules/sweep.rt), kind 10 a host's paid time
+//! (src/rules/paid.rt), kind 11 what the door has at risk with its hosts (src/rules/risk.rt), kind 12 the refund of an ended
+//! allowance (src/rules/refund.rt), kind 13 the paid time a payer is shown (src/rules/floor.rt). It reads questions from its
+//! input, a line each, and writes the answers to its output. It does nothing else, apart from
+//! the calls that Rattle's runtime makes to start, get memory and exit, and remembers nothing between lines.
+//!
+//! The promises are the contracts below and what they cite in specs/.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+ghost { from native.List use take };
+
+use std::io::{self, Errno};
+
+mod rules;
+
+use rules::tick::decide;
+use rules::ranges;
+use rules::deposit;
+use rules::timeout;
+use rules::grant;
+use rules::pull;
+use rules::payout;
+use rules::sweep;
+use rules::paid;
+use rules::risk;
+use rules::refund;
+use rules::floor;
+
+const INPUT: u32 = 0;
+const OUTPUT: u32 = 1;
+
+/// The longest line that is read as a question.
+const LONGEST: usize = 512;
+
+/// One question of kind 1. Every amount is in micro-USDC.
+#[derive(Clone, Copy)]
+pub struct Ask {
+    id: u64,
+    /// The tick's agreed price.
+    price: u64,
+    /// What the host asks for now.
+    amount: u64,
+    /// What the channel had charged when this tick first signed.
+    start: u64,
+    /// What the channel's record says is charged now.
+    charged: u64,
+    /// The highest earlier voucher that got no answer and is booked as spent, or 0.
+    unanswered: u64,
+}
+
+#[derive(Clone, Copy)]
+pub enum Verdict {
+    /// The voucher to sign: this number and no other.
+    Sign(u64),
+    /// The host asks for nothing, or for more than the price.
+    Amount,
+    /// More is charged than the door has booked.
+    Charged,
+    /// The voucher is over 64 bits.
+    TooBig,
+}
+
+/// The answer to a question of kind 2.
+#[derive(Clone, Copy)]
+pub enum Ranged {
+    /// What the tick owns in this channel once the voucher is signed.
+    Take(u64),
+    /// A later tick of the same lease is on record.
+    Late,
+    /// The tick would own more than its price.
+    Price,
+    /// The parts are not well ordered.
+    Order,
+    /// More than 8 parts.
+    Many,
+    /// A sum is over 64 bits.
+    Big,
+}
+
+/// The answer to a question of kind 3.
+#[derive(Clone, Copy)]
+pub enum Deposited {
+    /// The deposit to sign: this number and no other.
+    Give(u64),
+    /// The host already holds a deposit.
+    Holds,
+    /// The standing's total would pass its cap.
+    PastCap,
+    /// A sum is over 64 bits.
+    DepositBig,
+}
+
+/// The answer to a question of kind 4.
+#[derive(Clone, Copy)]
+pub enum Timed {
+    /// The day's losses to timeouts, with this one, stay at or under the cap.
+    InCap,
+    /// They would pass it.
+    OverCap,
+    /// A sum is over 64 bits.
+    LostBig,
+}
+
+/// The answer to a question of kind 5 or 6.
+#[derive(Clone, Copy)]
+pub enum Granted {
+    /// Inside the day cap (kind 5), or the balance covers the hours (kind 6).
+    GrantOk,
+    /// Past the day cap, or the balance falls short.
+    GrantCap,
+    /// No live grant, or no price.
+    GrantInput,
+    /// A step is over 64 bits.
+    GrantBig,
+}
+
+/// The answer to a question of kind 7.
+#[derive(Clone, Copy)]
+pub enum Pulled {
+    /// The amount to pull: this number and no other, 0 for nothing.
+    Pull(u64),
+    /// A day of ticks is over 64 bits.
+    PullBig,
+}
+
+/// The answer to a question of kind 8.
+#[derive(Clone, Copy)]
+pub enum Paid {
+    /// The amount to send: this number and no other.
+    Pay(u64),
+    /// What is owed, or what the day's cap has left, is nothing or under the minimum.
+    UnderMin,
+    /// The payout would take the wallet under its float.
+    Short,
+}
+
+/// The answer to a question of kind 9.
+#[derive(Clone, Copy)]
+pub enum Swept {
+    /// The amount to sweep: this number and no other.
+    Sweep(u64),
+    /// The balance is at or under the float and what is owed.
+    AllKept,
+    /// The float and what is owed together are over 64 bits.
+    SweepBig,
+}
+
+/// The answer to a question of kind 10.
+#[derive(Clone, Copy)]
+pub enum Credited {
+    /// The paid time after the tick: this number and no other.
+    Until(u64),
+    /// The rate is 0.
+    NoRate,
+    /// The interval at the rate, or the paid time with it, is over 64 bits.
+    UntilBig,
+}
+
+/// The answer to a question of kind 11.
+#[derive(Clone, Copy)]
+pub enum Risked {
+    /// What is at risk with the hosts counted so far: this number and no other.
+    Risk(u64),
+    /// The total is over 64 bits.
+    RiskBig,
+}
+
+/// The answer to a question of kind 12.
+#[derive(Clone, Copy)]
+pub enum Refunded {
+    /// The amount to send back: this number and no other.
+    Refund(u64),
+    /// The permission can still be pulled from.
+    StillOpen,
+    /// A refund was sent whose outcome is not known.
+    AlreadySent,
+    /// There is no credit.
+    NoCredit,
+}
+
+/// The answer to a question of kind 13.
+#[derive(Clone, Copy)]
+pub enum Shown {
+    /// The paid time to show: this number and no other.
+    Show(u64),
+    /// What the paid ticks bought, or the time it ends, is over 64 bits.
+    ShowBig,
+}
+
+/// Reads one line of kind 1. `means` says that it takes exactly the lines that some question is written as.
+#[total]
+fn read_ask(line: &[u8]) -> Option<Ask>
+    ensures reads { result ≡ specs.read_ask line.now }
+    ensures means { (ask : types.Ask) → result ≡ Some ask ↔ specs.IsWritten line.now ask }
+{
+    scan(line)
+}
+
+#[total]
+fn scan(line: &[u8]) -> Option<Ask>
+    ensures { result ≡ specs.read_ask line.now }
+{
+    let mut done: Vec<u64> = Vec::new();
+    let mut last: Option<u64> = None;
+    for &byte in line {
+        if byte == b' ' {
+            let Some(n) = last else { return None; };
+            done.push(n);
+            last = None;
+        } else if byte >= b'0' && byte <= b'9' {
+            let Some(n) = longer(last, (byte - b'0') as u64) else { return None; };
+            last = Some(n);
+        } else {
+            return None;
+        }
+    }
+    let Some(unanswered) = last else { return None; };
+    if done.len() != 6 || done[0] != 1 {
+        return None;
+    }
+    Some(Ask { id: done[1], price: done[2], amount: done[3], start: done[4], charged: done[5], unanswered })
+}
+
+/// A number with one more digit, `d`, at its end. None if it would have a leading zero or be over 64 bits.
+#[total]
+fn longer(last: Option<u64>, d: u64) -> Option<u64>
+    ensures { result ≡ specs.longer last d }
+{
+    match last {
+        None => Some(d),
+        Some(n) => {
+            if n == 0 || n > (u64::MAX - d) / 10 {
+                return None;
+            }
+            Some(n * 10 + d)
+        }
+    }
+}
+
+/// Every number of a line, as `scan` reads them.
+#[total]
+fn numbers(line: &[u8]) -> Option<Vec<u64>>
+    ensures { result ≡ specs.numbers line.now }
+{
+    let mut done: Vec<u64> = Vec::new();
+    let mut last: Option<u64> = None;
+    for &byte in line {
+        if byte == b' ' {
+            let Some(n) = last else { return None; };
+            done.push(n);
+            last = None;
+        } else if byte >= b'0' && byte <= b'9' {
+            let Some(n) = longer(last, (byte - b'0') as u64) else { return None; };
+            last = Some(n);
+        } else {
+            return None;
+        }
+    }
+    let Some(n) = last else { return None; };
+    done.push(n);
+    Some(done)
+}
+
+/// The first number of a line: its kind.
+#[total]
+fn kind_of(line: &[u8]) -> Option<u64>
+    ensures { result ≡ specs.kind_of line.now }
+{
+    let mut kind: Option<u64> = None;
+    for &byte in line {
+        if byte == b' ' {
+            return kind;
+        } else if byte >= b'0' && byte <= b'9' {
+            let Some(n) = longer(kind, (byte - b'0') as u64) else { return None; };
+            kind = Some(n);
+        } else {
+            return None;
+        }
+    }
+    None
+}
+
+#[total]
+fn put_number(out: &mut Vec<u8>, n: u64)
+    ensures { out.new ≡ out.old ++ specs.of_natural n }
+{
+    out.extend_from_slice(n.to_string().as_str().as_bytes());
+}
+
+/// Adds the answer to one line, which comes without its line feed: its kind says which rule answers it.
+#[total]
+fn answer(line: &[u8], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.answer line.now }
+{
+    let kind = if line.len() > LONGEST { None } else { kind_of(line) };
+    match kind {
+        None => unreadable(out),
+        Some(kind) => {
+            if kind == 1 {
+                answer_tick(line, out);
+            } else if kind == 2 {
+                answer_ranges(line, out);
+            } else if kind == 3 {
+                answer_deposit(line, out);
+            } else if kind == 4 {
+                answer_timeout(line, out);
+            } else if kind == 5 {
+                answer_day_cap(line, out);
+            } else if kind == 6 {
+                answer_commitment(line, out);
+            } else if kind == 7 {
+                answer_pull(line, out);
+            } else if kind == 8 {
+                answer_payout(line, out);
+            } else if kind == 9 {
+                answer_sweep(line, out);
+            } else if kind == 10 {
+                answer_paid(line, out);
+            } else if kind == 11 {
+                answer_risk(line, out);
+            } else if kind == 12 {
+                answer_refund(line, out);
+            } else if kind == 13 {
+                answer_floor(line, out);
+            } else {
+                unreadable(out);
+            }
+        }
+    }
+}
+
+/// The answer to a line that is not a question, of a kind that has no rule, or too long.
+#[total]
+fn unreadable(out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.unread }
+{
+    out.extend_from_slice(b"1 0 no unreadable\n");
+}
+
+/// Adds the answer to a line of kind 1.
+#[total]
+fn answer_tick(line: &[u8], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.reply (specs.read_ask line.now) }
+{
+    let Some(ask) = read_ask(line) else {
+        unreadable(out);
+        return;
+    };
+    out.extend_from_slice(b"1 ");
+    put_number(out, ask.id);
+    out.push(b' ');
+    match decide(ask) {
+        Verdict::Sign(voucher) => {
+            out.extend_from_slice(b"sign ");
+            put_number(out, voucher);
+        }
+        Verdict::Amount => out.extend_from_slice(b"no amount"),
+        Verdict::Charged => out.extend_from_slice(b"no charged"),
+        Verdict::TooBig => out.extend_from_slice(b"no too_big"),
+    }
+    out.push(b'\n');
+}
+
+/// Adds the answer to a line of kind 2.
+#[total]
+fn answer_ranges(line: &[u8], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.reply_ranges (specs.numbers line.now) }
+{
+    let Some(nums) = numbers(line) else {
+        unreadable(out);
+        return;
+    };
+    if nums.len() < 8 || nums[0] != 2 {
+        unreadable(out);
+        return;
+    }
+    let (head, mine) = nums.as_slice().split_at(8);
+    if mine.len() % 2 != 0 || (mine.len() / 2) as u64 != head[7] {
+        unreadable(out);
+        return;
+    }
+    out.extend_from_slice(b"2 ");
+    put_number(out, head[1]);
+    out.push(b' ');
+    match ranges::decide(head[2], head[3], head[4], head[5], head[6], mine) {
+        Ranged::Take(owned) => {
+            out.extend_from_slice(b"take ");
+            put_number(out, owned);
+        }
+        Ranged::Late => out.extend_from_slice(b"no late"),
+        Ranged::Price => out.extend_from_slice(b"no price"),
+        Ranged::Order => out.extend_from_slice(b"no order"),
+        Ranged::Many => out.extend_from_slice(b"no many"),
+        Ranged::Big => out.extend_from_slice(b"no too_big"),
+    }
+    out.push(b'\n');
+}
+
+/// Adds the answer to a line of kind 3.
+#[total]
+fn answer_deposit(line: &[u8], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.reply_deposit (specs.numbers line.now) }
+{
+    let Some(nums) = numbers(line) else {
+        unreadable(out);
+        return;
+    };
+    if nums.len() != 6 || nums[0] != 3 {
+        unreadable(out);
+        return;
+    }
+    let (head, _) = nums.as_slice().split_at(6);
+    out.extend_from_slice(b"3 ");
+    put_number(out, head[1]);
+    out.push(b' ');
+    match deposit::decide(head[2], head[3], head[4], head[5]) {
+        Deposited::Give(amount) => {
+            out.extend_from_slice(b"give ");
+            put_number(out, amount);
+        }
+        Deposited::Holds => out.extend_from_slice(b"no host"),
+        Deposited::PastCap => out.extend_from_slice(b"no cap"),
+        Deposited::DepositBig => out.extend_from_slice(b"no too_big"),
+    }
+    out.push(b'\n');
+}
+
+/// Adds the answer to a line of kind 4.
+#[total]
+fn answer_timeout(line: &[u8], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.reply_timeout (specs.numbers line.now) }
+{
+    let Some(nums) = numbers(line) else {
+        unreadable(out);
+        return;
+    };
+    if nums.len() != 5 || nums[0] != 4 {
+        unreadable(out);
+        return;
+    }
+    let (head, _) = nums.as_slice().split_at(5);
+    out.extend_from_slice(b"4 ");
+    put_number(out, head[1]);
+    out.push(b' ');
+    match timeout::decide(head[2], head[3], head[4]) {
+        Timed::InCap => out.extend_from_slice(b"ok"),
+        Timed::OverCap => out.extend_from_slice(b"no cap"),
+        Timed::LostBig => out.extend_from_slice(b"no too_big"),
+    }
+    out.push(b'\n');
+}
+
+/// The text of a kind 5 or 6 answer, after its kind and id.
+#[total]
+fn put_granted(out: &mut Vec<u8>, granted: Granted)
+    ensures { out.new ≡ out.old ++ specs.granted_text granted }
+{
+    match granted {
+        Granted::GrantOk => out.extend_from_slice(b"ok"),
+        Granted::GrantCap => out.extend_from_slice(b"no cap"),
+        Granted::GrantInput => out.extend_from_slice(b"no input"),
+        Granted::GrantBig => out.extend_from_slice(b"no too_big"),
+    }
+}
+
+/// Adds the answer to a line of kind 5.
+#[total]
+fn answer_day_cap(line: &[u8], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.reply_day_cap (specs.numbers line.now) }
+{
+    let Some(nums) = numbers(line) else {
+        unreadable(out);
+        return;
+    };
+    if nums.len() != 6 || nums[0] != 5 {
+        unreadable(out);
+        return;
+    }
+    let (head, _) = nums.as_slice().split_at(6);
+    out.extend_from_slice(b"5 ");
+    put_number(out, head[1]);
+    out.push(b' ');
+    put_granted(out, grant::day_cap(head[2], head[3], head[4], head[5]));
+    out.push(b'\n');
+}
+
+/// Adds the answer to a line of kind 6.
+#[total]
+fn answer_commitment(line: &[u8], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.reply_commitment (specs.numbers line.now) }
+{
+    let Some(nums) = numbers(line) else {
+        unreadable(out);
+        return;
+    };
+    if nums.len() != 5 || nums[0] != 6 {
+        unreadable(out);
+        return;
+    }
+    let (head, _) = nums.as_slice().split_at(5);
+    out.extend_from_slice(b"6 ");
+    put_number(out, head[1]);
+    out.push(b' ');
+    put_granted(out, grant::commitment(head[2], head[3], head[4]));
+    out.push(b'\n');
+}
+
+/// Adds the answer to a line of kind 7.
+#[total]
+fn answer_pull(line: &[u8], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.reply_pull (specs.numbers line.now) }
+{
+    let Some(nums) = numbers(line) else {
+        unreadable(out);
+        return;
+    };
+    if nums.len() != 5 || nums[0] != 7 {
+        unreadable(out);
+        return;
+    }
+    let (head, _) = nums.as_slice().split_at(5);
+    out.extend_from_slice(b"7 ");
+    put_number(out, head[1]);
+    out.push(b' ');
+    match pull::decide(head[2], head[3], head[4]) {
+        Pulled::Pull(amount) => {
+            out.extend_from_slice(b"pull ");
+            put_number(out, amount);
+        }
+        Pulled::PullBig => out.extend_from_slice(b"no too_big"),
+    }
+    out.push(b'\n');
+}
+
+/// Adds the answer to a line of kind 8.
+#[total]
+fn answer_payout(line: &[u8], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.reply_payout (specs.numbers line.now) }
+{
+    let Some(nums) = numbers(line) else {
+        unreadable(out);
+        return;
+    };
+    if nums.len() != 7 || nums[0] != 8 {
+        unreadable(out);
+        return;
+    }
+    let (head, _) = nums.as_slice().split_at(7);
+    out.extend_from_slice(b"8 ");
+    put_number(out, head[1]);
+    out.push(b' ');
+    match payout::decide(head[2], head[3], head[4], head[5], head[6]) {
+        Paid::Pay(amount) => {
+            out.extend_from_slice(b"pay ");
+            put_number(out, amount);
+        }
+        Paid::UnderMin => out.extend_from_slice(b"no min"),
+        Paid::Short => out.extend_from_slice(b"no short"),
+    }
+    out.push(b'\n');
+}
+
+/// Adds the answer to a line of kind 9.
+#[total]
+fn answer_sweep(line: &[u8], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.reply_sweep (specs.numbers line.now) }
+{
+    let Some(nums) = numbers(line) else {
+        unreadable(out);
+        return;
+    };
+    if nums.len() != 5 || nums[0] != 9 {
+        unreadable(out);
+        return;
+    }
+    let (head, _) = nums.as_slice().split_at(5);
+    out.extend_from_slice(b"9 ");
+    put_number(out, head[1]);
+    out.push(b' ');
+    match sweep::decide(head[2], head[3], head[4]) {
+        Swept::Sweep(amount) => {
+            out.extend_from_slice(b"send ");
+            put_number(out, amount);
+        }
+        Swept::AllKept => out.extend_from_slice(b"no nothing"),
+        Swept::SweepBig => out.extend_from_slice(b"no too_big"),
+    }
+    out.push(b'\n');
+}
+
+/// Adds the answer to a line of kind 10.
+#[total]
+fn answer_paid(line: &[u8], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.reply_paid (specs.numbers line.now) }
+{
+    let Some(nums) = numbers(line) else {
+        unreadable(out);
+        return;
+    };
+    if nums.len() != 5 || nums[0] != 10 {
+        unreadable(out);
+        return;
+    }
+    let (head, _) = nums.as_slice().split_at(5);
+    out.extend_from_slice(b"10 ");
+    put_number(out, head[1]);
+    out.push(b' ');
+    match paid::decide(head[2], head[3], head[4]) {
+        Credited::Until(until) => {
+            out.extend_from_slice(b"until ");
+            put_number(out, until);
+        }
+        Credited::NoRate => out.extend_from_slice(b"no rate"),
+        Credited::UntilBig => out.extend_from_slice(b"no too_big"),
+    }
+    out.push(b'\n');
+}
+
+/// Adds the answer to a line of kind 11.
+#[total]
+fn answer_risk(line: &[u8], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.reply_risk (specs.numbers line.now) }
+{
+    let Some(nums) = numbers(line) else {
+        unreadable(out);
+        return;
+    };
+    if nums.len() < 3 || nums[0] != 11 {
+        unreadable(out);
+        return;
+    }
+    let (head, pairs) = nums.as_slice().split_at(3);
+    if pairs.len() % 2 != 0 {
+        unreadable(out);
+        return;
+    }
+    out.extend_from_slice(b"11 ");
+    put_number(out, head[1]);
+    out.push(b' ');
+    match risk::decide(head[2], pairs) {
+        Risked::Risk(total) => {
+            out.extend_from_slice(b"risk ");
+            put_number(out, total);
+        }
+        Risked::RiskBig => out.extend_from_slice(b"no too_big"),
+    }
+    out.push(b'\n');
+}
+
+/// Adds the answer to a line of kind 12.
+#[total]
+fn answer_refund(line: &[u8], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.reply_refund (specs.numbers line.now) }
+{
+    let Some(nums) = numbers(line) else {
+        unreadable(out);
+        return;
+    };
+    if nums.len() != 5 || nums[0] != 12 {
+        unreadable(out);
+        return;
+    }
+    let (head, _) = nums.as_slice().split_at(5);
+    out.extend_from_slice(b"12 ");
+    put_number(out, head[1]);
+    out.push(b' ');
+    match refund::decide(head[2], head[3], head[4]) {
+        Refunded::Refund(amount) => {
+            out.extend_from_slice(b"refund ");
+            put_number(out, amount);
+        }
+        Refunded::StillOpen => out.extend_from_slice(b"no open"),
+        Refunded::AlreadySent => out.extend_from_slice(b"no sent"),
+        Refunded::NoCredit => out.extend_from_slice(b"no nothing"),
+    }
+    out.push(b'\n');
+}
+
+/// One number of a line.
+#[total]
+fn field(numbers: &[u64], i: usize) -> u64
+    requires inside { i < length numbers.now }
+    ensures { result ≡ specs.field numbers.now i }
+{
+    numbers[i]
+}
+
+/// Kind 13's rule, asked with the numbers of its line.
+#[total]
+fn floor_of(numbers: &[u64]) -> Shown
+    requires many { length numbers.now ≡ 13 }
+    ensures { result ≡ specs.floor_of numbers.now }
+{
+    floor::decide(field(numbers, 2), field(numbers, 3), field(numbers, 4), field(numbers, 5), field(numbers, 6), field(numbers, 7), field(numbers, 8), field(numbers, 9), field(numbers, 10), field(numbers, 11), field(numbers, 12))
+}
+
+/// Adds the answer to a line of kind 13.
+#[total]
+fn answer_floor(line: &[u8], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.reply_floor (specs.numbers line.now) }
+{
+    let Some(nums) = numbers(line) else {
+        unreadable(out);
+        return;
+    };
+    if nums.len() != 13 || nums[0] != 13 {
+        unreadable(out);
+        return;
+    }
+    let (head, _) = nums.as_slice().split_at(2);
+    out.extend_from_slice(b"13 ");
+    put_number(out, head[1]);
+    out.push(b' ');
+    match floor_of(nums.as_slice()) {
+        Shown::Show(until) => {
+            out.extend_from_slice(b"show ");
+            put_number(out, until);
+        }
+        Shown::ShowBig => out.extend_from_slice(b"no too_big"),
+    }
+    out.push(b'\n');
+}
+
+/// Takes the next bytes of the input, and adds the answer to each line that ends in them. `held` is the start of
+/// the line whose end has not come: at most one byte more than the longest question, which is enough to refuse it.
+#[total]
+fn take_in(held: &mut Vec<u8>, bytes: &[u8], out: &mut Vec<u8>)
+    ensures {
+        (before : List ℕ) → held.old ≡ take 513 before
+          → (held.new ≡ take 513 (specs.held_after before bytes.now))
+            × (out.new ≡ out.old ++ specs.answers before bytes.now)
+    }
+{
+    for &byte in bytes {
+        if byte == b'\n' {
+            answer(held.as_slice(), out);
+            held.clear();
+        } else if held.len() <= LONGEST {
+            held.push(byte);
+        }
+    }
+}
+
+/// A write may take only some of the bytes.
+fn write_all(mut bytes: &[u8]) -> Result<(), Errno>
+    requires io { specs.Owes io.old bytes.now × specs.Prompt io.old }
+    always io { specs.Own specs.Answering io.log }
+    ensures io {
+        elim result [
+          | Ok _ ↦ specs.AllAnswered io.new × specs.Prompt io.new × specs.SameInput io.old io.new
+          | Err _ ↦ specs.HasFailed io.new
+        ]
+    }
+{
+    while bytes.len() > 0 {
+        let written = io::write(OUTPUT, bytes)?;
+        bytes = bytes.split_at(written).1;
+    }
+    Ok(())
+}
+
+fn serve() -> Result<(), Errno>
+    requires io { io.old ≡ [] }
+    always io { specs.Own specs.Answering io.log }
+    ensures io { elim result [ Ok _ ↦ specs.IsDone io.new | Err _ ↦ specs.HasFailed io.new ] }
+{
+    let mut buffer = [0; 4096];
+    let mut held = Vec::new();
+    loop {
+        let count = io::read(INPUT, &mut buffer)?;
+        if count == 0 {
+            return Ok(());
+        }
+        let mut out = Vec::new();
+        take_in(&mut held, buffer.split_at(count).0, &mut out);
+        write_all(out.as_slice())?;
+    }
+}
+
+fn main() -> u8
+    always io { specs.Own specs.Answering io.log }
+    ensures io { specs.Exits result (specs.all_calls io.log) }
+{
+    match serve() {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}

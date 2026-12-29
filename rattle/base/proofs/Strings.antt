@@ -1,0 +1,72 @@
+-- Strings: what the text of one starts with says what its first byte is.
+
+from Rattle.core.specs.Traits.Cmp use list_eq
+from Rattle.job.specs.Base.Json use IsLine, escaped, escapes, quoted
+from Rattle.job.specs.Base.Reading use closed
+from RattleGenerated.Prelude use
+    Bool, List, [], drop, eqb, false, inl, inr, leb, length, take, not, refl, true, ℕ, ◌&&◌, ◌++◌, ◌∷◌, ◌≡◌, ◌≢◌,
+    ◌≤◌, ◌⊎◌
+from std.List use append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- A byte that is written as it is. Any other is written as something that starts with a `\`.
+abbrev pub Plain : ℕ → Type 0
+Plain byte = (escaped byte ≡ [ byte ]) × (32 ≤ byte) × (byte ≢ 34) × (byte ≢ 92)
+
+escaped_ways : (byte : ℕ) → Plain byte ⊎ (escaped byte ≡ 92 ∷ drop 1 (escaped byte))
+escaped_ways byte = by_test (leb 32 byte && (not (eqb byte 34) && not (eqb byte 92))) refl
+  where
+    by_test : (test : Bool) → (leb 32 byte && (not (eqb byte 34) && not (eqb byte 92))) ≡ test
+        → Plain byte ⊎ (escaped byte ≡ 92 ∷ drop 1 (escaped byte))
+    by_test true is = inl (grind_qf only is, grind_qf only is, grind_qf only is, grind_qf only is)
+    by_test false is = inr (grind_qf only is)
+
+-- What the next byte of a string's text says, where `left` is what is still to come of the string.
+pub string_goes_on : (left tail : List ℕ) (byte : ℕ) (after : List ℕ) → closed left ++ tail ≡ byte ∷ after
+    → ((left ≡ []) × (byte ≡ 34) × (after ≡ tail))
+      ⊎ (((one : ℕ) × (more : List ℕ) × (left ≡ one ∷ more) × (byte ≡ one) × Plain one × (after ≡ closed more ++ tail))
+      ⊎ ((one : ℕ) × (more : List ℕ) × (left ≡ one ∷ more) × (byte ≡ 92)
+          × (92 ∷ after ≡ escaped one ++ (closed more ++ tail))))
+string_goes_on [] tail byte after is = inl (refl, cc only is, cc only is)
+string_goes_on (one ∷ more) tail byte after is =
+    let whole : escaped one ++ closed more ++ tail ≡ byte ∷ after =
+      ap (◌++ tail) (sym (append_assoc (escaped one) (escapes more) [ 34 ])) ∙ is in
+    elim (escaped_ways one) [
+      | inl plain ↦
+          let now : one ∷ (closed more ++ tail) ≡ byte ∷ after =
+            ap (λ it. it ++ closed more ++ tail) (sym plain.0) ∙ whole in
+          inr (inl (one, more, refl, cc only now, plain, cc only now))
+      | inr escape ↦
+          let now : 92 ∷ (drop 1 (escaped one) ++ closed more ++ tail) ≡ byte ∷ after =
+            ap (λ it. it ++ closed more ++ tail) (sym escape) ∙ whole in
+          let is_escape : byte ≡ 92 = cc only now in
+          inr (inr (one, more, refl, is_escape, ap (◌∷ after) (sym is_escape) ∙ sym whole
+            ∙ append_assoc (escaped one) (closed more) tail))
+    ]
+
+-- ---- What a text starts with
+
+pub starts_itself : (eq : ℕ → ℕ → Bool) → ((n : ℕ) → eq n n ≡ true) → (front rest : List ℕ)
+    → list_eq eq front (take (length front) (front ++ rest)) ≡ true
+starts_itself eq same [] rest = grind_qf
+starts_itself eq same (byte ∷ front) rest = grind (same byte, starts_itself eq same front rest)
+
+-- ---- No control character
+
+pub line_append : (a b : List ℕ) → IsLine a → IsLine b → IsLine (a ++ b)
+line_append [] _ _ after = after
+line_append (_ ∷ rest) b (first, later) after = (first, line_append rest b later after)
+
+escaped_is_line : (byte : ℕ) → IsLine (escaped byte)
+escaped_is_line byte = elim (escaped_ways byte) [
+  | inl plain ↦ subst IsLine (sym plain.0) (plain.1, tt)
+  | inr _ ↦ grind_qf
+]
+
+escapes_are_line : (text : List ℕ) → IsLine (escapes text)
+escapes_are_line [] = tt
+escapes_are_line (byte ∷ rest) = line_append (escaped byte) (escapes rest)
+    (escaped_is_line byte) (escapes_are_line rest)
+
+pub quoted_is_line : (text : List ℕ) → IsLine (quoted text)
+quoted_is_line text = (omega, line_append (escapes text) [ 34 ] (escapes_are_line text) (omega, tt))

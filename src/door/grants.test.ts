@@ -263,14 +263,14 @@ test('foundVia is optional, trimmed, capped, stored, and never public', () => {
   assert.equal((ownerView(g) as Record<string, unknown>).foundVia, undefined);
 });
 
-test('grantWeb: off while a grant is live and unpaid by the grantee, on once they paid an hour, none after', () => {
+test('grantWeb: static while a grant is live and unpaid by the grantee, on once they paid an hour, none after', () => {
   const { s } = store();
   const g = s.add(pitch(good()), 'tok');
   assert.equal(s.grantWeb(g.homeId), undefined, 'queued');
   s.update(g.grantId, { state: 'approved_waiting' });
-  assert.equal(s.grantWeb(g.homeId), 'off');
+  assert.equal(s.grantWeb(g.homeId), 'static');
   s.update(g.grantId, { state: 'active' });
-  assert.equal(s.grantWeb(g.homeId), 'off');
+  assert.equal(s.grantWeb(g.homeId), 'static');
   s.update(g.grantId, { renewedByGrantee: true });
   assert.equal(s.grantWeb(g.homeId), 'on');
   s.update(g.grantId, { state: 'completed' });

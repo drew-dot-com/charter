@@ -100,11 +100,11 @@ function fakeMb(o: MbOpts = {}, now: () => number = () => NOW) {
       if (f) throw f;
       return o.byPost?.[postId] ?? [];
     },
-    async comment(postId: string, parentId: string, text: string): Promise<MbPosted> {
+    async comment(postId: string, parentId: string | undefined, text: string): Promise<MbPosted> {
       calls.commentAt.push(now());
       const f = o.commentFail?.();
       if (f) throw f;
-      posted.push({ postId, parentId, text });
+      posted.push({ postId, parentId: parentId ?? '', text });
       n++;
       o.onComment?.();
       return { id: `r${n}` };
@@ -115,6 +115,18 @@ function fakeMb(o: MbOpts = {}, now: () => number = () => NOW) {
     async commentAlive(_postId: string, replyId: string) {
       calls.alive.push(replyId);
       return o.alive ? o.alive(replyId) : true;
+    },
+    async newPosts() {
+      return [];
+    },
+    async post(): Promise<never> {
+      throw new Error('not used');
+    },
+    async createPost(): Promise<never> {
+      throw new Error('not used');
+    },
+    async postAlive() {
+      return true;
     },
     async markRead(postId: string) {
       const f = o.markReadFail?.(postId);
@@ -136,6 +148,7 @@ const cfgOf = (dryRun: boolean, postIds: string[] = []): ResidentConfig => ({
   stateDir: '/nonexistent',
   configDir: '/nonexistent',
   dryRun,
+  operatorWallets: [],
   baseRpcUrl: 'https://mainnet.base.org',
 });
 
@@ -512,6 +525,24 @@ test('one post failing with any Moltbook error is skipped and the next post is r
   assert.equal(u.store.get().lastFullReadDay, '2026-12-12');
 });
 
+test('a 429 or 408 reading one post leaves the full read unfinished, so the next tick reads it again', async () => {
+  for (const status of [429, 408]) {
+    let fail = true;
+    const t = setup({
+      activity: ['p1'],
+      ownPosts: ['p1', 'p2'],
+      byPost: { p2: [comment({ id: 'c2', postId: 'p2' })] },
+      commentsFail: (postId) => (fail && postId === 'p2' ? new MoltbookError(status, `${status} try later`) : undefined),
+    });
+    await t.tick();
+    assert.equal(t.store.get().lastFullReadDay, undefined, `a ${status} is transient: the full read is not done`);
+    fail = false;
+    await t.next();
+    assert.deepEqual(parents(t.mb), ['c2'], `the post the ${status} hid is read on the next tick`);
+    assert.equal(t.store.get().lastFullReadDay, '2026-12-12');
+  }
+});
+
 test('a Moltbook error checking one sent row skips that row this tick; the others are checked', async () => {
   const t = setup({
     activity: [],
@@ -644,8 +675,8 @@ test('a Gemini cap reached mid-backlog leaves the rest unhandled; they are answe
 
 test('too little Gemini budget for a full comment ends the tick before any model call, told once an hour', async () => {
   const t = setup({ byPost: { p1: fiveQuestions() } });
-  // A full comment and a challenge solve take up to 7 calls: 194 + 7 > 200.
-  t.kill.update((s) => void (s.geminiCallsToday = 194));
+  // A full comment and a challenge solve take up to 11 calls: 190 + 11 > 200.
+  t.kill.update((s) => void (s.geminiCallsToday = 190));
   await t.tick();
   assert.equal(t.model.classified, 0);
   assert.deepEqual(t.mb.posted, []);
@@ -655,9 +686,9 @@ test('too little Gemini budget for a full comment ends the tick before any model
   assert.equal(t.model.classified, 0);
   assert.equal(t.tg.sent.filter((m) => /next UTC day/.test(m)).length, 1, 'told once an hour');
 
-  // 193 + 7 = 200 is still enough.
+  // 189 + 11 = 200 is still enough.
   const u = setup({ byPost: { p1: [comment()] } });
-  u.kill.update((s) => void (s.geminiCallsToday = 193));
+  u.kill.update((s) => void (s.geminiCallsToday = 189));
   await u.tick();
   assert.deepEqual(parents(u.mb), ['c1']);
 
