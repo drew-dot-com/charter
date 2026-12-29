@@ -206,6 +206,9 @@ function leaseProgress(d: CliDeps, json: boolean | undefined): (e: LeaseEvent) =
 /** Text a host sent, for a terminal: no control characters but tabs and newlines, so it cannot move the cursor or hide a line. */
 const plain = (s: string): string => s.replace(/\r\n/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
 
+/** Host-sent text printed beside a label: `plain`, with tabs and line breaks collapsed so it stays on its own line. */
+const oneLine = (s: string): string => plain(s).replace(/[\t\r\n\u2028\u2029]+/g, ' ');
+
 /** A Rattle result as text: what Rattle reported and its message, then the program's output and how it ended. */
 function rattleLines(r: RattleResult, leaseId: string): string[] {
   const block = (name: string, text: string, cut: boolean): string[] => [`--- ${name}${cut ? ' (first part only)' : ''}`, text === '' ? '(nothing)' : plain(text).replace(/\n$/, '')];
@@ -236,7 +239,7 @@ function printResult(d: CliDeps, r: RunLeaseResult, json: boolean | undefined): 
   } else {
     for (const line of leaseLines(r.lease)) d.out(line);
     d.out(`spent ${formatUsdc(r.spent)} USDC`);
-    if (r.error) d.out(`boot error ${r.error}`);
+    if (r.error) d.out(`boot error ${oneLine(r.error)}`);
     const rattle = parseRattle(output);
     if (rattle) for (const line of rattleLines(rattle, r.lease.id)) d.out(line);
     else if (output !== undefined) d.out(`output\n${typeof output === 'string' ? output : JSON.stringify(output, null, 2)}`);
@@ -245,7 +248,7 @@ function printResult(d: CliDeps, r: RunLeaseResult, json: boolean | undefined): 
 }
 
 function leaseLines(l: Lease): string[] {
-  const lines = [`lease ${l.id}`, `state ${l.state}${l.closedReason ? ` (${l.closedReason})` : ''}`, `paid intervals ${l.paidIntervals}`];
+  const lines = [`lease ${oneLine(l.id)}`, `state ${oneLine(l.state)}${l.closedReason ? ` (${oneLine(l.closedReason)})` : ''}`, `paid intervals ${l.paidIntervals}`];
   if (l.paidThrough !== undefined) lines.push(`paid through ${new Date(l.paidThrough).toISOString()}`);
   if (l.state !== 'running') return lines;
   if (asleep(l)) lines.push(l.sleep!.wakeAt === undefined ? 'asleep until charter wake' : `asleep until ${new Date(l.sleep!.wakeAt).toISOString()}`);
