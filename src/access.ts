@@ -93,14 +93,11 @@ export function extraAccess(a: HomeAccess): Pick<HomeAccess, 'onion' | 'http'> {
   if (typeof onion?.host === 'string' && ONION.test(onion.host) && sshLine({ ssh: onion }) !== undefined) {
     out.onion = { host: onion.host, port: onion.port, user: onion.user };
   }
-  const url = a.http?.url;
-  if (typeof url === 'string' && url.startsWith('https://')) {
-    const name = url.slice('https://'.length);
-    if (HOSTNAME.test(name) && name.includes('.') && !name.toLowerCase().endsWith('.anyone')) {
-      const port = a.http?.port;
-      out.http = { url, port: typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 8080, ...(a.http?.static === true ? { static: true as const } : {}) };
-    }
-  }
+  // The same public-name check cleanHttp applies on the door path: a private, loopback or
+  // link-local literal (127.0.0.1, 169.254.169.254, foo.localhost, 127.1) is not a home's
+  // public address, and `charter publish` would otherwise probe it on this machine.
+  const http = cleanHttp(a.http);
+  if (http) out.http = http;
   return out;
 }
 

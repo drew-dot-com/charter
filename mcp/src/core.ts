@@ -399,6 +399,10 @@ function httpAccess(h: { url?: unknown; port?: unknown; static?: unknown } | nul
   if (typeof h?.url !== 'string' || !h.url.startsWith('https://')) return undefined;
   const name = h.url.slice('https://'.length);
   if (!HOSTNAME.test(name) || !name.includes('.') || name.toLowerCase().endsWith('.anyone')) return undefined;
+  // A private, loopback or link-local literal (127.0.0.1, 169.254.169.254, foo.localhost, 127.1)
+  // is not a home's public address, the same check sshHow applies to the ssh host.
+  const plain = IPV4.test(name) ? isPublicIPv4(name) : isPublicHostname(name);
+  if (!plain) return undefined;
   return { url: h.url, port: typeof h.port === 'number' && Number.isInteger(h.port) && h.port >= 1 && h.port <= 65535 ? h.port : 8080, ...(h.static === true ? { static: true as const } : {}) };
 }
 
