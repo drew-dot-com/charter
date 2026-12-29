@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import express from 'express';
 import { homeIdOf, normalizeSshKeys } from '../jobs.js';
-import { isHome, isLive, LeaseError, newLease, onBootFailed, onBooted, onTick } from '../lease.js';
+import { due, isHome, isLive, LeaseError, newLease, onBootFailed, onBooted, onTick } from '../lease.js';
 import { asleep, boxLeft, fallAsleep, holdsBox, parseSleep, reschedule, ticksNeeded, wakeDue, withoutInterval } from '../sleep.js';
 import type { CloseReason, JobSpec, Lease, Offer } from '../types.js';
 import { HomeError, type HomeStore } from './homes.js';
@@ -167,6 +167,11 @@ export function tickHandler(deps: HostDeps): express.RequestHandler {
       throw e;
     }
     if (r.duplicate) return void res.json({ paidIntervals: r.lease.paidIntervals, paidThrough: r.lease.paidThrough, duplicate: r.duplicate });
+    // A tick that arrives after its grace is not taken: the lease is due to close as missed_tick, and
+    // crediting it would extend the paid time from an end already past (a full interval bought, the lease
+    // still due at once) or start a job whose first tick came too late. The 409 settles nothing, so the
+    // payer is not charged; a duplicate above still answers, as that tick was paid in time.
+    if (due(lease, at) !== null) return void res.status(409).json({ error: 'missed_tick' });
     const paid = deps.paid;
     const mode = paid?.mode(PAID) ?? 'off';
     if (paid && mode !== 'off') {

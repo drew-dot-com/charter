@@ -207,6 +207,34 @@ test('POST /tick: index 0 pays one interval, a repeat is a duplicate, index 3 is
   }
 });
 
+test('POST /tick: a tick after its grace is 409 missed_tick and credits nothing; a duplicate still answers', async () => {
+  const t = await setup();
+  try {
+    const leaseId = await opened(t);
+    assert.equal((await t.post(t.urls.tick, '/tick', { leaseId, index: 0 })).status, 200);
+    // The paid time ended 20 s ago, past the 10 s grace, but the loop has not closed the lease yet.
+    t.store.put({ ...t.store.get(leaseId)!, paidThrough: T0 - 20_000 });
+    const late = await t.post(t.urls.tick, '/tick', { leaseId, index: 1 });
+    assert.equal(late.status, 409);
+    assert.equal(late.body.error, 'missed_tick');
+    assert.equal(t.store.get(leaseId)!.paidIntervals, 1, 'the late tick credited no interval');
+    const again = await t.post(t.urls.tick, '/tick', { leaseId, index: 0 });
+    assert.equal(again.status, 200);
+    assert.equal(again.body.duplicate, true);
+    // A first tick past its 90 s grace likewise starts nothing.
+    t.store.put({ ...t.store.get(leaseId)!, state: 'closed', closedReason: 'missed_tick' });
+    const other = await opened(t);
+    t.store.put({ ...t.store.get(other)!, bootedAt: T0 - 100_000 });
+    const first = await t.post(t.urls.tick, '/tick', { leaseId: other, index: 0 });
+    assert.equal(first.status, 409);
+    assert.equal(first.body.error, 'missed_tick');
+    assert.equal(t.store.get(other)!.paidIntervals, 0);
+    assert.ok(!t.calls.includes(`start ${other}`));
+  } finally {
+    t.done();
+  }
+});
+
 test('F-C3: the paid tick 0 starts the container, once; later and duplicate ticks never start it again', async () => {
   const t = await setup();
   try {
