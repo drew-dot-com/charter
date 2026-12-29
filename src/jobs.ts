@@ -163,7 +163,9 @@ export function jobFromBody(body: { urls?: unknown; python?: unknown; rattle?: u
   if ([urls, python, rattle, home].filter((x) => x !== undefined).length > 1) return null;
   if (home !== undefined) {
     if (typeof home !== 'object' || home === null || Array.isArray(home)) return null;
-    const { sshKeys, image = HOME_IMAGE } = home as { sshKeys?: unknown; image?: unknown };
+    const { sshKeys, image = HOME_IMAGE, ...rest } = home as { sshKeys?: unknown; image?: unknown };
+    // A misspelt field (imag for image) would otherwise rent the default home instead of the one asked for.
+    if (Object.keys(rest).length > 0) return null;
     const keys = normalizeSshKeys(sshKeys);
     return keys && isHomeImage(image) ? homeJob(keys, image) : null;
   }
@@ -176,6 +178,7 @@ export function jobFromBody(body: { urls?: unknown; python?: unknown; rattle?: u
     return fetchJob(urls);
   }
   if (typeof python !== 'object' || python === null || Array.isArray(python)) return null;
-  const { script } = python as { script?: unknown };
+  const { script, ...rest } = python as { script?: unknown };
+  if (Object.keys(rest).length > 0) return null;
   return isScript(script) ? pythonJob(script) : null;
 }

@@ -198,6 +198,9 @@ test('jobFromBody: home.image picks the hermes image, defaults to the home, and 
   for (const image of ['charter-job-python', '', 5, null, 'charter-hermes ']) {
     assert.equal(jobFromBody({ home: { sshKeys: [ok], image } }), null, String(image));
   }
+  // A misspelt image field is refused, not silently rented as the default home.
+  assert.equal(jobFromBody({ home: { sshKeys: [ok], imag: 'charter-hermes' } as never }), null);
+  assert.equal(jobFromBody({ python: { script: 'print(1)', timeout: 5 } as never }), null);
   assert.deepEqual(HOME_IMAGES, ['charter-home', 'charter-hermes', 'charter-rattle-home']);
 });
 
