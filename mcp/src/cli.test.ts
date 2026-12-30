@@ -184,6 +184,8 @@ test('a command typed wrong is refused with exit 2 before any action runs', asyn
     ['sleep', ID, '--wakeat', '1'],
     ['wake'],
     ['wake', ID, '--wake-in', '1h'],
+    ['fetch', 'https://a.example', '--referral', '0x' + '0'.repeat(40)],
+    ['rent-home', 'keys.pub', '--referral', '0x' + '0'.repeat(40)],
   ]) {
     const r = await cli(argv, t.i);
     assert.equal(r.code, 2, argv.join(' '));
