@@ -116,8 +116,8 @@ function extendHoursOf(value: string): number {
 /** A length of time as 30m, 8h or 7d, in minutes. */
 function minutesOf(value: string | undefined, flag: string): number | undefined {
   if (value === undefined) return undefined;
-  const m = /^([1-9]\d{0,5})([mhd])$/.exec(value);
-  if (!m) throw new UsageError(`${flag} takes a time such as 30m, 8h or 7d`);
+  const m = /^(\d{1,6})([mhd])$/.exec(value);
+  if (!m || Number(m[1]) < 1) throw new UsageError(`${flag} takes a time such as 30m, 8h or 7d`);
   return Number(m[1]) * { m: 1, h: 60, d: 1440 }[m[2] as 'm' | 'h' | 'd'];
 }
 
