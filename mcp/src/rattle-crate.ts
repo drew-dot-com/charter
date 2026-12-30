@@ -144,11 +144,23 @@ export function runLine(r: RattleResult): string {
   return `the program was stopped by ${r.run.signal ?? 'a signal'}`;
 }
 
-/** Both ends of a long text: a build says what broke first at the top, and the goal it could not close at the bottom. */
+/** Both ends of a long text: a build says what broke first at the top, and the goal it could not close at the bottom. A slice boundary that would split a surrogate pair moves inward, so neither end is ill-formed, a lone surrogate already inside the kept text (or anywhere in short text) becomes U+FFFD, and the cut count covers the whole pair. */
 function ends(s: string, max: number): string {
-  if (s.length <= max) return s;
+  const wf = (t: string): string => t.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '\ufffd');
+  if (s.length <= max) return wf(s);
   const half = Math.floor(max / 2);
-  return `${s.slice(0, half)}\n[cut: ${s.length - 2 * half} characters]\n${s.slice(-half)}`;
+  const high = (i: number): boolean => s.charCodeAt(i) >= 0xd800 && s.charCodeAt(i) <= 0xdbff;
+  const low = (i: number): boolean => s.charCodeAt(i) >= 0xdc00 && s.charCodeAt(i) <= 0xdfff;
+  let head = half;
+  if (head > 0 && high(head - 1) && low(head)) head--;
+  let tail = s.length - half;
+  if (tail < s.length && high(tail - 1) && low(tail)) tail++;
+  // Scan the dropped span in place for a surrogate pair: slicing it out first would
+  // copy the whole middle of a multi-megabyte log just to label the cut.
+  let pair = false;
+  for (let i = head; i + 1 < tail; i++) if (high(i) && low(i + 1)) { pair = true; break; }
+  const unit = pair ? 'UTF-16 code units' : 'characters';
+  return `${wf(s.slice(0, head))}\n[cut: ${tail - head} ${unit}]\n${wf(s.slice(tail))}`;
 }
 
 /** A Rattle job's result for an agent to read: the verdict first, and the program named but not repeated. Undefined for any other result. */
