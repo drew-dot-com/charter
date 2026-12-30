@@ -181,6 +181,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'fetch': {
         const { rest, flags } = parse(args, ['wait', 'referral']);
         if (rest.length < 1) throw new UsageError('fetch takes one to five URLs');
+        for (const u of rest) if (!/^https?:\/\//i.test(u) || !URL.canParse(u)) throw new UsageError(`not an http or https URL: ${u.slice(0, 80)}`);
         const wait = waitOf(flags);
         const referral = referralOf(flags);
         return ok(await io.actions().fetchPages(rest, wait, referral));
