@@ -310,6 +310,7 @@ test('exec, put and get pass what was typed, and exec exits 1 when the command f
   const run = (...argv: string[]) => cli(argv, { ...io({}, 'typed').i, actions: () => ({ homeExec: act('exec'), homePut: act('put'), homeGet: act('get') }) as unknown as Actions });
   assert.equal((await run('exec', ID, 'ls -la', '--timeout', '9', '--root', '--identity', 'k', '--accept-host-key', 'SHA256:x')).code, 0);
   assert.equal((await run('exec', ID, 'x', '--background')).code, 0);
+  assert.equal((await run('exec', ID, 'x', '--timeout', '040')).code, 0);
   await run('put', ID, 'a.sh', 'b.sh', '--executable');
   await run('put', ID, '-', 'b.sh');
   await run('get', ID, 'out', 'here', '--overwrite');
@@ -317,6 +318,7 @@ test('exec, put and get pass what was typed, and exec exits 1 when the command f
   assert.deepEqual(asked, [
     ['exec', ID, { command: 'ls -la', timeoutSeconds: 9, person: true, user: 'root', identity: 'k', acceptHostKey: 'SHA256:x' }],
     ['exec', ID, { command: 'x', background: true, person: true }],
+    ['exec', ID, { command: 'x', timeoutSeconds: 40, person: true }],
     ['put', ID, { path: 'b.sh', localPath: 'a.sh', executable: true, person: true }],
     ['put', ID, { path: 'b.sh', content: 'typed', person: true }],
     ['get', ID, { path: 'out', localPath: 'here', overwrite: true, person: true }],
@@ -328,7 +330,7 @@ test('exec, put and get pass what was typed, and exec exits 1 when the command f
     assert.equal(r.code, code);
     assert.deepEqual(JSON.parse(r.out), a);
   }
-  for (const argv of [['exec', ID], ['exec', ID, 'ls', '-la'], ['exec', ID, 'ls', 'b'], ['exec', ID, 'x', '--job', 'j'], ['exec', ID, 'x', '--timeout', '1s'], ['put', ID, 'a'], ['get', ID]]) assert.equal((await run(...argv)).code, 2, argv.join(' '));
+  for (const argv of [['exec', ID], ['exec', ID, 'ls', '-la'], ['exec', ID, 'ls', 'b'], ['exec', ID, 'x', '--job', 'j'], ['exec', ID, 'x', '--timeout', '1s'], ['exec', ID, 'x', '--timeout', '000'], ['put', ID, 'a'], ['get', ID]]) assert.equal((await run(...argv)).code, 2, argv.join(' '));
 });
 
 test('rent-home --charter-key rents with the key kept on this machine', async () => {
