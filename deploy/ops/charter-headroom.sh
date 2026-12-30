@@ -36,8 +36,24 @@ rc=0
 
 today=$(date -u +%Y-%m-%d)
 unpaid=0
-if [ -r "$DATA/door-ledger.json.unpaid" ]; then
-  unpaid=$(jq -r --arg d "$today" 'if .day == $d then .micro else "0" end' "$DATA/door-ledger.json.unpaid" 2>/dev/null || echo 0)
+unpaid_file="$DATA/door-ledger.json.unpaid"
+if [ -e "$unpaid_file" ]; then
+  # An existing file that does not parse is a failed read, not zero spend: the
+  # unpaid figure is unknown and could already be past the cap. The door writes
+  # micro as a digit string (ledger.ts writeUnpaid); a JSON integer is accepted
+  # too. A well-formed file for another day still counts as 0 for today.
+  if ! unpaid=$(jq -er --arg d "$today" '
+    if type != "object" then error
+    elif (.day | type) != "string" or (.day | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$") | not) then error
+    elif (.micro | type) == "string" and (.micro | test("^[0-9]+$")) then
+      if .day == $d then .micro else "0" end
+    elif (.micro | type) == "number" and .micro >= 0 and .micro == (.micro | floor) then
+      if .day == $d then (.micro | floor | tostring) else "0" end
+    else error end' "$unpaid_file" 2>/dev/null); then
+    echo "FAIL: unpaid door spend file $unpaid_file does not parse as {day: YYYY-MM-DD, micro: non-negative integer}; today's unpaid spend is unknown"
+    [ "$alert" = 1 ] && "$here/charter-alert.sh" unpaid fail "Charter door daily spend high" "The unpaid-spend file $unpaid_file does not parse, so today's unpaid door spend is unknown and could already be past the cap. Check the ledger file on the door host."
+    exit 1
+  fi
 fi
 unpaid_msg="unpaid door spend today $unpaid micro-USDC of the 500000 cap"
 if [ "$unpaid" -ge "$UNPAID_MAX" ]; then

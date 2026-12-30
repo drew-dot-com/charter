@@ -50,5 +50,37 @@ out=$(run); rc=$?
 [ "$rc" = 0 ] && echo "PASS exit 0 without unpaid file" || { echo "FAIL exit $rc without unpaid file"; echo "$out"; fails=1; }
 expect '^ok: unpaid door spend today 0 micro-USDC' "$out"
 
+# 5. The door writes micro as a digit string: that counts for today.
+echo "{\"day\":\"$today\",\"micro\":\"450000\"}" > "$T/data/door-ledger.json.unpaid"
+out=$(run); rc=$?
+[ "$rc" = 1 ] && echo "PASS exit 1 on string micro past cap" || { echo "FAIL exit $rc on string micro"; echo "$out"; fails=1; }
+expect '^FAIL: unpaid door spend today 450000 micro-USDC' "$out"
+
+# 6. A well-formed file for another day counts as 0 for today.
+echo '{"day":"2000-01-01","micro":"450000"}' > "$T/data/door-ledger.json.unpaid"
+out=$(run); rc=$?
+[ "$rc" = 0 ] && echo "PASS exit 0 on another day's file" || { echo "FAIL exit $rc on another day"; echo "$out"; fails=1; }
+expect '^ok: unpaid door spend today 0 micro-USDC' "$out"
+
+# 7. An existing file that does not parse is a failed read, not zero spend:
+# FAIL, exit 1, and with --alert the alert fires instead of clearing.
+for bad in \
+  "{\"day\":\"$today\",\"micro\":4500" \
+  'not json' \
+  '[]' \
+  "{\"day\":\"today\",\"micro\":1000}" \
+  "{\"day\":\"$today\"}" \
+  "{\"day\":\"$today\",\"micro\":-5}" \
+  "{\"day\":\"$today\",\"micro\":1.5}" \
+  "{\"day\":\"$today\",\"micro\":\"12x\"}" \
+  "{\"day\":\"$today\",\"micro\":null}"; do
+  echo "$bad" > "$T/data/door-ledger.json.unpaid"
+  rm -f "$T/state/unpaid.state"
+  out=$(run --alert); rc=$?
+  [ "$rc" = 1 ] && echo "PASS exit 1 on malformed: $bad" || { echo "FAIL exit $rc on malformed: $bad"; echo "$out"; fails=1; }
+  expect '^FAIL: unpaid door spend file .* does not parse' "$out"
+  [ "$(cat "$T/state/unpaid.state" 2>/dev/null)" = fail ] && echo "PASS alert state fail on malformed" || { echo "FAIL alert state not fail on malformed: $bad"; fails=1; }
+done
+
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED"; exit 1; fi
