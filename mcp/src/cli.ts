@@ -3,7 +3,7 @@
  * drives a shell instead of speaking MCP. Every answer is one JSON document on stdout; a failure is
  * `{"error": "..."}` and exit code 1. The money rules are the server's own (core.ts).
  */
-import { referralArg, type LeaseView, type Pitch, type SleepAsk } from './core.js';
+import { isSshKeyLine, referralArg, type LeaseView, type Pitch, type SleepAsk } from './core.js';
 import type { Published, PublishTarget } from './publish.js';
 import type { Actions } from './server.js';
 
@@ -273,6 +273,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
           .split('\n')
           .map((l) => l.trim())
           .filter((l) => l && !l.startsWith('#'));
+        if (sshKeys.some((k) => k.length > 1023 || !isSshKeyLine(k))) throw new UsageError('pitch --keys takes public key lines only, one a line, from the .pub file');
         const p: Pitch = { name: flags.name, pitch: io.readFile(flags['pitch-file']).trim(), sshKeys };
         if (flags.image !== undefined) p.image = flags.image as Pitch['image'];
         if (flags.link !== undefined) p.link = flags.link;
