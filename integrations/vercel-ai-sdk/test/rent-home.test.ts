@@ -3,7 +3,7 @@
  * A scripted mock model stands in for the LLM. No network, no payment, no real key.
  */
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { Experimental_StdioMCPTransport } from '@ai-sdk/mcp/mcp-stdio';
 import { MockLanguageModelV4 } from 'ai/test';
 import { MODEL_TOOLS, filterModelTools } from '../src/charter-agent.ts';
-import { CHARTER_MCP, charterMcpEnv, main } from '../src/rent-home.ts';
+import { CHARTER_MCP, charterMcpEnv, checkKeyFile, main } from '../src/rent-home.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
@@ -325,6 +325,27 @@ test('usage errors exit 2 before charter-mcp starts', async () => {
   const inRepo = await run({ env: { CHARTER_MCP_KEY_FILE: join(ROOT, 'package.json') } });
   assert.equal(inRepo.code, 2);
   assert.match(inRepo.err, /inside the repository/);
+
+  // A key file inside the repository whose first path segment merely starts with two dots
+  // (`..payer.key` at the root, or under a `..keys/` directory) is still inside it.
+  const repoRoot = join(ROOT, '..', '..');
+  const dotDotFile = join(repoRoot, `..key-file-test-${process.pid}`);
+  const dotDotDir = join(repoRoot, `..keys-test-${process.pid}`);
+  writeFileSync(dotDotFile, '');
+  mkdirSync(dotDotDir);
+  writeFileSync(join(dotDotDir, 'payer.key'), '');
+  try {
+    assert.throws(() => checkKeyFile({ CHARTER_MCP_KEY_FILE: dotDotFile }, true), /inside the repository/);
+    assert.throws(() => checkKeyFile({ CHARTER_MCP_KEY_FILE: join(dotDotDir, 'payer.key') }, true), /inside the repository/);
+  } finally {
+    rmSync(dotDotFile, { force: true });
+    rmSync(dotDotDir, { recursive: true, force: true });
+  }
+  // A key file genuinely outside, in a directory whose name starts with two dots, stays accepted.
+  const outsideDir = mkdtempSync(join(tmpdir(), '..keys-outside-test-'));
+  const outsideKey = join(outsideDir, 'payer.key');
+  writeFileSync(outsideKey, '');
+  assert.equal(checkKeyFile({ CHARTER_MCP_KEY_FILE: outsideKey }, true), outsideKey);
 
   const priv = await run({ argv: ['--ssh-public-key-file', join(ROOT, 'package.json')] });
   assert.equal(priv.code, 2);
