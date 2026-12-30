@@ -697,10 +697,36 @@ class One {
     if (credit >= tick) return true;
     if (this.e.nextTryAt !== undefined && this.e.nextTryAt > this.t) return false;
     if (this.t >= st.periodEndsAt - PERIOD_EDGE_MS) return false; // wait for the next period to pull
-    const fields = pullFields(credit, tick, st.remainingMicro);
-    const ours = pullVerdict(...(fields as [bigint, bigint, bigint]));
+    let fields = pullFields(credit, tick, st.remainingMicro);
+    let ours = pullVerdict(...(fields as [bigint, bigint, bigint]));
     // The same number as pullNeed(credit, tick, st.remainingMicro): `no too_big` pulls nothing.
-    const need = 'pull' in ours ? ours.pull : 0n;
+    let need = 'pull' in ours ? ours.pull : 0n;
+    if (need > 0n) {
+      // A day of ticks is the aim, not the floor: an account holding less than that but enough for
+      // the due tick must not go `short` for an hour with the home unpaid. Cap the pull at what
+      // the account holds by putting the balance in as the remaining figure, so kind 7 answers
+      // the capped amount itself (or 0 when the balance cannot cover the tick) and charter-core
+      // still rules on exactly what would be pulled. `canPull` below still has the last word.
+      let held: bigint;
+      try {
+        held = await this.d.chain.usdc(this.p.permission.account);
+      } catch (e) {
+        this.problem('pull', `allowance ${short(this.id)}: reading the account balance failed (${errText(e)}); nothing pulled, tried again next cycle`);
+        return false;
+      }
+      if (held < need) {
+        fields = pullFields(credit, tick, held);
+        ours = pullVerdict(...(fields as [bigint, bigint, bigint]));
+        need = 'pull' in ours ? ours.pull : 0n;
+        if (need === 0n) {
+          // The balance cannot cover the one tick needed: that is `short`, not spent for the period.
+          this.e.nextTryAt = this.t + SHORT_RETRY_MS;
+          this.save();
+          await this.post({ state: 'short' });
+          return false;
+        }
+      }
+    }
     if (this.d.core && 'pull' in ours) {
       const why = `charter-core gave no yes to a pull of ${need} micro-USDC for allowance ${short(this.id)}`;
       if (!(await this.d.core.ruled(PULL, `allowance ${short(this.id)}`, fields, pullAnswerText(ours), true, why))) {
