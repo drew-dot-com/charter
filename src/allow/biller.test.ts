@@ -177,6 +177,8 @@ class FakeChain implements Chain {
   spent = 0n;
   periodEndsAt = T0 + 20 * DAY;
   canPullAnswer?: Awaited<ReturnType<Chain['canPull']>>;
+  /** USDC the person's account holds. */
+  heldMicro = 10_000_000n;
   /** The pull lands on chain but its answer is lost. */
   pullLostAnswer = false;
   /** The pull is broadcast but still pending: nothing on chain yet, and its answer is lost. */
@@ -230,7 +232,7 @@ class FakeChain implements Chain {
   }
 
   async usdc() {
-    return 10_000_000n;
+    return this.heldMicro;
   }
 
   async eth() {
@@ -362,6 +364,28 @@ test('goes short without sending', async () => {
   await r.run();
   assert.equal(r.door.stateOf(id), 'active');
   assert.equal(r.door.tickPays().length, 1);
+});
+
+test('pulls what the account holds when that covers the due tick but not a day of ticks', async () => {
+  const r = rig();
+  const { id } = r.door.home();
+  r.chain.heldMicro = 20_000n; // a day is 168000, the due tick 7000
+  await r.run();
+  assert.deepEqual(r.chain.sends(), ['pull:20000']);
+  assert.equal(r.door.tickPays().length, 1);
+  assert.equal(r.door.stateOf(id), 'active');
+  assert.equal(r.credit(id), '13000');
+});
+
+test('goes short only when the account holds less than the due tick needs', async () => {
+  const r = rig();
+  const { id } = r.door.home();
+  r.chain.heldMicro = 6_999n;
+  await r.run();
+  assert.deepEqual(r.chain.sends(), []);
+  assert.equal(r.door.pays.length, 0);
+  assert.equal(r.door.stateOf(id), 'short');
+  assert.equal(r.state.entries[id]?.nextTryAt, T0 + SHORT_RETRY_MS);
 });
 
 test('pulls a day of ticks then pays the due tick', async () => {

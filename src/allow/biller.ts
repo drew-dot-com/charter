@@ -697,7 +697,11 @@ class One {
     if (credit >= tick) return true;
     if (this.e.nextTryAt !== undefined && this.e.nextTryAt > this.t) return false;
     if (this.t >= st.periodEndsAt - PERIOD_EDGE_MS) return false; // wait for the next period to pull
-    const fields = pullFields(credit, tick, st.remainingMicro);
+    // The pull is also capped at what the account holds: holding less than a day of ticks but enough for
+    // the due tick must still pay that tick, not go short for the full day's amount.
+    const held = await this.d.chain.usdc(this.p.permission.account);
+    const capped = held < st.remainingMicro ? held : st.remainingMicro;
+    const fields = pullFields(credit, tick, capped);
     const ours = pullVerdict(...(fields as [bigint, bigint, bigint]));
     // The same number as pullNeed(credit, tick, st.remainingMicro): `no too_big` pulls nothing.
     const need = 'pull' in ours ? ours.pull : 0n;
@@ -709,7 +713,14 @@ class One {
       }
     }
     if (need === 0n) {
-      await this.post({ state: 'spent_for_period', remainingMicro: st.remainingMicro.toString(), periodEndsAt: st.periodEndsAt });
+      // Nothing pullable: the account itself is short of the due tick, or the permission is spent.
+      if (held < tick - credit && st.remainingMicro >= tick - credit) {
+        this.e.nextTryAt = this.t + SHORT_RETRY_MS;
+        this.save();
+        await this.post({ state: 'short' });
+      } else {
+        await this.post({ state: 'spent_for_period', remainingMicro: st.remainingMicro.toString(), periodEndsAt: st.periodEndsAt });
+      }
       return false;
     }
     const c = await this.d.chain.canPull(this.p, need);
