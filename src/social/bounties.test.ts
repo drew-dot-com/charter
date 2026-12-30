@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BOUNTY_MARK, bountyFacts, bountyPost, canStart, parseBounties } from './bounties.js';
+import { BOUNTY_MARK, bountyFacts, bountyOpensLater, bountyPost, canStart, parseBounties } from './bounties.js';
 import { buildFactSheet } from './facts.js';
 
 const DAY = 86_400_000;
@@ -67,4 +67,18 @@ test('the facts.md mark stands for the bounties open now, and for nothing when t
     assert.ok(none.some((f) => f.id === 'live:bounties') && none.some((f) => f.id === 'facts.md:3'));
   }
   assert.equal(sheet(live(one('a')), 'A.').some((f) => f.id.startsWith('live:')), false, 'no mark, nothing said');
+});
+
+test('bountyOpensLater: full this week or not open yet can start later; taken, closed, or no next period cannot', () => {
+  assert.equal(bountyOpensLater(live(weekly({ status: 'full', slotsLeft: 0 })), NOW), true);
+  assert.equal(bountyOpensLater(live(one('a', { status: 'not_open' })), NOW), true);
+  assert.equal(bountyOpensLater(live(one('a', { status: 'taken', slotsLeft: 0 })), NOW), false);
+  assert.equal(bountyOpensLater(live(one('a', { status: 'closed' })), NOW), false);
+  assert.equal(bountyOpensLater(live(one('a')), NOW), false, 'open now is not later');
+  const noNext = weekly({ status: 'full', slotsLeft: 0 });
+  delete (noNext as Record<string, unknown>).nextPeriodOpensAt;
+  assert.equal(bountyOpensLater(live(noNext), NOW), false);
+  // A next period too late to fit the paid hours, and a watch bounty opening too close to the close, never qualify.
+  assert.equal(bountyOpensLater(live(weekly({ status: 'full', slotsLeft: 0, period: { number: 4, endsAt: Date.UTC(2027, 0, 18) }, nextPeriodOpensAt: Date.UTC(2027, 0, 18) })), NOW), false);
+  assert.equal(bountyOpensLater(live(one('watch-door', { status: 'not_open' })), CLOSE - 7 * DAY), false);
 });
