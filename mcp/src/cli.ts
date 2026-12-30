@@ -144,12 +144,15 @@ function referralOf(flags: Record<string, string>): string | undefined {
 
 /** What exec, put and get all take. */
 const HOME_FLAGS = ['identity', 'accept-host-key'];
-const homeOpts = (flags: Record<string, string>) => ({
+const homeOpts = (flags: Record<string, string>) => {
+  if (flags.identity !== undefined && /[\u0000-\u001f\u007f]/.test(flags.identity)) throw new UsageError('--identity takes an SSH private key file, with no control characters in its name');
+  return {
   person: true,
   ...(flags.root ? { user: 'root' as const } : {}),
   ...(flags.identity !== undefined ? { identity: flags.identity } : {}),
   ...(flags['accept-host-key'] !== undefined ? { acceptHostKey: flags['accept-host-key'] } : {}),
-});
+  };
+};
 
 export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
   const [cmd, ...args] = argv;
@@ -252,6 +255,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'publish': {
         const { rest, flags } = parse(args, ['lease', 'identity']);
         if (rest.length !== 1 || !flags.lease) throw new UsageError('publish takes one folder and --lease <leaseId>');
+        if (flags.identity !== undefined && /[\u0000-\u001f\u007f]/.test(flags.identity)) throw new UsageError('publish --identity takes an SSH private key file, with no control characters in its name');
         const { lease } = (await io.actions().lease(flags.lease)) as { lease: LeaseView };
         if (lease.state !== 'running') throw new Error(`the lease is ${lease.state}, not running; nothing was sent`);
         if (lease.asleep) throw new Error('the home is asleep; wake it first. Nothing was sent');
