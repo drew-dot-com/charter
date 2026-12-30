@@ -805,6 +805,7 @@ with the reason, and is left as it is. A second record with the same id takes th
 | A tick, or another change, that would give a number over 2^53 - 1 | A rounded number is written | The tick is refused as `NoTime`, and any other change is not saved |
 | Taking back an interval from a lease with none, or with less paid time than one interval | The number or the time goes below 0 | Nothing changes, and it says so |
 | A number in a body for `/sleep` written as `1e3` or `60.0` | Read as 1000 and 60 | `bad_request` |
+| The `index` in a body for `/ticks` written as `0.0` | Read as 0, and the tick is counted and charged | `bad_request`, and nobody is charged |
 | A file with more than 64 arrays and objects one inside another, with bytes that are not UTF-8, or over 64 MiB | Read | The host does not start. The TypeScript host never writes the first two: a job's arguments are strings, and it writes UTF-8 |
 | A write that failed | The next change writes one file | The next change writes that file again, and fails too while it can't |
 

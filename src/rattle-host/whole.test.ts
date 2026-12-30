@@ -232,6 +232,27 @@ test('many opens at once for the last places: each place goes to one', { skip, t
   assert.equal(w.charged(), 1);
 });
 
+test('a tick index spelled 0.0: the TypeScript host counts it, and the host in Rattle refuses it', { skip, timeout: 60_000 }, async (t) => {
+  for (const kind of KINDS) {
+    const w = await World.make(t, HOUR);
+    await w.start(kind);
+    const { json } = await w.open(python());
+    assert.equal(json.state, 'awaiting_first_tick', JSON.stringify(json) + w.errors);
+    // As written, since JSON.stringify spells the index 0. The same spelling in a body for /sleep is already a known difference.
+    const got = await w.ask('POST', `/v1/leases/${json.leaseId}/ticks`, '{"index":0.0}', w.payer.paidFetch(offerOf(), PRICE));
+    if (kind === 'theirs') {
+      assert.equal(got.status, 200, JSON.stringify(got) + w.errors);
+      assert.equal(got.json.paidIntervals, 1);
+      assert.equal(w.charged(), 1);
+    } else {
+      assert.deepEqual([got.status, got.json], [400, { error: 'bad_request' }], w.errors);
+      assert.equal(w.lease(json.leaseId).paidIntervals, 0);
+      assert.equal(w.charged(), 0);
+    }
+    await w.kill();
+  }
+});
+
 test('two ticks at once with one index: one is credited, and none is charged for nothing', { skip, timeout: 60_000 }, async (t) => {
   const w = await World.make(t, HOUR);
   await w.start('ours');
