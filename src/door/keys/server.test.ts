@@ -467,6 +467,22 @@ test('answers go when the ledger shows a later tick, or after a week when the le
   }
 });
 
+test('answers of two hosts that name the same lease are kept apart', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'charter-answers-'));
+  try {
+    const other = 'b'.repeat(64);
+    const done = (cost: string) => ({ cost, refused: 'no_answer' as const });
+    let answers = new Answers(dir, () => undefined, () => 1_000_000);
+    answers.keep(HOST, LEASE, 0, done('5000'), () => {});
+    answers.keep(other, LEASE, 0, done('7000'), () => {});
+    answers = new Answers(dir, () => undefined, () => 1_000_000);
+    assert.equal(answers.get(HOST, LEASE, 0)?.cost, '5000');
+    assert.equal(answers.get(other, LEASE, 0)?.cost, '7000');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('asked to stop, it takes no payout run and no sweep any more, and ends those that it took', { timeout: 60_000 }, async (t) => {
   const d = await side(t);
   d.base.mode = 'hold';

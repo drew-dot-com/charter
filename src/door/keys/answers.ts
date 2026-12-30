@@ -21,7 +21,8 @@ interface Kept {
   booked: string;
 }
 
-const keyOf = (lease: string, index: number): string => `${lease}:${index}`;
+// A lease id is the host's to choose, and a probe's is in no ledger: two hosts can name the same one, so the host is part of the key.
+const keyOf = (host: string, lease: string, index: number): string => `${host}:${lease}:${index}`;
 
 export class Answers {
   private readonly all = new Map<string, Kept>();
@@ -36,7 +37,7 @@ export class Answers {
       if (statSync(file).size > MAX_FILE_BYTES) throw new Error('too large');
       for (const k of JSON.parse(readFileSync(file, 'utf8')) as Kept[]) {
         if (typeof k.host !== 'string' || typeof k.lease !== 'string' || !Number.isSafeInteger(k.index) || !Number.isSafeInteger(k.at) || !/^\d+$/.test(k.done.cost) || !/^\d+$/.test(k.booked)) throw new Error('not an answer');
-        this.all.set(keyOf(k.lease, k.index), k);
+        this.all.set(keyOf(k.host, k.lease, k.index), k);
       }
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(`${ANSWERS_FILE} does not read`, { cause: e });
@@ -45,16 +46,16 @@ export class Answers {
 
   /** How this tick of this host ended, if that is kept. Throws while it cannot be written. */
   get(host: string, lease: string, index: number): Done | undefined {
-    const kept = this.all.get(keyOf(lease, index));
-    if (kept?.host !== host) return undefined;
-    if (this.unsaved.has(keyOf(lease, index))) this.save();
+    const kept = this.all.get(keyOf(host, lease, index));
+    if (!kept) return undefined;
+    if (this.unsaved.has(keyOf(host, lease, index))) this.save();
     return kept.done;
   }
 
   /** Keeps how a tick ended; `saved` is called once that is on the disk. Throws when it cannot be written: it is kept in memory then, and `get` tries again. */
   keep(host: string, lease: string, index: number, done: Done, saved: () => void): void {
-    this.all.set(keyOf(lease, index), { host, lease, index, at: this.now(), done, booked: String(this.bookedOf(host, { lease, index })) });
-    this.unsaved.set(keyOf(lease, index), saved);
+    this.all.set(keyOf(host, lease, index), { host, lease, index, at: this.now(), done, booked: String(this.bookedOf(host, { lease, index })) });
+    this.unsaved.set(keyOf(host, lease, index), saved);
     this.save();
   }
 
