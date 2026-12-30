@@ -283,3 +283,9 @@ test('a tick error named like an Object.prototype member halts with the unknown-
     }
   }
 });
+
+test('parseOffer keeps only known job images, each once', () => {
+  const base = { offerId: 'a:b', cpu: 1, memoryMiB: 1024, intervalSeconds: 3600, tickPrice: '7000', hiddenHost: false };
+  const o = parseOffer({ ...base, images: ['charter-job-python', 'constructor', 'toString', 'hasOwnProperty', 'charter-job-python', 'unknown-image', 42] });
+  assert.deepEqual(o?.images, ['charter-job-python']);
+});
