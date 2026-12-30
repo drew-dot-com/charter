@@ -133,10 +133,20 @@ export function uploadOf(files: SiteFile[]): Buffer {
 /**
  * Run in the home with the upload on stdin. It is unpacked beside the folder and swapped in whole, so a cut upload
  * changes nothing. What was published before stays in ~/.charter-public.old until the next publish.
+ * One publish at a time in a home: the staging and old folders have fixed names, so two at once would
+ * unpack into, and swap, the same folders. The second waits for the first, then publishes over it.
  */
 export const REMOTE_SCRIPT = `set -eu
 umask 022
 cd "$HOME"
+lock=.${SITE_DIR}.lock
+tries=0
+until mkdir "$lock" 2>/dev/null; do
+  tries=$((tries + 1))
+  if [ "$tries" -gt 120 ]; then echo "another publish is running in this home, or one was cut off (remove ~/$lock in the home to publish again); the site is unchanged" >&2; exit 1; fi
+  sleep 1
+done
+trap 'rmdir "$lock"' 0
 rm -rf .${SITE_DIR}.new
 mkdir .${SITE_DIR}.new
 tar -xf - -C .${SITE_DIR}.new

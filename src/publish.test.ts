@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -86,6 +86,29 @@ test('REMOTE_SCRIPT: a charter-public that is a symlink is moved aside, not writ
   execFileSync('sh', ['-c', REMOTE_SCRIPT], { input: uploadOf([{ path: 'a', data: Buffer.from('a') }]), env: { PATH: process.env.PATH!, HOME: home } });
   assert.deepEqual(readdirSync(other), ['keep']);
   assert.equal(readFileSync(join(home, 'charter-public', 'a'), 'utf8'), 'a');
+});
+
+test('REMOTE_SCRIPT: two publishes at once to one home take turns, and the second site lands whole', async () => {
+  const home = tmp();
+  const run = () => {
+    const p = spawn('sh', ['-c', REMOTE_SCRIPT], { env: { PATH: process.env.PATH!, HOME: home }, stdio: ['pipe', 'ignore', 'pipe'] });
+    let stderr = '';
+    p.stderr.on('data', (c: Buffer) => (stderr += c.toString('utf8')));
+    const done = new Promise<number>((resolve) => p.on('close', (code) => resolve(code ?? 1)));
+    return { p, done, stderr: () => stderr };
+  };
+  const first = run();
+  const one = uploadOf([{ path: 'index.html', data: Buffer.from('one') }]);
+  first.p.stdin.write(one.subarray(0, 100)); // tar waits for the rest, holding the lock
+  for (let i = 0; i < 100 && !existsSync(join(home, '.charter-public.lock')); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(existsSync(join(home, '.charter-public.lock')), 'the first publish holds the lock');
+  const second = run();
+  second.p.stdin.end(uploadOf([{ path: 'index.html', data: Buffer.from('two') }, { path: 'two.html', data: Buffer.from('2') }]));
+  first.p.stdin.end(one.subarray(100));
+  assert.equal(await first.done, 0, first.stderr());
+  assert.equal(await second.done, 0, second.stderr());
+  assert.equal(readFileSync(join(home, 'charter-public/index.html'), 'utf8'), 'two');
+  assert.equal(readFileSync(join(home, 'charter-public/two.html'), 'utf8'), '2');
 });
 
 function fakeIo(over: Partial<PublishIo> = {}) {
