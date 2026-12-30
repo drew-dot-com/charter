@@ -184,12 +184,21 @@ test('a command typed wrong is refused with exit 2 before any action runs', asyn
     ['sleep', ID, '--wakeat', '1'],
     ['wake'],
     ['wake', ID, '--wake-in', '1h'],
+    ['sleep', ID, '--wake-at', '2027-02-31T08:00:00Z'],
+    ['sleep', ID, '--wake-at', '2027-04-31T08:00:00+07:00'],
   ]) {
     const r = await cli(argv, t.i);
     assert.equal(r.code, 2, argv.join(' '));
     assert.match(JSON.parse(r.out).error, /charter-mcp --help/);
   }
   assert.deepEqual(t.calls, []);
+});
+
+test('a sleep --wake-at on a leap day that exists is accepted', async () => {
+  const t = io();
+  const r = await cli(['sleep', ID, '--wake-at', '2028-02-29T08:00:00Z'], t.i);
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(t.calls, [['sleep', ID, { wakeAt: '2028-02-29T08:00:00Z' }]]);
 });
 
 test('a failure in an action is one JSON error and exit 1', async () => {
