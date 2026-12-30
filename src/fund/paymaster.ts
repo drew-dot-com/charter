@@ -85,6 +85,8 @@ interface Offer {
   intervalSeconds: number;
   tick: bigint;
   free: number;
+  /** A home offer (home slots), not a job offer: its tick is one a grant can be paying. */
+  home: boolean;
   /** The door's public record of the host (`/v1/offers`); absent when the door sent none. */
   record?: { leasesFinished: number; lastProbeFailedAt?: number; funding?: string };
 }
@@ -126,7 +128,8 @@ function readOffer(o: unknown): Offer | undefined {
   const tick = priceOf(o.tickPrice);
   if (tick === undefined) return undefined;
   const free = isObj(o.home) && Number.isSafeInteger(o.home.free) ? (o.home.free as number) : 0;
-  const out: Offer = { offerId: o.offerId, images: o.images.filter((i: unknown) => typeof i === 'string'), intervalSeconds: o.intervalSeconds, tick, free };
+  const home = isObj(o.home) && Number.isSafeInteger(o.home.slots) && (o.home.slots as number) > 0;
+  const out: Offer = { offerId: o.offerId, images: o.images.filter((i: unknown) => typeof i === 'string'), intervalSeconds: o.intervalSeconds, tick, free, home };
   const r = o.record;
   if (isObj(r) && isCount(r.leasesFinished)) {
     out.record = {
@@ -661,8 +664,12 @@ class Pass {
     if (bal === undefined) return;
     const live = this.live();
     const hours = commitmentHours(live.map((g) => ({ hoursLeft: GRANT_HOURS - g.fundTicks })));
-    const committed = commitmentVerdict(bal, hours, offer.tick);
-    const covered = await this.ruled(COMMITMENT, `grant ${short(w.grantId)}`, commitmentFields(bal, hours, offer.tick), committed, `charter-core gave no yes to the balance covering grant ${short(w.grantId)}`);
+    // Priced at the dearest home tick on offer, as grantsLeft is (main.ts readOffers): each host sets
+    // its own price, so the live grants' remaining hours can cost far more than this offer's tick, and
+    // pricing them at it would open a grant the balance cannot carry to the end of the others.
+    const tick = offers.reduce((m, o) => (o.home && o.tick > m ? o.tick : m), offer.tick);
+    const committed = commitmentVerdict(bal, hours, tick);
+    const covered = await this.ruled(COMMITMENT, `grant ${short(w.grantId)}`, commitmentFields(bal, hours, tick), committed, `charter-core gave no yes to the balance covering grant ${short(w.grantId)}`);
     if (committed !== 'ok') {
       return this.problem('commitment', `the balance (${bal} micro-USDC) cannot cover grant ${short(w.grantId)} on top of ${live.length} live; it waits`);
     }

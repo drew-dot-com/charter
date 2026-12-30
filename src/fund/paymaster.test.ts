@@ -348,6 +348,29 @@ test('the commitment counts hours left on live grants', async () => {
   assert.equal(r.door.paid().filter((p) => p.path === '/v1/rent').length, 1);
 });
 
+test('the commitment is priced at the dearest home tick, not the cheap offer a new grant would open on', async () => {
+  // One live grant, then a cheap host with a free slot beside a dear home offer with none. The balance
+  // covers both grants at the cheap tick many times over, but not at the dear tick the live grant's
+  // hours are priced at (each host sets its own price; grantsLeft reads the dearest, main.ts readOffers).
+  const r = rig({ balance: 10_000_000n });
+  await opened(r);
+  r.door.offers = [
+    offer({ offerId: 'cheaphost:offer1', tickPrice: '1000' }),
+    offer({ tickPrice: '20000', home: { diskGiB: 2, retentionDays: 7, slots: 2, free: 0 } }),
+  ];
+  const id = r.door.grant({ sshKeys: [KEYS[0]!.replace('AAAAI', 'AAAAJ')] });
+  r.clock.t += 60_000;
+  await r.run();
+  assert.equal(r.door.g(id).state, 'approved_waiting');
+  assert.equal(r.door.paid().filter((p) => p.path === '/v1/rent').length, 1, 'only the first grant opened');
+  assert.ok(r.problems.some((p) => p.key === 'commitment'), JSON.stringify(r.problems));
+  // The dear offer leaves: at the cheap tick the balance covers both, and the grant opens.
+  r.door.offers = [offer({ offerId: 'cheaphost:offer1', tickPrice: '1000' })];
+  r.clock.t += 60_000;
+  await r.run();
+  assert.equal(r.door.g(id).state, 'active');
+});
+
 test('a grantee that pays its own home while it waits keeps the grant, and it opens once that home has closed', async () => {
   const r = rig();
   const own = hex();
