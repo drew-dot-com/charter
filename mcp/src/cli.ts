@@ -252,6 +252,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'publish': {
         const { rest, flags } = parse(args, ['lease', 'identity']);
         if (rest.length !== 1 || !flags.lease) throw new UsageError('publish takes one folder and --lease <leaseId>');
+        if (!/^[0-9a-f]{32}$/.test(flags.lease)) throw new UsageError('a leaseId is 32 lowercase hex characters');
         const { lease } = (await io.actions().lease(flags.lease)) as { lease: LeaseView };
         if (lease.state !== 'running') throw new Error(`the lease is ${lease.state}, not running; nothing was sent`);
         if (lease.asleep) throw new Error('the home is asleep; wake it first. Nothing was sent');
