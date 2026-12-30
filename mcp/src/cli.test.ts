@@ -192,6 +192,13 @@ test('a command typed wrong is refused with exit 2 before any action runs', asyn
   assert.deepEqual(t.calls, []);
 });
 
+test('a -- separator passes what follows as positional arguments', async () => {
+  const t = io({ '--x.py': 'print(1)' });
+  assert.equal((await cli(['run-python', '--', '--x.py'], t.i)).code, 0);
+  assert.equal((await cli(['lease', '--', ID], t.i)).code, 0);
+  assert.deepEqual(t.calls, [['runPython', 'print(1)', undefined, undefined], ['lease', ID]]);
+});
+
 test('a failure in an action is one JSON error and exit 1', async () => {
   const t = io();
   (t.i.actions() as unknown as Record<string, unknown>).lease = async () => {
