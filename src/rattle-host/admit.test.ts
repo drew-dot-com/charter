@@ -441,3 +441,19 @@ test('a request without the headers of the door is answered before its body is t
   await Promise.all(Array.from({ length: 200 }, async () => early(t, port, await no(), 3)));
   assert.equal((await exchange(port, wire(await get(Date.now())))).status, 404);
 });
+
+test('a GET of a lease in chunks with no body byte: the TypeScript host says not_door, and the host in Rattle says bad_request', { skip }, async (t) => {
+  const { theirs, ours } = await startHosts(t);
+  const ask = async (it: Sent): Promise<[{ status: number; json: unknown }, { status: number; json: unknown }]> =>
+    [await exchange(theirs.port, wire(it)), await exchange(ours.port, wire(it))];
+  const unsigned: Sent = { method: 'GET', path: READ, headers: [], body: Buffer.alloc(0) };
+  const stranger = { status: 401, json: { error: 'not_door' } };
+  // With no body, and with a body of no bytes said by its length, both hosts refuse a stranger as one.
+  assert.deepEqual(await ask(unsigned), [stranger, stranger]);
+  assert.deepEqual(await ask({ ...unsigned, headers: ['Content-Length: 0'] }), [stranger, stranger]);
+  // The same request in chunks, still with no body byte, is refused early here as a GET with a body.
+  assert.deepEqual(await ask({ ...unsigned, isChunked: true }), [stranger, { status: 400, json: { error: 'bad_request' } }]);
+  // The door's own such request is let in by both, and finds no lease.
+  const signed = { ...await get(Date.now()), isChunked: true };
+  assert.deepEqual((await ask(signed)).map(({ status }) => status), [404, 404]);
+});
