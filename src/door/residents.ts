@@ -154,16 +154,23 @@ export function parseCard(raw: string): { payTo: string } | undefined {
   return { payTo: card.payTo.toLowerCase() };
 }
 
-/** Earliest start and paid hours over every lease of one home. */
+/**
+ * Earliest start and paid hours over every lease of one home. A tick buys one interval, which is an hour
+ * only at a 3600 s interval, so ticks are weighed by each lease's own interval and the total seconds are
+ * floored to whole hours (partial hours from different leases add up first). A non-positive or non-finite
+ * interval or tick count from a stored snapshot counts for nothing.
+ */
 export function homeFacts(leases: DoorLease[], homeId: string): { residentSince: number; paidHours: number } {
   let residentSince = 0;
-  let paidHours = 0;
+  let paidSeconds = 0;
   for (const l of leases) {
     if (l.homeId !== homeId) continue;
     if (residentSince === 0 || l.createdAt < residentSince) residentSince = l.createdAt;
-    paidHours += l.ticksPaidByRenter;
+    const iv = Number(l.offer?.intervalSeconds);
+    const ticks = Number(l.ticksPaidByRenter);
+    if (Number.isFinite(iv) && iv > 0 && Number.isFinite(ticks) && ticks > 0) paidSeconds += ticks * iv;
   }
-  return { residentSince, paidHours };
+  return { residentSince, paidHours: Math.floor(paidSeconds / 3600) };
 }
 
 /**

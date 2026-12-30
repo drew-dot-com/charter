@@ -64,6 +64,24 @@ test('homeFacts adds paid hours over every lease of the home and takes the earli
   assert.deepEqual(homeFacts(ls, 'C'), { residentSince: 0, paidHours: 0 });
 });
 
+test('homeFacts weighs ticks by each lease interval, not as one hour each', () => {
+  // 24 ticks at a 60 s interval are 24 paid minutes, not the 24 paid hours a listing needs.
+  assert.equal(homeFacts([lease({ homeId: 'A', ticksPaidByRenter: 24, offer: { intervalSeconds: 60 } as DoorLease['offer'] })], 'A').paidHours, 0);
+  // One tick at a day-long interval is a full paid day.
+  assert.equal(homeFacts([lease({ homeId: 'A', ticksPaidByRenter: 1, offer: { intervalSeconds: 86_400 } as DoorLease['offer'] })], 'A').paidHours, 24);
+  // Partial hours from different leases add up before rounding down.
+  const ls = [
+    lease({ leaseId: '1', homeId: 'A', ticksPaidByRenter: 30, offer: { intervalSeconds: 60 } as DoorLease['offer'] }),
+    lease({ leaseId: '2', homeId: 'A', ticksPaidByRenter: 30, offer: { intervalSeconds: 60 } as DoorLease['offer'] }),
+  ];
+  assert.equal(homeFacts(ls, 'A').paidHours, 1);
+  // A stored snapshot with a non-positive or non-finite interval or tick count counts for nothing.
+  for (const bad of [0, -60, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.equal(homeFacts([lease({ homeId: 'A', ticksPaidByRenter: 24, offer: { intervalSeconds: bad } as DoorLease['offer'] })], 'A').paidHours, 0);
+    assert.equal(homeFacts([lease({ homeId: 'A', ticksPaidByRenter: bad })], 'A').paidHours, 0);
+  }
+});
+
 test('leaseLive keeps a lease that paid ahead until its paid time runs out, plus one interval and ten minutes', () => {
   const H = 3_600_000;
   const M = 60_000;
