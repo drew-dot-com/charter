@@ -145,7 +145,9 @@ export class RealMachine {
   /** Why this call is not one for the disks of this test, or null. */
   async wrong({ method, path, body }: Asked): Promise<string | null> {
     if (path === '/version' || /^\/v1\.45\/images\/charter-disk\/json$/.test(path)) return null;
-    if (/^\/v1\.45\/containers\/charter-disk-[0-9a-f]{16}(-[0-9a-f]{16})?[/?]/.test(path) || /^\/v1\.45\/volumes\/charter-home-[0-9a-f]{16}(\?|$)/.test(path)) return null;
+    // Only the calls a disk container needs: anything else (exec, archive, rename) could run or move what the command check never saw.
+    if (/^\/v1\.45\/containers\/charter-disk-[0-9a-f]{16}(-[0-9a-f]{16})?(\/(start|wait|logs|json))?(\?[^/]*)?$/.test(path) && ['GET', 'POST', 'DELETE'].includes(method)) return null;
+    if (/^\/v1\.45\/volumes\/charter-home-[0-9a-f]{16}(\?|$)/.test(path)) return null;
     if (method !== 'POST') return 'the call';
     if (path === '/v1.45/volumes/create') {
       const { Name, DriverOpts } = body as { Name: string; DriverOpts: { device: string } };
@@ -153,19 +155,21 @@ export class RealMachine {
       return /^charter-home-[0-9a-f]{16}$/.test(Name) && device && this.isMine(device) && !device.clears ? null : 'the volume';
     }
     if (!/^\/v1\.45\/containers\/create\?name=charter-disk-[0-9a-f]{16}(-[0-9a-f]{16})?$/.test(path)) return 'the call';
-    const { Image, Cmd, HostConfig } = body as { Image: string; Cmd: string[]; HostConfig: { Binds?: unknown; Mounts: { Source: string; Target: string }[] } };
-    if (Image !== 'charter-disk' || HostConfig.Binds !== undefined) return 'the container';
+    const { Image, Cmd, Entrypoint, Env, HostConfig } = body as { Image: string; Cmd: string[]; Entrypoint?: string[]; Env?: string[]; HostConfig: { Binds?: unknown; Mounts: { Source: string; Target: string }[] } };
+    // Docker runs the entrypoint with Cmd as its words, and Env can preload a library into it: neither may hide another command.
+    if (Image !== 'charter-disk' || HostConfig.Binds !== undefined || (Env?.length ?? 0) > 0) return 'the container';
+    const full = [...(Entrypoint ?? []), ...Cmd];
     const folders = HostConfig.Mounts.filter((m) => m.Source !== '/dev');
     if (folders.some((m) => !this.isInside(m.Source))) return 'the folder';
-    const command = Cmd.join(' ');
+    const command = full.join(' ');
     if (/^mkfs\.ext4 -F -q -m 0 -E root_owner=(0:0|10001:10001) \/new\/disk\.img$/.test(command)) {
       // A file that another host took away meanwhile has no size, and Docker says so itself.
       return (statSync(join(folders[0]!.Source, 'disk.img'), { throwIfNoEntry: false })?.size ?? MIB * 2 ** 20) === MIB * 2 ** 20 ? null : 'the size';
     }
-    if (OURS_ONLY.some((it) => JSON.stringify(it.split(' ')) === JSON.stringify(Cmd))) return null;
+    if (OURS_ONLY.some((it) => JSON.stringify(it.split(' ')) === JSON.stringify(full))) return null;
     // Nothing else of losetup is ever let through: `-D` would let go of every disk of the machine.
-    if (Cmd.length !== 3 || !/^losetup -d \/dev\/loop\d+$/.test(command)) return 'the command';
-    return (await this.mayGo(Cmd[2]!)) ? null : 'the device';
+    if (full.length !== 3 || !/^losetup -d \/dev\/loop\d+$/.test(command)) return 'the command';
+    return (await this.mayGo(full[2]!)) ? null : 'the device';
   }
 
   /** Passes a call to Docker, with the names of this run in it. */
@@ -173,7 +177,12 @@ export class RealMachine {
     const wrong = await this.wrong(asked);
     if (wrong !== null) return this.refuse(wrong, asked);
     const [, name, action] = /\/containers\/(?:create\?name=)?(charter-disk-[0-9a-f-]+)(?:\/([a-z]+))?/.exec(asked.path) ?? [];
-    if (name !== undefined && asked.path.includes('/create?')) this.commands.set(name, (asked.body as { Cmd: string[] }).Cmd);
+    if (name !== undefined && asked.path.includes('/create?')) {
+      // Record only a create Docker took: a refused second create (409) must not overwrite what the container that exists will run.
+      const said = await this.send(asked);
+      if (said.status === 200 || said.status === 201) { const b = asked.body as { Cmd: string[]; Entrypoint?: string[] }; this.commands.set(name, [...(b.Entrypoint ?? []), ...b.Cmd]); }
+      return said;
+    }
     const command = this.commands.get(name ?? '');
     if (action !== 'start' || command?.[1] !== '-d') return this.send(asked);
     // It was looked at when the container was made. Now it runs, so look again, and let nobody in until it has ended.

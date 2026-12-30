@@ -49,6 +49,14 @@ test('of losetup nothing passes but the commands that a home needs, word for wor
     assert.equal(m.refused.length, n + 1);
     if (cmd[0] === 'losetup') { await assert.rejects(m.tool([], cmd), /refuses/, cmd.join(' ')); assert.equal(m.refused.length, n + 2); }
   }
+  // Nor hidden beside a command that passes: Docker runs the entrypoint, Env can preload into it, and exec runs in it.
+  const hidden = [
+    { ...create(LIST), body: { ...(create(LIST).body as object), Entrypoint: ['sh', '-c', 'losetup -D'] } },
+    { ...create(LIST), body: { ...(create(LIST).body as object), Env: ['LD_PRELOAD=/x.so'] } },
+    { method: 'POST', path: `/v1.45/containers/charter-disk-${A}/exec`, body: { Cmd: ['losetup', '-D'], Privileged: true } },
+    { method: 'PUT', path: `/v1.45/containers/charter-disk-${A}/archive?path=/dev`, body: undefined },
+  ];
+  for (const it of hidden) assert.notEqual(await m.wrong(it), null, it.path);
   // Nor does the host in TypeScript get more.
   for (const args of [['-D'], ['--detach-all'], ['-j', '/etc/passwd'], ['--find', '--show', join(m.dir, '../x')], ['-d', '/dev/loop1', '/dev/loop0']]) await assert.rejects(m.theirs().tools.losetup(args, {}));
   assert.deepEqual([ran, passed], [[], []]);
