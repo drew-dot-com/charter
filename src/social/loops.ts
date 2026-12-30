@@ -408,7 +408,13 @@ export async function weeklyTick(deps: LoopDeps): Promise<void> {
   }
 
   if (hour >= REPORT_HOUR && !s.week.reportSent) {
-    await tell(deps.tg, weeklyReport(s, now, week, deps.cfg));
+    // Send directly, not via tell(): only stamp reportSent once the send lands,
+    // so a failed Telegram send is retried on the next tick instead of losing the week.
+    try {
+      await deps.tg.send(weeklyReport(s, now, week, deps.cfg));
+    } catch {
+      return;
+    }
     deps.state.update((st) => void (st.week.reportSent = true));
   }
 

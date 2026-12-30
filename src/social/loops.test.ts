@@ -460,6 +460,29 @@ test('the weekly report counts posts, replies and mention skips by reason from t
   assert.match(report, /spend today: 0\.000 of 2 USD/);
 });
 
+test('weeklyTick does not mark the report sent when the Telegram send fails, and retries next tick', async () => {
+  const t = setup({});
+  const monday = Date.UTC(2026, 10, 23, 13, 5);
+  t.state.update((s) => {
+    s.week = { key: '2026-W48', hoursPaidAtStart: 0, summaryPosted: true, reportSent: false };
+  });
+  t.clock.now = monday;
+  t.beat();
+  const realSend = t.tg.send.bind(t.tg);
+  let fail = true;
+  t.tg.send = async (text: string) => {
+    if (fail) throw new Error('telegram down');
+    return realSend(text);
+  };
+  await weeklyTick(t.deps);
+  assert.equal(t.state.get().week.reportSent, false, 'a failed send must not stamp reportSent');
+  assert.equal(t.tg.sent.length, 0);
+  fail = false;
+  await weeklyTick(t.deps);
+  assert.equal(t.state.get().week.reportSent, true);
+  assert.equal(t.tg.sent.filter((m) => m.startsWith('Weekly report')).length, 1);
+});
+
 // Caps stop both loops for the day (fix round 1, finding 1)
 
 const LINKED = 'A renter came back. https://charter.example';
