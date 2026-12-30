@@ -186,11 +186,15 @@ export function cheapestHomeOffer(view: OffersView, hourlyOnly = false): Offer |
       typeof o.home === "object" &&
       (o.home.free ?? 0) > 0 &&
       (!hourlyOnly || o.intervalSeconds === 3600) &&
+      Number.isInteger(o.intervalSeconds) &&
+      o.intervalSeconds > 0 &&
       usdcToMicro(o.usdcPerInterval) !== null,
   );
   if (homes.length === 0) return null;
+  // Compare per hour, not per interval: cross-multiplying keeps it exact.
   return homes.reduce((best, o) =>
-    (usdcToMicro(o.usdcPerInterval) as bigint) < (usdcToMicro(best.usdcPerInterval) as bigint)
+    (usdcToMicro(o.usdcPerInterval) as bigint) * BigInt(best.intervalSeconds) <
+    (usdcToMicro(best.usdcPerInterval) as bigint) * BigInt(o.intervalSeconds)
       ? o
       : best,
   );

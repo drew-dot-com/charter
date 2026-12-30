@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { IAgentRuntime, Memory } from "@elizaos/core";
 import { createCharterPlugin } from "../index.js";
-import { npxLauncher, type CharterRunner } from "../charter.js";
+import { cheapestHomeOffer, npxLauncher, type CharterRunner } from "../charter.js";
 
 const LEASE_ID = "0123456789abcdef0123456789abcdef";
 
@@ -81,6 +81,18 @@ test("read offers is free and reports the cheapest home", async () => {
   assert.equal(result.success, true);
   assert.match(result.text ?? "", /0\.012 USDC/);
   assert.deepEqual(calls.map((c) => c.args), [["offers"]]);
+});
+
+test("cheapest home is per hour, not per interval", () => {
+  const view = {
+    offers: [
+      { offerId: "half", usdcPerInterval: "0.006", intervalSeconds: 1800, home: { slots: 6, free: 3 } },
+      { offerId: "hour", usdcPerInterval: "0.010", intervalSeconds: 3600, home: { slots: 6, free: 3 } },
+      { offerId: "bad", usdcPerInterval: "0.001", intervalSeconds: 0, home: { slots: 6, free: 3 } },
+    ],
+    spentTodayUsdc: "0",
+  };
+  assert.equal(cheapestHomeOffer(view)?.offerId, "hour");
 });
 
 test("rent refuses before payment when no cap is set", async () => {
