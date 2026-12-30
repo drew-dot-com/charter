@@ -258,6 +258,28 @@ test('declareReceipt says why the door signed nothing, and saves nothing', async
   mkdir(dir, { recursive: true });
 });
 
+test('a hanging or flooded answer is refused: every call carries a deadline and bodies are capped at 1 MiB', async () => {
+  const dir = join(mkdtempSync(join(tmpdir(), 'rcpt-')), 'receipts');
+  const signals = [];
+  const big = async (url, init) => (signals.push(init?.signal), json(200, { signature: '0x2', pad: 'a'.repeat(2 * 1024 * 1024) }));
+  await assert.rejects(declareReceipt({ door: 'https://d', leaseId: LEASE, sha256: 'cd'.repeat(32), bytes: 5 }, { fetch: big, saveDir: dir }), /over 1 MiB/);
+  assert.ok(signals[0] instanceof AbortSignal, 'the receipt call carries a deadline signal');
+  // Listing answers are capped the same way, and the call carries a deadline too.
+  const listed = await listHome({ door: 'https://d', leaseId: LEASE, category: 'data', wallet: '0x' + 'ab'.repeat(20) }, { fetch: big });
+  assert.equal(listed.body, undefined);
+  assert.ok(signals[1] instanceof AbortSignal);
+  // Pin: probe and paid legs carry a deadline; the upload leg, which carries the file, does not.
+  const seen = [];
+  const w = pinata();
+  const origFetch = w.deps.fetch;
+  w.deps.fetch = async (url, init) => (seen.push(init?.signal), origFetch(url, init));
+  const origPaid = w.deps.paidFetchFor;
+  w.deps.paidFetchFor = (payTo, max) => async (url, init) => (seen.push(init?.signal), origPaid(payTo, max)(url, init));
+  await pinFile({ bytes: BYTES, name: 'a.txt', base: PINATA_402, max: 10_000n }, w.deps);
+  assert.ok(seen[0] instanceof AbortSignal && seen[1] instanceof AbortSignal, 'probe and paid legs carry deadlines');
+  assert.equal(seen[2], undefined, 'the upload leg keeps no deadline');
+});
+
 test('pin and receipt check the lease before any money moves', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'pin-'));
   writeFile(join(dir, 'a.txt'), 'hello');
