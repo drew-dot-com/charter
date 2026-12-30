@@ -282,7 +282,9 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'grant': {
         const { rest, flags } = parse(args, ['id', 'token-file']);
         if (rest.length !== 0 || !flags.id || !flags['token-file']) throw new UsageError('grant takes --id <grantId> and --token-file <file>');
-        return ok(await io.actions().grantStatus(flags.id, io.readFile(flags['token-file']).trim()));
+        const token = io.readFile(flags['token-file']).trim();
+        if (/[\u0000-\u001f\u007f]/.test(token)) throw new UsageError('grant --token-file takes the one grantToken the pitch returned, on one line');
+        return ok(await io.actions().grantStatus(flags.id, token));
       }
       default:
         throw new UsageError(cmd === undefined ? 'no command' : `unknown command ${cmd}`);
