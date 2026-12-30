@@ -24,13 +24,14 @@ const text = (o: unknown) => ({ content: [{ type: 'text' as const, text: JSON.st
 const fail = (m: string) => ({ content: [{ type: 'text' as const, text: `Error: ${m}` }], isError: true });
 
 const price = scenario === 'expensive' ? '0.05' : '0.012';
+const intervalSeconds = scenario === 'half-hour' ? 1800 : 3600;
 const server = new McpServer({ name: 'charter', version: '0.10.0-fake' });
 
 server.registerTool('charter_offers', { description: 'Free. The machines for rent on Charter right now.', inputSchema: {} }, async () => {
   record('charter_offers', {});
   if (scenario === 'offers-refused') return fail('GET /v1/offers answered 503');
   return text({
-    offers: [{ offerId: 'fake:hel1-1', usdcPerInterval: price, intervalSeconds: 3600, images: ['charter-job-python', 'charter-home'], home: { diskGiB: 10, slots: 6, free: 4, tested: true }, record: { probesPassed: 10 } }],
+    offers: [{ offerId: 'fake:hel1-1', usdcPerInterval: price, intervalSeconds, images: ['charter-job-python', 'charter-home'], home: { diskGiB: 10, slots: 6, free: 4, tested: true }, record: { probesPassed: 10 } }],
     maxUsdcPerHour: process.env.CHARTER_MAX_USDC_PER_HOUR ?? '0.02',
     maxUsdcPerDay: '0.5',
     spentTodayUsdc: '0',

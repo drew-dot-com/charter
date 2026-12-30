@@ -8,7 +8,9 @@
  * - charter_offers (free) is read first; a refusal, or no home offer at or under the tick-price cap,
  *   stops the run before any paid call;
  * - at most MAX_PAID_TICKS paid calls per run (one rent, one one-hour extend);
- * - no tick over MAX_TICK_MICRO micro-USDC, also passed to charter-mcp as CHARTER_MAX_USDC_PER_HOUR;
+ * - no tick over MAX_TICK_MICRO micro-USDC, also passed to charter-mcp as CHARTER_MAX_USDC_PER_HOUR,
+ *   and no affordable home offer whose interval is shorter than an hour (that tick price would be
+ *   more than the cap per hour, and charter-mcp could pick that host);
  * - charter-mcp's own hourly and daily caps still apply on top.
  */
 import { createMCPClient, type MCPTransport } from '@ai-sdk/mcp';
@@ -133,6 +135,8 @@ export function readToolResult(result: object): ToolText {
 interface HomeOffer {
   offerId: string;
   micro: bigint;
+  /** Seconds one interval buys, as the door stated it; checked before any paid call. */
+  intervalSeconds: unknown;
 }
 
 /** Home offers charter-mcp could rent: runs charter-home, has a home, a free slot, a funded host. */
@@ -144,7 +148,7 @@ export function homeOffers(offersJson: any): HomeOffer[] {
     if (!o.home || o.home.free === 0) continue;
     if (o.record?.funding === 'waiting') continue;
     if (typeof o.usdcPerInterval !== 'string' || !USDC.test(o.usdcPerInterval)) continue;
-    out.push({ offerId: String(o.offerId), micro: usdcToMicro(o.usdcPerInterval) });
+    out.push({ offerId: String(o.offerId), micro: usdcToMicro(o.usdcPerInterval), intervalSeconds: o.intervalSeconds });
   }
   return out;
 }
@@ -177,6 +181,13 @@ export async function runCharterAgent(opts: AgentOptions): Promise<RentResult | 
     if (affordable.length === 0) {
       const cheapest = homes.reduce((a, b) => (b.micro < a.micro ? b : a));
       throw new Refusal(`the cheapest home costs ${microToUsdc(cheapest.micro)} USDC per interval, over this example's cap of ${microToUsdc(MAX_TICK_MICRO)}; nothing was paid`);
+    }
+    // The cap is per hour, so an affordable tick shorter than an hour costs more than the cap per
+    // hour; charter-mcp picks the host and could pick that one, so refuse before any paid call. A
+    // longer interval costs no more per hour than its tick price, so it stays allowed.
+    const short = affordable.find((h) => !(Number.isInteger(h.intervalSeconds) && (h.intervalSeconds as number) >= 3600));
+    if (short) {
+      throw new Refusal(`a home offer at ${microToUsdc(short.micro)} USDC per interval has an interval of ${String(short.intervalSeconds)} seconds, shorter than an hour, so it costs more than this example's cap of ${microToUsdc(MAX_TICK_MICRO)} USDC per hour and charter-mcp could pick that host; nothing was paid`);
     }
     // charter-mcp picks the host, within the cap passed to it; plan for the dearest one it could pick.
     const plan = affordable.reduce((a, b) => (b.micro > a.micro ? b : a));
