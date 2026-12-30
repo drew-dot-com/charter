@@ -98,7 +98,10 @@ export function isBlockedHostname(host) {
   // src/fit/run.ts): .local (mDNS), .internal (private use) and home.arpa (home networks) name
   // machines on a local network, never a public page. The name gate is the only check that sees
   // them in proxy mode, where a failed local lookup is allowed and the proxy resolves the name.
-  return BLOCKED_HOSTS.has(h) || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal') || h === 'home.arpa' || h.endsWith('.home.arpa');
+  // A single label is the same shape: `instance-data` and `metadata` name a machine only through
+  // a resolver's search domains, never a public page (a public name has a dot, an onion name has
+  // a dot, and an IP literal is judged by its address below, not by its spelling).
+  return BLOCKED_HOSTS.has(h) || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal') || h === 'home.arpa' || h.endsWith('.home.arpa') || (!h.includes('.') && !isIP(h));
 }
 
 /**

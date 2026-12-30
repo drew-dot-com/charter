@@ -103,7 +103,7 @@ test('checkUrl: lookup failure blocks by default and allows when the proxy resol
 
 test('checkUrl blocks local-use names even when the proxy resolves', async () => {
   const boom = async () => assert.fail('lookup must not run');
-  for (const u of ['http://printer.local/', 'http://metadata.internal/', 'http://router.home.arpa/']) {
+  for (const u of ['http://printer.local/', 'http://metadata.internal/', 'http://router.home.arpa/', 'http://instance-data/', 'http://metadata/']) {
     const r = await checkUrl(u, { lookup: boom, lookupFailure: 'allow' });
     assert.equal(r.ok, false, u);
   }
@@ -115,4 +115,13 @@ test('checkUrl refuses other schemes but lets data and about through', async () 
   assert.equal((await checkUrl('ftp://example.com/', { lookup })).ok, false);
   assert.equal((await checkUrl('data:text/plain,hi', { lookup })).ok, true);
   assert.equal((await checkUrl('about:blank', { lookup })).ok, true);
+});
+
+test('a single label is a local name, but an IP literal is judged by its address', async () => {
+  assert.equal(isBlockedHostname('instance-data'), true);
+  assert.equal(isBlockedHostname('metadata'), true);
+  assert.equal(isBlockedHostname('example.com'), false);
+  const boom = async () => assert.fail('lookup must not run');
+  assert.equal((await checkUrl('http://[2606:2800:220:1:248:1893:25c8:1946]/', { lookup: boom })).ok, true);
+  assert.equal((await checkUrl('http://93.184.216.34/', { lookup: boom })).ok, true);
 });
