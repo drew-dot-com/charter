@@ -169,6 +169,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
         const wait = waitOf(flags);
         const referral = referralOf(flags);
         const script = rest[0] === '-' ? await io.readStdin() : io.readFile(rest[0]!);
+        if (script.trim() === '') throw new UsageError('run-python takes a script with something in it, not only whitespace');
         return ok(await io.actions().runPython(script, wait, referral));
       }
       case 'run-rattle': {
