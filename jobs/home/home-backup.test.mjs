@@ -170,6 +170,20 @@ test('merge keeps links, modes and times, and moves a read-only folder', (t) => 
   assert.equal(read(d, 'to/mixed/ro/g'), 'y');
 });
 
+test('merge puts the restored mode on a folder already there, looser or read-only', (t) => {
+  for (const standing of [0o755, 0o555]) {
+    const d = tmp(t);
+    put(join(d, 'from'), { 'private/key': 'k' });
+    chmodSync(join(d, 'from/private'), 0o700);
+    put(join(d, 'to'), { 'private/old': 'z' });
+    chmodSync(join(d, 'to/private'), standing);
+    const r = mergeInto(join(d, 'from'), join(d, 'to'));
+    assert.equal(statSync(join(d, 'to/private')).mode & 0o777, 0o700);
+    assert.equal(read(d, 'to/private/key'), 'k');
+    assert.deepEqual(r.kept, []);
+  }
+});
+
 // --- backup and restore, with a stand-in for restic
 
 const DAY = 86_400_000;
