@@ -45,7 +45,7 @@ now_ms=$(( $(date +%s) * 1000 ))
 live=$(jq -r --argjson now "$now_ms" '
   .[] | select((.stopped // false) == false)
       | select((.createdAt + (.ticksPaidToHost * .offer.intervalSeconds * 1000 * (if .slept then 12 else 1 end))) > $now)
-      | .leaseId' "$LEDGER" 2>/dev/null)
+      | [.leaseId, (.homeId // "")] | @tsv' "$LEDGER" 2>/dev/null)
 if [ $? -ne 0 ]; then echo "skip: $LEDGER does not parse"; exit 0; fi
 
 # cache line: "home <homeId> <host> <port>" | "onion <homeId>" | "nothome" | "over <homeId>". A retry caches nothing.
@@ -94,6 +94,21 @@ probe() { # probe <host> <port>
 }
 
 declare -A seen=()
+# How many live leases name each home: the ledger's homeId, or the cached/.hid home when the row has
+# none. Alert state is keyed by home, not by lease, so an old lease of a home that has reopened under
+# a new lease must not clear the new lease's state: that would send a second DOWN alert for the same
+# outage (and lose the recovery that follows it).
+declare -A hid_live=() hid_counted=()
+while IFS=$'\t' read -r lid lhid; do
+  [ -n "$lid" ] || continue
+  chid=""; [ -r "$STATE/home-ssh-$lid.cache" ] && read -r _ chid _ < "$STATE/home-ssh-$lid.cache"
+  hhid=""; [ -r "$STATE/home-ssh-$lid.hid" ] && read -r hhid < "$STATE/home-ssh-$lid.hid"
+  for h in "$lhid" "$chid" "$hhid"; do
+    [ -n "$h" ] || continue
+    [ -n "${hid_counted[$lid|$h]:-}" ] && continue
+    hid_counted[$lid|$h]=1; hid_live[$h]=$(( ${hid_live[$h]:-0} + 1 ))
+  done
+done <<< "$live"
 NOADDR_ID=""
 miss() { # miss <leaseId> <homeId> <label for the line> <what is wrong, for the alert>
   local id="$1" hid="$2" label="$3" what="$4" missf="$STATE/home-ssh-$1.miss" n
@@ -103,7 +118,8 @@ miss() { # miss <leaseId> <homeId> <label for the line> <what is wrong, for the 
     "$here/charter-alert.sh" "home-ssh-$hid" fail "Charter home $hid SSH" "$what, $n checks in a row (lease $id)"
   fi
 }
-for id in $live; do
+while IFS=$'\t' read -r id _lhid; do
+  [ -n "$id" ] || continue
   seen[$id]=1
   cache="$STATE/home-ssh-$id.cache"
   if [ ! -r "$cache" ]; then
@@ -134,14 +150,16 @@ for id in $live; do
         echo "skip $hid: asleep"; rm -f "$STATE/home-ssh-$id.miss" ;;
       over)
         # No recovered alert: nothing came back. A later lease of the same home starts afresh.
+        # A lease of the same home that is already live keeps the state: it is its outage too.
         echo "skip $hid: lease $id is over"; echo "over $hid" > "$cache"
-        rm -f "$STATE/home-ssh-$id.miss" "$STATE/$key.state" "$STATE/$key.state.since" "$STATE/$key.state.alerted" ;;
+        rm -f "$STATE/home-ssh-$id.miss"
+        [ "${hid_live[$hid]:-0}" -le 1 ] && rm -f "$STATE/$key.state" "$STATE/$key.state.since" "$STATE/$key.state.alerted" ;;
       wakefailed*)
         miss "$id" "$hid" "$host:$port asleep, wake failed" "the host could not wake it (${said#wakefailed })" ;;
       *) miss "$id" "$hid" "$host:$port" "no SSH banner from $host:$port" ;;
     esac
   fi
-done
+done <<< "$live"
 
 # Drop state of leases no longer live (no recovered alert). A lease leaves .cache, or .hid when it was
 # a home with no address yet.
@@ -149,8 +167,10 @@ for c in "$STATE"/home-ssh-*.cache "$STATE"/home-ssh-*.hid; do
   [ -e "$c" ] || continue
   id="${c##*/home-ssh-}"; id="${id%.*}"
   [ -n "${seen[$id]:-}" ] && continue
+  hid=""
   case "$c" in *.hid) read -r hid < "$c" ;; *) read -r _ hid _ < "$c" ;; esac
-  [ -n "${hid:-}" ] && rm -f "$STATE/home-ssh-$hid.state" "$STATE/home-ssh-$hid.state.since" "$STATE/home-ssh-$hid.state.alerted"
+  # Not when a live lease names the same home: the alert state is that lease's, keyed by home.
+  [ -n "${hid:-}" ] && [ -z "${hid_live[$hid]:-}" ] && rm -f "$STATE/home-ssh-$hid.state" "$STATE/home-ssh-$hid.state.since" "$STATE/home-ssh-$hid.state.alerted"
   rm -f "$STATE/home-ssh-$id.cache" "$STATE/home-ssh-$id.hid" "$STATE/home-ssh-$id.miss"
 done
 exit 0
