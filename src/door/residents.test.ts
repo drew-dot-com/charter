@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DoorLease } from './ledger.js';
@@ -185,6 +185,36 @@ test('a store with a file gives back its listings and counters to a second insta
   assert.equal(b.byLease('lease-1')?.cardFailingSince, 9);
   assert.equal(statSync(file).mode & 0o777, 0o600);
   assert.deepEqual(new ResidentStore(join(tmpdir(), 'nonexistent-residents-dir', 'r.json')).all(), []);
+});
+
+test('a corrupt residents file is kept aside and the store starts empty instead of throwing', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'residents-'));
+  const file = join(dir, 'residents.json');
+  writeFileSync(file, 'not json{');
+  const logs: string[] = [];
+  const s = new ResidentStore(file, (m) => logs.push(m));
+  assert.deepEqual(s.all(), []);
+  assert.equal(existsSync(file), false);
+  assert.equal(readdirSync(dir).filter((f) => f.startsWith('residents.json.corrupt-')).length, 1);
+  assert.match(logs.join('\n'), /residents\.json is corrupt/);
+  // The directory works again: listing re-creates it, and the operator command answers.
+  s.put(listing());
+  assert.equal(new ResidentStore(file).all().length, 1);
+  writeFileSync(file, '{"torn":');
+  const out: string[] = [];
+  assert.equal(residentsCommand(['list'], { CHARTER_DATA_DIR: dir }, (m) => out.push(m)), 0);
+  assert.match(out.join('\n'), /no home is listed/);
+});
+
+test('a malformed entry quarantines the file instead of being served or checked forever', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'residents-'));
+  const file = join(dir, 'residents.json');
+  for (const bad of [[{ homeId: 'a'.repeat(16) }], [{ ...listing(), category: 'nope' }], [{ ...listing(), listedAt: 'soon' }], { not: 'an array' }]) {
+    writeFileSync(file, JSON.stringify(bad));
+    const s = new ResidentStore(file, () => {});
+    assert.deepEqual(s.all(), []);
+    assert.equal(existsSync(file), false);
+  }
 });
 
 // ---- the hourly check, the operator command ----

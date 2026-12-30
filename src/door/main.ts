@@ -95,7 +95,7 @@ async function main(): Promise<void> {
   const webBlocks = new WebBlocks(join(dataDir, WEB_BLOCKS_FILE));
   // No full web address: blocked, or on a grant whose grantee has paid no hour. Such a home runs no public service, so it is not listed.
   const webOff = (homeId: string): boolean => webBlocks.blocked(homeId) || grants.grantWeb(homeId) === 'static';
-  const residentStore = new ResidentStore(join(dataDir, RESIDENTS_FILE));
+  const residentStore = new ResidentStore(join(dataDir, RESIDENTS_FILE), (m) => console.error(`charter-door ${m}`));
   const firstParty = new Set(
     (env.CHARTER_FIRST_PARTY_PAYERS ?? '').split(',').map((a) => a.trim().toLowerCase()).filter((a) => a !== ''),
   );

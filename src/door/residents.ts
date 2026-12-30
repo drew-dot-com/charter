@@ -41,10 +41,29 @@ export interface ResidentListing {
  * The listed homes, by home id. A file in the door's data dir, read on every use and written whole (temp
  * file, then rename), so another process sees the current state. With no path it is memory only (tests).
  */
+const isListing = (v: unknown): v is ResidentListing => {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
+  const l = v as Record<string, unknown>;
+  const num = (x: unknown) => typeof x === 'number' && Number.isFinite(x);
+  return (
+    typeof l.homeId === 'string' && l.homeId !== '' &&
+    typeof l.leaseId === 'string' && l.leaseId !== '' &&
+    typeof l.web === 'string' &&
+    typeof l.category === 'string' && (RESIDENT_CATEGORIES as readonly string[]).includes(l.category) &&
+    typeof l.wallet === 'string' &&
+    num(l.listedAt) && num(l.selfPaidHours) &&
+    (l.cardSeenAt === undefined || num(l.cardSeenAt)) &&
+    (l.cardFailingSince === undefined || num(l.cardFailingSince))
+  );
+};
+
 export class ResidentStore {
   private mem = new Map<string, ResidentListing>();
 
-  constructor(private readonly file?: string) {}
+  constructor(
+    private readonly file?: string,
+    private readonly log: (m: string) => void = (m) => console.error(m),
+  ) {}
 
   private load(): Map<string, ResidentListing> {
     if (!this.file) return this.mem;
@@ -53,9 +72,34 @@ export class ResidentStore {
       raw = readFileSync(this.file, 'utf8');
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') return new Map();
-      throw e;
+      return this.setAside(`unreadable (${e instanceof Error ? e.message : String(e)})`);
     }
-    return new Map((JSON.parse(raw) as ResidentListing[]).map((l) => [l.homeId, l]));
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = undefined;
+    }
+    if (!Array.isArray(parsed) || !parsed.every(isListing)) return this.setAside('corrupt or malformed');
+    return new Map(parsed.map((l) => [l.homeId, l]));
+  }
+
+  /**
+   * The directory is not money state: listings can be re-created by listing again. A corrupt file is
+   * kept aside as `<file>.corrupt-<ms>` (best effort) and the store starts empty, instead of every
+   * reader throwing until someone hand-edits JSON on the door box.
+   */
+  private setAside(why: string): Map<string, ResidentListing> {
+    const aside = `${this.file}.corrupt-${Date.now()}`;
+    let kept = false;
+    try {
+      renameSync(this.file!, aside);
+      kept = true;
+    } catch {
+      // Best effort: the directory still has to answer.
+    }
+    this.log(`residents file ${this.file} is ${why}; starting with an empty directory${kept ? `, the old file is kept at ${aside}` : ''}`);
+    return new Map();
   }
 
   private save(map: Map<string, ResidentListing>): void {
@@ -290,7 +334,7 @@ export function residentsCommand(args: string[], env: NodeJS.ProcessEnv, out: (m
   if (!isList && !isRemove) return usage();
   const dataDir = env.CHARTER_DATA_DIR?.trim();
   if (!dataDir) return (out('CHARTER_DATA_DIR is required'), 2);
-  const store = new ResidentStore(join(dataDir, RESIDENTS_FILE));
+  const store = new ResidentStore(join(dataDir, RESIDENTS_FILE), out);
   if (isList) {
     const all = store.all();
     out(all.length ? all.map((l) => `${l.homeId} ${l.web} ${l.category} ${l.wallet} ${new Date(l.listedAt).toISOString()}`).join('\n') : 'no home is listed');
