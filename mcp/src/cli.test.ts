@@ -184,12 +184,20 @@ test('a command typed wrong is refused with exit 2 before any action runs', asyn
     ['sleep', ID, '--wakeat', '1'],
     ['wake'],
     ['wake', ID, '--wake-in', '1h'],
+    ['sleep', ID, '--wake-in', '000m'],
   ]) {
     const r = await cli(argv, t.i);
     assert.equal(r.code, 2, argv.join(' '));
     assert.match(JSON.parse(r.out).error, /charter-mcp --help/);
   }
   assert.deepEqual(t.calls, []);
+});
+
+test('a sleep time with a leading zero counts as its number', async () => {
+  const t = io();
+  const r = await cli(['sleep', ID, '--wake-in', '08h', '--every', '01d', '--awake', '030m'], t.i);
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(t.calls, [['sleep', ID, { wakeInMinutes: 480, everyMinutes: 1440, awakeMinutes: 30 }]]);
 });
 
 test('a failure in an action is one JSON error and exit 1', async () => {
