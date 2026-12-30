@@ -389,7 +389,18 @@ export function sshHow(ssh: { host?: unknown; port?: unknown; user?: unknown }):
   return `Plain SSH: ssh -p ${port} tenant@${host}`;
 }
 
-const way = (a: { host?: unknown; port?: unknown; user?: unknown }) => ({ host: String(a.host), port: Number(a.port ?? 22), user: String(a.user ?? 'tenant'), how: sshHow(a) });
+/**
+ * A way in the lease view may repeat, or undefined: only one that checks out the way sshHow checks it, so a
+ * refused host, port or user is not handed back in structured fields for an agent to build its own login
+ * from. An onion way in must also be a real onion name, not a plain public host in the onion field.
+ */
+function way(a: { host?: unknown; port?: unknown; user?: unknown } | null | undefined, onion = false): LeaseView['ssh'] {
+  if (!a || typeof a.host !== 'string') return undefined;
+  if (onion && !ONION.test(a.host)) return undefined;
+  const how = sshHow(a);
+  if (how === BAD_SSH) return undefined;
+  return { host: a.host, port: a.port as number, user: a.user as string, how };
+}
 
 /**
  * A home's https address as a host publishes it (https://<name>, no userinfo, port or path), or undefined: a URL of
@@ -416,7 +427,8 @@ export async function lease(d: Pick<Deps, 'get' | 'now'>, leaseId: string): Prom
 /** What a lease the door answered with shows of itself here. */
 function viewOf(leaseId: string, l: any, now: number, stopped?: unknown): LeaseView {
   const through = typeof l.paidThrough === 'number' ? l.paidThrough : undefined;
-  const ssh = l.access?.ssh;
+  const ssh = way(l.access?.ssh);
+  const onion = way(l.access?.onion, true);
   const http = httpAccess(l.access?.http);
   return {
     leaseId,
@@ -426,8 +438,8 @@ function viewOf(leaseId: string, l: any, now: number, stopped?: unknown): LeaseV
     paidThrough: iso(through),
     minutesLeft: through === undefined ? null : Math.round((through - now) / 60_000),
     ...(l.state === 'running' && l.sleep && l.sleep.phase !== 'awake' ? { asleep: { wakeAt: Number.isSafeInteger(l.sleep.wakeAt) ? iso(l.sleep.wakeAt) : null } } : {}),
-    ...(ssh?.host ? { ssh: way(ssh) } : {}),
-    ...(l.access?.onion?.host ? { onion: way(l.access.onion) } : {}),
+    ...(ssh ? { ssh } : {}),
+    ...(onion ? { onion } : {}),
     ...(http ? { http } : {}),
     outputParts: Number.isSafeInteger(l.outputParts) && l.outputParts > 0 ? l.outputParts : 0,
     ...(stopped ? { note: 'stopped by the door' } : {}),
