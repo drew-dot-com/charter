@@ -165,7 +165,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'run-python': {
         const { rest, flags } = parse(args, ['wait', 'referral']);
         // A lone "-" is stdin, not an option.
-        if (rest.length !== 1) throw new UsageError('run-python takes one script file, or - for stdin');
+        if (rest.length !== 1 || rest[0] === '') throw new UsageError('run-python takes one script file, or - for stdin');
         const wait = waitOf(flags);
         const referral = referralOf(flags);
         const script = rest[0] === '-' ? await io.readStdin() : io.readFile(rest[0]!);
@@ -173,7 +173,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       }
       case 'run-rattle': {
         const { rest, flags } = parse(args, ['wait', 'referral'], ['unproved']);
-        if (rest.length !== 1) throw new UsageError('run-rattle takes one crate folder, the one with src/ in it');
+        if (rest.length !== 1 || rest[0] === '') throw new UsageError('run-rattle takes one crate folder, the one with src/ in it');
         const wait = waitOf(flags);
         const referral = referralOf(flags);
         return ok(await io.actions().runRattle({ crateDir: rest[0]!, prove: flags.unproved === undefined }, wait, referral));
@@ -187,7 +187,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       }
       case 'rent-home': {
         const { rest, flags } = parse(args, ['image', 'referral'], ['charter-key']);
-        if (rest.length !== (flags['charter-key'] ? 0 : 1)) throw new UsageError('rent-home takes one file of SSH public keys, one a line, or --charter-key and no file');
+        if (rest.length !== (flags['charter-key'] ? 0 : 1) || rest[0] === '') throw new UsageError('rent-home takes one file of SSH public keys, one a line, or --charter-key and no file');
         const referral = referralOf(flags);
         if (rest.length === 0) return ok(await io.actions().rentHome(undefined, flags.image, referral));
         const keys = io
@@ -213,13 +213,13 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       }
       case 'put': {
         const { rest, flags } = parse(args, HOME_FLAGS, ['executable', 'root']);
-        if (rest.length !== 3) throw new UsageError('put takes a leaseId, one file (or - for stdin) and its path in the home');
+        if (rest.length !== 3 || rest[1] === '') throw new UsageError('put takes a leaseId, one file (or - for stdin) and its path in the home');
         const from = rest[1] === '-' ? { content: await io.readStdin() } : { localPath: rest[1]! };
         return ok(await io.actions().homePut(rest[0]!, { path: rest[2]!, ...from, ...(flags.executable ? { executable: true } : {}), ...homeOpts(flags) }));
       }
       case 'get': {
         const { rest, flags } = parse(args, HOME_FLAGS, ['overwrite', 'root']);
-        if (rest.length !== 2 && rest.length !== 3) throw new UsageError('get takes a leaseId, a path in the home and, to save it, a file here');
+        if ((rest.length !== 2 && rest.length !== 3) || rest[2] === '') throw new UsageError('get takes a leaseId, a path in the home and, to save it, a file here');
         return ok(await io.actions().homeGet(rest[0]!, { path: rest[1]!, ...(rest[2] !== undefined ? { localPath: rest[2] } : {}), ...(flags.overwrite ? { overwrite: true } : {}), ...homeOpts(flags) }));
       }
       case 'lease': {
@@ -251,7 +251,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       // A command and not an MCP tool: it makes a local folder public, so it is typed with the folder's name.
       case 'publish': {
         const { rest, flags } = parse(args, ['lease', 'identity']);
-        if (rest.length !== 1 || !flags.lease) throw new UsageError('publish takes one folder and --lease <leaseId>');
+        if (rest.length !== 1 || rest[0] === '' || !flags.lease) throw new UsageError('publish takes one folder and --lease <leaseId>');
         const { lease } = (await io.actions().lease(flags.lease)) as { lease: LeaseView };
         if (lease.state !== 'running') throw new Error(`the lease is ${lease.state}, not running; nothing was sent`);
         if (lease.asleep) throw new Error('the home is asleep; wake it first. Nothing was sent');
