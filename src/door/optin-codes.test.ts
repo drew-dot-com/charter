@@ -70,3 +70,18 @@ test('a handle setting drops a leading @, and refuses anything that is not a han
   assert.throws(() => parseXHandle('not a handle', 'X'), /X must be an X handle/);
   assert.throws(() => parseXHandle('a'.repeat(16), 'X'), /X must be an X handle/);
 });
+
+test('a malformed payer key is refused, never derived from an empty buffer', () => {
+  for (const bad of ['', '0x', '0X' + 'zz'.repeat(32), '11'.repeat(31), '11'.repeat(33), ' ' + '11'.repeat(32) + ' x']) {
+    assert.throws(() => optinKey(bad), /32 bytes of hex/);
+  }
+  assert.deepEqual(optinKey('0X' + '11'.repeat(32)), KEY);
+  assert.deepEqual(optinKey(' 0x' + '11'.repeat(32) + '\n'), KEY);
+});
+
+test('an @-only handle is refused, not treated as unset', () => {
+  assert.equal(parseXHandle(undefined, 'HANDLE'), undefined);
+  assert.equal(parseXHandle('  ', 'HANDLE'), undefined);
+  assert.throws(() => parseXHandle('@@@', 'HANDLE'), /must be an X handle/);
+  assert.equal(parseXHandle('@some_one', 'HANDLE'), 'some_one');
+});
