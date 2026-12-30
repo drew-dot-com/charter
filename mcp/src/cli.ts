@@ -268,6 +268,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'pitch': {
         const { rest, flags } = parse(args, ['name', 'keys', 'pitch-file', 'image', 'link', 'found-via']);
         if (rest.length !== 0 || !flags.name || !flags.keys || !flags['pitch-file']) throw new UsageError('pitch takes --name, --keys <file> and --pitch-file <file>');
+        if (flags['pitch-file'] === '-') throw new UsageError('pitch takes --pitch-file <file>; - is not stdin here');
         const sshKeys = io
           .readFile(flags.keys)
           .split('\n')
@@ -282,6 +283,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'grant': {
         const { rest, flags } = parse(args, ['id', 'token-file']);
         if (rest.length !== 0 || !flags.id || !flags['token-file']) throw new UsageError('grant takes --id <grantId> and --token-file <file>');
+        if (flags['token-file'] === '-') throw new UsageError('grant takes --token-file <file>; - is not stdin here');
         return ok(await io.actions().grantStatus(flags.id, io.readFile(flags['token-file']).trim()));
       }
       default:
