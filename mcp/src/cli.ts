@@ -123,6 +123,13 @@ function minutesOf(value: string | undefined, flag: string): number | undefined 
 
 function sleepAskOf(flags: Record<string, string>): SleepAsk {
   const wakeInMinutes = minutesOf(flags['wake-in'], '--wake-in');
+  const cal = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.exec(flags['wake-at'] ?? '');
+  if (cal) {
+    const [y, mo, d, h, mi, s] = cal.slice(1, 7).map((v) => Number(v ?? 0));
+    const t = new Date(Date.UTC(y!, mo! - 1, d!, h!, mi!, s!));
+    if (t.getUTCFullYear() !== y || t.getUTCMonth() !== mo! - 1 || t.getUTCDate() !== d || t.getUTCHours() !== h || t.getUTCMinutes() !== mi || t.getUTCSeconds() !== s)
+      throw new UsageError('--wake-at takes a real calendar time, such as 2027-01-31T08:00:00Z');
+  }
   const everyMinutes = minutesOf(flags.every, '--every');
   const awakeMinutes = minutesOf(flags.awake, '--awake');
   return {
