@@ -1342,6 +1342,29 @@ test('I4: a permission not yet in force is waited for, not refused', async () =>
   assert.equal(r.door.stateOf(id), 'active');
 });
 
+test('a not-yet or stale-period status does not reset the booked period spend and re-book it as credit', async () => {
+  const r = rig();
+  const { id } = r.door.home();
+  // 168000 was pulled and booked this period; 7000 of it is still held as credit.
+  r.state.entries[id] = { allowanceId: id, creditMicro: '7000', periodPulled: { periodEndsAt: T0 + 20 * DAY, micro: '168000' }, nextReadAt: T0 + HOUR };
+  r.chain.spent = 168000n;
+  // The box clock reads before the permission's start (chain.ts answers a synthetic period, spend 0):
+  // the booked period must stand, or the next in-force read books the 168000 again.
+  r.chain.notYet = true;
+  await r.run();
+  assert.equal(r.credit(id), '7000');
+  assert.deepEqual(r.state.entries[id]?.periodPulled, { periodEndsAt: T0 + 20 * DAY, micro: '168000' });
+  r.chain.notYet = false;
+  await r.run();
+  assert.equal(r.credit(id), '7000', 'the period spend is not booked to credit twice');
+  // A lagging RPC node still answering the previous period, with its spend, books nothing either.
+  r.chain.periodEndsAt = T0 + 10 * DAY;
+  await r.run();
+  assert.equal(r.credit(id), '7000');
+  assert.deepEqual(r.state.entries[id]?.periodPulled, { periodEndsAt: T0 + 20 * DAY, micro: '168000' });
+  assert.equal(r.door.pays.length, 0);
+});
+
 test('I4: inForce and the not-yet rule: before start is not in force and not expired', () => {
   const p = signed();
   p.permission.start = 1000;

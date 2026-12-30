@@ -353,6 +353,9 @@ class One {
     const f = e.pullInFlight;
     const before = JSON.stringify([e.creditMicro, e.periodPulled]);
     let pp = e.periodPulled ?? { periodEndsAt: f?.periodEndsAt ?? st.periodEndsAt, micro: f ? (e.periodSpentSeen ?? '0') : st.periodSpentMicro.toString() };
+    // A status naming an earlier period than the one already booked is a stale read (a lagging RPC node
+    // across the period boundary): resetting to it would book that period's whole spend to credit again.
+    if (st.periodEndsAt < pp.periodEndsAt) return;
     if (pp.periodEndsAt !== st.periodEndsAt) pp = { periodEndsAt: st.periodEndsAt, micro: '0' };
     const landed = st.periodSpentMicro - BigInt(pp.micro);
     if (landed > 0n) {
@@ -367,11 +370,11 @@ class One {
   private settlePull(st: Status): void {
     const e = this.e;
     const f = e.pullInFlight;
-    // Past the permission's end, status reports a period spend of 0 landed or not (chain.ts), so a lost
-    // pull can neither be booked nor given up from it: keep the record, and `run` holds the end with it.
-    // Ending here would refund the credit without the pull and leave the hand edit the alert asks for
-    // nothing to act on, the allowance already ended.
-    if (f && st.isExpired) return;
+    // Out of force, status reports a synthetic period (the permission's start or end) and a period spend
+    // of 0 landed or not (chain.ts), so nothing can be booked or given up from it: booking it would reset
+    // `periodPulled` to that synthetic period, and the next in-force read would book the real period's
+    // whole spend to credit a second time. Keep any pull record, and `run` holds the end with it.
+    if (st.isExpired || st.notYet) return;
     this.book(st);
     if (!f) return;
 
