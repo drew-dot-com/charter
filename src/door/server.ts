@@ -532,8 +532,26 @@ export function doorApp(deps: DoorDeps): express.Express {
   const statuses = new Map<string, { lease: Lease; at: number }>();
   const statusInflight = new Map<string, Promise<Lease>>();
   const partInflight = new Map<string, Promise<OutputPart>>();
-  /** Leases with a tick in flight: one at a time. */
-  const ticking = new Set<string>();
+  /** Leases with a tick in flight: one at a time. A claim is dropped once it is stale (twice the
+   * longest payment window, which bounds verify, the host tick and settle), so a request whose
+   * gate call never returns cannot hold the lease at 409 busy until the door restarts (#3569).
+   * The token keeps a stale request's eventual release from dropping a newer claim. */
+  const ticking = new Map<string, { until: number; token: object }>();
+  const claimTick = (id: string): object => {
+    const token = {};
+    ticking.set(id, { until: now() + 2 * MAX_TIMEOUT_SECONDS * 1000, token });
+    return token;
+  };
+  const releaseTick = (id: string, token?: unknown): void => {
+    if (token === undefined || ticking.get(id)?.token === token) ticking.delete(id);
+  };
+  const isTicking = (id: string): boolean => {
+    const claim = ticking.get(id);
+    if (!claim) return false;
+    if (claim.until > now()) return true;
+    ticking.delete(id);
+    return false;
+  };
   /** Leases whose last payment `lateSettle` is still looking for: no tick until it is known. */
   const undecided = new Set<string>();
   /** The keep-home link last handed to each grant's owner, so repeat reads return the same link
@@ -1079,22 +1097,22 @@ export function doorApp(deps: DoorDeps): express.Express {
     if (seen === 'done') return void res.status(409).json({ error: 'lease_done' });
     if (seen === 'closed') return void res.status(409).json({ error: 'not_running' });
     if (index !== rec.nextIndex) return void res.status(409).json({ error: 'out_of_order', expected: rec.nextIndex });
-    if (ticking.has(id)) return void res.status(409).json({ error: 'busy' });
+    if (isTicking(id)) return void res.status(409).json({ error: 'busy' });
     if (undecided.has(id)) return void res.status(503).json({ error: 'retry_later' });
     const payment = admitPayment(req, res);
     if (payment === undefined) return;
-    ticking.add(id);
+    res.locals.tickClaim = claimTick(id);
     // The one check that reads a file comes after the claim on the lease, which `ticking` holds meanwhile.
     let withdrawn = false;
     try {
       withdrawn = payment !== 'none' && payment.kind === 'batch' && (await withdrawing(payment.channelId));
     } catch (e) {
       // An unreadable channel record must not leave this lease stuck at 409 busy.
-      ticking.delete(id);
+      releaseTick(id, res.locals.tickClaim);
       throw e;
     }
     if (withdrawn) {
-      ticking.delete(id);
+      releaseTick(id, res.locals.tickClaim);
       return void res.status(409).json({ error: 'channel_withdrawing' });
     }
     res.locals.offer = offerOfSnapshot(rec.offer);
@@ -1233,7 +1251,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     if (failure) throw failure;
   };
 
-  const paidTick = booked((req) => void ticking.delete(req.params.id as string));
+  const paidTick = booked((req, res) => releaseTick(req.params.id as string, res.locals.tickClaim));
 
   /**
    * Run first by every paid handler: the payment has verified, so from now on it is spent, whatever happens
@@ -1463,7 +1481,7 @@ export function doorApp(deps: DoorDeps): express.Express {
 
   const paidRent = booked((_req, res) => {
     if (res.locals.rentPayer !== undefined) renting.delete(res.locals.rentPayer as string);
-    if (res.locals.leaseId !== undefined) ticking.delete(res.locals.leaseId as string);
+    if (res.locals.leaseId !== undefined) releaseTick(res.locals.leaseId as string, res.locals.tickClaim);
   });
 
   const rent: express.RequestHandler = async (req, res) => {
@@ -1487,7 +1505,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     opened(r, offer);
     res.locals.leaseId = leaseId;
     // The tick route waits for this one: the lease is the rent's until it answers.
-    ticking.add(leaseId);
+    res.locals.tickClaim = claimTick(leaseId);
     if (r.state !== 'awaiting_first_tick') {
       // The door did not know the home was running (a lease it has not read yet): the renter's mistake, not the host's.
       return void res.status(r.closedReason === 'home_in_use' ? 409 : 502).json({
