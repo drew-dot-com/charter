@@ -180,6 +180,24 @@ test('charter_lease keeps the lease view when the output part fails, with output
   }
 });
 
+test('charter_lease bounds a long outputError from a broken host', async () => {
+  const done: Lease = { leaseId: LEASE, state: 'done', createdAt: 1_000, paidIntervals: 1, paidThrough: 31_000, outputParts: 1 } as Lease;
+  const d = await start({}, host({
+    status: async () => done,
+    outputPart: async () => { throw new Error('x'.repeat(5_000)); },
+  }));
+  try {
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
+    const c = await d.client();
+    const r = await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } });
+    const body = JSON.parse(textOf(r));
+    assert.ok(body.outputError.length <= 200, `outputError is ${body.outputError.length} chars`);
+    assert.ok(body.next.length <= 400, `next is ${body.next.length} chars`);
+  } finally {
+    await d.close();
+  }
+});
+
 test('charter_lease bounds the retry hint when the output part read is rate limited', async () => {
   const done: Lease = { leaseId: LEASE, state: 'done', createdAt: 1_000, paidIntervals: 1, paidThrough: 31_000, outputParts: 1 } as Lease;
   const d = await start({}, host({ status: async () => done }));

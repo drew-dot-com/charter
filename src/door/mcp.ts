@@ -98,7 +98,11 @@ async function outputOf(door: Door, leaseId: string, parts: number): Promise<unk
   let bytes = 0;
   for (let n = 0; n < parts; n++) {
     const r = await door('GET', `/v1/leases/${leaseId}/output/${n}`);
-    if (r.status !== 200 || typeof r.body?.data !== 'string') throw new Error(`output part ${n} answered ${errorOf(r)}`);
+    if (r.status !== 200 || typeof r.body?.data !== 'string') {
+      // Carry the door's status/code on the error so callers classify by structure, not by
+      // substring-matching a message a host could have influenced.
+      throw Object.assign(new Error(`output part ${n} answered ${errorOf(r)}`), { status: r.status, code: typeof r.body?.error === 'string' ? r.body.error : undefined });
+    }
     const chunk = Buffer.from(r.body.data, 'base64');
     bytes += chunk.length;
     if (bytes > MAX_OUTPUT_BYTES) return { note: `the output is over ${MAX_OUTPUT_BYTES} bytes, more than this server reads; ${raw}` };
@@ -203,10 +207,14 @@ function serverFor(door: Door, receipts: boolean): McpServer {
           // The lease read succeeded and is free; only the output part failed (the host is gone or
           // briefly unreachable). Keep the lease view, as the local MCP server does, so the agent
           // can see the state and retry the free read instead of losing the lease to a bare error.
-          const msg = (e as Error)?.message ?? String(e);
+          // Bounded: the message can carry host-sent text, so cap it before it is returned
+          // (twice: outputError and next), as other paths cap errors at ~200 chars.
+          const msg = ((e as Error)?.message ?? String(e)).slice(0, 200);
           // A rate_limited part may never recover: the finished lease's host-read budget can be
-          // spent, so the retry hint is bounded instead of inviting endless polling.
-          const next = /rate_limited/.test(msg)
+          // spent, so the retry hint is bounded instead of inviting endless polling. Classify by
+          // the structured status/code outputOf attached, not a substring of the message.
+          const rateLimited = (e as { status?: unknown })?.status === 429 || (e as { code?: unknown })?.code === 'rate_limited';
+          const next = rateLimited
             ? `The lease finished but its output read was rate limited (${msg}). Wait a minute and call charter_lease once more; if it repeats, stop polling: the finished lease may have exhausted its host-read budget.`
             : `The lease finished but its output could not be read (${msg}). Call charter_lease again; it costs nothing.`;
           return { ...r.body, outputError: msg, next };
