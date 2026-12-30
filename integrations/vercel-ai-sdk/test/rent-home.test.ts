@@ -343,9 +343,13 @@ test('usage errors exit 2 before charter-mcp starts', async () => {
   }
   // A key file genuinely outside, in a directory whose name starts with two dots, stays accepted.
   const outsideDir = mkdtempSync(join(tmpdir(), '..keys-outside-test-'));
-  const outsideKey = join(outsideDir, 'payer.key');
-  writeFileSync(outsideKey, '');
-  assert.equal(checkKeyFile({ CHARTER_MCP_KEY_FILE: outsideKey }, true), outsideKey);
+  try {
+    const outsideKey = join(outsideDir, 'payer.key');
+    writeFileSync(outsideKey, '');
+    assert.equal(checkKeyFile({ CHARTER_MCP_KEY_FILE: outsideKey }, true), outsideKey);
+  } finally {
+    rmSync(outsideDir, { recursive: true, force: true });
+  }
 
   const priv = await run({ argv: ['--ssh-public-key-file', join(ROOT, 'package.json')] });
   assert.equal(priv.code, 2);
