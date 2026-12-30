@@ -144,6 +144,10 @@ function referralOf(flags: Record<string, string>): string | undefined {
 
 /** What exec, put and get all take. */
 const HOME_FLAGS = ['identity', 'accept-host-key'];
+function checkHomeFlags(flags: Record<string, string>): void {
+  if (flags['accept-host-key'] !== undefined && !/^SHA256:[A-Za-z0-9+/]{43}$/.test(flags['accept-host-key'])) throw new UsageError('--accept-host-key takes a fingerprint as the warning gave it: SHA256: and 43 characters');
+}
+
 const homeOpts = (flags: Record<string, string>) => ({
   person: true,
   ...(flags.root ? { user: 'root' as const } : {}),
@@ -201,6 +205,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
         const { rest, flags } = parse(args, ['timeout', 'job', ...HOME_FLAGS], ['background', 'root']);
         const [leaseId, command] = rest;
         if (leaseId === undefined || rest.length > 2 || (command === undefined) === (flags.job === undefined)) throw new UsageError("exec takes a leaseId and one command in quotes, or a leaseId and --job <id>");
+        checkHomeFlags(flags);
         if (flags.timeout !== undefined && !/^[1-9]\d{0,2}$/.test(flags.timeout)) throw new UsageError('--timeout takes a whole number of seconds, 1 to 240');
         const r = (await io.actions().homeExec(leaseId, {
           ...(command !== undefined ? { command } : { job: flags.job! }),
@@ -214,12 +219,14 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'put': {
         const { rest, flags } = parse(args, HOME_FLAGS, ['executable', 'root']);
         if (rest.length !== 3) throw new UsageError('put takes a leaseId, one file (or - for stdin) and its path in the home');
+        checkHomeFlags(flags);
         const from = rest[1] === '-' ? { content: await io.readStdin() } : { localPath: rest[1]! };
         return ok(await io.actions().homePut(rest[0]!, { path: rest[2]!, ...from, ...(flags.executable ? { executable: true } : {}), ...homeOpts(flags) }));
       }
       case 'get': {
         const { rest, flags } = parse(args, HOME_FLAGS, ['overwrite', 'root']);
         if (rest.length !== 2 && rest.length !== 3) throw new UsageError('get takes a leaseId, a path in the home and, to save it, a file here');
+        checkHomeFlags(flags);
         return ok(await io.actions().homeGet(rest[0]!, { path: rest[1]!, ...(rest[2] !== undefined ? { localPath: rest[2] } : {}), ...(flags.overwrite ? { overwrite: true } : {}), ...homeOpts(flags) }));
       }
       case 'lease': {
