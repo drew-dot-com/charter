@@ -83,7 +83,27 @@ function numbersIn(text: string): string[] {
  */
 export function bannedWordRe(word: string): RegExp {
   const letters = Array.from(word.toLowerCase().trim()).filter((c) => /\S/.test(c));
-  return new RegExp('(?<![a-z0-9])' + letters.map(escapeRe).join('[^a-z0-9]*') + '(?:s|es|d|ed|ing)?(?![a-z0-9])');
+  const stem = (ls: string[], suffixes: string) =>
+    ls.map(escapeRe).join('[^a-z0-9]*') + `(?:${suffixes})`;
+  // Plain inflections, plus agent/adverb forms ("guaranteer" is guarantee + r).
+  const last = letters[letters.length - 1];
+  const forms = [stem(letters, 's|es|d|ed|ing|er|ers|est|ly' + (last === 'e' ? '|r|rs' : '')) + '?'];
+  const prev = letters[letters.length - 2];
+  if (last === 'e' && prev && /[a-z]/.test(prev) && !'aeiou'.includes(prev)) {
+    // A final silent e drops before -ing: escape -> escaping.
+    forms.push(stem(letters.slice(0, -1), 'ing'));
+  } else if (last === 'y' && prev && /[a-z]/.test(prev) && !'aeiou'.includes(prev)) {
+    // Consonant + y becomes i: party -> parties, partied; happy -> happily.
+    forms.push(stem([...letters.slice(0, -1), 'i'], 'es|ed|er|ers|est|ly'));
+  } else if (
+    last && prev && /[a-z]/.test(last) && !'aeiouwxy'.includes(last) &&
+    'aeiou'.includes(prev) && letters.length >= 3 &&
+    /[a-z]/.test(letters[letters.length - 3]) && !'aeiou'.includes(letters[letters.length - 3])
+  ) {
+    // A final consonant doubles after a short vowel: stop -> stopping, stopped.
+    forms.push(stem([...letters, last], 'ing|ed|er|ers|est'));
+  }
+  return new RegExp('(?<![a-z0-9])(?:' + forms.join('|') + ')(?![a-z0-9])');
 }
 
 /** Deterministic gate: returns the reasons a text may not be published. Empty means pass. */
