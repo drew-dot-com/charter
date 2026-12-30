@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { collectPages, loadPage } from './pages.mjs';
+import { collectPages, loadPage, pageText } from './pages.mjs';
 
 test('a page that fails is an error entry; the pages around it still come back', async () => {
   const pages = await collectPages(
@@ -53,4 +53,20 @@ test('a close that throws does not mask the navigation error', async () => {
     }),
     /Timeout 30000ms/,
   );
+});
+
+test('a page whose main thread never yields times out instead of hanging the job', async () => {
+  const busy = { evaluate: () => new Promise(() => {}), close: async () => {} };
+  const pages = await collectPages(['https://busy.example/', 'https://good.example/'], (url) =>
+    url.includes('busy')
+      ? loadPage(busy, async () => ({ url, text: await pageText(busy, 20), jpegBase64: 'AAAA' }))
+      : Promise.resolve({ url, text: 'good text', jpegBase64: 'AAAA' }),
+  );
+  assert.match(pages[0].error, /page text timed out after 20ms/);
+  assert.equal(pages[0].text, '');
+  assert.deepEqual(pages[1], { url: 'https://good.example/', text: 'good text', jpegBase64: 'AAAA' });
+});
+
+test('pageText returns the text of a page that answers', async () => {
+  assert.equal(await pageText({ evaluate: async () => 'hello' }, 1000), 'hello');
 });

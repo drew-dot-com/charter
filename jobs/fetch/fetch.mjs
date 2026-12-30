@@ -7,7 +7,7 @@ import { writeFile } from 'node:fs/promises';
 import { checkUrl } from './guard.mjs';
 import { chromiumArgs } from './launch.mjs';
 import { shouldFollowRedirect, downgradeForRedirect, stripContentHeaders, stripCrossOriginHeaders } from './redirect.mjs';
-import { collectPages, loadPage } from './pages.mjs';
+import { collectPages, loadPage, pageText } from './pages.mjs';
 
 const MAX_URLS = 5;
 const MAX_TEXT_BYTES = 32 * 1024;
@@ -150,8 +150,8 @@ async function main() {
       const page = await context.newPage();
       return loadPage(page, async () => {
         await navigate(page, url);
-        const jpeg = await page.screenshot({ type: 'jpeg', quality: 60 });
-        const text = await page.evaluate(() => document.body?.innerText ?? '');
+        const jpeg = await page.screenshot({ type: 'jpeg', quality: 60, timeout: NAV_TIMEOUT_MS });
+        const text = await pageText(page, NAV_TIMEOUT_MS);
         return {
           url,
           text: truncateUtf8(text, MAX_TEXT_BYTES),

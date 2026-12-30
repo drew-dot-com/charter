@@ -38,3 +38,24 @@ export async function loadPage(page, load) {
     }
   }
 }
+
+/**
+ * The page's text, bounded: `page.evaluate` takes no timeout, so a page whose main thread never
+ * yields after `load` (an infinite loop, a miner, a huge innerText) would hang the whole job and
+ * take the pages already collected with it. Past `timeoutMs` this throws, and collectPages makes
+ * it that page's error entry; the late evaluate settling after the page closes is handled by the
+ * race, never an unhandled rejection.
+ */
+export async function pageText(page, timeoutMs) {
+  let timer;
+  try {
+    return await Promise.race([
+      page.evaluate(() => document.body?.innerText ?? ''),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`page text timed out after ${timeoutMs}ms`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
