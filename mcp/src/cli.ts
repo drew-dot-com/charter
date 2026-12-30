@@ -174,6 +174,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'run-rattle': {
         const { rest, flags } = parse(args, ['wait', 'referral'], ['unproved']);
         if (rest.length !== 1) throw new UsageError('run-rattle takes one crate folder, the one with src/ in it');
+        if (rest[0] === '-') throw new UsageError('run-rattle takes a crate folder; - is not stdin here');
         const wait = waitOf(flags);
         const referral = referralOf(flags);
         return ok(await io.actions().runRattle({ crateDir: rest[0]!, prove: flags.unproved === undefined }, wait, referral));
@@ -252,6 +253,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'publish': {
         const { rest, flags } = parse(args, ['lease', 'identity']);
         if (rest.length !== 1 || !flags.lease) throw new UsageError('publish takes one folder and --lease <leaseId>');
+        if (rest[0] === '-') throw new UsageError('publish takes a folder of static files; - is not stdin here');
         const { lease } = (await io.actions().lease(flags.lease)) as { lease: LeaseView };
         if (lease.state !== 'running') throw new Error(`the lease is ${lease.state}, not running; nothing was sent`);
         if (lease.asleep) throw new Error('the home is asleep; wake it first. Nothing was sent');
