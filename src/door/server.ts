@@ -765,7 +765,8 @@ export function doorApp(deps: DoorDeps): express.Express {
       if (!v.ok) return void res.status(400).json({ error: v.error });
       // One permission, one allowance: a permission is public on chain once used, so a copy is refused.
       if (allowances.permissionHolder(v.signed.permission.account, v.signed.permission.salt) !== undefined) return void res.status(409).json({ error: 'permission_in_use' });
-      // Approval is the claim: if another allowance for this home was approved first, this link lost.
+      // A claimed (approved-or-later) allowance blocks a second approval for this home;
+      // waiting links expire only on activation (see the biller route below), not on approval.
       if (allowances.claimedForHome(a.homeId)) return void res.status(409).json({ error: 'already_live' });
       const approved = allowances.update(id, { state: 'approved', signed: v.signed, account: v.signed.permission.account });
       res.json(allowancePageView(approved, spender));
@@ -811,7 +812,8 @@ export function doorApp(deps: DoorDeps): express.Express {
           else return void res.status(400).json({ error: `bad field ${k}` });
         }
         try {
-          const before = allowances.get(id)!;
+          const before = allowances.get(id);
+          if (!before) return void res.status(404).json({ error: 'not_found' });
           const updated = allowances.update(id, patch);
           // Activation is the claim: only once an allowance for the home is actually active do the
           // other waiting links expire. An approval alone must not burn them — the biller can still
