@@ -192,6 +192,13 @@ test('a command typed wrong is refused with exit 2 before any action runs', asyn
   assert.deepEqual(t.calls, []);
 });
 
+test('get --overwrite with no file to save to exits 2 before any action runs', async () => {
+  const t = io({});
+  const r = await cli(['get', 'a'.repeat(32), 'notes.txt', '--overwrite'], t.i);
+  assert.equal(r.code, 2, r.out);
+  assert.deepEqual(t.calls, []);
+});
+
 test('a failure in an action is one JSON error and exit 1', async () => {
   const t = io();
   (t.i.actions() as unknown as Record<string, unknown>).lease = async () => {
