@@ -195,6 +195,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
           .split('\n')
           .map((l) => l.trim())
           .filter((l) => l && !l.startsWith('#'));
+        if (keys.length < 1 || keys.length > 8) throw new UsageError('rent-home takes a file of 1 to 8 SSH public keys, one a line');
         return ok(await io.actions().rentHome(keys, flags.image, referral));
       }
       case 'exec': {
