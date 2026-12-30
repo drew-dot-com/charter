@@ -44,6 +44,19 @@ test('reads a leading-dot decimal as its own number, not the digits after the do
   assert.deepEqual(run('And the total is...5 leases.', { facts: sheet }), []);
 });
 
+test('reads a multiplier suffix as part of the number, not the count before it', () => {
+  const sheet: FactSheet = { facts: [{ id: 'f', text: '5 homes are listed.' }], txLinks: [], mentionable: [] };
+  for (const t of ['5k homes are listed.', '5K homes are listed.', '5m homes are listed.', '5bn homes are listed.', '5BN homes are listed.', '5x the homes are listed.']) {
+    rej(t, 'number not in the facts', { facts: sheet });
+  }
+  assert.deepEqual(run('5 homes are listed.', { facts: sheet }), []);
+  // A suffix followed by another letter is a unit or a word, not a multiplier.
+  assert.deepEqual(run('5km away, 5 minutes by car.', { facts: sheet }), []);
+  const sheetK: FactSheet = { facts: [{ id: 'f', text: '5k homes are listed.' }], txLinks: [], mentionable: [] };
+  assert.deepEqual(run('5K homes are listed.', { facts: sheetK }), []);
+  rej('5 homes are listed.', 'number not in the facts: 5', { facts: sheetK });
+});
+
 test('rejects every dash code point and --', () => {
   for (const d of ['\u2012', '\u2013', '\u2014', '\u2015', '--']) rej(`a ${d} b`, 'contains a dash');
 });
