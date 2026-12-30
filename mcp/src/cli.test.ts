@@ -192,6 +192,15 @@ test('a command typed wrong is refused with exit 2 before any action runs', asyn
   assert.deepEqual(t.calls, []);
 });
 
+test('a rent-home keys file with no keys or over eight exits 2 before any action runs', async () => {
+  for (const keys of ['# none yet\n', Array.from({ length: 9 }, (_, i) => `ssh-ed25519 AAAA${i} k${i}`).join('\n')]) {
+    const t = io({ 'keys.pub': keys });
+    const r = await cli(['rent-home', 'keys.pub'], t.i);
+    assert.equal(r.code, 2, r.out);
+    assert.deepEqual(t.calls, []);
+  }
+});
+
 test('a failure in an action is one JSON error and exit 1', async () => {
   const t = io();
   (t.i.actions() as unknown as Record<string, unknown>).lease = async () => {
