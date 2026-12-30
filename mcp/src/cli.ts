@@ -80,6 +80,10 @@ function parse(args: string[], known: string[], bare: string[] = []): { rest: st
   const flags: Record<string, string> = {};
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
+    if (a === '--') {
+      rest.push(...args.slice(i + 1));
+      break;
+    }
     if (a.startsWith('--')) {
       const name = a.slice(2);
       if (bare.includes(name)) {
