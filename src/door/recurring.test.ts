@@ -217,6 +217,18 @@ test('proofReused compares a tx, an address without its query, and a report with
   assert.equal(proofReused(live, { url: 'https://h1.x.test/week-2.json' }), false);
   assert.equal(proofReused(live, { txHash: hash(1) }), true);
   assert.equal(proofReused(live, { report: 'three' }), false);
+  // The home's site decodes each path name and answers a folder with its index.html,
+  // so a respelled address is the same file an earlier claim already used.
+  assert.equal(proofReused(live, { url: 'https://h1.x.test/%6cog.json' }), true);
+  assert.equal(proofReused(live, { url: 'https://h1.x.test/log%2ejson' }), true);
+  const folder = [{ claimId: 'b', state: 'paid', url: 'https://h1.x.test/week/index.html' }] as BountyClaim[];
+  assert.equal(proofReused(folder, { url: 'https://h1.x.test/week/' }), true);
+  assert.equal(proofReused(folder, { url: 'https://h1.x.test/week-2/' }), false);
+  // A name that does not decode, or decodes to a name with a slash, is not served as
+  // the nested file, so it stays as written.
+  const nested = [{ claimId: 'c', state: 'paid', url: 'https://h1.x.test/a/b.json' }] as BountyClaim[];
+  assert.equal(proofReused(nested, { url: 'https://h1.x.test/a%2fb.json' }), false);
+  assert.equal(proofReused(live, { url: 'https://h1.x.test/log%.json' }), false);
 });
 
 test('claim records from before recurring bounties load and keep their rules', () => {
