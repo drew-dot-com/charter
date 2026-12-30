@@ -38,16 +38,19 @@ function world({ forks = [{ did: FORK, owner: account.did }], state = 'open', pu
     if (method === refuse) return Response.json({ error: 'Forbidden' }, { status: 403 });
     return Response.json(answers[method](url));
   };
-  const git = (command) =>
-    ({
+  const gitCalls = [];
+  const git = (...args) => {
+    gitCalls.push(args);
+    return {
       branch,
       'rev-parse': HEAD,
       'ls-remote': pushed ? `${pushed}\trefs/heads/${branch}` : '',
       fetch: '',
       'merge-base': BASE,
       diff: files,
-    })[command];
-  return { api: tangled({ fetcher, git, account }), writes, sentPasswordTo };
+    }[args[0]];
+  };
+  return { api: tangled({ fetcher, git, account }), writes, sentPasswordTo, gitCalls };
 }
 
 const refusal = (pattern) => (error) => error instanceof Refused && pattern.test(error.message);
@@ -88,6 +91,18 @@ for (const [name, setup, title, text, pattern] of [
     await assert.rejects(api.open(title, text), refusal(pattern));
     assert.deepEqual(writes, []);
   });
+
+test('open refuses a workflow renamed out of .github/, reading the diff without renames', async () => {
+  // With rename detection, git diff --name-only prints only the new name for a
+  // move out of .github/, so the old path never reaches the held check.
+  const { api, writes, gitCalls } = world({ files: '.github/workflows/ci.yml\0ci.yml\0' });
+  await assert.rejects(api.open('fix: a', body), refusal(/\.github\/workflows\/ci\.yml/));
+  assert.deepEqual(writes, []);
+  assert.deepEqual(
+    gitCalls.find((args) => args[0] === 'diff'),
+    ['diff', '--name-only', '--no-renames', '-z', BASE, HEAD],
+  );
+});
 
 test('a refused round names the pull request to update', async () => {
   const { api } = world({ refuse: 'org.tangled.review.submitPatch' });
