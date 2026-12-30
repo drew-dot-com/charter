@@ -192,6 +192,16 @@ test('a command typed wrong is refused with exit 2 before any action runs', asyn
   assert.deepEqual(t.calls, []);
 });
 
+test('a keys file holding a key line over 1023 characters exits 2 before any action runs', async () => {
+  const long = 'ssh-ed25519 ' + 'A'.repeat(1100) + '\n';
+  for (const argv of [['rent-home', 'keys.pub'], ['pitch', '--name', 'Ada', '--keys', 'keys.pub', '--pitch-file', 'pitch.txt']]) {
+    const t = io({ 'keys.pub': long, 'pitch.txt': 'hello' });
+    const r = await cli(argv, t.i);
+    assert.equal(r.code, 2, r.out);
+    assert.deepEqual(t.calls, []);
+  }
+});
+
 test('a failure in an action is one JSON error and exit 1', async () => {
   const t = io();
   (t.i.actions() as unknown as Record<string, unknown>).lease = async () => {
