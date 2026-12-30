@@ -443,3 +443,13 @@ test('backup and restore are commands with flags of their own, refused by name w
   await assert.rejects(main(['restore', '--from'], {}), /--from needs a value/);
   await assert.rejects(main(['restore', '--keep', '2'], {}), /unknown option --keep/);
 });
+
+test('a door answer over 1 MiB is refused, not read whole and trusted, and the call carries a deadline', async () => {
+  const calls = [];
+  const fetch = async (url, init) => (calls.push({ url, init }), new Response('x'.repeat(2 * 1024 * 1024), { status: 200 }));
+  await assert.rejects(
+    declareReceipt({ door: 'https://door.example', leaseId: LEASE, sha256: 'ab'.repeat(32), bytes: 5 }, { fetch, saveDir: '/nonexistent' }),
+    /over 1048576 bytes was refused/,
+  );
+  assert.ok(calls[0].init.signal instanceof AbortSignal, 'a deadline signal is passed, so a hanging answer cannot stall renew');
+});
