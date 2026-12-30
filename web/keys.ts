@@ -28,6 +28,18 @@ function sshMpintOdd(mpint: Uint8Array): boolean {
   return mpint.length > 0 && (mpint[mpint.length - 1]! & 1) === 1;
 }
 
+/** Whether an uncompressed ECDSA point lies on its curve: y^2 = x^3 - 3x + b (mod p), x and y below p.
+ *  A right-shaped point off the curve is a key sshd refuses, so it must be refused before payment (#3712). */
+function ecdsaOnCurve(point: Uint8Array, p: bigint, b: bigint): boolean {
+  const n = (point.length - 1) / 2;
+  let x = 0n;
+  let y = 0n;
+  for (let i = 0; i < n; i++) x = (x << 8n) | BigInt(point[1 + i]!);
+  for (let i = 0; i < n; i++) y = (y << 8n) | BigInt(point[1 + n + i]!);
+  if (x >= p || y >= p) return false;
+  return ((y * y - (x * x * x - 3n * x + b)) % p + p) % p === 0n;
+}
+
 function isSshKeyBlob(type: string, b64: string): boolean {
   let raw: Uint8Array;
   try {
@@ -58,15 +70,15 @@ function isSshKeyBlob(type: string, b64: string): boolean {
     return fields.length === 3 && sshMpintBits(exp) >= 2 && sshMpintOdd(exp)
       && sshMpintBits(mod) >= 1024 && sshMpintOdd(mod);
   }
-  const ECDSA: Record<string, { curve: string; point: number }> = {
-    'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65 },
-    'ecdsa-sha2-nistp384': { curve: 'nistp384', point: 97 },
-    'ecdsa-sha2-nistp521': { curve: 'nistp521', point: 133 },
+  const ECDSA: Record<string, { curve: string; point: number; p: bigint; b: bigint }> = {
+    'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65, p: 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn, b: 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn },
+    'ecdsa-sha2-nistp384': { curve: 'nistp384', point: 97, p: 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffffn, b: 0xb3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aefn },
+    'ecdsa-sha2-nistp521': { curve: 'nistp521', point: 133, p: 0x01ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffn, b: 0x0051953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e156193951ec7e937b1652c0bd3bb1bf073573df883d2c34f1ef451fd46b503f00n },
   };
   const ecdsa = ECDSA[type];
   if (!ecdsa) return false;
   return fields.length === 3 && text.decode(fields[1]) === ecdsa.curve
-    && fields[2].length === ecdsa.point && fields[2][0] === 0x04;
+    && fields[2].length === ecdsa.point && fields[2][0] === 0x04 && ecdsaOnCurve(fields[2], ecdsa.p, ecdsa.b);
 }
 
 /** One key per line, blank lines skipped: the trimmed lines, or a message naming what is wrong. */
