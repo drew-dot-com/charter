@@ -11,8 +11,13 @@ export interface DoorInfo {
   network: string;
 }
 
-export async function call(f: typeof fetch, path: string, init?: RequestInit): Promise<Answer> {
-  const res = await f(path, init);
+/**
+ * One door call. `timeoutMs` bounds a read: a stalled connection otherwise never settles, and on the
+ * lease page that one hung status read blocks every later poll and the tick that waits for it. The
+ * sends that must not be cut off (opening a lease, a tick while the wallet prompt is open) pass none.
+ */
+export async function call(f: typeof fetch, path: string, init?: RequestInit, timeoutMs?: number): Promise<Answer> {
+  const res = await f(path, timeoutMs === undefined ? init : { ...init, signal: AbortSignal.timeout(timeoutMs) });
   let body: unknown;
   try {
     body = await res.json();

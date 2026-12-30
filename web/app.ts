@@ -16,6 +16,8 @@ import { claudeCodeLink, parseSshKeys, sshLine } from './keys.js';
 // Constants
 
 const POLL_FINAL_MS = 15_000;
+/** A door read that has not answered in this long is given up on, so one stalled connection cannot hold the page (or its ticks) for good. */
+const READ_TIMEOUT_MS = 30_000;
 const STEP_MS = 1_000;
 const MAX_URLS = 5;
 const MAX_SCRIPT_BYTES = 8 * 1024;
@@ -325,7 +327,7 @@ async function showHome(token: number): Promise<void> {
 async function loadOffers(list: HTMLUListElement, token: number): Promise<void> {
   let offers: PublicOffer[];
   try {
-    const a = await call(fetch, '/v1/offers');
+    const a = await call(fetch, '/v1/offers', undefined, READ_TIMEOUT_MS);
     if (a.status !== 200) throw new Error(String(a.status));
     offers = parseOffers(a.body);
   } catch {
@@ -397,7 +399,7 @@ function offerRow(o: PublicOffer, now: number): HTMLElement {
 async function showRecent(host: HTMLElement, token: number): Promise<void> {
   let rows: RecentLease[];
   try {
-    const a = await call(fetch, '/v1/recent');
+    const a = await call(fetch, '/v1/recent', undefined, READ_TIMEOUT_MS);
     if (a.status !== 200) return;
     rows = parseRecent(a.body);
   } catch {
@@ -754,7 +756,7 @@ async function showLease(id: string, token: number): Promise<void> {
 
 async function loadDoor(): Promise<void> {
   try {
-    const a = await call(fetch, '/v1/door');
+    const a = await call(fetch, '/v1/door', undefined, READ_TIMEOUT_MS);
     const b = a.body as Partial<DoorInfo> | undefined;
     if (a.status === 200 && typeof b?.payTo === 'string' && typeof b.network === 'string') doorInfo = { payTo: b.payTo, network: b.network };
   } catch {
@@ -774,7 +776,7 @@ function poll(p: LeasePage): Promise<void> {
 
 async function readStatus(p: LeasePage): Promise<void> {
   try {
-    const a = await call(fetch, `/v1/leases/${p.id}`);
+    const a = await call(fetch, `/v1/leases/${p.id}`, undefined, READ_TIMEOUT_MS);
     if (!p.alive) return;
     const lease = (a.body as { lease?: Lease } | undefined)?.lease;
     if (a.status === 200 && lease) {
@@ -860,7 +862,7 @@ async function loadOutput(p: LeasePage): Promise<void> {
   try {
     const data: string[] = [];
     for (let n = 0; n < parts; n++) {
-      const a = await call(fetch, `/v1/leases/${p.id}/output/${n}`);
+      const a = await call(fetch, `/v1/leases/${p.id}/output/${n}`, undefined, READ_TIMEOUT_MS);
       const d = (a.body as { data?: unknown } | undefined)?.data;
       if (a.status !== 200 || typeof d !== 'string') throw new Error(`output part ${n} (${a.status} ${errorCode(a)})`);
       data.push(d);

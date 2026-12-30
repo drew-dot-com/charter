@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { Lease } from '../src/types.js';
 import { BASE_USDC } from './wallet.js';
 import { applyStatus, newTickState, runTick, type TickDeps, type TickState } from './ticker.js';
-import { batchState, makePost, type PayDeps } from './pay.js';
+import { batchState, call, makePost, type PayDeps } from './pay.js';
 import type { PublicOffer } from './format.js';
 import { account, fakeWallet } from './test-wallet.js';
 import { encodeAbiParameters } from 'viem';
@@ -343,3 +343,22 @@ function storeKeys(store: Storage): Record<string, true> {
   for (let i = 0; i < store.length; i++) keys[store.key(i)!] = true;
   return keys;
 }
+
+test('a read given a timeout gives up on a stalled connection instead of never settling', async () => {
+  // The lease page's status poll: one hung read blocks every later poll and the tick waiting on it.
+  const stalled = ((_input: RequestInfo | URL, init?: RequestInit) =>
+    new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(init.signal!.reason));
+    })) as typeof fetch;
+  await assert.rejects(call(stalled, '/v1/leases/x', undefined, 20), { name: 'TimeoutError' });
+  // A read that answers in time is untouched, and a send without a timeout carries no signal to cut it off.
+  let seen: RequestInit | undefined;
+  const answering = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    seen = init;
+    return Response.json({ ok: true });
+  }) as typeof fetch;
+  assert.deepEqual(await call(answering, '/v1/leases/x', undefined, 1_000), { status: 200, body: { ok: true } });
+  assert.ok(seen?.signal instanceof AbortSignal);
+  await call(answering, '/v1/leases/x/ticks', { method: 'POST' });
+  assert.equal(seen?.signal, undefined);
+});
