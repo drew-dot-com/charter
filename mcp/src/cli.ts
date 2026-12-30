@@ -88,6 +88,7 @@ function parse(args: string[], known: string[], bare: string[] = []): { rest: st
       }
       const value = args[i + 1];
       if (!known.includes(name) || value === undefined) throw new UsageError(`unknown or incomplete option ${a}`);
+      if (value.startsWith('--') && (known.includes(value.slice(2)) || bare.includes(value.slice(2)))) throw new UsageError(`option ${a} is missing its value`);
       flags[name] = value;
       i++;
     } else {
