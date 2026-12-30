@@ -6,7 +6,7 @@
 # The fund process (container charter-fund) writes ${CHARTER_FUND_HOME}/data/health.json every cycle (60 s):
 #   { "at": <epoch ms>, "problems": [ { "key", "msg", "at" } ] }
 # It fails when problems is not empty (a held open-unknown grant keeps reporting until Drew stops it, which is
-# intended) or `at` is older than 10 minutes (the process is down or stuck). With --alert that goes through
+# intended) or `at` is older than 10 minutes or more than 10 minutes in the future (a clock step back would otherwise blind this check) (the process is down or stuck). With --alert that goes through
 # charter-alert.sh under the key fund. Without it, the state is printed and nothing is alerted.
 set -uo pipefail
 export PATH="/usr/local/bin:/usr/bin:/bin"
@@ -40,6 +40,12 @@ list=$(jq -r '[.problems[] | "\(.key): \(.msg)"] | join("; ")' "$FILE" 2>/dev/nu
 
 if [ "$age" -gt "$STALE_MS" ]; then
   msg="the fund's last cycle was $(( age / 60000 )) minutes ago (docker logs charter-fund)${list:+; problems: $list}"
+  echo "FAIL: $msg"
+  [ "$alert" = 1 ] && "$here/charter-alert.sh" fund fail "$title" "$msg"
+  exit 1
+fi
+if [ "$age" -lt 0 ] && [ $(( -age )) -gt "$STALE_MS" ]; then
+  msg="the fund's health stamp is $(( -age / 60000 )) minutes in the future, so this check cannot tell whether it is running (clock stepped back? docker logs charter-fund)${list:+; problems: $list}"
   echo "FAIL: $msg"
   [ "$alert" = 1 ] && "$here/charter-alert.sh" fund fail "$title" "$msg"
   exit 1
