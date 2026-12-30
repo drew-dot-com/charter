@@ -135,6 +135,7 @@ function sleepAskOf(flags: Record<string, string>): SleepAsk {
 
 function referralOf(flags: Record<string, string>): string | undefined {
   if (flags.referral === undefined) return undefined;
+  if (/^0x0{40}$/i.test(flags.referral)) throw new UsageError('--referral takes the address that earns a share, not the zero address');
   try {
     return referralArg(flags.referral);
   } catch (e) {
