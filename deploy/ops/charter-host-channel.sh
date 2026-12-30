@@ -51,6 +51,17 @@ if [ ! -r "$TOKEN_FILE" ]; then echo "FAIL: cannot read $TOKEN_FILE"; exit 1; fi
 
 rows=$(curl -fsS -m 20 -H "Authorization: Bearer $(tr -d '[:space:]' < "$TOKEN_FILE")" "$URL/channels" 2>&1)
 if [ $? -ne 0 ]; then echo "FAIL: GET $URL/channels: ${rows:0:200}"; exit 1; fi
+# A 200 whose body is not a JSON array of rows with whole micro amounts is a
+# failed read, like a 5xx: it must not read as a closed channel (empty row
+# selection) or kill the arithmetic below (non-integer amounts).
+if ! printf '%s' "$rows" | jq -se '
+  length == 1 and (.[0] | type == "array" and all(.[];
+    type == "object" and (.id | type == "string") and
+    ([.collateral, .watermark, .landed] |
+      all(type == "number" and . == floor and . >= 0 and . <= 1000000000000000))))' > /dev/null 2>&1; then
+  echo "FAIL: GET $URL/channels: malformed answer, not a channel list: ${rows:0:200}"
+  exit 1
+fi
 row=$(printf '%s' "$rows" | jq -c --arg c "$CHAN" '[.[] | select(.id == $c)] | first // empty' 2>/dev/null)
 
 if [ -z "$row" ]; then
