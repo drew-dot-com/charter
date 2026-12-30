@@ -273,6 +273,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
           .split('\n')
           .map((l) => l.trim())
           .filter((l) => l && !l.startsWith('#'));
+        if (sshKeys.length < 1 || sshKeys.length > 8) throw new UsageError('pitch --keys takes a file of 1 to 8 SSH public keys, one a line');
         const p: Pitch = { name: flags.name, pitch: io.readFile(flags['pitch-file']).trim(), sshKeys };
         if (flags.image !== undefined) p.image = flags.image as Pitch['image'];
         if (flags.link !== undefined) p.link = flags.link;
