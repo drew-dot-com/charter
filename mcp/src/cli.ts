@@ -220,6 +220,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'get': {
         const { rest, flags } = parse(args, HOME_FLAGS, ['overwrite', 'root']);
         if (rest.length !== 2 && rest.length !== 3) throw new UsageError('get takes a leaseId, a path in the home and, to save it, a file here');
+        if (flags.overwrite && rest.length !== 3) throw new UsageError('get --overwrite goes with the file to save to');
         return ok(await io.actions().homeGet(rest[0]!, { path: rest[1]!, ...(rest[2] !== undefined ? { localPath: rest[2] } : {}), ...(flags.overwrite ? { overwrite: true } : {}), ...homeOpts(flags) }));
       }
       case 'lease': {
