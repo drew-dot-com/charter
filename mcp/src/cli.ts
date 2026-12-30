@@ -169,6 +169,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
         const wait = waitOf(flags);
         const referral = referralOf(flags);
         const script = rest[0] === '-' ? await io.readStdin() : io.readFile(rest[0]!);
+        if (script.includes('\0')) throw new UsageError('run-python takes a Python script with no NUL bytes in it');
         return ok(await io.actions().runPython(script, wait, referral));
       }
       case 'run-rattle': {
