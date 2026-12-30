@@ -198,6 +198,26 @@ test('safeFetch times out a resolver that never answers', async () => {
   assert.ok(Date.now() - start < 500, `took ${Date.now() - start} ms`);
 });
 
+test('safeFetch times out a request body that never ends, and caps one over maxBytes', async () => {
+  const stalled = new Request('https://host.example/x', {
+    method: 'POST',
+    body: new ReadableStream<Uint8Array>({ start() {} }),
+    duplex: 'half',
+  } as RequestInit);
+  const start = Date.now();
+  await refusedWith(safeFetch(stalled, { timeoutMs: 50 }, { resolve: async () => ['8.8.8.8'] }), 'timeout');
+  assert.ok(Date.now() - start < 500, `took ${Date.now() - start} ms`);
+  const s = await server((_req, res) => res.end('ok'));
+  try {
+    await refusedWith(safeFetch(s.url(), { method: 'POST', body: 'x'.repeat(1001), maxBytes: 1000 }, local), 'too_large');
+    assert.equal(s.hits.length, 0, 'an over-cap request body never reaches the host');
+    const fits = await safeFetch(s.url(), { method: 'POST', body: 'x'.repeat(1000), maxBytes: 1000 }, local);
+    assert.equal(await fits.text(), 'ok');
+  } finally {
+    await s.close();
+  }
+});
+
 test('safeFetch times out a host that never answers', async () => {
   const s = await server(() => undefined);
   try {

@@ -71,7 +71,7 @@ export function blockedAddress(ip: string): boolean {
 }
 
 export interface SafeFetchInit extends RequestInit {
-  /** Body bytes read before the answer is refused as too_large. Default SAFE_FETCH_MAX_BYTES. */
+  /** Body bytes read before the request or the answer is refused as too_large. Default SAFE_FETCH_MAX_BYTES. */
   maxBytes?: number;
   /** The whole call, body included. Default SAFE_FETCH_TIMEOUT_MS. */
   timeoutMs?: number;
@@ -147,7 +147,7 @@ export async function safeFetch(input: string | URL | Request, init: SafeFetchIn
     }
     if (addrs.length === 0 || addrs.some((a) => blocked(a))) throw new SafeFetchError('bad_url', 'resolves inward');
 
-    const body = req.body ? Buffer.from(await req.arrayBuffer()) : undefined;
+    const body = req.body ? await readRequestBody(req.body, maxBytes, signal, why) : undefined;
     const headers: Record<string, string> = {};
     req.headers.forEach((v, k) => void (headers[k] = v));
     delete headers.host;
@@ -228,6 +228,37 @@ export async function safeFetch(input: string | URL | Request, init: SafeFetchIn
     clearTimeout(timer);
     throw e;
   }
+}
+
+/**
+ * The request body, buffered under the same rules as the answer: each read races `signal`, so
+ * timeoutMs covers a body that stalls, and the buffer is refused as too_large past `maxBytes`
+ * instead of growing without bound.
+ */
+async function readRequestBody(stream: ReadableStream<Uint8Array>, maxBytes: number, signal: AbortSignal, why: () => unknown): Promise<Buffer> {
+  const reader = stream.getReader();
+  const chunks: Buffer[] = [];
+  let seen = 0;
+  try {
+    for (;;) {
+      const { done, value } = await Promise.race([
+        reader.read(),
+        new Promise<never>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(why()), { once: true });
+        }),
+      ]);
+      if (done) break;
+      seen += value.length;
+      if (seen > maxBytes) throw new SafeFetchError('too_large', `request body over ${maxBytes} bytes`);
+      chunks.push(Buffer.from(value));
+    }
+  } catch (e) {
+    await reader.cancel().catch(() => {});
+    throw e;
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, seen);
 }
 
 /** The body as a stream that errors with too_large, and drops the connection, once it passes `maxBytes`. */
