@@ -45,6 +45,15 @@ class UsageError(Exception):
     """An argument this example can reject before any tool call (exit 2)."""
 
 
+class ToolRefusal(RuntimeError):
+    """charter-mcp's own ``Error:`` answer: it refused, so nothing was paid.
+
+    Any other exception out of a tool call (the adapter, the transport, a
+    timeout) proves no such thing about a paid call, which may already have
+    paid before the answer was lost.
+    """
+
+
 class AgentState(TypedDict, total=False):
     script: str
     wait_seconds: int
@@ -80,7 +89,7 @@ def _parse(result: Any) -> Any:
     to the paid call."""
     text = _tool_text(result)
     if text.startswith("Error:"):
-        raise RuntimeError(text[len("Error:"):].strip() or "the tool refused")
+        raise ToolRefusal(text[len("Error:"):].strip() or "the tool refused")
     try:
         return json.loads(text)
     except (json.JSONDecodeError, TypeError):
@@ -117,8 +126,18 @@ def build_graph(tools: Sequence[BaseTool] | Mapping[str, BaseTool]):
                 by_name["charter_run_python"],
                 {"script": state["script"], "waitSeconds": state["wait_seconds"]},
             )
-        except Exception as e:
+        except ToolRefusal as e:
             return {"error": f"charter_run_python refused: {e}"}
+        except Exception as e:
+            # Not charter-mcp's refusal: the paid call may already have paid
+            # before its answer was lost, so a blind rerun could pay twice.
+            return {
+                "error": (
+                    f"charter_run_python failed without confirming the outcome: {e}; "
+                    "it may already have paid, so check charter_wallet's "
+                    "spentTodayUsdc before retrying"
+                )
+            }
         update: AgentState = {"run_result": result}
         if isinstance(result, dict):
             rented = result.get("rented") or {}

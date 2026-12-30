@@ -74,7 +74,9 @@ WALLET = {
 }
 
 
-def make_tools(run_result=RUN_DONE, lease_result=LEASE_DONE, run_error=None, offers_text=None):
+def make_tools(
+    run_result=RUN_DONE, lease_result=LEASE_DONE, run_error=None, offers_text=None, run_text=None
+):
     """Fake Charter tools that record every call as (name, args)."""
     calls: list[tuple[str, dict]] = []
 
@@ -92,7 +94,7 @@ def make_tools(run_result=RUN_DONE, lease_result=LEASE_DONE, run_error=None, off
         )
         if run_error is not None:
             raise run_error
-        return json.dumps(run_result)
+        return run_text if run_text is not None else json.dumps(run_result)
 
     @tool
     async def charter_lease(leaseId: str) -> str:
@@ -196,11 +198,25 @@ class CharterAgentTest(unittest.TestCase):
         self.assertEqual(paid_calls(calls), [])
 
     def test_tool_refusal_exits_1(self):
-        tools, calls = make_tools(run_error=Exception("the wallet's payment was turned down"))
+        # charter-mcp's own refusal is "Error: ..." text; that proves no payment.
+        tools, calls = make_tools(run_text="Error: the wallet's payment was turned down")
         code, out, err = run_main([str(self.script)], tools)
         self.assertEqual(code, 1)
         self.assertEqual(out, "")
         self.assertIn("charter_run_python refused", err)
+        self.assertEqual([c[0] for c in calls], ["charter_offers", "charter_run_python"])
+
+    def test_paid_call_exception_is_outcome_unknown_not_refused(self):
+        # An exception through the adapter (transport, timeout) is not a
+        # refusal: the paid call may already have paid, so the error must not
+        # invite a blind rerun that would pay for a second job.
+        tools, calls = make_tools(run_error=ConnectionError("connection closed"))
+        code, out, err = run_main([str(self.script)], tools)
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertNotIn("charter_run_python refused", err)
+        self.assertIn("may already have paid", err)
+        self.assertIn("spentTodayUsdc", err)
         self.assertEqual([c[0] for c in calls], ["charter_offers", "charter_run_python"])
 
     def test_refused_offers_stop_before_any_paid_call(self):
