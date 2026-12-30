@@ -168,7 +168,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
         if (rest.length !== 1) throw new UsageError('run-python takes one script file, or - for stdin');
         const wait = waitOf(flags);
         const referral = referralOf(flags);
-        const script = rest[0] === '-' ? await io.readStdin() : io.readFile(rest[0]!);
+        const script = (rest[0] === '-' ? await io.readStdin() : io.readFile(rest[0]!)).replace(/^\uFEFF/, '');
         return ok(await io.actions().runPython(script, wait, referral));
       }
       case 'run-rattle': {
