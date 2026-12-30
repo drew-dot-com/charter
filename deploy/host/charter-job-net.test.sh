@@ -39,9 +39,7 @@ check() { # check <what> <file> <want>
   if [ "$got" != "$3" ]; then echo "  FAIL: $1"; diff <(printf '%s\n' "$3") <(printf '%s\n' "$got") | head -20; fails=$((fails+1)); fi
 }
 B=docker0; GW=172.17.0.1
-WANT_DU="-A DOCKER-USER -i $B -p udp --dport 53 -j ACCEPT
--A DOCKER-USER -i $B -p tcp --dport 53 -j ACCEPT
--A DOCKER-USER -i $B -d 0.0.0.0/8 -j DROP
+WANT_DU="-A DOCKER-USER -i $B -d 0.0.0.0/8 -j DROP
 -A DOCKER-USER -i $B -d 10.0.0.0/8 -j DROP
 -A DOCKER-USER -i $B -d 100.64.0.0/10 -j DROP
 -A DOCKER-USER -i $B -d 127.0.0.0/8 -j DROP
@@ -58,7 +56,8 @@ WANT_IN="-A INPUT -i $B -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 -A INPUT -i $B -d $GW -p tcp --dport 53 -j ACCEPT
 -A INPUT -i $B -j DROP"
 WANT_FW="-A FORWARD -j DOCKER-USER"
-# IPv6: no DOCKER-USER chain exists on a fresh host, so only INPUT is set.
+# IPv6: DOCKER-USER is created on a fresh host (the unit runs before docker),
+# so the forwarding drops are in place before dockerd starts.
 WANT_IN6="-A INPUT -i $B -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 -A INPUT -i $B -j DROP"
 
@@ -68,7 +67,11 @@ check "DOCKER-USER" "$FAKE/iptables/DOCKER-USER" "$WANT_DU"
 check "INPUT" "$FAKE/iptables/INPUT" "$WANT_IN"
 check "FORWARD" "$FAKE/iptables/FORWARD" "$WANT_FW"
 check "ip6 INPUT" "$FAKE/ip6tables/INPUT" "$WANT_IN6"
-[ ! -e "$FAKE/ip6tables/DOCKER-USER" ] || { echo "  FAIL: ip6 DOCKER-USER created"; fails=$((fails+1)); }
+check "ip6 FORWARD" "$FAKE/ip6tables/FORWARD" "$WANT_FW"
+grep -qxF -- "-A DOCKER-USER -i $B -d fe80::/10 -j DROP" "$FAKE/ip6tables/DOCKER-USER" || { echo "  FAIL: ip6 link-local drop missing on fresh host"; fails=$((fails+1)); }
+grep -qxF -- "-A DOCKER-USER -i $B -d 64:ff9b::/96 -j DROP" "$FAKE/ip6tables/DOCKER-USER" || { echo "  FAIL: ip6 NAT64 drop missing"; fails=$((fails+1)); }
+grep -q -- "--dport 53 -j ACCEPT" "$FAKE/iptables/DOCKER-USER" && { echo "  FAIL: blanket DNS accept present"; fails=$((fails+1)); }
+grep -q -- "--dport 53 -j ACCEPT" "$FAKE/ip6tables/DOCKER-USER" && { echo "  FAIL: blanket ip6 DNS accept present"; fails=$((fails+1)); }
 
 echo "rerun changes nothing"
 run
@@ -90,10 +93,11 @@ check "DOCKER-USER" "$FAKE/iptables/DOCKER-USER" "$WANT_DU
 check "INPUT" "$FAKE/iptables/INPUT" "$WANT_IN
 -A INPUT -i docker0 -j ACCEPT"
 
-echo "ip6 DOCKER-USER filled when the chain exists"
-new; mkdir -p "$FAKE/ip6tables"; : > "$FAKE/ip6tables/DOCKER-USER"
-run
-check "ip6 DOCKER-USER first rule" <(head -1 "$FAKE/ip6tables/DOCKER-USER") "-A DOCKER-USER -i $B -p udp --dport 53 -j ACCEPT"
+echo "named private resolver is the only DNS accept"
+new
+CHARTER_JOB_UPSTREAM_DNS=192.168.1.53 CHARTER_JOB_UPSTREAM_DNS6=fd00::53 bash "$script" >/dev/null || { echo "  FAIL: dns run exited $?"; fails=$((fails+1)); }
+check "DOCKER-USER first rule" <(head -1 "$FAKE/iptables/DOCKER-USER") "-A DOCKER-USER -i $B -d 192.168.1.53 -p udp --dport 53 -j ACCEPT"
+check "ip6 DOCKER-USER first rule" <(head -1 "$FAKE/ip6tables/DOCKER-USER") "-A DOCKER-USER -i $B -d fd00::53 -p udp --dport 53 -j ACCEPT"
 grep -qxF -- "-A DOCKER-USER -i $B -d fe80::/10 -j DROP" "$FAKE/ip6tables/DOCKER-USER" || { echo "  FAIL: ip6 link-local drop missing"; fails=$((fails+1)); }
 grep -qxF -- "-A DOCKER-USER -i $B -d fc00::/7 -j DROP" "$FAKE/ip6tables/DOCKER-USER" || { echo "  FAIL: ip6 ULA drop missing"; fails=$((fails+1)); }
 

@@ -16,9 +16,11 @@
 # instead: forwarded traffic from the job bridge to every range the guard
 # blocks is dropped here, and traffic to the host is dropped except the
 # gateway services a job is handed (charter-socks, anon's ports for a
-# loopback proxy, job DNS). DNS itself is let through first, so a host
-# whose upstream resolver is a private address keeps resolving; the drops
-# below still refuse the connection the answer points at.
+# loopback proxy, job DNS). DNS to a public resolver needs no rule (no drop
+# below matches it); DNS to a private upstream resolver is let through only
+# when the operator names that one resolver (CHARTER_JOB_UPSTREAM_DNS /
+# CHARTER_JOB_UPSTREAM_DNS6) — a blanket port-53 accept would hand every job a
+# connection to port 53 on any LAN/metadata address.
 #
 # This is the default-safe form. A host where only Charter's job containers
 # use docker0 should prefer charter-job-egress.service, which forwards
@@ -31,11 +33,15 @@
 # egress and host access too.
 #
 # Overrides: CHARTER_JOB_BRIDGE (default docker0), CHARTER_JOB_GW (the
-# bridge's gateway, default 172.17.0.1, docker's default).
+# bridge's gateway, default 172.17.0.1, docker's default), CHARTER_JOB_UPSTREAM_DNS
+# and CHARTER_JOB_UPSTREAM_DNS6 (one private upstream resolver address each, let
+# through on port 53; unset, private DNS is dropped like everything else).
 set -euo pipefail
 
 br=${CHARTER_JOB_BRIDGE:-docker0}
 gw=${CHARTER_JOB_GW:-172.17.0.1}
+dns=${CHARTER_JOB_UPSTREAM_DNS:-}
+dns6=${CHARTER_JOB_UPSTREAM_DNS6:-}
 
 # canon <cmd> <chain> <rule>...: each rule as `<cmd> -S <chain>` would print it, in
 # a scratch chain nothing jumps to (so no packet ever sees it), removed after.
@@ -91,15 +97,15 @@ user_chain() {
   "$1" -C FORWARD -j DOCKER-USER 2>/dev/null || "$1" -I FORWARD 1 -j DOCKER-USER
 }
 
-# Forwarded traffic from the job bridge: DNS out (a private upstream resolver
-# still answers; the connection its answer points at is dropped below), then
-# nothing to a blocked range. The ranges are jobs/fetch/guard.mjs's
-# V4_BLOCKED, kept in step by hand: unspecified, private, CGNAT, loopback,
-# link-local (cloud metadata lives there), benchmarking, multicast, reserved.
-# 172.16.0.0/12 covers the other docker bridges, charter-home included.
-forward=(
-  "-i $br -p udp --dport 53 -j ACCEPT"
-  "-i $br -p tcp --dport 53 -j ACCEPT"
+# Forwarded traffic from the job bridge: nothing to a blocked range, except
+# port 53 to the one private resolver the operator named, if any. The ranges
+# are jobs/fetch/guard.mjs's V4_BLOCKED, kept in step by hand: unspecified,
+# private, CGNAT, loopback, link-local (cloud metadata lives there),
+# benchmarking, multicast, reserved. 172.16.0.0/12 covers the other docker
+# bridges, charter-home included.
+forward=()
+[ -z "$dns" ] || forward+=("-i $br -d $dns -p udp --dport 53 -j ACCEPT" "-i $br -d $dns -p tcp --dport 53 -j ACCEPT")
+forward+=(
   "-i $br -d 0.0.0.0/8 -j DROP"
   "-i $br -d 10.0.0.0/8 -j DROP"
   "-i $br -d 100.64.0.0/10 -j DROP"
@@ -132,19 +138,21 @@ ordered iptables INPUT "${input[@]}"
 
 # IPv6, where ip6tables exists: the same shape. The ranges are guard.mjs's
 # wholesale-refused forms plus loopback, link-local, unique-local and
-# multicast. The guard lets a public NAT64 (64:ff9b::/96) through when the
-# embedded IPv4 is public; a firewall rule cannot read the embedded address,
-# so only the local-use NAT64 (64:ff9b:1::/48) is dropped, and IPv4-mapped
-# (::ffff:0:0/96) is dropped wholesale — a job reaching an IPv4 service uses
-# an IPv4 socket, which the rules above govern. Only in chains that exist:
-# this creates no ip6tables chain.
+# multicast. NAT64 (64:ff9b::/96 and the local-use 64:ff9b:1::/48) and
+# IPv4-mapped (::ffff:0:0/96) are dropped wholesale: a firewall rule cannot
+# read the embedded IPv4 to tell a public one from metadata, and a job
+# reaching an IPv4 service uses an IPv4 socket, which the rules above
+# govern. The DOCKER-USER chain is created if missing, as for IPv4: this
+# unit runs before docker, so waiting for dockerd to create it would leave
+# IPv6 forwarding unprotected on a fresh host (fail-open).
 if command -v ip6tables >/dev/null 2>&1; then
-  forward6=(
-    "-i $br -p udp --dport 53 -j ACCEPT"
-    "-i $br -p tcp --dport 53 -j ACCEPT"
+  forward6=()
+  [ -z "$dns6" ] || forward6+=("-i $br -d $dns6 -p udp --dport 53 -j ACCEPT" "-i $br -d $dns6 -p tcp --dport 53 -j ACCEPT")
+  forward6+=(
     "-i $br -d ::/128 -j DROP"
     "-i $br -d ::1/128 -j DROP"
     "-i $br -d ::ffff:0:0/96 -j DROP"
+    "-i $br -d 64:ff9b::/96 -j DROP"
     "-i $br -d 64:ff9b:1::/48 -j DROP"
     "-i $br -d 100::/64 -j DROP"
     "-i $br -d 2001::/32 -j DROP"
@@ -155,11 +163,8 @@ if command -v ip6tables >/dev/null 2>&1; then
     "-i $br -d fc00::/7 -j DROP"
     "-i $br -d ff00::/8 -j DROP"
   )
-  if ip6tables -S DOCKER-USER >/dev/null 2>&1; then
-    ordered ip6tables DOCKER-USER "${forward6[@]}"
-  else
-    echo "charter-job-net: no ip6tables DOCKER-USER chain, IPv6 forwarding drops skipped"
-  fi
+  user_chain ip6tables
+  ordered ip6tables DOCKER-USER "${forward6[@]}"
   ordered ip6tables INPUT \
     "-i $br -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT" \
     "-i $br -j DROP"
