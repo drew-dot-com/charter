@@ -298,6 +298,13 @@ test('an SSH address that never appears stops after the rent, without paying the
   assert.equal(ev.receiptCheck.ok, false);
 });
 
+test('an SSH address that is not a usable login stops after the rent, without paying the extension', async () => {
+  const r = await run({ scenario: 'bad-ssh' });
+  assert.equal(r.code, 1);
+  assert.deepEqual(paidCalls(r).map((c) => c.tool), ['charter_rent_home']);
+  assert.match(r.err, /not a usable login; the extension was not paid/);
+});
+
 test('a refused rent stops the run and pays nothing more', async () => {
   const r = await run({ scenario: 'rent-refused' });
   assert.equal(r.code, 1);

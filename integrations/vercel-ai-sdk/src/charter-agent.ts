@@ -299,8 +299,15 @@ export async function runCharterAgent(opts: AgentOptions): Promise<RentResult | 
           if (r.refused || r.json === null) return r.text; // free; a 429 or a blip is worth another read
           const l = r.json.lease ?? {};
           if (l.state === 'done' || l.state === 'closed') return stopRun(`the lease is ${String(l.closedReason ?? l.state)}; the extension was not paid`);
+          // charter-mcp still shows host/port/user when the host's address is not a usable login;
+          // only its `how` line says so. Paying the extension on that would buy another hour of a
+          // home nobody can log into, so stop here, as the OpenAI Agents example does.
+          const how = typeof l.ssh?.how === 'string' ? l.ssh.how : '';
+          if (l.ssh?.host && !(how.startsWith('Plain SSH:') || how.startsWith('The host is an onion address'))) {
+            return stopRun('the lease shows an SSH address that is not a usable login; the extension was not paid');
+          }
           if (l.ssh?.host) {
-            s.ssh = { host: String(l.ssh.host), port: Number(l.ssh.port), user: String(l.ssh.user), how: String(l.ssh.how) };
+            s.ssh = { host: String(l.ssh.host), port: Number(l.ssh.port), user: String(l.ssh.user), how };
             if (typeof l.paidThrough === 'string') s.paidThrough = l.paidThrough;
             log(`lease: ssh published (${s.ssh.how})`);
           } else {

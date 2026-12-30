@@ -67,7 +67,14 @@ server.registerTool('charter_lease', { description: 'Free. The state of a lease.
       paidIntervals: counted ? 2 : 1,
       paidThrough: counted ? '2026-12-14T14:00:00Z' : '2026-12-14T13:00:00Z',
       minutesLeft: 59,
-      ...(published ? { ssh: { host: '192.0.2.10', port: 22000, user: 'tenant', how: 'Plain SSH: ssh -p 22000 tenant@192.0.2.10' } } : {}),
+      ...(published
+        ? {
+            ssh:
+              scenario === 'bad-ssh'
+                ? { host: '-oProxyCommand=x', port: 22, user: 'tenant', how: 'The host sent an address that is not a valid ssh login, so no command is given. Do not build one from it.' }
+                : { host: '192.0.2.10', port: 22000, user: 'tenant', how: 'Plain SSH: ssh -p 22000 tenant@192.0.2.10' },
+          }
+        : {}),
       outputParts: 0,
     },
   });
