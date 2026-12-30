@@ -176,10 +176,12 @@ export function homeWebHandler(deps: HomeWebDeps): RequestListener {
         // of the answer it stands for). The length is dropped, as the Rattle host drops it, and
         // nothing is piped: kept, Node ends the answer with none of that length, and bytes the
         // home sent after the head are no answer either, so the visitor got no answer at all.
-        if (answer.statusCode === 204 || answer.statusCode === 304) {
+        const status = answer.statusCode ?? 502;
+        if ((status >= 100 && status < 200) || status === 204 || status === 304) {
           delete headers['content-length'];
           delete headers['transfer-encoding'];
-          res.writeHead(answer.statusCode, headers);
+          answer.on('error', () => undefined);
+          res.writeHead(status, headers);
           res.end();
           up.destroy();
           return;
