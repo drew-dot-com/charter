@@ -1927,3 +1927,32 @@ test('a re-open whose rent challenge rose above the approved price after the lis
   assert.equal(r.door.homes.get(homeId)!.leaseId, leaseId, 'no lease was opened at the raised price');
   assert.equal(r.door.a(id).hoursPaid, 0);
 });
+
+test('a re-open whose rent challenge rose above the credit held, though still under the approved price, pays nothing', async () => {
+  const r = rig();
+  const { id, homeId, leaseId } = r.door.home({}, { state: 'closed' });
+  // The listing asks 5000 and the credit held is exactly that one tick; the person approved up to
+  // 7000. By the rent the door's challenge is 6000 (the host raised its price after the listing
+  // read). Signing up to the approved price would pay 6000 against 5000 of credit and floor the
+  // credit to 0, leaving the biller's wallet to carry the 1000 difference for good; the sign is
+  // capped at the credit held, so the challenge answers 402 and the next cycle pulls for the
+  // new price first.
+  r.door.offer = { ...r.door.offer, tickPrice: '5000' };
+  r.state.entries[id] = { allowanceId: id, creditMicro: '5000' };
+  r.door.onPay = (path, _json, maxMicro) => {
+    if (path !== '/v1/rent') return undefined;
+    if (maxMicro !== undefined && maxMicro < 6000n) return { status: 402, body: { error: 'payment_required' } };
+    const newLease = '99'.repeat(16);
+    const paidThrough = r.clock.t + HOUR;
+    r.door.leases.set(newLease, { state: 'running', paidIntervals: 1, paidThrough });
+    r.door.homes.get(homeId)!.leaseId = newLease;
+    return { status: 200, body: { leaseId: newLease, state: 'running', paidIntervals: 1, paidThrough }, paid: 6000n };
+  };
+  await r.run();
+  const rents = r.door.pays.filter((p) => p.path === '/v1/rent');
+  assert.equal(rents.length, 1);
+  assert.equal(rents[0]!.maxMicro, 5000n, 'the rent sign is capped at the credit held');
+  assert.equal(r.credit(id), '5000', 'no credit was spent above what was held');
+  assert.equal(r.door.homes.get(homeId)!.leaseId, leaseId, 'no lease was opened above the credit held');
+  assert.equal(r.door.a(id).hoursPaid, 0);
+});

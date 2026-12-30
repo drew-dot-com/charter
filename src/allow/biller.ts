@@ -838,10 +838,15 @@ class One {
     this.save();
     let a: Answer;
     try {
-      // Capped at the approved price, not just checked against the listing: the door prices the rent
-      // from its offers as they stand when the call lands, and a price that rose since the listing read
-      // must sign nothing of the person's credit.
-      a = await this.d.door.pay('/v1/rent', { offerId, home: { sshKeys: this.a.sshKeys, image: this.a.image } }, approved);
+      // Capped at the approved price and at the credit held, not just checked against the listing:
+      // the door prices the rent from its offers as they stand when the call lands, and a price that
+      // rose since the listing read must sign nothing above what the person approved, and nothing
+      // above the credit pulled for it either -- haveCredit ensured only the listing's tick, so a
+      // rise still under the approved price could otherwise be paid past the credit held and the
+      // difference carried by this wallet for good. A challenge above the cap answers 402, backs
+      // off, and the next cycle pulls for the new price first.
+      const cap = this.credit < approved ? this.credit : approved;
+      a = await this.d.door.pay('/v1/rent', { offerId, home: { sshKeys: this.a.sshKeys, image: this.a.image } }, cap);
     } catch (e) {
       this.e.nextReadAt = this.t + BACKOFF_MS;
       this.save();
