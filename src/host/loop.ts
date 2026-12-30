@@ -42,6 +42,12 @@ export interface LoopDeps {
   intervalMs?: number;
   /** Home ids whose onion conf this process has written. Created on first use. */
   published?: Set<string>;
+  /**
+   * Homes whose lease is written closed but whose box is not yet removed (a count, so two closes of one
+   * home do not clear each other). Shared with the open handler, which answers `home_in_use` for one:
+   * the old box still holds the home's port, so a new lease would only fail its first start.
+   */
+  closing?: Map<string, number>;
   /** When a failed onion publish was last tried, per home. Created on first use. */
   publishTriedAt?: Map<string, number>;
   /**
@@ -142,12 +148,25 @@ async function releaseHome(deps: LoopDeps, l: Lease, now: number): Promise<void>
  * cannot start on tick 0 is released the same way; that tick never settles, so it closes unpaid.
  */
 export async function closeAndStop(deps: LoopDeps, l: Lease, reason: NonNullable<Lease['closedReason']>, now: number): Promise<void> {
-  if (isHome(l) && l.homeId && l.paidIntervals > 0 && !heldByOther(deps, l.id, l.homeId)) {
-    markPaidClosed(deps, l.homeId, now);
+  const homeId = isHome(l) ? l.homeId : undefined;
+  const closing = (deps.closing ??= new Map());
+  // Counted before the lease is written closed, so no open can slip between the two and take the home
+  // while its old box (and its port) is still being removed.
+  if (homeId) closing.set(homeId, (closing.get(homeId) ?? 0) + 1);
+  try {
+    if (homeId && l.paidIntervals > 0 && !heldByOther(deps, l.id, homeId)) {
+      markPaidClosed(deps, homeId, now);
+    }
+    const closed = close(deps, l, reason);
+    await stop(deps, l.id);
+    if (isHome(closed)) await releaseHome(deps, closed, now);
+  } finally {
+    if (homeId) {
+      const left = (closing.get(homeId) ?? 1) - 1;
+      if (left > 0) closing.set(homeId, left);
+      else closing.delete(homeId);
+    }
   }
-  const closed = close(deps, l, reason);
-  await stop(deps, l.id);
-  if (isHome(closed)) await releaseHome(deps, closed, now);
 }
 
 /**

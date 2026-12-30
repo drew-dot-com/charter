@@ -29,6 +29,8 @@ export interface HostDeps {
   homes?: HomeStore;
   /** The loop's set of published homes, shared so a release here clears it there. */
   published?: Set<string>;
+  /** The loop's count of homes being closed (box not yet removed), shared so an open of one is `home_in_use`. */
+  closing?: Map<string, number>;
   /** charter-core for kind 10, paid time, by CHARTER_CORE_PAID (`paidCore` in paid-rule.ts). Absent while off. */
   paid?: Pick<ServiceCore, 'mode' | 'ruled'>;
 }
@@ -91,7 +93,7 @@ export function openHandler(deps: HostDeps): express.RequestHandler {
     if (home) {
       const homes = store.all().filter((l) => isLive(l) && isHome(l));
       // One disk, one box: a second lease on the same keys would mount it twice.
-      if (homes.some((l) => l.homeId === lease.homeId) || store.all().some((l) => l.homeId === lease.homeId && boxLeft(l))) return refuse('home_in_use');
+      if (homes.some((l) => l.homeId === lease.homeId) || store.all().some((l) => l.homeId === lease.homeId && boxLeft(l)) || deps.closing?.has(lease.homeId!)) return refuse('home_in_use');
       if (homes.filter(holdsSlot).length >= maxHomes) return refuse('busy');
     }
     if (live() >= maxLeases) return refuse('busy');
@@ -226,7 +228,7 @@ export function tickHandler(deps: HostDeps): express.RequestHandler {
       } catch {
         // The 409 below settles nothing, so tick 0 was never paid: close the lease as it was before
         // the tick, so a never-paid home is removed instead of kept as paid.
-        const loopDeps = { store, runner, now, log, ...(deps.homes ? { homes: deps.homes } : {}), ...(deps.published ? { published: deps.published } : {}) };
+        const loopDeps = { store, runner, now, log, ...(deps.homes ? { homes: deps.homes } : {}), ...(deps.published ? { published: deps.published } : {}), ...(deps.closing ? { closing: deps.closing } : {}) };
         await closeAndStop(loopDeps, lease, 'boot_failed', now());
         return void res.status(409).json({ error: 'not_running' });
       }
@@ -296,7 +298,7 @@ export async function undoTick(deps: HostDeps, before: Lease): Promise<void> {
     const { paidThrough: _paid, ...rest } = cur;
     const unpaid: Lease = { ...rest, paidIntervals: before.paidIntervals };
     log(`tick ${before.paidIntervals} of ${before.id} did not settle: the lease is stopped and closed unpaid`);
-    const loopDeps = { store, runner, now, log, ...(deps.homes ? { homes: deps.homes } : {}), ...(deps.published ? { published: deps.published } : {}) };
+    const loopDeps = { store, runner, now, log, ...(deps.homes ? { homes: deps.homes } : {}), ...(deps.published ? { published: deps.published } : {}), ...(deps.closing ? { closing: deps.closing } : {}) };
     await closeAndStop(loopDeps, unpaid, 'missed_tick', now());
     return;
   }

@@ -11,6 +11,7 @@ import { RunnerError, type Runner } from './runner.js';
 import { hostHttpApp } from './http.js';
 import { OUTPUT_PART_BYTES } from './server.js';
 import { LeaseStore } from './store.js';
+import { closeAndStop } from './loop.js';
 import { HomeError, HomeStore } from './homes.js';
 
 const OFFER: Offer = {
@@ -50,12 +51,13 @@ const DOOR = privateKeyToAccount(('0x' + '11'.repeat(32)) as `0x${string}`);
  * the door calls them: signed. `post` and `get` take the handler's short names (`/open`, `/tick` with the lease
  * id in the body, `/leases/...`) and send them to the app's routes.
  */
-async function setup(over: Partial<Runner> = {}, maxLeases?: number, maxHomes?: number, homes?: HomeStore, log: (m: string) => void = () => undefined) {
+async function setup(over: Partial<Runner> = {}, maxLeases?: number, maxHomes?: number, homes?: HomeStore, log: (m: string) => void = () => undefined, closing?: Map<string, number>) {
   const store = new LeaseStore();
   const { r, calls } = fakeRunner(over);
   const app = hostHttpApp({
     store, runner: r, offer: OFFER, now: () => T0, log,
     ...(homes ? { homes } : {}),
+    ...(closing ? { closing } : {}),
     ...(maxLeases === undefined ? {} : { maxLeases }),
     ...(maxHomes === undefined ? {} : { maxHomes }),
     door: () => DOOR.address, origin: () => ORIGIN, tickGate: stubGate(() => OFFER.tickPrice), offerJson: () => ({}),
@@ -79,7 +81,7 @@ async function setup(over: Partial<Runner> = {}, maxLeases?: number, maxHomes?: 
   const get = async (_url: string, path: string) => answer(await send('GET', `/v1${path}`));
   const urls = { open: '', tick: '', status: '' };
   const done = () => void server.close();
-  return { store, calls, urls, post, get, send, done };
+  return { store, calls, urls, post, get, send, done, r };
 }
 
 async function opened(t: Awaited<ReturnType<typeof setup>>): Promise<string> {
@@ -449,6 +451,32 @@ test('the same keys under the two home images are one home: the second open is h
     const second = await t.post(t.urls.open, '/open', { job: homeJob(keys, 'charter-hermes') });
     assert.equal(second.body.closedReason, 'home_in_use');
     assert.equal(created.length, 1);
+  } finally {
+    t.done();
+  }
+});
+
+test('re-opening a home while its closed lease\'s box is still being removed is home_in_use, not a boot failure', async () => {
+  let releaseStop!: () => void;
+  const stopGate = new Promise<void>((r) => (releaseStop = r));
+  const closing = new Map<string, number>();
+  const t = await setup(homeRunner([], { stop: async () => void (await stopGate) }), 5, 2, undefined, () => undefined, closing);
+  try {
+    const first = await t.post(t.urls.open, '/open', { job: HOME });
+    assert.equal(first.body.state, 'awaiting_first_tick');
+    const ticked = await t.post(t.urls.tick, '/tick', { leaseId: first.body.leaseId, index: 0 });
+    assert.equal(ticked.status, 200);
+    // The loop writes the lease closed, then docker rm of its box takes a while: the port is still held.
+    const closingP = closeAndStop({ store: t.store, runner: t.r, now: () => T0, closing }, t.store.get(first.body.leaseId)!, 'missed_tick', T0);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(t.store.get(first.body.leaseId)!.state, 'closed');
+    const during = await t.post(t.urls.open, '/open', { job: HOME });
+    assert.deepEqual(during.body, { leaseId: during.body.leaseId, state: 'closed', closedReason: 'home_in_use' });
+    releaseStop();
+    await closingP;
+    assert.equal(closing.size, 0);
+    const after = await t.post(t.urls.open, '/open', { job: HOME });
+    assert.equal(after.body.state, 'awaiting_first_tick');
   } finally {
     t.done();
   }
