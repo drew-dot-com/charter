@@ -232,6 +232,29 @@ test('many opens at once for the last places: each place goes to one', { skip, t
   assert.equal(w.charged(), 1);
 });
 
+test('a lease id spelled with a readable escape: the TypeScript host answers it, and the host in Rattle does not have it', { skip, timeout: 60_000 }, async (t) => {
+  for (const kind of KINDS) {
+    const w = await World.make(t, HOUR);
+    await w.start(kind);
+    const { json } = await w.open(python());
+    assert.equal(json.state, 'awaiting_first_tick', JSON.stringify(json) + w.errors);
+    const id = json.leaseId as string;
+    // The first character of the id, written as the escape that reads as it, signed as sent.
+    // An escape that can't be read, such as %zz, is already a known difference; this one can.
+    const spelled = `%${id.charCodeAt(0).toString(16)}${id.slice(1)}`;
+    const got = await w.ask('GET', `/v1/leases/${spelled}`);
+    if (kind === 'theirs') {
+      assert.equal(got.status, 200, JSON.stringify(got) + w.errors);
+      assert.equal(got.json.lease.id, id, JSON.stringify(got) + w.errors);
+    } else {
+      assert.deepEqual([got.status, got.json], [404, { error: 'not_found' }], w.errors);
+    }
+    // As written, both hosts have the lease.
+    assert.equal((await w.ask('GET', `/v1/leases/${id}`)).status, 200, w.errors);
+    await w.kill();
+  }
+});
+
 test('two ticks at once with one index: one is credited, and none is charged for nothing', { skip, timeout: 60_000 }, async (t) => {
   const w = await World.make(t, HOUR);
   await w.start('ours');

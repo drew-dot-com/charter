@@ -598,6 +598,7 @@ The TypeScript host has no limit of connections, so there slow strangers keep no
 | A body that is no JSON, in a request without the headers of the door, `x-charter-door-sig` and `x-charter-door-ts`, once each and in their form | 400 | 401, and the body is not waited for |
 | A path in capitals or with a slash at the end, such as `/V1/Offer` and `/v1/health/` | Taken | 404 |
 | A lease's path with an escape that can't be read, such as `%zz` | 400 | Judged as any other: 401, or 404 for the door |
+| A lease's id spelled with an escape that can be read, such as `%61` for its first character | The lease is answered, as if the id were written plainly | 404: a path is taken only as it is written |
 
 `DIFFERENT` in each test has the same lists. No other difference is known, but for those of the server and of HTTP heads, above.
 
