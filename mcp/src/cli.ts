@@ -169,6 +169,8 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
         const wait = waitOf(flags);
         const referral = referralOf(flags);
         const script = rest[0] === '-' ? await io.readStdin() : io.readFile(rest[0]!);
+        if (script.length === 0) throw new UsageError('run-python takes a script that is not empty');
+        if (new TextEncoder().encode(script).length > 8192) throw new UsageError('run-python takes a script of 8192 bytes at most');
         return ok(await io.actions().runPython(script, wait, referral));
       }
       case 'run-rattle': {
