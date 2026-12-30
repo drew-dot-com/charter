@@ -144,6 +144,10 @@ function referralOf(flags: Record<string, string>): string | undefined {
 
 /** What exec, put and get all take. */
 const HOME_FLAGS = ['identity', 'accept-host-key'];
+function checkHomePath(path: string): void {
+  if (path === '' || /[\u0000-\u001f\u007f]/.test(path) || new TextEncoder().encode(path).length > 4096) throw new UsageError('the path in the home is not empty, holds no control character and is at most 4096 bytes');
+}
+
 const homeOpts = (flags: Record<string, string>) => ({
   person: true,
   ...(flags.root ? { user: 'root' as const } : {}),
@@ -214,12 +218,14 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'put': {
         const { rest, flags } = parse(args, HOME_FLAGS, ['executable', 'root']);
         if (rest.length !== 3) throw new UsageError('put takes a leaseId, one file (or - for stdin) and its path in the home');
+        checkHomePath(rest[2]!);
         const from = rest[1] === '-' ? { content: await io.readStdin() } : { localPath: rest[1]! };
         return ok(await io.actions().homePut(rest[0]!, { path: rest[2]!, ...from, ...(flags.executable ? { executable: true } : {}), ...homeOpts(flags) }));
       }
       case 'get': {
         const { rest, flags } = parse(args, HOME_FLAGS, ['overwrite', 'root']);
         if (rest.length !== 2 && rest.length !== 3) throw new UsageError('get takes a leaseId, a path in the home and, to save it, a file here');
+        checkHomePath(rest[1]!);
         return ok(await io.actions().homeGet(rest[0]!, { path: rest[1]!, ...(rest[2] !== undefined ? { localPath: rest[2] } : {}), ...(flags.overwrite ? { overwrite: true } : {}), ...homeOpts(flags) }));
       }
       case 'lease': {
