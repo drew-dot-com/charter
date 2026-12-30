@@ -73,7 +73,7 @@ interface MbOpts {
   ownPosts?: string[];
   byPost?: Record<string, MbComment[]>;
   commentsFail?: (postId: string) => Error | undefined;
-  alive?: (replyId: string) => boolean;
+  alive?: (replyId: string) => boolean | undefined;
   onComment?: () => void;
   commentFail?: () => Error | undefined;
   markReadFail?: (postId: string) => Error | undefined;
@@ -418,6 +418,19 @@ test('a removed reply raises the streak; two in a row halt', async () => {
   assert.notEqual(s.haltedAt, undefined);
   assert.equal(t.kill.get().paused, true);
   assert.equal(t.mb.calls.home, 0, 'the halt ends the tick');
+});
+
+test('an inconclusive removed check marks the reply checked without touching the streak', async () => {
+  const t = setup({ byPost: { p1: [comment()] }, alive: () => undefined });
+  t.store.update((s) => {
+    s.removedStreak = 1;
+    s.sent.push({ postId: 'p1', commentId: 'cA', replyId: 'rA', at: NOW - 5 * 60_000, checked: false });
+  });
+  await t.tick();
+  const s = t.store.get();
+  assert.equal(s.sent[0].checked, true);
+  assert.equal(s.removedStreak, 1, 'neither counted as removed nor reset');
+  assert.equal(s.haltedAt, undefined);
 });
 
 test('a live reply resets the removed streak; at most five rows are checked a tick', async () => {

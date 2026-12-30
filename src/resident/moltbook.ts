@@ -201,6 +201,11 @@ export class MoltbookClient {
   }
 
   async comments(postId: string): Promise<MbComment[]> {
+    return (await this.commentsRead(postId)).comments;
+  }
+
+  /** The comments read, and whether the page cap cut the read short while the API still had more. */
+  private async commentsRead(postId: string): Promise<{ comments: MbComment[]; truncated: boolean }> {
     const out: MbComment[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < MAX_PAGES; page++) {
@@ -208,10 +213,10 @@ export class MoltbookClient {
       const { body } = await this.call('GET', `/posts/${encodeURIComponent(postId)}/comments?${qs}`);
       flatten(body.comments, postId, out);
       const next = str(body.next_cursor);
-      if (body.has_more !== true || !next) break;
+      if (body.has_more !== true || !next) return { comments: out, truncated: false };
       cursor = next;
     }
-    return out;
+    return { comments: out, truncated: true };
   }
 
   /** The newest posts of one submolt, newest first. */
@@ -275,11 +280,15 @@ export class MoltbookClient {
     return body.success === true;
   }
 
-  /** false when the comment is gone, deleted or flagged spam. */
-  async commentAlive(postId: string, commentId: string): Promise<boolean> {
-    const all = await this.comments(postId);
-    const c = all.find((x) => x.id === commentId);
-    return !!c && !c.isDeleted && !c.isSpam;
+  /**
+   * false when the comment is gone, deleted or flagged spam; undefined when the read was cut short by the
+   * page cap and the comment was not in the pages read, so it may still sit past them.
+   */
+  async commentAlive(postId: string, commentId: string): Promise<boolean | undefined> {
+    const { comments, truncated } = await this.commentsRead(postId);
+    const c = comments.find((x) => x.id === commentId);
+    if (!c) return truncated ? undefined : false;
+    return !c.isDeleted && !c.isSpam;
   }
 
   async markRead(postId: string): Promise<void> {

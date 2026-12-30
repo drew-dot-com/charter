@@ -215,6 +215,17 @@ test('commentAlive is false when gone, deleted or spam', async () => {
   assert.equal(await new MoltbookClient('k', spam.fn).commentAlive('p', 'c1'), false);
 });
 
+test('commentAlive is inconclusive when the reply may sit past the pages read', async () => {
+  const busy = fake([{ body: { comments: [rawComment('other')], has_more: true, next_cursor: 'x' } }]);
+  assert.equal(await new MoltbookClient('k', busy.fn).commentAlive('p', 'c1'), undefined);
+  assert.equal(busy.calls.length, 10);
+  const found = fake([
+    ...Array.from({ length: 9 }, () => ({ body: { comments: [rawComment('other')], has_more: true, next_cursor: 'x' } })),
+    { body: { comments: [rawComment('c1')], has_more: true, next_cursor: 'x' } },
+  ]);
+  assert.equal(await new MoltbookClient('k', found.fn).commentAlive('p', 'c1'), true);
+});
+
 test('the key is scrubbed from server error text', async () => {
   const { fn } = fake([{ status: 401, body: { error: 'bad key sekret-123 and sekret-123 again' } }]);
   await assert.rejects(new MoltbookClient('sekret-123', fn).home(), (e: unknown) => {
