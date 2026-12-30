@@ -184,6 +184,14 @@ test('a command typed wrong is refused with exit 2 before any action runs', asyn
     ['sleep', ID, '--wakeat', '1'],
     ['wake'],
     ['wake', ID, '--wake-in', '1h'],
+    ['run-python', 'a\nb.py'],
+    ['run-rattle', 'crate\tx'],
+    ['rent-home', 'keys\n.pub'],
+    ['put', ID, 'a\nb.txt', 'x.txt'],
+    ['get', ID, 'x.txt', 'a\nb.txt'],
+    ['publish', 'site\nx', '--lease', ID],
+    ['pitch', '--name', 'Ada', '--keys', 'k\n.pub', '--pitch-file', 'p.txt'],
+    ['grant', '--id', 'g1', '--token-file', 't\n.txt'],
   ]) {
     const r = await cli(argv, t.i);
     assert.equal(r.code, 2, argv.join(' '));
