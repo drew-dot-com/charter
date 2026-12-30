@@ -170,6 +170,25 @@ test('merge keeps links, modes and times, and moves a read-only folder', (t) => 
   assert.equal(read(d, 'to/mixed/ro/g'), 'y');
 });
 
+test('merge puts the restored folder mode on a folder that is already there', (t) => {
+  const d = tmp(t);
+  put(join(d, 'from'), { 'private/key': 'k', 'sealed/key': 'k', 'standing/key': 'k' });
+  put(join(d, 'to'), { 'private/.keep': '', 'sealed/.keep': '', 'standing/.keep': '' });
+  chmodSync(join(d, 'from/private'), 0o700);
+  chmodSync(join(d, 'to/private'), 0o755);
+  chmodSync(join(d, 'from/sealed'), 0o555);
+  chmodSync(join(d, 'to/sealed'), 0o755);
+  chmodSync(join(d, 'from/standing'), 0o700);
+  chmodSync(join(d, 'to/standing'), 0o555);
+  const r = mergeInto(join(d, 'from'), join(d, 'to'));
+  assert.deepEqual(r.kept, []);
+  assert.equal(read(d, 'to/private/key'), 'k');
+  assert.equal(statSync(join(d, 'to/private')).mode & 0o777, 0o700);
+  assert.equal(statSync(join(d, 'to/sealed')).mode & 0o777, 0o555);
+  assert.equal(read(d, 'to/standing/key'), 'k');
+  assert.equal(statSync(join(d, 'to/standing')).mode & 0o777, 0o700);
+});
+
 // --- backup and restore, with a stand-in for restic
 
 const DAY = 86_400_000;
