@@ -304,7 +304,7 @@ test('a public home\'s lease view says plain SSH', async () => {
   assert.equal(view.ssh?.how, 'Plain SSH: ssh -p 22003 tenant@37.27.86.235');
 });
 
-test('a lease view gives no ssh command for an address that is not a valid login', async () => {
+test('a lease view repeats no way in for an address that is not a valid login', async () => {
   const onion = 'x'.repeat(56) + '.anyone';
   const bad = [
     { host: '-oProxyCommand=sh', port: 22003, user: 'tenant' },
@@ -332,9 +332,8 @@ test('a lease view gives no ssh command for an address that is not a valid login
   for (const ssh of bad) {
     const d = fake({ [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals: 1, access: { ssh } } } } });
     const { view } = await lease(d, ID);
-    assert.match(view.ssh!.how, /not a valid ssh login/, JSON.stringify(ssh));
-    assert.ok(!view.ssh!.how.includes(String(ssh.host)), `no value repeated: ${JSON.stringify(ssh)}`);
-    assert.ok(!view.ssh!.how.includes(String(ssh.port)), `no port repeated: ${JSON.stringify(ssh)}`);
+    assert.equal(view.ssh, undefined, `no refused way in repeated: ${JSON.stringify(ssh)}`);
+    assert.ok(!JSON.stringify(view).includes(String(ssh.host)), `no host repeated: ${JSON.stringify(ssh)}`);
   }
   assert.equal(sshHow({ host: 'box.example.com', port: 22003, user: 'tenant' }), 'Plain SSH: ssh -p 22003 tenant@box.example.com');
   // A hex-looking label beside a real name is still a DNS name, not an inet_aton address.
@@ -360,6 +359,17 @@ test('a home\'s lease view keeps the https address and the onion way in the host
     const bad = fake({ [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals: 1, access: { ...access, http: { url, port: 8080 } } } } } });
     const { view: v } = await lease(bad, ID);
     assert.equal(v.http, undefined, `no https address repeated: ${String(url)}`);
+  }
+  for (const badOnion of [
+    { host: '37.27.86.235', port: 22003, user: 'tenant' },
+    { host: onion, port: 2222, user: 'tenant' },
+    { host: onion, port: 22, user: 'root' },
+    { host: '-oProxyCommand=sh', port: 22, user: 'tenant' },
+  ]) {
+    const d2 = fake({ [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals: 1, access: { ssh: access.ssh, onion: badOnion } } } } });
+    const { view: v2 } = await lease(d2, ID);
+    assert.equal(v2.onion, undefined, `no refused onion repeated: ${JSON.stringify(badOnion)}`);
+    assert.equal(v2.ssh?.host, access.ssh.host);
   }
   const plain = fake({ [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals: 1, access: { ssh: access.ssh } } } } });
   const { view: p } = await lease(plain, ID);
