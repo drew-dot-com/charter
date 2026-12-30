@@ -181,6 +181,10 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'fetch': {
         const { rest, flags } = parse(args, ['wait', 'referral']);
         if (rest.length < 1) throw new UsageError('fetch takes one to five URLs');
+        for (const u of rest) {
+          const url = URL.canParse(u) ? new URL(u) : undefined;
+          if (url && (url.username !== '' || url.password !== '')) throw new UsageError('fetch takes URLs with no username or password in them');
+        }
         const wait = waitOf(flags);
         const referral = referralOf(flags);
         return ok(await io.actions().fetchPages(rest, wait, referral));
