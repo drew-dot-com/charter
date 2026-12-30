@@ -530,7 +530,8 @@ No contract says that the leases are counted rightly, when a lease is due, when 
 **What is only tested** (`src/rattle-host/`):
 
 - `admit.test.ts`: about 100 requests, sent as the same bytes to both hosts, and 5,000 random ones to the rule alone on both sides. Either both say
-  the same, or the request is in a table below and Rattle refuses it. In none did Rattle let in what the TypeScript host refuses.
+  the same, or the request is in a table below and Rattle refuses it. In none but one did Rattle let in what the TypeScript host refuses:
+  a body in chunks whose `Transfer-Encoding` ends in a tab, below.
 - `config.test.ts`: 10,000 random sets of variables. Either both refuse, or both give the same offer and the same settings, or
   the difference is in a table below.
 - `paid-tick.test.ts` and `shared-records.test.ts`: under "A paid tick" and "The collector", below.
@@ -594,6 +595,7 @@ The TypeScript host has no limit of connections, so there slow strangers keep no
 | A POST with no body | Read as `{}` | 400 |
 | A body with a byte order mark, or that is not UTF-8, or has half of a surrogate pair, or is over 64 deep | Read | 400 |
 | A GET with a body | Read | 400 |
+| A body in chunks, with a tab after `chunked` in `Transfer-Encoding` | 400, before its handler | Taken |
 | A signature with `s` in the upper half, with `v` as 0 or 1, or in capitals | Taken | 401 |
 | A body that is no JSON, in a request without the headers of the door, `x-charter-door-sig` and `x-charter-door-ts`, once each and in their form | 400 | 401, and the body is not waited for |
 | A path in capitals or with a slash at the end, such as `/V1/Offer` and `/v1/health/` | Taken | 404 |

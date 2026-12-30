@@ -30,6 +30,8 @@ interface Sent {
   body: Buffer;
   /** The body goes in chunks, of 5 bytes. */
   isChunked?: boolean;
+  /** How `chunked` is spelled in the head, when it is not spelled plainly. */
+  chunkedAs?: string;
 }
 
 /** The two headers that the door sends for a request. What is signed can be another than what is sent. */
@@ -50,7 +52,7 @@ async function get(now: number, o: { signed?: Parameters<typeof signature>[1]; h
 }
 
 const headOf = (it: Sent): Buffer => {
-  const length = it.isChunked ? ['Transfer-Encoding: chunked'] : it.method === 'POST' || it.body.length > 0 ? [`Content-Length: ${it.body.length}`] : [];
+  const length = it.isChunked ? [`Transfer-Encoding: ${it.chunkedAs ?? 'chunked'}`] : it.method === 'POST' || it.body.length > 0 ? [`Content-Length: ${it.body.length}`] : [];
   return Buffer.from([`${it.method} ${it.path} HTTP/1.1`, 'Host: a', 'Connection: close', ...it.headers, ...length, '', ''].join('\r\n'), 'latin1');
 };
 function wire(it: Sent): Buffer {
@@ -440,4 +442,26 @@ test('a request without the headers of the door is answered before its body is t
   // So 200 of them that never send a body keep nobody out.
   await Promise.all(Array.from({ length: 200 }, async () => early(t, port, await no(), 3)));
   assert.equal((await exchange(port, wire(await get(Date.now())))).status, 404);
+});
+
+test('a wake in chunks whose Transfer-Encoding ends in a tab: the TypeScript host refuses it, and the host in Rattle lets it in', { skip }, async (t) => {
+  const { theirs, ours } = await startHosts(t);
+  // Node answers a head it will not parse in plain text, which `exchange` would not read as JSON.
+  const statusOf = async (port: number, it: Sent): Promise<number> => {
+    const socket = connect(port, '127.0.0.1');
+    const parts: Buffer[] = [];
+    socket.on('data', (part: Buffer) => parts.push(part));
+    socket.write(wire(it));
+    await once(socket, 'close');
+    return Number(Buffer.concat(parts).toString().split(' ')[1]);
+  };
+  const ask = async (it: Sent): Promise<[number, number]> => [await statusOf(theirs.port, it), await statusOf(ours.port, it)];
+  const wake = { ...await post(Date.now(), '{}'), isChunked: true };
+  // Spelled plainly, with a space after it, or with a tab before it, both hosts let the door's wake in and find no lease.
+  for (const chunkedAs of ['chunked', 'chunked ', '\tchunked']) assert.deepEqual(await ask({ ...wake, chunkedAs }), [404, 404], JSON.stringify(chunkedAs));
+  // A tab after it is white space at the end of a field value, and here alone Rattle lets in what TypeScript refuses:
+  // Node will not parse the head, so its handler never sees the request.
+  for (const chunkedAs of ['chunked\t', 'chunked\t\t', 'chunked\t ']) assert.deepEqual(await ask({ ...wake, chunkedAs }), [400, 404], JSON.stringify(chunkedAs));
+  // Another spelling of the coding is refused by both.
+  for (const chunkedAs of ['chunked;foo', 'chunked,']) assert.deepEqual(await ask({ ...wake, chunkedAs }), [400, 400], JSON.stringify(chunkedAs));
 });
