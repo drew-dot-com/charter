@@ -192,6 +192,16 @@ test('a command typed wrong is refused with exit 2 before any action runs', asyn
   assert.deepEqual(t.calls, []);
 });
 
+test('a run-python script starting with a byte order mark reaches the action without it', async () => {
+  const t = io({ 'job.py': '\uFEFFprint(1)' }, '\uFEFFprint(2)');
+  assert.equal((await cli(['run-python', 'job.py'], t.i)).code, 0);
+  assert.equal((await cli(['run-python', '-'], t.i)).code, 0);
+  assert.deepEqual(t.calls, [
+    ['runPython', 'print(1)', undefined, undefined],
+    ['runPython', 'print(2)', undefined, undefined],
+  ]);
+});
+
 test('a failure in an action is one JSON error and exit 1', async () => {
   const t = io();
   (t.i.actions() as unknown as Record<string, unknown>).lease = async () => {
