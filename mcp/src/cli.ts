@@ -273,7 +273,9 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
           .split('\n')
           .map((l) => l.trim())
           .filter((l) => l && !l.startsWith('#'));
-        const p: Pitch = { name: flags.name, pitch: io.readFile(flags['pitch-file']).trim(), sshKeys };
+        const pitchText = io.readFile(flags['pitch-file']).trim();
+        if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(pitchText)) throw new UsageError('pitch --pitch-file takes text, with no control characters in it');
+        const p: Pitch = { name: flags.name, pitch: pitchText, sshKeys };
         if (flags.image !== undefined) p.image = flags.image as Pitch['image'];
         if (flags.link !== undefined) p.link = flags.link;
         if (flags['found-via'] !== undefined) p.foundVia = flags['found-via'];
