@@ -192,6 +192,15 @@ test('a command typed wrong is refused with exit 2 before any action runs', asyn
   assert.deepEqual(t.calls, []);
 });
 
+test('a pitch file holding control characters exits 2 before any action runs', async () => {
+  for (const pitch of ['hi\u0000there', 'hi\u001b[31mred']) {
+    const t = io({ 'keys.pub': 'ssh-ed25519 AAAA one\n', 'pitch.txt': pitch });
+    const r = await cli(['pitch', '--name', 'Ada', '--keys', 'keys.pub', '--pitch-file', 'pitch.txt'], t.i);
+    assert.equal(r.code, 2, r.out);
+    assert.deepEqual(t.calls, []);
+  }
+});
+
 test('a failure in an action is one JSON error and exit 1', async () => {
   const t = io();
   (t.i.actions() as unknown as Record<string, unknown>).lease = async () => {
