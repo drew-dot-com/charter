@@ -51,7 +51,8 @@ export interface SweepDeps {
 /**
  * Sends `balance - keep - reserve` when that is positive (`sweepAmount`). Returns the transaction hash, or null when nothing was
  * sent or the sweep failed (after an alert). In charge (kind 9) the program's yes comes between the amount and the transfer,
- * for that amount, and the balance is read again after it: lower than the one asked about, nothing is sent.
+ * for that amount, and the balance and the reserve are read again after it: a lower balance, or a reserve grown past
+ * what the sweep would leave behind, and nothing is sent.
  */
 export async function sweepOnce(d: SweepDeps): Promise<`0x${string}` | null> {
   if (d.before) {
@@ -88,6 +89,13 @@ export async function sweepOnce(d: SweepDeps): Promise<`0x${string}` | null> {
       }
       if (fresh < balance) {
         await d.alert(`sweep held: the balance fell from ${balance} to ${fresh} micro-USDC while charter-core was asked; nothing sent, tried again at the next sweep`).catch(() => undefined);
+        return null;
+      }
+      // Ticks paid in those seconds accrue referral shares too: the reserve the yes was asked about may have grown,
+      // and sending the old amount would leave the wallet under its float plus what referrers are now owed.
+      const owed = d.reserve?.() ?? 0n;
+      if (fresh - amount < d.keep + owed) {
+        await d.alert(`sweep held: what referrers are owed rose from ${reserve} to ${owed} micro-USDC while charter-core was asked; nothing sent, tried again at the next sweep`).catch(() => undefined);
         return null;
       }
     } else {

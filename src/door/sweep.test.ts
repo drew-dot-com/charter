@@ -99,3 +99,18 @@ test('a throwing before alerts and the sweep still sends', async () => {
   assert.match(t.alerts[0]!, /^referral /);
   assert.match(t.alerts[0]!, /payout rpc down/);
 });
+
+test('in charge, a reserve that grows while charter-core is asked holds the sweep', async () => {
+  const t = deps(20_000_000n);
+  let reserve = 3_000_000n;
+  const core = {
+    inCharge: true,
+    ask: () => undefined,
+    // A tick paid while the program answers accrues a referral share: owed rises, the balance does not fall.
+    decide: async () => { reserve = 4_500_000n; return true; },
+  };
+  assert.equal(await sweepOnce({ ...t.d, reserve: () => reserve, core }), null);
+  assert.deepEqual(t.sent, []);
+  assert.equal(t.alerts.length, 1);
+  assert.match(t.alerts[0]!, /owed rose from 3000000 to 4500000/);
+});
