@@ -188,6 +188,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'rent-home': {
         const { rest, flags } = parse(args, ['image', 'referral'], ['charter-key']);
         if (rest.length !== (flags['charter-key'] ? 0 : 1)) throw new UsageError('rent-home takes one file of SSH public keys, one a line, or --charter-key and no file');
+        if (rest[0] === '-') throw new UsageError('rent-home takes a file of SSH public keys, or --charter-key; - is not stdin here');
         const referral = referralOf(flags);
         if (rest.length === 0) return ok(await io.actions().rentHome(undefined, flags.image, referral));
         const keys = io
@@ -268,6 +269,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'pitch': {
         const { rest, flags } = parse(args, ['name', 'keys', 'pitch-file', 'image', 'link', 'found-via']);
         if (rest.length !== 0 || !flags.name || !flags.keys || !flags['pitch-file']) throw new UsageError('pitch takes --name, --keys <file> and --pitch-file <file>');
+        if (flags.keys === '-') throw new UsageError('pitch takes --keys <file> of SSH public keys; - is not stdin here');
         const sshKeys = io
           .readFile(flags.keys)
           .split('\n')
