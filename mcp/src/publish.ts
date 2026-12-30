@@ -179,9 +179,14 @@ export async function publishSite(io: PublishIo, dir: string, to: PublishTarget,
   const site = collectSite(dir);
   const r = await io.ssh(
     [
+      // No config of the caller's: it could forward their agent to a stranger's host, or send this elsewhere.
+      '-F', 'none',
       '-p', String(to.ssh.port),
       // No prompts: the caller may be an agent with no terminal.
       '-o', 'BatchMode=yes',
+      '-o', 'ForwardAgent=no',
+      '-o', 'ForwardX11=no',
+      '-o', 'ClearAllForwardings=yes',
       '-o', 'StrictHostKeyChecking=accept-new',
       ...(identity ? ['-i', identity, '-o', 'IdentitiesOnly=yes'] : []),
       '--', `tenant@${to.ssh.host}`, REMOTE_SCRIPT,
