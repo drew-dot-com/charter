@@ -57,6 +57,12 @@ test('parseSite: over the size cap or the file cap the whole site is too big', (
   assert.equal(parseSite(archive(many)), 'too_big');
 });
 
+test('parseSite: files that are never served do not count toward the caps', () => {
+  const git = Object.fromEntries(Array.from({ length: SITE_MAX_FILES + 1 }, (_, i) => [`.git/objects/${i}`, '']));
+  assert.deepEqual(files(parseSite(archive({ 'index.html': 'hi', ...git }))), { 'index.html': 'hi' });
+  assert.deepEqual(files(parseSite(archive({ 'index.html': 'hi', '.cache/big': Buffer.alloc(SITE_MAX_BYTES + 1) }))), { 'index.html': 'hi' });
+});
+
 test('parseSite: a cut or damaged archive throws, so it is never served as a whole site', () => {
   const tar = archive({ a: 'x'.repeat(2000) });
   assert.throws(() => parseSite(tar.subarray(0, 1024)));

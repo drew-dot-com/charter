@@ -154,13 +154,13 @@ pub fn read(tar: &[u8]) -> Result<Site, SiteBad> {
         if kind != b"0" && kind != b"\0" {
             continue;
         }
-        total = total.saturating_add(size);
-        count = count.saturating_add(1);
-        if count > MOST_FILES || total > MOST_BYTES {
-            return Err(SiteBad::TooBig);
-        }
         let mut file = File { prefix, name, data: Span { at, len: size }, mark: 0 };
         if let Some(path) = below_top(file.path(tar).as_str()) {
+            total = total.saturating_add(size);
+            count = count.saturating_add(1);
+            if count > MOST_FILES || total > MOST_BYTES {
+                return Err(SiteBad::TooBig);
+            }
             file.mark = mark_of(path);
             files.push(file);
         }
