@@ -42,6 +42,13 @@ test('open but with too little time left cannot be started', () => {
   assert.equal(canStart(week!, l, Date.UTC(2027, 0, 12) + 1), false);
 });
 
+test('a recurring bounty open with no place left this period cannot be started', () => {
+  const l = live(weekly({ slotsLeft: 0 }));
+  assert.equal(canStart(l.list[0]!, l, NOW), false);
+  assert.match(bountyFacts(l, 's', NOW)[1]!.text, /no place left this week.*4 January/);
+  assert.equal(bountyPost(OLD, ['weekly-fault'], l, 's', NOW), null);
+});
+
 test('facts say open, taken or full, and only the page when the door is silent', () => {
   const text = (o: Record<string, unknown>) => bountyFacts(live(one('a', o)), 's', NOW)[1]!.text;
   assert.match(text({}), /is open now.*1 place left.*14 January/);
