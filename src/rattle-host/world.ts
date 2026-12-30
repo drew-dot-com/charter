@@ -137,8 +137,11 @@ export class World {
   charged(): number { const file = recordFile(this.dataDir, ID); return existsSync(file) ? Number(BigInt((JSON.parse(readFileSync(file, 'utf8')) as Channel).chargedCumulativeAmount) / PRICE) : 0; }
 
   /** One signed request of the door's. */
-  async ask(method: 'GET' | 'POST', path: string, body?: unknown, through: typeof fetch = fetch): Promise<Got> {
-    const text = body === undefined ? '' : JSON.stringify(body);
+  ask(method: 'GET' | 'POST', path: string, body?: unknown, through: typeof fetch = fetch): Promise<Got> {
+    return this.askText(method, path, body === undefined ? '' : JSON.stringify(body), through);
+  }
+  /** The same, with the body as written, for a body that JSON.stringify can't make. */
+  async askText(method: 'GET' | 'POST', path: string, text: string, through: typeof fetch = fetch): Promise<Got> {
     const auth = await signDoorRequest(DOOR, ORIGIN, method, path, text, Date.now());
     const r = await through(through === fetch ? `http://127.0.0.1:${this.port}${path}` : ORIGIN + path, { method, headers: { ...auth, 'content-type': 'application/json' }, ...(method === 'POST' ? { body: text } : {}) });
     const receipt = r.headers.get('payment-response');

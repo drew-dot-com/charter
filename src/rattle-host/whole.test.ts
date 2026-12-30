@@ -232,6 +232,29 @@ test('many opens at once for the last places: each place goes to one', { skip, t
   assert.equal(w.charged(), 1);
 });
 
+test('an arg that comes twice, first with no string: the TypeScript host opens the lease, and the host in Rattle refuses it', { skip, timeout: 60_000 }, async (t) => {
+  for (const kind of KINDS) {
+    const w = await World.make(t, HOUR);
+    await w.start(kind);
+    // Of two members with one name the last counts, as JSON.parse keeps it, so the first
+    // SCRIPT here is no part of the job. The host in Rattle judges it all the same.
+    const twice = '{"job":{"image":"charter-job-python","args":{"SCRIPT":1,"SCRIPT":"print(1)"}}}';
+    const got = await w.askText('POST', '/v1/leases', twice);
+    if (kind === 'theirs') {
+      assert.equal(got.status, 200, JSON.stringify(got) + w.errors);
+      assert.equal(got.json.state, 'awaiting_first_tick', JSON.stringify(got) + w.errors);
+    } else {
+      assert.deepEqual([got.status, got.json], [400, { error: 'bad_request' }], w.errors);
+    }
+    // With the string first, the last counts there too, and both hosts refuse the job.
+    const last = '{"job":{"image":"charter-job-python","args":{"SCRIPT":"print(1)","SCRIPT":1}}}';
+    assert.deepEqual([(await w.askText('POST', '/v1/leases', last)).status], [400], w.errors);
+    // Written once, both hosts open it.
+    assert.equal((await w.open(python())).json.state, 'awaiting_first_tick', w.errors);
+    await w.kill();
+  }
+});
+
 test('two ticks at once with one index: one is credited, and none is charged for nothing', { skip, timeout: 60_000 }, async (t) => {
   const w = await World.make(t, HOUR);
   await w.start('ours');
