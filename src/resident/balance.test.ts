@@ -136,6 +136,22 @@ test('balanceTick picks the cheapest home per hour, not per tick', async () => {
   assert.match(t.sent[0]!, /71 hours/);
 });
 
+test('balanceTick prices the cheapest rentable home, not a full one', async () => {
+  const full: OfferLite = { offerId: 'f', tickPrice: '10000', intervalSeconds: 3600, images: [], home: { diskGiB: 10, slots: 6, free: 0, root: true } };
+  const t = setup({ offers: [full, home('20000')], balance: 719_999n });
+  await balanceTick(t.deps);
+  assert.equal(t.sent.length, 1);
+  assert.match(t.sent[0]!, /35 hours/);
+});
+
+test('balanceTick does nothing when every listed home is full', async () => {
+  const full: OfferLite = { offerId: 'f', tickPrice: '10000', intervalSeconds: 3600, images: [], home: { diskGiB: 10, slots: 6, free: 0, root: true } };
+  const t = setup({ offers: [full] });
+  await balanceTick(t.deps);
+  assert.equal(t.reads.length, 0);
+  assert.equal(t.sent.length, 0);
+});
+
 test('balanceTick ignores a home offer with no positive interval', async () => {
   const t = setup({ offers: [home('1', 0), home('1', -60)] });
   await balanceTick(t.deps);
