@@ -192,7 +192,7 @@ test('a command typed wrong is refused with exit 2 before any action runs', asyn
   assert.deepEqual(t.calls, []);
 });
 
-test('a failure in an action is one JSON error and exit 1', async () => {
+test('the same key twice under different comments exits 2 before any action runs', async () => {\n  const dup = 'ssh-ed25519 AAAA laptop\\nssh-ed25519 AAAA desktop\\n';\n  for (const argv of [['rent-home', 'keys.pub'], ['pitch', '--name', 'Ada', '--keys', 'keys.pub', '--pitch-file', 'pitch.txt']]) {\n    const t = io({ 'keys.pub': dup, 'pitch.txt': 'hello' });\n    const r = await cli(argv, t.i);\n    assert.equal(r.code, 2, r.out);\n    assert.deepEqual(t.calls, []);\n  }\n});\n\ntest('a failure in an action is one JSON error and exit 1', async () => {
   const t = io();
   (t.i.actions() as unknown as Record<string, unknown>).lease = async () => {
     throw new Error('the door does not know this lease');
