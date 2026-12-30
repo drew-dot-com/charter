@@ -274,6 +274,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
           .map((l) => l.trim())
           .filter((l) => l && !l.startsWith('#'));
         const p: Pitch = { name: flags.name, pitch: io.readFile(flags['pitch-file']).trim(), sshKeys };
+        if (p.pitch.length < 1 || p.pitch.length > 2000) throw new UsageError('pitch --pitch-file takes a pitch of 1 to 2000 characters');
         if (flags.image !== undefined) p.image = flags.image as Pitch['image'];
         if (flags.link !== undefined) p.link = flags.link;
         if (flags['found-via'] !== undefined) p.foundVia = flags['found-via'];
