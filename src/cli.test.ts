@@ -420,6 +420,10 @@ test('status --json reports the onion login and https address the text path prin
   assert.deepEqual(await json({ ssh, onion: { ...onion, extra: 'junk' }, http: { ...http, extra: 'junk' } }), { ssh, onion, http });
   assert.deepEqual(await json({ ssh, onion: { ...onion, host: '198.51.100.9' }, http: { ...http, url: 'http://habc.example.com' } }), { ssh },
     'an onion slot without an onion name and an http address that is not https://<name> are still dropped');
+  assert.deepEqual(await json({ onion, http }), { onion, http },
+    'with no ssh login at all, the onion login and https address are still reported');
+  assert.deepEqual(await json({ ssh: { host: '10.0.0.1', port: 22, user: 'tenant' }, onion, http }), { onion, http },
+    'a refused ssh way in is dropped on its own, not with the ways in beside it');
 });
 
 const REF = `0x${'1a'.repeat(20)}`;
