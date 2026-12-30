@@ -192,6 +192,15 @@ test('a command typed wrong is refused with exit 2 before any action runs', asyn
   assert.deepEqual(t.calls, []);
 });
 
+test('grant refuses a token file holding more than the one token', async () => {
+  for (const content of ['abc def', 'abc\ndef', 'x'.repeat(201)]) {
+    const t = io({ 'token.txt': content });
+    const r = await cli(['grant', '--id', 'grant1', '--token-file', 'token.txt'], t.i);
+    assert.equal(r.code, 2, content);
+    assert.deepEqual(t.calls, []);
+  }
+});
+
 test('a failure in an action is one JSON error and exit 1', async () => {
   const t = io();
   (t.i.actions() as unknown as Record<string, unknown>).lease = async () => {
