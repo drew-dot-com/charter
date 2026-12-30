@@ -47,8 +47,19 @@ stop_leftovers() {
 take_lock() {
   if mkdir "$lock" 2>/dev/null; then echo $$ > "$lock/pid"; return 0; fi
   old=$(pid_in "$lock/pid")
-  # No pid yet: another boot is taking the lock this moment.
-  if [ -z "$old" ] || alive_as "$old" "$boot_re"; then return 1; fi
+  if [ -z "$old" ]; then
+    # No pid yet: another boot may be taking the lock this moment, so give it a
+    # moment to name itself. A lock still unnamed well after it was made is not
+    # that: its boot was killed between mkdir and writing the pid, and treating
+    # it as running would block every later boot until /tmp clears.
+    n=20
+    while [ "$n" -gt 0 ] && [ -z "$old" ]; do n=$((n - 1)); sleep 0.1; old=$(pid_in "$lock/pid"); done
+    if [ -z "$old" ]; then
+      made=$(stat -c %Y "$lock" 2>/dev/null || echo 0)
+      if [ $(( $(date +%s) - made )) -lt 10 ]; then return 1; fi
+    fi
+  fi
+  if [ -n "$old" ] && alive_as "$old" "$boot_re"; then return 1; fi
   # A rename is atomic: of two boots that both found the lock stale, one moves it. The other may have
   # moved a lock the first already made again; that one goes back.
   stale="$lock.stale.$$"
@@ -58,7 +69,7 @@ take_lock() {
   rm -rf "$stale"
   mkdir "$lock" 2>/dev/null || return 1
   echo $$ > "$lock/pid"
-  echo "boot: took a stale lock from boot $old, which is gone"
+  echo "boot: took a stale lock${old:+ from boot $old}, which is gone"
 }
 
 # `boot.sh stop`: the boot, only when its pidfile names it.

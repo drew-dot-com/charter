@@ -1,7 +1,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -222,6 +222,20 @@ describe('boot-default', { concurrency: true }, () => {
     assert.equal(read('boot.pid'), String(child.pid));
     assert.equal(readFileSync(join(lock, 'pid'), 'utf8').trim(), String(child.pid));
     assert.ok(alive(other), 'the process a stale pidfile named is left alone');
+  });
+
+  test('boot-default: an old lock with no pid in it does not stop the next start', async (t) => {
+    const { lock, boot, log, out } = await setup(t);
+    // A boot killed between mkdir of the lock and writing its pid leaves this.
+    mkdirSync(lock);
+    const longAgo = new Date(Date.now() - 60_000);
+    utimesSync(lock, longAgo, longAgo);
+    const child = boot();
+    await sleep(2500);
+    assert.doesNotMatch(out(), /already running/);
+    assert.match(out(), /boot: took a stale lock/);
+    assert.match(log(), /charter renew/);
+    assert.equal(readFileSync(join(lock, 'pid'), 'utf8').trim(), String(child.pid));
   });
 
   test('boot-default: a boot killed with SIGKILL is taken over: its gateway and renew loop stop', async (t) => {
