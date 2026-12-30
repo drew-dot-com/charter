@@ -44,6 +44,20 @@ test('reads a leading-dot decimal as its own number, not the digits after the do
   assert.deepEqual(run('And the total is...5 leases.', { facts: sheet }), []);
 });
 
+test('reads a multiplier suffix as its own number, not the count before it', () => {
+  const sheet: FactSheet = { facts: [{ id: 'f', text: '5 homes are listed.' }], txLinks: [], mentionable: [] };
+  rej('5k homes are listed.', 'number not in the facts: 5k', { facts: sheet });
+  rej('5M homes are listed.', 'number not in the facts: 5m', { facts: sheet });
+  rej('5bn homes are listed.', 'number not in the facts: 5bn', { facts: sheet });
+  rej('5x the homes are listed.', 'number not in the facts: 5x', { facts: sheet });
+  assert.deepEqual(run('5 homes are listed.', { facts: sheet }), []);
+  assert.deepEqual(run('5km away, 5 homes are listed.', { facts: sheet }), []);
+  assert.deepEqual(run('5 minutes, 5 homes are listed.', { facts: sheet }), []);
+  const sheetK: FactSheet = { facts: [{ id: 'f', text: '5k homes are listed.' }], txLinks: [], mentionable: [] };
+  assert.deepEqual(run('5K homes are listed.', { facts: sheetK }), []);
+  rej('5 homes are listed.', 'number not in the facts: 5', { facts: sheetK });
+});
+
 test('rejects every dash code point and --', () => {
   for (const d of ['\u2012', '\u2013', '\u2014', '\u2015', '--']) rej(`a ${d} b`, 'contains a dash');
 });
