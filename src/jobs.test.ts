@@ -3,18 +3,22 @@ import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { rawJson } from './door-auth.js';
-import { FETCH_IMAGE, HOME_IMAGES, JOB_IMAGES, MAX_RATTLE_BYTES, MAX_RATTLE_FILES, MAX_SCRIPT_BYTES, MAX_URLS, PYTHON_IMAGE, RATTLE_IMAGE, fetchJob, homeIdOf, homeJob, isScript, jobFromBody, normalizeSshKeys, pythonJob } from './jobs.js';
+import { FETCH_IMAGE, HOME_IMAGES, JOB_IMAGES, MAX_RATTLE_BYTES, MAX_RATTLE_FILES, MAX_SCRIPT_BYTES, MAX_URLS, PYTHON_IMAGE, RATTLE_IMAGE, fetchJob, fetchUrlsOf, homeIdOf, homeJob, isScript, jobFromBody, normalizeSshKeys, pythonJob } from './jobs.js';
 
 test('the job images are the only ones a renter can ask for', () => {
   assert.deepEqual(JOB_IMAGES, ['charter-job-fetch', 'charter-job-python', 'charter-job-rattle', 'charter-home', 'charter-hermes', 'charter-rattle-home']);
-  assert.deepEqual(fetchJob(['https://a.com', 'http://b.com/x?y=1']), { image: FETCH_IMAGE, args: { URLS: 'https://a.com,http://b.com/x?y=1' } });
+  assert.deepEqual(fetchJob(['https://a.com', 'http://b.com/x?y=1']), { image: FETCH_IMAGE, args: { URLS: '\nhttps://a.com\nhttp://b.com/x?y=1' } });
   assert.deepEqual(pythonJob('print(1)'), { image: PYTHON_IMAGE, args: { SCRIPT: 'print(1)' } });
 });
 
-test('jobFromBody: { urls } is a fetch job of 1 to 5 http(s) URLs with no comma', () => {
+test('jobFromBody: { urls } is a fetch job of 1 to 5 http(s) URLs; a comma inside one is fine (#609)', () => {
   assert.deepEqual(jobFromBody({ urls: ['https://a.com'] }), fetchJob(['https://a.com']));
   const five = Array.from({ length: MAX_URLS }, (_, i) => `https://e${i}.com/`);
   assert.deepEqual(jobFromBody({ urls: five }), fetchJob(five));
+  const comma = ['https://api.example.test/items?ids=1,2', 'https://b.com/'];
+  assert.deepEqual(jobFromBody({ urls: comma }), fetchJob(comma));
+  assert.deepEqual(fetchUrlsOf(fetchJob(comma).args.URLS), comma, 'the arg round-trips');
+  assert.deepEqual(fetchUrlsOf('https://a.com,https://b.com'), ['https://a.com', 'https://b.com'], 'legacy comma join still reads');
   for (const [why, urls] of [
     ['empty', []],
     ['six', [...five, 'https://f.com']],
@@ -23,7 +27,8 @@ test('jobFromBody: { urls } is a fetch job of 1 to 5 http(s) URLs with no comma'
     ['ftp', ['ftp://a.com']],
     ['no scheme', ['a.com']],
     ['not a url', ['not a url']],
-    ['a comma, which would split the job arg', ['https://a.com/x,y']],
+    ['whitespace, which would split the job arg', ['https://a.com/x y']],
+    ['a newline, which would split the job arg', ['https://a.com/x\nhttps://b.com']],
     ['over 2000 chars', ['https://a.com/' + 'x'.repeat(2000)]],
     ['a number among them', ['https://a.com', 5]],
     ['null among them', ['https://a.com', null]],

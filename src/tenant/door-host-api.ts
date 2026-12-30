@@ -1,7 +1,7 @@
 // A tenant's HostApi through Charter's door: the door opens, reads and ticks the lease on the host for it.
 // Only a tick is paid, through the door client's x402 `exact` payment; opens and reads are free.
 import type { Answer, DoorClient } from '../fund/door-client.js';
-import { FETCH_IMAGE, PYTHON_IMAGE, RATTLE_IMAGE, isHomeImage } from '../jobs.js';
+import { FETCH_IMAGE, PYTHON_IMAGE, RATTLE_IMAGE, fetchUrlsOf, isHomeImage } from '../jobs.js';
 import type { JobSpec, Lease, Micro } from '../types.js';
 import { HostError, type HostApi, type OpenResult, type OutputPart, type TickResult } from './host-api.js';
 import type { LeaseOffer } from './run-lease.js';
@@ -53,7 +53,7 @@ function bodyOf(job: JobSpec): Record<string, unknown> {
   if (isHomeImage(job.image)) return { home: { sshKeys: (job.args.SSH_KEYS ?? '').split('\n'), image: job.image } };
   if (job.image === PYTHON_IMAGE) return { python: { script: job.args.SCRIPT ?? '' } };
   if (job.image === RATTLE_IMAGE) return { rattle: { files: JSON.parse(job.args.FILES ?? '{}'), prove: job.args.PROVE !== '0' } };
-  if (job.image === FETCH_IMAGE) return { urls: (job.args.URLS ?? '').split(',') };
+  if (job.image === FETCH_IMAGE) return { urls: fetchUrlsOf(job.args.URLS) };
   throw new Error(`the door runs no ${job.image} job`);
 }
 

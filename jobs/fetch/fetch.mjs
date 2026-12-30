@@ -1,4 +1,5 @@
-// Charter fetch job. Input: env URLS (comma list, at most 5), optional CHARTER_PROXY.
+// Charter fetch job. Input: env URLS (newline list behind a leading-newline marker, at most 5;
+// the legacy comma list still reads), optional CHARTER_PROXY.
 // Output: /out/result.json { pages: [{ url, text, jpegBase64 } | { url, error, text: '' }] }, exit 0:
 // a page that fails is an error entry, never the whole job. On a bad input or a browser that
 // cannot start: /out/error.txt and exit 2.
@@ -8,6 +9,7 @@ import { checkUrl } from './guard.mjs';
 import { chromiumArgs } from './launch.mjs';
 import { shouldFollowRedirect, downgradeForRedirect, stripContentHeaders, stripCrossOriginHeaders } from './redirect.mjs';
 import { collectPages, loadPage } from './pages.mjs';
+import { parseUrlsArg } from './urls.mjs';
 
 const MAX_URLS = 5;
 const MAX_TEXT_BYTES = 32 * 1024;
@@ -26,10 +28,7 @@ function truncateUtf8(s, max) {
 }
 
 async function main() {
-  const urls = (process.env.URLS ?? '')
-    .split(',')
-    .map((u) => u.trim())
-    .filter(Boolean);
+  const urls = parseUrlsArg(process.env.URLS);
   if (urls.length === 0) throw new Error('URLS is empty');
   if (urls.length > MAX_URLS) throw new Error(`URLS has ${urls.length} entries, max ${MAX_URLS}`);
   for (const u of urls) {

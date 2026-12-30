@@ -105,7 +105,7 @@ export function homeIdOf(normalized: string[]): string {
 }
 
 function isUrl(v: unknown): v is string {
-  if (typeof v !== 'string' || v.length > 2000 || v.includes(',')) return false;
+  if (typeof v !== 'string' || v.length > 2000 || /\s/.test(v)) return false;
   try {
     const u = new URL(v);
     return u.protocol === 'http:' || u.protocol === 'https:';
@@ -139,7 +139,15 @@ export function rattleJob(r: RattleRequest): JobSpec {
 }
 
 export function fetchJob(urls: string[]): JobSpec {
-  return { image: FETCH_IMAGE, args: { URLS: urls.join(',') } };
+  // Newline-joined behind a leading-newline marker, so a URL may itself contain a comma
+  // (?ids=1,2); a single URL never contains whitespace (isUrl), so the split is exact.
+  return { image: FETCH_IMAGE, args: { URLS: `\n${urls.join('\n')}` } };
+}
+
+/** The URLs a fetch job's URLS arg carries; the legacy comma join still reads, for jobs issued before #609. */
+export function fetchUrlsOf(arg: string | undefined): string[] {
+  const v = arg ?? '';
+  return v.startsWith('\n') ? v.slice(1).split('\n').filter(Boolean) : v.split(',').filter(Boolean);
 }
 
 export function pythonJob(script: string): JobSpec {
