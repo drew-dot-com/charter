@@ -268,6 +268,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'pitch': {
         const { rest, flags } = parse(args, ['name', 'keys', 'pitch-file', 'image', 'link', 'found-via']);
         if (rest.length !== 0 || !flags.name || !flags.keys || !flags['pitch-file']) throw new UsageError('pitch takes --name, --keys <file> and --pitch-file <file>');
+        if (flags.link !== undefined && flags.link.length > 200) throw new UsageError('pitch --link takes an https URL of at most 200 characters');
         const sshKeys = io
           .readFile(flags.keys)
           .split('\n')
