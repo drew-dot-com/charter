@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir } from 'node:fs/promises';
+import { mkdtemp, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Lease } from '../types.js';
@@ -19,6 +19,22 @@ test('a file-backed store persists, leaves no temp file, and is shared by two in
   b.put({ ...L, id: 'b' });
   assert.equal(a.all().length, 2);
   assert.deepEqual(await readdir(dir), ['leases.json']);
+});
+
+test('a file-backed store keeps its parse until the file changes, and sees a change made outside it', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'charter-store-'));
+  const file = join(dir, 'leases.json');
+  const s = new LeaseStore(file);
+  s.put(L);
+  assert.deepEqual(s.get('a'), L);
+  // The same parse answers again, not a fresh read of the whole file.
+  assert.equal(s.get('a'), s.get('a'));
+  assert.equal(s.all()[0], s.get('a'));
+  // A hand edit, or another instance's put, changes the file and is read again.
+  await writeFile(file, JSON.stringify([{ ...L, id: 'b' }, L]));
+  assert.equal(s.all().length, 2);
+  new LeaseStore(file).put({ ...L, id: 'c' });
+  assert.deepEqual(s.get('c'), { ...L, id: 'c' });
 });
 
 test('a memory store works with no path', () => {

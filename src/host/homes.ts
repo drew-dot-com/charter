@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { access, readdir, stat, statfs } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Exec } from '../exec.js';
@@ -49,27 +49,48 @@ export class HomeError extends Error {
   }
 }
 
-/** Home records by id; same temp-and-rename file pattern as LeaseStore. */
+/** Home records by id; same temp-and-rename file pattern, and same kept parse, as LeaseStore. */
 export class HomeStore {
   private mem = new Map<string, HomeRecord>();
+  /** The last parse of the file, and the stat it was parsed from. */
+  private kept: { stamp: string; homes: Map<string, HomeRecord> } | undefined;
 
   constructor(private readonly file?: string) {}
 
   private load(): Map<string, HomeRecord> {
     if (!this.file) return this.mem;
+    let stamp: string;
+    try {
+      const st = statSync(this.file);
+      stamp = `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+        this.kept = undefined;
+        return new Map();
+      }
+      throw e;
+    }
+    if (this.kept?.stamp === stamp) return this.kept.homes;
     let raw: string;
     try {
       raw = readFileSync(this.file, 'utf8');
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return new Map();
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+        this.kept = undefined;
+        return new Map();
+      }
       throw e;
     }
     const list = JSON.parse(raw) as HomeRecord[];
-    return new Map(list.map((r) => [r.homeId, r]));
+    const homes = new Map(list.map((r) => [r.homeId, r]));
+    this.kept = { stamp, homes };
+    return homes;
   }
 
   private save(map: Map<string, HomeRecord>): void {
     if (!this.file) return;
+    // As in LeaseStore.put: the map may be the kept parse, ahead of the file.
+    this.kept = undefined;
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
     const tmp = `${this.file}.tmp-${process.pid}`;
     writeFileSync(tmp, JSON.stringify([...map.values()]), { mode: 0o600 });

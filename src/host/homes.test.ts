@@ -223,6 +223,17 @@ test('HomeStore round-trips through its file like LeaseStore', async () => {
   assert.equal(new HomeStore(file).get('h1'), undefined);
 });
 
+test('HomeStore keeps its parse until the file changes, and sees a change made outside it', async () => {
+  const file = join(await mkdtemp(join(tmpdir(), 'charter-homes-')), 'homes.json');
+  const s = new HomeStore(file);
+  const rec = { homeId: 'h1', port: 22000, createdAt: 5, paidOnce: false };
+  s.put(rec);
+  assert.deepEqual(s.get('h1'), rec);
+  assert.equal(s.get('h1'), s.get('h1'));
+  new HomeStore(file).put({ ...rec, homeId: 'h2', port: 22001 });
+  assert.equal(s.all().length, 2);
+});
+
 test('sweepDue: an unpaid home with no live lease is due at once, a paid one exactly 7 days after its close, a live one never', () => {
   const T = 1_000_000;
   const s = new HomeStore();
@@ -239,6 +250,17 @@ test('sweepDue: an unpaid home with no live lease is due at once, a paid one exa
   assert.deepEqual(ids(T + HOME_RETENTION_MS), ['orphan', 'paid', 'unpaid']);
   assert.deepEqual(ids(T + 10 * HOME_RETENTION_MS), ['orphan', 'paid', 'unpaid']);
   assert.deepEqual(sweepDue(s, new Set(['live', 'unpaid', 'paid', 'orphan']), T + 10 * HOME_RETENTION_MS), []);
+});
+
+test('HomeStore keeps its parse until the file changes, and sees a change made outside it', async () => {
+  const file = join(await mkdtemp(join(tmpdir(), 'charter-homes-')), 'homes.json');
+  const s = new HomeStore(file);
+  const rec = { homeId: 'h1', port: 22000, createdAt: 5, paidOnce: false };
+  s.put(rec);
+  assert.deepEqual(s.get('h1'), rec);
+  assert.equal(s.get('h1'), s.get('h1'));
+  new HomeStore(file).put({ ...rec, homeId: 'h2', port: 22001 });
+  assert.equal(s.all().length, 2);
 });
 
 test('sweepDue: a new home that paid under 24 hours in all is kept 1 day, any other paid home 7 days', () => {
