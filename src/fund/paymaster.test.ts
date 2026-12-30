@@ -315,6 +315,27 @@ test('opens only when home.free > 0', async () => {
   assert.equal(r.state.spend.micro, '7000');
 });
 
+test('an open the door prices above the named offer tries the next fitting offer', async () => {
+  // The grantee's home disk sits on the dearer host: the door pins the rent there whatever offer is
+  // named, so naming the cheap offer answers a 402 above its tick. The grant must not wait on that
+  // answer for ever when the holder's own offer fits and the balance covers it.
+  const r = rig();
+  r.door.offers = [
+    offer({ offerId: 'cheaphost:offer1', tickPrice: '5000' }),
+    offer({ offerId: 'holderhost:offer1', tickPrice: '7000' }),
+  ];
+  r.door.onPay = (path, json) =>
+    path === '/v1/rent' && json.offerId === 'cheaphost:offer1' ? { status: 402, body: { error: 'payment_required' } } : undefined;
+  const id = r.door.grant();
+  await r.run();
+  assert.equal(r.door.g(id).state, 'active');
+  assert.equal(r.state.grants[id]!.offerId, 'holderhost:offer1');
+  assert.deepEqual(r.door.pays.map((p) => [p.json.offerId, p.status]), [
+    ['cheaphost:offer1', 402],
+    ['holderhost:offer1', 200],
+  ]);
+});
+
 test('the oldest approved grant opens first, one open a cycle', async () => {
   const r = rig();
   const young = r.door.grant({ decidedAt: T0 - 1000 });

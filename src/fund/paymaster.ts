@@ -649,10 +649,14 @@ class Pass {
     // That retry does not need a free slot, since the host checks home_in_use before it counts slots.
     const pinned = rec0?.opening;
     const room = pinned ? undefined : this.withRoom(offers, home.image, w.grantId);
-    const offer = pinned
-      ? offers.find((o) => o.offerId === pinned.offerId && o.images.includes(home.image))
-      : room!.fits[0];
-    if (!offer) {
+    const pinnedOffer = pinned ? offers.find((o) => o.offerId === pinned.offerId && o.images.includes(home.image)) : undefined;
+    // Every fitting offer is a candidate, in the door's order. The first is not always the one the
+    // door prices: a home whose disk sits on another host opens there whatever offer is named, at
+    // that host's tick, so naming a cheaper offer answers a 402 above its tick and nothing is
+    // signed. That answer, a balance that covers a cheaper candidate, and a day cap with room only
+    // for a cheaper one all move on to the next candidate instead of waiting on the first for ever.
+    const candidates = pinned ? (pinnedOffer ? [pinnedOffer] : []) : room!.fits;
+    if (candidates.length === 0) {
       if (pinned) this.problem('open', `grant ${short(w.grantId)}: an earlier open on offer ${pinned.offerId} got no answer and that offer is not listed now; waiting for it, not opening anywhere else`);
       else this.problem('open', `grant ${short(w.grantId)}: ${room!.full ? NO_ROOM_HOST : NO_PROVEN_HOST}`);
       return;
@@ -661,57 +665,78 @@ class Pass {
     if (bal === undefined) return;
     const live = this.live();
     const hours = commitmentHours(live.map((g) => ({ hoursLeft: GRANT_HOURS - g.fundTicks })));
-    const committed = commitmentVerdict(bal, hours, offer.tick);
-    const covered = await this.ruled(COMMITMENT, `grant ${short(w.grantId)}`, commitmentFields(bal, hours, offer.tick), committed, `charter-core gave no yes to the balance covering grant ${short(w.grantId)}`);
-    if (committed !== 'ok') {
-      return this.problem('commitment', `the balance (${bal} micro-USDC) cannot cover grant ${short(w.grantId)} on top of ${live.length} live; it waits`);
-    }
-    if (!covered) return this.coreHeld(w.grantId, 'the balance covering it; not opened');
-    if (rec0) {
-      const cap = await this.dayCap(rec0, offer.tick, 'its open');
-      if (cap.ours !== 'ok') return this.problem('daycap', `the day cap leaves no room to open grant ${short(w.grantId)} today`);
-      if (!cap.yes) return this.coreHeld(w.grantId, 'its day cap; not opened');
-    }
-
-    const g = rec0 ?? this.record(w.grantId);
-    g.home = home;
-    // Saved before the request: an answer lost to a timeout or a crash leaves this marker behind.
-    g.opening = { offerId: offer.offerId, at: pinned?.at ?? this.t };
-    this.d.save();
-    const a = await this.rent(g, offer, home);
-    switch (rentOutcome(a, pinned !== undefined)) {
-      case 'opened': {
-        const ok = a as Answer;
-        const paid = ok.paid ?? offer.tick;
-        delete g.opening;
-        offer.free -= 1;
-        const leaseId = isObj(ok.body) ? ok.body.leaseId : undefined;
-        if (typeof leaseId !== 'string' || !ID.test(leaseId)) return this.paidUnusable(g, paid);
-        g.leaseId = leaseId;
-        g.offerId = offer.offerId;
-        g.leaseTicks = 0;
-        this.readAgainAt(g, ok.body.paidThrough, offer.intervalSeconds);
-        return this.counted(g, paid, { state: 'active', leaseId });
+    let blocked: { key: string; msg: string; backOff?: boolean } | undefined;
+    for (const offer of candidates) {
+      const committed = commitmentVerdict(bal, hours, offer.tick);
+      const covered = await this.ruled(COMMITMENT, `grant ${short(w.grantId)}`, commitmentFields(bal, hours, offer.tick), committed, `charter-core gave no yes to the balance covering grant ${short(w.grantId)}`);
+      if (committed !== 'ok') {
+        blocked = { key: 'commitment', msg: `the balance (${bal} micro-USDC) cannot cover grant ${short(w.grantId)} on top of ${live.length} live; it waits` };
+        continue;
       }
-      case 'lost':
-        this.backOff(g);
-        return this.problem('open', `grant ${short(g.grantId)}: the open on offer ${offer.offerId} got no answer (${errText(a)}); trying that offer again in 5 minutes`);
-      case 'held':
-        g.openUnknown = this.t;
-        this.d.save();
-        return this.heldProblem(g);
-      case 'in_use':
-        // The grantee pays its own home while it waits. The grant is kept, and opens once that home has closed.
-        delete g.opening;
-        g.ownHomeUntil = this.t + READ_EVERY_MS;
-        return this.d.save();
-      case 'refused':
-        delete g.opening;
-        this.backOff(g);
-        return this.problem('open', `grant ${short(g.grantId)}: the open answered ${(a as Answer).status} ${errOf(a as Answer)}; trying again in 5 minutes`);
-      case 'refused_still_unknown':
-        this.backOff(g);
-        return this.problem('open', `grant ${short(g.grantId)}: the retry answered ${(a as Answer).status} ${errOf(a as Answer)}; the earlier open is still unknown, trying offer ${offer.offerId} again in 5 minutes`);
+      if (!covered) return this.coreHeld(w.grantId, 'the balance covering it; not opened');
+      if (rec0) {
+        const cap = await this.dayCap(rec0, offer.tick, 'its open');
+        if (cap.ours !== 'ok') {
+          blocked = { key: 'daycap', msg: `the day cap leaves no room to open grant ${short(w.grantId)} today` };
+          continue;
+        }
+        if (!cap.yes) return this.coreHeld(w.grantId, 'its day cap; not opened');
+      }
+
+      const g = rec0 ?? this.record(w.grantId);
+      g.home = home;
+      // Saved before the request: an answer lost to a timeout or a crash leaves this marker behind.
+      g.opening = { offerId: offer.offerId, at: pinned?.at ?? this.t };
+      this.d.save();
+      const a = await this.rent(g, offer, home);
+      switch (rentOutcome(a, pinned !== undefined)) {
+        case 'opened': {
+          const ok = a as Answer;
+          const paid = ok.paid ?? offer.tick;
+          delete g.opening;
+          offer.free -= 1;
+          const leaseId = isObj(ok.body) ? ok.body.leaseId : undefined;
+          if (typeof leaseId !== 'string' || !ID.test(leaseId)) return this.paidUnusable(g, paid);
+          g.leaseId = leaseId;
+          g.offerId = offer.offerId;
+          g.leaseTicks = 0;
+          this.readAgainAt(g, ok.body.paidThrough, offer.intervalSeconds);
+          return this.counted(g, paid, { state: 'active', leaseId });
+        }
+        case 'lost':
+          this.backOff(g);
+          return this.problem('open', `grant ${short(g.grantId)}: the open on offer ${offer.offerId} got no answer (${errText(a)}); trying that offer again in 5 minutes`);
+        case 'held':
+          g.openUnknown = this.t;
+          this.d.save();
+          return this.heldProblem(g);
+        case 'in_use':
+          // The grantee pays its own home while it waits. The grant is kept, and opens once that home has closed.
+          delete g.opening;
+          g.ownHomeUntil = this.t + READ_EVERY_MS;
+          return this.d.save();
+        case 'refused': {
+          delete g.opening;
+          const r = a as Answer;
+          // Priced above the named offer's tick (the holder's price, or a rise since the listing):
+          // nothing was signed, so the next candidate may still open it. A settlement that failed
+          // after an open is not that answer and ends the attempt, as in the re-open.
+          if (!pinned && r.status === 402 && errOf(r) !== 'settlement_failed') {
+            blocked = { key: 'open', msg: `grant ${short(g.grantId)}: the open answered 402 ${errOf(r)}; trying again in 5 minutes`, backOff: true };
+            continue;
+          }
+          this.backOff(g);
+          return this.problem('open', `grant ${short(g.grantId)}: the open answered ${r.status} ${errOf(r)}; trying again in 5 minutes`);
+        }
+        case 'refused_still_unknown':
+          this.backOff(g);
+          return this.problem('open', `grant ${short(g.grantId)}: the retry answered ${(a as Answer).status} ${errOf(a as Answer)}; the earlier open is still unknown, trying offer ${offer.offerId} again in 5 minutes`);
+      }
+    }
+    if (blocked) {
+      const rec = this.s.grants[w.grantId];
+      if (blocked.backOff && rec) this.backOff(rec);
+      this.problem(blocked.key, blocked.msg);
     }
   }
 
