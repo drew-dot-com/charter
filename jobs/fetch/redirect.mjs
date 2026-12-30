@@ -49,3 +49,31 @@ export function stripCrossOriginHeaders(headers, from, to) {
   }
   return out;
 }
+
+/**
+ * A data: URL decoded to the response it carries, or undefined for any other URL. A redirect may
+ * land on one (a placeholder image, say), and the guard lets it through, but route.fetch and
+ * context.request.fetch speak HTTP(S) only: handing them a data: URL throws, and the hop loop
+ * would abort a request the browser itself would have answered from the URL alone.
+ */
+export function dataUrlResponse(url) {
+  const m = /^data:([^,]*),([\s\S]*)$/i.exec(String(url));
+  if (!m) return undefined;
+  let meta = m[1];
+  const base64 = /;base64$/i.test(meta);
+  if (base64) meta = meta.slice(0, -';base64'.length);
+  const contentType = meta || 'text/plain;charset=US-ASCII';
+  if (base64) return { contentType, body: Buffer.from(m[2], 'base64') };
+  // Percent-encoded bytes, decoded byte by byte: %FF is a byte, not half of a UTF-8 sequence.
+  const bytes = [];
+  for (let i = 0; i < m[2].length; i++) {
+    const hex = m[2].slice(i + 1, i + 3);
+    if (m[2][i] === '%' && /^[0-9a-f]{2}$/i.test(hex)) {
+      bytes.push(parseInt(hex, 16));
+      i += 2;
+    } else {
+      for (const b of Buffer.from(m[2][i], 'utf8')) bytes.push(b);
+    }
+  }
+  return { contentType, body: Buffer.from(bytes) };
+}

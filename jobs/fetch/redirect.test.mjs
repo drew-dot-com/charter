@@ -6,6 +6,7 @@ import {
   downgradeForRedirect,
   stripContentHeaders,
   stripCrossOriginHeaders,
+  dataUrlResponse,
 } from './redirect.mjs';
 
 test('only 301/302/303/307/308 are followed, like fetch', () => {
@@ -53,4 +54,19 @@ test('a cross-origin hop drops Authorization and Cookie, a same-origin hop keeps
   assert.equal(stripCrossOriginHeaders(headers, 'https://api.example/dl', 'http://api.example/dl').authorization, undefined);
   assert.equal(stripCrossOriginHeaders(headers, 'https://api.example/dl', 'https://api.example:8443/dl').authorization, undefined);
   assert.deepEqual(headers.authorization, 'Bearer t', 'the original headers are not mutated');
+});
+
+test('a data: URL decodes to the response it carries', () => {
+  assert.deepEqual(dataUrlResponse('data:image/png;base64,iVBORw=='), {
+    contentType: 'image/png',
+    body: Buffer.from('iVBORw==', 'base64'),
+  });
+  assert.deepEqual(dataUrlResponse('data:,hello%20world'), {
+    contentType: 'text/plain;charset=US-ASCII',
+    body: Buffer.from('hello world'),
+  });
+  // Percent-encoded bytes stay bytes, and a bare % is itself.
+  assert.deepEqual(dataUrlResponse('data:application/octet-stream,%ff%00%').body, Buffer.from([0xff, 0x00, 0x25]));
+  assert.equal(dataUrlResponse('https://example.com/'), undefined);
+  assert.equal(dataUrlResponse('data:no-comma'), undefined);
 });

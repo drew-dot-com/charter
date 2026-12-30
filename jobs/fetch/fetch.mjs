@@ -6,7 +6,7 @@ import { chromium } from 'playwright';
 import { writeFile } from 'node:fs/promises';
 import { checkUrl } from './guard.mjs';
 import { chromiumArgs } from './launch.mjs';
-import { shouldFollowRedirect, downgradeForRedirect, stripContentHeaders, stripCrossOriginHeaders } from './redirect.mjs';
+import { shouldFollowRedirect, downgradeForRedirect, stripContentHeaders, stripCrossOriginHeaders, dataUrlResponse } from './redirect.mjs';
 import { collectPages, loadPage } from './pages.mjs';
 
 const MAX_URLS = 5;
@@ -84,16 +84,19 @@ async function main() {
           if (isMain) blockedNavigation ??= verdict.host;
           return route.abort('blockedbyclient');
         }
+        // A data: hop carries its own body; the HTTP(S)-only fetch below would throw on it.
+        const data = dataUrlResponse(url);
+        if (data) return route.fulfill({ status: 200, contentType: data.contentType, body: data.body });
         let response;
         try {
           // route.fetch replays the original request's method, headers and body even when
           // overrides are passed, so a hop that downgrades to GET or crosses origin is
           // fetched through the context's request instead, with exactly the headers (and,
           // for a replayed 307/308, the body) that hop may carry.
-          const data = method === 'GET' || method === 'HEAD' ? undefined : request.postDataBuffer() ?? undefined;
+          const body = method === 'GET' || method === 'HEAD' ? undefined : request.postDataBuffer() ?? undefined;
           response = headers === undefined
             ? await route.fetch({ url, maxRedirects: 0 })
-            : await context.request.fetch(url, { method, headers, ...(data ? { data } : {}), maxRedirects: 0 });
+            : await context.request.fetch(url, { method, headers, ...(body ? { data: body } : {}), maxRedirects: 0 });
         } catch {
           return route.abort('failed');
         }
