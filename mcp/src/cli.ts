@@ -195,6 +195,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
           .split('\n')
           .map((l) => l.trim())
           .filter((l) => l && !l.startsWith('#'));
+        if (new Set(keys).size !== keys.length) throw new UsageError('rent-home takes each SSH public key once; the keys file holds the same key twice');
         return ok(await io.actions().rentHome(keys, flags.image, referral));
       }
       case 'exec': {
@@ -273,6 +274,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
           .split('\n')
           .map((l) => l.trim())
           .filter((l) => l && !l.startsWith('#'));
+        if (new Set(sshKeys).size !== sshKeys.length) throw new UsageError('pitch takes each SSH public key once; the --keys file holds the same key twice');
         const p: Pitch = { name: flags.name, pitch: io.readFile(flags['pitch-file']).trim(), sshKeys };
         if (flags.image !== undefined) p.image = flags.image as Pitch['image'];
         if (flags.link !== undefined) p.link = flags.link;
