@@ -7,7 +7,7 @@ import { countAttempt, hasLink, hourlyAlertDue, MAX_ATTEMPTS, tell } from '../so
 import { preFilter } from '../social/replies.js';
 import { StateStore, type LogRow } from '../social/state.js';
 import { MoltbookChallengeMissingError, MoltbookError, type MbPost, type MbPosted } from './moltbook.js';
-import { bountyFacts, bountyPost, type LiveBounties } from '../social/bounties.js';
+import { bountyFacts, bountyPost, opensLater, type LiveBounties } from '../social/bounties.js';
 import type { ResidentConfig } from './config.js';
 import { commentUrl, halt, REMOVED_HALT, RESIDENT_CHANNEL, scrubber, secretsOf, VERIFY_HALT, type ResidentDeps } from './replies.js';
 import { ResidentStore, type ResidentState } from './store.js';
@@ -290,7 +290,7 @@ export interface ApprovedPost { topic: string; title: string; text: string; notB
 /**
  * Approved drafts, used word for word before anything is written: config/approved-posts.json,
  * [{topic, title, text, notBefore?, bounties?}]. A draft with notBefore (an ISO time) waits until then, and the drafts after
- * it go first. One with `bounties` is rewritten from the live list when that no longer matches, and dropped when none is open.
+ * it go first. One with `bounties` is rewritten from the live list when that no longer matches, waits while a bounty opens later, and is dropped only when none can ever be started.
  */
 export function approvedPosts(configDir: string): ApprovedPost[] {
   let text: string;
@@ -347,6 +347,11 @@ async function postTick(deps: ProactiveDeps, log: Log): Promise<void> {
     if (checked) {
       ready = { topic: p.topic, ...checked };
       break;
+    }
+    if (opensLater(list, now)) {
+      // Full this week or not open yet is not gone for good: the draft waits, and the drafts after it go first.
+      log('skip', `post ${p.topic} waits: a bounty opens later`);
+      continue;
     }
     log('skip', `post ${p.topic} dropped: no bounty can be started now`);
     await tell(deps.tg, `post dropped (${p.topic}): no bounty can be started now`);
@@ -564,7 +569,7 @@ export async function draftCommand(base: Omit<ProactiveDeps, 'kill' | 'store' | 
         continue;
       }
       const r = p.bounties && list ? bountyPost(p, p.bounties, list, base.cfg.siteUrl, base.now()) : { ...p, rewritten: false };
-      out(r ? `## ${p.topic}${r.rewritten ? ' (rewritten from the live bounty list)' : ''}\n${r.title}\n\n${r.text}\n` : `## ${p.topic} dropped: no bounty can be started now\n`);
+      out(r ? `## ${p.topic}${r.rewritten ? ' (rewritten from the live bounty list)' : ''}\n${r.title}\n\n${r.text}\n` : list && opensLater(list, base.now()) ? `## ${p.topic} waits: a bounty opens later\n` : `## ${p.topic} dropped: no bounty can be started now\n`);
     }
     return;
   }

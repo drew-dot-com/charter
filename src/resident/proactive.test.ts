@@ -284,3 +284,20 @@ test('with the door down, the approved preview still shows the drafts that need 
   await draftCommand(r.deps, ['approved'], (line) => out.push(line));
   assert.match(out.join('\n'), /future waits until[^]*## future waits: the bounty list cannot be read[^]*## ready\nReady/);
 });
+
+test('an approved bounty draft waits while a bounty opens later, and is dropped only when none can ever start', async () => {
+  const weeklyFull = { ...bounty('x', 'full'), slotsLeft: 0, weekly: { days: 7, minPaidHours: 144, nextOpensAt: TUE + 4 * DAY, lastEndsAt: TUE + 25 * DAY } };
+  for (const list of [[weeklyFull], [bounty('x', 'not_open')]]) {
+    const r = rig({ approved: APPROVED });
+    r.deps.bounties = async () => ({ closesAt: TUE + 30 * DAY, list });
+    await r.tick();
+    assert.deepEqual(r.made.map((m) => m.title), ['Next'], 'the drafts after it go first');
+    assert.equal(r.store.get().droppedTopics.includes('b'), false, 'not dropped for good');
+    assert.equal(r.told.some((t) => /dropped/.test(t)), false);
+  }
+  const gone = rig({ approved: APPROVED });
+  gone.deps.bounties = async () => ({ closesAt: TUE + 30 * DAY, list: [bounty('x', 'taken')] });
+  await gone.tick();
+  assert.deepEqual(gone.made.map((m) => m.title), ['Next']);
+  assert.equal(gone.store.get().droppedTopics.includes('b'), true, 'taken for good is dropped');
+});

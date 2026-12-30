@@ -65,6 +65,21 @@ export function canStart(b: LiveBounty, all: LiveBounties, now: number): boolean
   return now + (b.id === 'watch-door' ? WATCH_MS : 0) < all.closesAt;
 }
 
+/**
+ * Whether a bounty that cannot be started now can be started later: a weekly one full this week whose next period
+ * still leaves room for its paid hours, or one not open yet. Taken and closed never open again.
+ */
+export function opensLater(all: LiveBounties, now: number): boolean {
+  return all.list.some((b) => {
+    if (b.status !== 'full' && b.status !== 'not_open') return false;
+    if (b.weekly?.nextOpensAt !== undefined && b.weekly.nextOpensAt > now) {
+      return b.weekly.lastEndsAt === undefined || b.weekly.nextOpensAt + b.weekly.minPaidHours * HOUR_MS <= b.weekly.lastEndsAt;
+    }
+    if (b.status !== 'not_open') return false;
+    return b.weekly ? b.weekly.lastEndsAt === undefined || now + b.weekly.minPaidHours * HOUR_MS <= b.weekly.lastEndsAt : now < all.closesAt;
+  });
+}
+
 const money = (pay: string): string => pay.replace(/\.00$/, '');
 const day = (ms: number): string => new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' });
 const places = (n: number): string => `${n} ${n === 1 ? 'place' : 'places'} left`;
