@@ -125,6 +125,8 @@ function sleepAskOf(flags: Record<string, string>): SleepAsk {
   const wakeInMinutes = minutesOf(flags['wake-in'], '--wake-in');
   const everyMinutes = minutesOf(flags.every, '--every');
   const awakeMinutes = minutesOf(flags.awake, '--awake');
+  const wakeAt = flags['wake-at'] !== undefined && /T.*(Z|[+-]\d\d:\d\d)$/.test(flags['wake-at']) ? Date.parse(flags['wake-at']) : NaN;
+  if (Number.isFinite(wakeAt) && wakeAt <= Date.now()) throw new UsageError('--wake-at takes a time in the future');
   return {
     ...(wakeInMinutes !== undefined ? { wakeInMinutes } : {}),
     ...(flags['wake-at'] !== undefined ? { wakeAt: flags['wake-at'] } : {}),
