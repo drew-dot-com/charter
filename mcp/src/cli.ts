@@ -195,6 +195,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
           .split('\n')
           .map((l) => l.trim())
           .filter((l) => l && !l.startsWith('#'));
+        if (keys.some((k) => k.length > 1023)) throw new UsageError('rent-home takes SSH public key lines of at most 1023 characters; the keys file holds a longer line');
         return ok(await io.actions().rentHome(keys, flags.image, referral));
       }
       case 'exec': {
@@ -273,6 +274,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
           .split('\n')
           .map((l) => l.trim())
           .filter((l) => l && !l.startsWith('#'));
+        if (sshKeys.some((k) => k.length > 1023)) throw new UsageError('pitch takes SSH public key lines of at most 1023 characters; the --keys file holds a longer line');
         const p: Pitch = { name: flags.name, pitch: io.readFile(flags['pitch-file']).trim(), sshKeys };
         if (flags.image !== undefined) p.image = flags.image as Pitch['image'];
         if (flags.link !== undefined) p.link = flags.link;
