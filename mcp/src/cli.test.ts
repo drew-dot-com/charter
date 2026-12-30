@@ -192,6 +192,20 @@ test('a command typed wrong is refused with exit 2 before any action runs', asyn
   assert.deepEqual(t.calls, []);
 });
 
+test('an empty or over-8192-byte run-python script exits 2 before any action runs', async () => {
+  for (const t of [io({ 'job.py': '' }), io({ 'job.py': 'x'.repeat(8193) })]) {
+    const argv = ['run-python', 'job.py'];
+    const r = await cli(argv, t.i);
+    assert.equal(r.code, 2, r.out);
+    assert.deepEqual(t.calls, []);
+  }
+  const stdin = io({}, '');
+assert.equal((await cli(['run-python', '-'], stdin.i)).code, 2);
+  const big = io({}, 'x'.repeat(8193));
+  assert.equal((await cli(['run-python', '-'], big.i)).code, 2);
+  assert.deepEqual(big.calls, []);
+});
+
 test('a failure in an action is one JSON error and exit 1', async () => {
   const t = io();
   (t.i.actions() as unknown as Record<string, unknown>).lease = async () => {
