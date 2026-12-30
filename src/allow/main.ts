@@ -5,7 +5,8 @@
 // `docker exec` (docs/ops.md, Allowances). The commands never touch the key, the token, the lock or the
 // network: they write stops.json and resolutions.json, which the loop re-reads at the start of every cycle,
 // and status reads the files the loop wrote.
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { privateKeyToAccount } from 'viem/accounts';
 import { doorClient, type DoorClient } from '../fund/door-client.js';
@@ -40,9 +41,15 @@ const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object
 
 // ---- files in the data dir ----
 
-function writeAtomic(file: string, text: string): void {
+/**
+ * Written whole to a tmp file (0600) and renamed over the old one. The tmp name is this writer's own:
+ * an operator command and the loop write the same files (resolutions.json above all) from different
+ * processes, and a shared `${file}.tmp` lets one rename the other's half-written text, or find the
+ * tmp already renamed away and throw ENOENT after reporting success.
+ */
+export function writeAtomic(file: string, text: string): void {
   mkdirSync(join(file, '..'), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.tmp`;
+  const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   writeFileSync(tmp, text, { mode: 0o600 });
   chmodSync(tmp, 0o600);
   renameSync(tmp, file);
@@ -78,7 +85,10 @@ const OUTCOMES: readonly string[] = ['sent', 'unsent', 'abandon'];
 
 /** resolutions.json: what Drew found on chain for a refund that got no answer. Missing is none; unreadable throws. */
 export function readResolutions(dir: string): Record<string, Outcome> {
-  const file = join(dir, 'resolutions.json');
+  return readResolutionsFile(join(dir, 'resolutions.json'));
+}
+
+function readResolutionsFile(file: string): Record<string, Outcome> {
   if (!existsSync(file)) return {};
   try {
     const s: unknown = JSON.parse(readFileSync(file, 'utf8'));
@@ -99,17 +109,38 @@ export function resolveRefundCommand(dir: string, id: string, outcome: Outcome):
 }
 
 /**
- * Applies the operator's refund findings to the state, saves it, then removes what it applied from the file
- * (re-read, so a command written meanwhile survives). `sent`: the refund landed, so the credit is 0 and the
- * end can complete. `unsent`: it did not, so the next cycle refunds again. `abandon` (an allowance whose end
- * is decided, refund in flight or not): the credit is written off to `abandonedMicro` and the end becomes
- * `ended` / `operator`, which the next cycle posts with no refund. Saved before removed: a crash between the
- * two applies them again, and a second pass changes nothing.
+ * Applies the operator's refund findings to the state and saves it. `sent`: the refund landed, so the
+ * credit is 0 and the end can complete. `unsent`: it did not, so the next cycle refunds again. `abandon`
+ * (an allowance whose end is decided, refund in flight or not): the credit is written off to
+ * `abandonedMicro` and the end becomes `ended` / `operator`, which the next cycle posts with no refund.
+ *
+ * The file is claimed by renaming it aside, never rewritten: a `resolve-refund` command landing while
+ * the loop applies an earlier one writes a fresh resolutions.json that the loop never touches, so no
+ * finding is lost to a whole-file rewrite from a stale read (the command reports success either way).
+ * A claim left by a crash is applied by the next cycle; saved before the claim is removed, so a crash
+ * between the two applies them again, and a second pass changes nothing.
  */
 function applyResolutions(dir: string, state: AllowState, problem: (key: string, msg: string) => void, log: (msg: string) => void): void {
-  const res = readResolutions(dir);
+  if (!existsSync(dir)) return;
+  const claims = readdirSync(dir)
+    .filter((name) => /^resolutions\.json\.applying-[0-9a-f]+$/.test(name))
+    .map((name) => join(dir, name));
+  const file = join(dir, 'resolutions.json');
+  if (existsSync(file)) {
+    const claim = `${file}.applying-${randomBytes(6).toString('hex')}`;
+    try {
+      renameSync(file, claim);
+      claims.push(claim);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+    }
+  }
+  for (const claim of claims) applyClaimed(dir, claim, state, problem, log);
+}
+
+function applyClaimed(dir: string, claim: string, state: AllowState, problem: (key: string, msg: string) => void, log: (msg: string) => void): void {
+  const res = readResolutionsFile(claim);
   const ids = Object.keys(res);
-  if (ids.length === 0) return;
   for (const id of ids) {
     const e = state.entries[id];
     if (res[id] === 'abandon') {
@@ -134,9 +165,7 @@ function applyResolutions(dir: string, state: AllowState, problem: (key: string,
     if (res[id] === 'sent') e.creditMicro = '0';
   }
   saveState(join(dir, 'state.json'), state);
-  const left = readResolutions(dir);
-  for (const id of ids) if (left[id] === res[id]) delete left[id];
-  writeAtomic(join(dir, 'resolutions.json'), JSON.stringify(left));
+  unlinkSync(claim);
 }
 
 export interface Problem { key: string; msg: string; at: number }

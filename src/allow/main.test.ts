@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { FAKE_CORE, nodeProgram } from '../door/test-core.js';
-import { addSecrets, bootState, allowCore, LOW_ETH_WEI, parseArgs, readResolutions, readStops, resolveRefundCommand, runOnce, statusReport, stopCommand } from './main.js';
+import { addSecrets, bootState, allowCore, LOW_ETH_WEI, parseArgs, readResolutions, readStops, resolveRefundCommand, runOnce, statusReport, stopCommand, writeAtomic } from './main.js';
 import { emptyState, loadState, saveState, type AllowEntry } from './state.js';
 import type { BillerDeps } from './biller.js';
 
@@ -140,6 +140,32 @@ test('a resolution for an allowance with no refund in flight changes nothing and
   await once(d, loadState(join(d, 'state.json'))).run();
   assert.equal(loadState(join(d, 'state.json')).entries[id].creditMicro, '5000');
   assert.equal(health(d).problems.some((p: { key: string }) => p.key === 'resolve'), true);
+  assert.deepEqual(readResolutions(d), {});
+});
+
+test('writeAtomic uses its own tmp name, never a shared one another writer may hold', () => {
+  const d = dir();
+  const file = join(d, 'resolutions.json');
+  // Another process mid-write on the old shared name: its tmp must survive untouched.
+  writeFileSync(`${file}.tmp`, 'theirs');
+  writeAtomic(file, '{"a":1}');
+  assert.equal(readFileSync(file, 'utf8'), '{"a":1}');
+  assert.equal(readFileSync(`${file}.tmp`, 'utf8'), 'theirs');
+});
+
+test('a resolutions claim left by a crash is applied by the next cycle and removed', async () => {
+  const d = dir();
+  const id = hex();
+  const s = emptyState();
+  s.entries[id] = entry(id, { refundInFlight: { to: ADDRESS, micro: '5000', at: 1 }, ending: { state: 'ended', endReason: 'stopped' } });
+  saveState(join(d, 'state.json'), s);
+  const claim = join(d, 'resolutions.json.applying-abc123');
+  writeFileSync(claim, JSON.stringify({ [id]: 'sent' }));
+  await once(d, loadState(join(d, 'state.json'))).run();
+  const saved = loadState(join(d, 'state.json')).entries[id];
+  assert.equal(saved.creditMicro, '0');
+  assert.equal(saved.refundInFlight, undefined);
+  assert.equal(existsSync(claim), false);
   assert.deepEqual(readResolutions(d), {});
 });
 
