@@ -117,7 +117,8 @@ const TYPES: Record<string, string> = {
   mp3: 'audio/mpeg', mp4: 'video/mp4', webm: 'video/webm', webmanifest: 'application/manifest+json',
 };
 
-function note(res: ServerResponse, status: number, text: string, headers: Record<string, string> = {}): void {
+export function note(res: ServerResponse, status: number, text: string, headers: Record<string, string> = {}): void {
+  if (res.headersSent) return void res.destroy();
   // No caller asks for 204 or 304 today; if one does, those answers carry no body of their own, so
   // they must not say the length of one. The headers this note sets itself win over a caller's, in
   // any casing: a caller 'Content-Length' beside the computed one would send both.

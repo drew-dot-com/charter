@@ -6,7 +6,7 @@ import type { Lease } from '../types.js';
 import type { Site } from './site.js';
 import { HomeStore } from './homes.js';
 import { LeaseStore } from './store.js';
-import { homeWebHandler, homeWebLookup, webAsk, type HomeWebDeps } from './web.js';
+import { homeWebHandler, homeWebLookup, note, webAsk, type HomeWebDeps } from './web.js';
 
 const DOMAIN = 'homes.example.net';
 const ID = '0123456789abcdef';
@@ -510,4 +510,55 @@ test('homeWebLookup: asleep wins over static and full web, an operator block win
   assert.equal(look(ID), 'static');
   put(undefined, 'awake');
   assert.deepEqual(look(ID), { port: 23003 });
+});
+
+/** A response that only records what note() does to it. */
+function fakeRes(headersSent = false) {
+  const seen: { status?: number; headers?: Record<string, string | number>; body?: string; destroyed?: boolean } = {};
+  const res = {
+    headersSent,
+    writeHead(status: number, headers: Record<string, string | number>) { seen.status = status; seen.headers = headers; return res; },
+    end(body?: string) { seen.body = body; return res; },
+    destroy() { seen.destroyed = true; return res; },
+  };
+  return { seen, res: res as unknown as import('node:http').ServerResponse };
+}
+
+test('note: a short answer says its own byte length, and the note headers win over a caller in any casing', () => {
+  const { seen, res } = fakeRes();
+  note(res, 503, 'été', { 'retry-after': '30', 'Content-Length': '999', 'Content-Type': 'text/html', 'Cache-Control': 'public' });
+  assert.equal(seen.status, 503);
+  assert.equal(seen.body, 'été\n');
+  assert.deepEqual(seen.headers, {
+    'retry-after': '30',
+    'content-type': 'text/plain; charset=utf-8',
+    'cache-control': 'no-store',
+    'content-length': Buffer.byteLength('été\n'),
+  });
+});
+
+test('note: 204 and 304 carry no body and no length, but keep the caller headers that are not the note own', () => {
+  for (const status of [204, 304]) {
+    const { seen, res } = fakeRes();
+    note(res, status, 'gone', { 'retry-after': '30', 'Content-Length': '5' });
+    assert.equal(seen.status, status);
+    assert.equal(seen.body, undefined);
+    assert.deepEqual(seen.headers, { 'retry-after': '30', 'cache-control': 'no-store' });
+  }
+});
+
+test('note: headers already sent means the answer is cut, not written over', () => {
+  const { seen, res } = fakeRes(true);
+  note(res, 404, 'There is no home at this name.');
+  assert.deepEqual(seen, { destroyed: true });
+});
+
+test('a HEAD for a name that is no home says the length of the answer it would have sent, with no body', async () => {
+  const r = await router(() => undefined);
+  try {
+    const head = await call(r.port, `h${'f'.repeat(16)}.${DOMAIN}`, { method: 'HEAD' });
+    assert.deepEqual([head.status, head.headers['content-length'], head.body], [404, String(Buffer.byteLength('There is no home at this name.\n')), '']);
+  } finally {
+    await r.close();
+  }
 });

@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execBytes } from '../exec.js';
 import { SITE_MAX_BYTES, SITE_MAX_FILES, tarOf } from '../publish.js';
-import { parseSite, siteReader, dockerSiteCopy, type Site } from './site.js';
+import { createServer, request, type IncomingMessage } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { parseSite, siteReader, dockerSiteCopy, note, serveSite, type Site } from './site.js';
 
 const files = (s: Site | 'too_big'): Record<string, string> => {
   assert.notEqual(s, 'too_big');
@@ -112,4 +114,64 @@ test('execBytes: hands back raw bytes, and stops a program that writes past the 
   const slow = await node(['-e', 'setInterval(()=>{},1000)'], { maxBytes: 10, timeoutMs: 100 });
   assert.notEqual(slow.code, 0);
   assert.equal(slow.over, false);
+});
+
+/** A response that only records what note() does to it. */
+function fakeRes(headersSent = false) {
+  const seen: { status?: number; headers?: Record<string, string | number>; body?: string; destroyed?: boolean } = {};
+  const res = {
+    headersSent,
+    writeHead(status: number, headers: Record<string, string | number>) { seen.status = status; seen.headers = headers; return res; },
+    end(body?: string) { seen.body = body; return res; },
+    destroy() { seen.destroyed = true; return res; },
+  };
+  return { seen, res: res as unknown as import('node:http').ServerResponse };
+}
+
+test('note: a short answer says its own byte length, and the note headers win over a caller in any casing', () => {
+  const { seen, res } = fakeRes();
+  note(res, 405, 'été', { allow: 'GET, HEAD', 'Content-Length': '999', 'Content-Type': 'text/html', 'Cache-Control': 'public' });
+  assert.equal(seen.status, 405);
+  assert.equal(seen.body, 'été\n');
+  assert.deepEqual(seen.headers, {
+    allow: 'GET, HEAD',
+    'content-type': 'text/plain; charset=utf-8',
+    'cache-control': 'no-store',
+    'content-length': Buffer.byteLength('été\n'),
+  });
+});
+
+test('note: 204 and 304 carry no body and no length, but keep the caller headers that are not the note own', () => {
+  for (const status of [204, 304]) {
+    const { seen, res } = fakeRes();
+    note(res, status, 'gone', { location: '/elsewhere', 'Content-Length': '5' });
+    assert.equal(seen.status, status);
+    assert.equal(seen.body, undefined);
+    assert.deepEqual(seen.headers, { location: '/elsewhere', 'cache-control': 'no-store' });
+  }
+});
+
+test('note: headers already sent means the answer is cut, not written over', () => {
+  const { seen, res } = fakeRes(true);
+  note(res, 404, 'Not found.');
+  assert.deepEqual(seen, { destroyed: true });
+});
+
+test('serveSite: a HEAD for a missing file says the length of the answer it would have sent, with no body', async () => {
+  const server = createServer((req, res) => serveSite(new Map(), req, res));
+  const port = await new Promise<number>((resolve) => server.listen(0, '127.0.0.1', () => resolve((server.address() as AddressInfo).port)));
+  try {
+    const head = await new Promise<{ status: number; headers: IncomingMessage['headers']; body: string }>((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port, method: 'HEAD', path: '/nope' }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    assert.deepEqual([head.status, head.headers['content-length'], head.body], [404, String(Buffer.byteLength('Not found.\n')), '']);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
 });
