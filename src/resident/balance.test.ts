@@ -142,3 +142,18 @@ test('balanceTick ignores a home offer with no positive interval', async () => {
   assert.equal(t.reads.length, 0);
   assert.equal(t.sent.length, 0);
 });
+
+test('balanceTick does not price a full home nobody can rent', async () => {
+  const full: OfferLite = { offerId: 'full', tickPrice: '10000', intervalSeconds: 3600, images: [], home: { diskGiB: 10, slots: 6, free: 0, root: true } };
+  // 710000 micro is 71 hours at the full home but 35 at the rentable one:
+  // the warning must price the rentable home.
+  const t = setup({ offers: [full, home('20000')], balance: 710_000n });
+  await balanceTick(t.deps);
+  assert.equal(t.sent.length, 1);
+  assert.match(t.sent[0]!, /35 hours/);
+
+  const onlyFull = setup({ offers: [full], balance: 710_000n });
+  await balanceTick(onlyFull.deps);
+  assert.equal(onlyFull.reads.length, 0, 'no rentable home: nothing priced');
+  assert.equal(onlyFull.sent.length, 0);
+});
