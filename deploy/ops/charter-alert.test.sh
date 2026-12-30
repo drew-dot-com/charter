@@ -86,5 +86,19 @@ NTFY_URL="$url" a m ok T fine; check_state "failed recovery send keeps state fai
 NTFY_URL="$url" a m ok T fine; check_state "retry after the channel recovers flips state to ok" m ok
 [ "$(grep -c ' RECOVERED ' "$T/alerts.log")" = 2 ] && echo "  pass: recovery logged once it is delivered" || { echo "  FAIL: RECOVERED count $(grep -c ' RECOVERED ' "$T/alerts.log")"; fails=$((fails + 1)); }
 
+# --- Half-configured Telegram: a named but unusable channel is a failed send, ---
+# --- not log-only mode, so no .alerted stamp and the next check retries.     ---
+tg_failed() { grep -c 'telegram send FAILED' "$T/alerts.log" 2>/dev/null; }
+TELEGRAM_CHAT_ID=123 a t1 fail T down; check_stamp "chat id without token file leaves .alerted unset" t1 missing
+TELEGRAM_BOT_TOKEN_FILE="$T/no-such-token" a t2 fail T down; check_stamp "token file without chat id leaves .alerted unset" t2 missing
+TELEGRAM_CHAT_ID=123 TELEGRAM_BOT_TOKEN_FILE="$T/no-such-token" a t3 fail T down; check_stamp "missing token file leaves .alerted unset" t3 missing
+: > "$T/empty-token"
+TELEGRAM_CHAT_ID=123 TELEGRAM_BOT_TOKEN_FILE="$T/empty-token" a t4 fail T down; check_stamp "empty token file leaves .alerted unset" t4 missing
+mkdir -p "$T/token-dir"
+TELEGRAM_CHAT_ID=123 TELEGRAM_BOT_TOKEN_FILE="$T/token-dir" a t5 fail T down; check_stamp "directory as token file leaves .alerted unset" t5 missing
+[ "$(tg_failed)" = 5 ] && echo "  pass: each unusable channel logged telegram send FAILED" || { echo "  FAIL: telegram FAILED count $(tg_failed)"; fails=$((fails + 1)); }
+TELEGRAM_CHAT_ID=123 a t1 fail T down
+[ "$(tg_failed)" = 6 ] && echo "  pass: next check retries instead of waiting out the re-alert period" || { echo "  FAIL: no retry, telegram FAILED count $(tg_failed)"; fails=$((fails + 1)); }
+
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED: $fails"; exit 1; fi

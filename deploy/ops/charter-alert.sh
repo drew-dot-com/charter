@@ -52,11 +52,18 @@ send() { # send <text>; returns 0 when a channel delivered it, or when no channe
   # is configured (log-only mode: nothing to retry); 1 when every configured
   # channel failed, so the caller can leave its stamp unset and retry next check.
   local text="$1" sent=0 configured=0
-  if [ -n "${TELEGRAM_BOT_TOKEN_FILE:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ] && [ -r "$TELEGRAM_BOT_TOKEN_FILE" ]; then
+  # Either Telegram setting names a channel: a half-set or unusable one (token
+  # file missing, unreadable, not a regular file, or empty) is a failed send,
+  # not log-only mode, so the alert stays unstamped and retries next check.
+  if [ -n "${TELEGRAM_BOT_TOKEN_FILE:-}" ] || [ -n "${TELEGRAM_CHAT_ID:-}" ]; then
     configured=1
-    local token
-    token="$(tr -d '[:space:]' < "$TELEGRAM_BOT_TOKEN_FILE")"
-    if curl -fsS -m 20 -o /dev/null --data-urlencode "chat_id=$TELEGRAM_CHAT_ID" --data-urlencode "text=$text" \
+    local token=""
+    if [ -n "${TELEGRAM_BOT_TOKEN_FILE:-}" ] && [ -f "$TELEGRAM_BOT_TOKEN_FILE" ] && [ -r "$TELEGRAM_BOT_TOKEN_FILE" ]; then
+      token="$(tr -d ' \t\r\n' < "$TELEGRAM_BOT_TOKEN_FILE" 2>/dev/null)"
+    fi
+    if [ -z "${TELEGRAM_CHAT_ID:-}" ] || [ -z "$token" ]; then
+      log "telegram send FAILED"
+    elif curl -fsS -m 20 -o /dev/null --data-urlencode "chat_id=$TELEGRAM_CHAT_ID" --data-urlencode "text=$text" \
         "https://api.telegram.org/bot$token/sendMessage"; then sent=1; log "sent telegram"; else log "telegram send FAILED"; fi
   fi
   if [ -n "${NTFY_URL:-}" ]; then
