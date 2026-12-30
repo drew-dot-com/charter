@@ -105,6 +105,8 @@ export function homeWebLookup(store: LeaseStore, homes: HomeStore): HomeWebDeps[
  */
 export function homeWebHandler(deps: HomeWebDeps): RequestListener {
   return (req, res) => {
+    // More than one Host names no one home, so it reaches none: the Rattle host refuses it as a bad request.
+    if ((req.headersDistinct.host?.length ?? 0) > 1) return note(res, 400, 'Bad request.');
     const id = homeIdOfWebName(req.headers.host, deps.domain);
     const home = id === undefined ? undefined : deps.lookup(id);
     if (id === undefined) {
