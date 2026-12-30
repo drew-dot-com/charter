@@ -31,9 +31,9 @@ export interface DoorClient {
   payTo: string;
 }
 
-interface Requirement { scheme?: string; network?: string; asset?: string; payTo?: string; amount?: string }
+interface Requirement { scheme?: string; network?: string; asset?: string; payTo?: string; amount?: string; maxTimeoutSeconds?: unknown; extra?: unknown }
 
-/** Of what a 402 offers, only `exact` USDC on Base, to `payTo`, at a decimal amount no more than `maxTick`. */
+/** Of what a 402 offers, only `exact` USDC on Base, to `payTo`, at a decimal amount above zero and no more than `maxTick`, settling by EIP-3009 within 300 s. */
 export function onlyDoorExact(payTo: string, maxTick: bigint) {
   return (_version: number, reqs: Requirement[]) =>
     reqs.filter(
@@ -43,7 +43,17 @@ export function onlyDoorExact(payTo: string, maxTick: bigint) {
         String(r.asset).toLowerCase() === BASE_USDC.toLowerCase() &&
         String(r.payTo).toLowerCase() === String(payTo).toLowerCase() &&
         /^\d+$/.test(String(r.amount)) &&
-        BigInt(String(r.amount)) <= maxTick,
+        BigInt(String(r.amount)) > 0n &&
+        BigInt(String(r.amount)) <= maxTick &&
+        // The signed authorization lives for maxTimeoutSeconds and Permit2 would change what is
+        // signed, so bound both the way the door's own tick policy (isTheTick) does.
+        Number.isSafeInteger(r.maxTimeoutSeconds) &&
+        (r.maxTimeoutSeconds as number) > 0 &&
+        (r.maxTimeoutSeconds as number) <= 300 &&
+        (r.extra === undefined ||
+          (typeof r.extra === 'object' && r.extra !== null && !Array.isArray(r.extra) &&
+            ((r.extra as Record<string, unknown>).assetTransferMethod === undefined ||
+              (r.extra as Record<string, unknown>).assetTransferMethod === 'eip3009'))),
     );
 }
 

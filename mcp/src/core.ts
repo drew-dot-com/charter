@@ -94,6 +94,8 @@ export interface Requirement {
   asset?: unknown;
   payTo?: unknown;
   amount?: unknown;
+  maxTimeoutSeconds?: unknown;
+  extra?: unknown;
 }
 
 /**
@@ -109,7 +111,17 @@ export function onlyDoorExact(payTo: string, maxHour: bigint) {
         String(r.asset).toLowerCase() === BASE_USDC.toLowerCase() &&
         String(r.payTo).toLowerCase() === payTo.toLowerCase() &&
         /^\d+$/.test(String(r.amount)) &&
-        BigInt(String(r.amount)) <= maxHour,
+        BigInt(String(r.amount)) > 0n &&
+        BigInt(String(r.amount)) <= maxHour &&
+        // The signed authorization lives for maxTimeoutSeconds and Permit2 would change what is
+        // signed, so bound both the way the door's own tick policy (isTheTick) does.
+        Number.isSafeInteger(r.maxTimeoutSeconds) &&
+        (r.maxTimeoutSeconds as number) > 0 &&
+        (r.maxTimeoutSeconds as number) <= 300 &&
+        (r.extra === undefined ||
+          (typeof r.extra === 'object' && r.extra !== null && !Array.isArray(r.extra) &&
+            ((r.extra as Record<string, unknown>).assetTransferMethod === undefined ||
+              (r.extra as Record<string, unknown>).assetTransferMethod === 'eip3009'))),
     );
 }
 
