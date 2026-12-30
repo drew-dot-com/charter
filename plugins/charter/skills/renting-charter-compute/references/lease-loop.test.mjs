@@ -67,6 +67,10 @@ const MALFORMED = [
     /referral must be a 0x address/],
   ['referral that is a number', '{"python":{"script":"print(1)"},"referral":42}',
     /referral must be a 0x address/],
+  ['referral that is false', '{"python":{"script":"print(1)"},"referral":false}',
+    /referral must be a 0x address/],
+  ['referral that is empty', '{"python":{"script":"print(1)"},"referral":""}',
+    /referral must be a 0x address/],
 ];
 
 test('lease-loop: malformed bodies fail with exit 2 and never reach the CLI', async (t) => {

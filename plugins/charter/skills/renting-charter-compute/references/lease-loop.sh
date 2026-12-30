@@ -64,8 +64,11 @@ fi
 # lease pays with no referrer — and a home cannot be given one after its first paid hour.
 # The CLI validates the checksum and refuses the zero address; the shape is checked here so a
 # malformed one fails like the other body errors (exit 2, before anything is paid).
-referral=$(jq -r '.referral // empty' "$body")
-if [[ -n $referral ]]; then
+# Not `.referral // empty`: jq's // also swallows false, so a malformed
+# "referral": false would be dropped silently and the lease would pay with
+# no referrer instead of failing here. Only an absent or null referral is none.
+referral=$(jq -r 'if has("referral") and .referral != null then .referral else empty end' "$body")
+if [[ -n $referral ]] || jq -e 'has("referral") and .referral != null' "$body" >/dev/null; then
   [[ $referral =~ ^0x[0-9a-fA-F]{40}$ ]] || { echo "body.json: referral must be a 0x address" >&2; exit 2; }
   args+=(--referral "$referral")
 fi
