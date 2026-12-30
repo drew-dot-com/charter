@@ -96,4 +96,14 @@ run --alert >/dev/null
 jq 'map(select(.leaseId != "L-dead"))' "$T/data/door-ledger.json" > "$T/l" && mv "$T/l" "$T/data/door-ledger.json"
 run >/dev/null
 ls "$T"/state/home-ssh-h-dead.state "$T"/state/home-ssh-L-dead.* >/dev/null 2>&1 && { echo "FAIL state of a finished lease kept"; fail=1; } || echo "PASS state dropped"
+# a re-opened home: the old lease's cleanup must not drop the alert state the new lease just wrote,
+# since that state is keyed by home, not by lease; the stale lease files still go
+mkdir -p "$T/d4" "$T/s4"
+echo "[{\"leaseId\":\"L-new\",\"createdAt\":$now,\"offer\":$off,\"offerId\":\"o\",\"stopped\":false,\"ticksPaidToHost\":5}]" > "$T/d4/door-ledger.json"
+echo "home h-reopen 127.0.0.1 $DEADP" > "$T/s4/home-ssh-L-new.cache"
+echo "home h-reopen 127.0.0.1 $DEADP" > "$T/s4/home-ssh-L-old.cache"
+echo fail > "$T/s4/home-ssh-h-reopen.state"
+out=$(DATA_DIR="$T/d4" STATE_DIR="$T/s4" run --alert); echo "$out"
+[ "$(cat "$T/s4/home-ssh-h-reopen.state" 2>/dev/null)" = fail ] && echo "PASS re-opened home keeps its alert state" || { echo "FAIL re-opened home lost its alert state"; fail=1; }
+[ ! -e "$T/s4/home-ssh-L-old.cache" ] && echo "PASS stale lease cache dropped" || { echo "FAIL stale lease cache kept"; fail=1; }
 exit $fail

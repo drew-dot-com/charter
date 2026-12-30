@@ -93,7 +93,7 @@ probe() { # probe <host> <port>
   case "$banner" in SSH-*) return 0 ;; *) return 1 ;; esac
 }
 
-declare -A seen=()
+declare -A seen=() seen_home=()
 NOADDR_ID=""
 miss() { # miss <leaseId> <homeId> <label for the line> <what is wrong, for the alert>
   local id="$1" hid="$2" label="$3" what="$4" missf="$STATE/home-ssh-$1.miss" n
@@ -109,7 +109,7 @@ for id in $live; do
   if [ ! -r "$cache" ]; then
     learn "$id"; rc=$?
     if [ "$rc" = 2 ]; then
-      seen_hid="$NOADDR_ID"; echo "$seen_hid" > "$STATE/home-ssh-$id.hid"
+      seen_hid="$NOADDR_ID"; seen_home[$seen_hid]=1; echo "$seen_hid" > "$STATE/home-ssh-$id.hid"
       miss "$id" "$seen_hid" "no address" "no address has been published for this home yet"; continue
     elif [ "$rc" != 0 ]; then
       echo "skip $id: could not read or classify the lease from the door"; continue
@@ -118,8 +118,8 @@ for id in $live; do
   read -r kind hid host port < "$cache"
   case "$kind" in
     nothome|over) continue ;;
-    onion) echo "skip $hid: onion-only access"; continue ;;
-    home) ;;
+    onion) seen_home[$hid]=1; echo "skip $hid: onion-only access"; continue ;;
+    home) seen_home[$hid]=1 ;;
     *) continue ;;
   esac
   key="home-ssh-$hid"; title="Charter home $hid SSH"
@@ -150,7 +150,10 @@ for c in "$STATE"/home-ssh-*.cache "$STATE"/home-ssh-*.hid; do
   id="${c##*/home-ssh-}"; id="${id%.*}"
   [ -n "${seen[$id]:-}" ] && continue
   case "$c" in *.hid) read -r hid < "$c" ;; *) read -r _ hid _ < "$c" ;; esac
-  [ -n "${hid:-}" ] && rm -f "$STATE/home-ssh-$hid.state" "$STATE/home-ssh-$hid.state.since" "$STATE/home-ssh-$hid.state.alerted"
+  # Alert state is keyed by home, not lease: a home re-opened under a new lease keeps its state.
+  if [ -n "${hid:-}" ] && [ -z "${seen_home[$hid]:-}" ]; then
+    rm -f "$STATE/home-ssh-$hid.state" "$STATE/home-ssh-$hid.state.since" "$STATE/home-ssh-$hid.state.alerted"
+  fi
   rm -f "$STATE/home-ssh-$id.cache" "$STATE/home-ssh-$id.hid" "$STATE/home-ssh-$id.miss"
 done
 exit 0
