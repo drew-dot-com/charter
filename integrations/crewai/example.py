@@ -54,12 +54,15 @@ def validate_urls(urls: list[str]) -> list[str]:
     for url in urls:
         if not isinstance(url, str) or not _HTTP_URL.match(url) or any(c.isspace() for c in url):
             raise UsageError(f"not an http or https URL: {url!r}; nothing was called or paid")
-        parsed = urlparse(url)
         try:
+            parsed = urlparse(url)
             _ = parsed.port
+            hostname = parsed.hostname
         except ValueError:
+            # urlparse itself raises on a malformed bracketed host
+            # (e.g. "http://[::1"), not only on a bad port.
             raise UsageError(f"not an http or https URL: {url!r}; nothing was called or paid") from None
-        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        if parsed.scheme.lower() not in ("http", "https") or not hostname:
             raise UsageError(f"not an http or https URL: {url!r}; nothing was called or paid")
     return urls
 
