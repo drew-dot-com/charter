@@ -181,6 +181,14 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'fetch': {
         const { rest, flags } = parse(args, ['wait', 'referral']);
         if (rest.length < 1) throw new UsageError('fetch takes one to five URLs');
+        for (const u of rest) {
+          const m = /^[a-z][a-z0-9+.-]*:\/\/(?:[^/@]*@)?(\[[^\]]*\]|[^/:?#]*)/i.exec(u);
+          if (!m) continue;
+          const host = m[1]!.toLowerCase();
+          let parsed: string;
+          try { parsed = new URL(u).hostname; } catch { continue; }
+          if (/^[0-9a-fx.]+$/.test(host) && parsed !== host) throw new UsageError('fetch takes a host as a name or a plain dotted address, not a number in disguise');
+        }
         const wait = waitOf(flags);
         const referral = referralOf(flags);
         return ok(await io.actions().fetchPages(rest, wait, referral));
