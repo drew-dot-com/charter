@@ -118,7 +118,7 @@ export async function blocked(deps: LoopDeps, now: number, worstNext: number = W
       // mention read (worst 0.70) must not stop event posts (worst 0.20) that still fit.
       if (!s.capAlerted && !(s.spendUsdToday + WORST_POST_COST <= cap)) {
         s.capAlerted = true;
-        alert = `spend cap reached: ${s.spendUsdToday.toFixed(3)} of ${cap} USD spent today, and the next step can cost ${worstNext}. Posts and replies stop until the UTC day ends.`;
+        alert = `spend cap reached: ${s.spendUsdToday.toFixed(3)} of ${cap} USD spent today, and even the dearest post (${WORST_POST_COST}) no longer fits. Posts and replies stop until the UTC day ends.`;
       }
       return;
     }

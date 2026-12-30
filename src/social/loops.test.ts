@@ -441,7 +441,10 @@ test('a mentionTick that leaves no room for a post still latches the cap and ale
   await mentionTick(t.deps);
   assert.deepEqual(t.x.reads, []);
   assert.equal(t.state.get().capAlerted, true);
-  assert.equal(t.tg.sent.filter((m) => m.startsWith('spend cap reached')).length, 1);
+  const capAlerts = t.tg.sent.filter((m) => m.startsWith('spend cap reached'));
+  assert.equal(capAlerts.length, 1);
+  assert.ok(capAlerts[0].includes('dearest post (0.2)'), 'alert names the post cost that latched the cap, not the mention tick worst case');
+  assert.ok(!capAlerts[0].includes('0.7'), 'alert must not quote the mention tick worst case as the stopping cost');
   await eventTick(t.deps);
   assert.equal(t.x.posts.length, 0);
   assert.ok(!t.state.get().seen.includes('returned:L1'));
