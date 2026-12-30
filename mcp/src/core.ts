@@ -821,6 +821,25 @@ function allowanceArgs(allowanceId: string, ownerToken: string): string {
   return ownerToken.trim();
 }
 
+/**
+ * The door's approve link, checked before it is put in a message the agent forwards as it is: https on a public
+ * hostname or public IPv4 address, no credential in it, returned in the URL parser's own spelling so nothing
+ * smuggled past the parse (tabs, a hex or abbreviated IP) rides along. Anything else is undefined, not repeated.
+ */
+function approveLink(url: string): string | undefined {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return undefined;
+  }
+  if (u.protocol !== 'https:' || u.username !== '' || u.password !== '') return undefined;
+  const host = u.hostname;
+  const plain = IPV4.test(host) ? isPublicIPv4(host) : HOSTNAME.test(host) && isPublicHostname(host);
+  if (!plain || host.endsWith('.anyone')) return undefined;
+  return u.href;
+}
+
 /** Asks the door for an approval link for a home's monthly allowance: one free POST, checked first so a mistake costs no request. */
 export async function allowanceLink(d: Pick<Deps, 'post'>, p: AllowanceRequest): Promise<AllowanceLink> {
   const keys = (Array.isArray(p.sshKeys) ? p.sshKeys : []).map((k) => String(k).trim()).filter(Boolean);
@@ -831,11 +850,15 @@ export async function allowanceLink(d: Pick<Deps, 'post'>, p: AllowanceRequest):
   const r = await d.post('/v1/allowances', { sshKeys: keys, ...(p.image ? { image: p.image } : {}) });
   const b = r.body;
   if (r.status !== 201 || typeof b?.allowanceId !== 'string' || typeof b?.ownerToken !== 'string' || typeof b?.approveUrl !== 'string') throw allowanceRefusal(r);
+  const approveUrl = approveLink(b.approveUrl);
+  if (!ALLOWANCE_ID.test(b.allowanceId) || b.ownerToken.trim().length < 1 || approveUrl === undefined) {
+    throw new Error('the door answered with an allowance link that does not check out, so none of it is repeated: the id must be the 32 lowercase hex digits charter_allowance_status accepts, the token non-empty, and the approve link https on a public name or address with no credential in it. Nothing was paid.');
+  }
   return {
     allowanceId: b.allowanceId,
-    ownerToken: b.ownerToken,
-    approveUrl: b.approveUrl,
-    message: allowanceMessage(b.approveUrl),
+    ownerToken: b.ownerToken.trim(),
+    approveUrl,
+    message: allowanceMessage(approveUrl),
     forAgent: 'Send the message to your person as it is. Keep the ownerToken: it is the only way to read or stop this allowance (charter_allowance_status, charter_allowance_stop). Read the status now and then; once the state is active, Charter keeps the home paid, so stop your own renew loop.',
   };
 }
