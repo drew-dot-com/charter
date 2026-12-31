@@ -348,6 +348,34 @@ test('a settlement that names no network is no yes to either host', { skip }, as
   }));
 });
 
+test('a yes of /settle that names its transaction as a number, or carries an errorReason beside the yes', { skip }, async (t) => {
+  // The money has moved either way. The library reads a settlement through a
+  // schema that takes no number for a transaction, so that yes is no answer
+  // it can use; a reason beside the yes it passes on in the receipt. Here a
+  // transaction that is not text is none, and no reason is written.
+  const cases: Record<string, Record<string, unknown>> = {
+    'a transaction that is a number': { transaction: 7 },
+    'an errorReason beside the yes': { errorReason: 'settlement_failed' },
+  };
+  for (const [name, more] of Object.entries(cases)) {
+    const hosts = await both(t);
+    for (const [n, it] of hosts.entries()) {
+      it.facilitator.reply = async (path, _, usual) => ({ body: path === '/settle' ? { ...(await usual()), ...more } : await usual() });
+      if (name.includes('number') && n === 0) {
+        assert.match((await tick(it, 0)) ?? 'paid', /^HostError/, name);
+        assert.equal(it.said.at(-1)!.status, 502, name);
+        continue;
+      }
+      assert.equal(await tick(it, 0), null, name);
+      const receipt = JSON.parse(Buffer.from(String(it.said.at(-1)!.headers['payment-response']), 'base64').toString()) as Record<string, unknown>;
+      assert.equal(receipt.success, true, name);
+      if (name.includes('number')) assert.equal(receipt.transaction, '', name);
+      else assert.equal(receipt.errorReason, n === 0 ? 'settlement_failed' : undefined, name);
+      assert.deepEqual([it.record()!.chargedCumulativeAmount, it.record()!.balance, it.counted()], [PRICE.toString(), '100000', 1], name);
+    }
+  }
+});
+
 test('settlement_pending: the facilitator is asked once more with the same words, at once, as by the library', { skip }, async (t) => {
   await Promise.all([200, 402].map(async (status) => {
     for (const it of await both(t)) {
