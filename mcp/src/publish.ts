@@ -183,7 +183,8 @@ export async function publishSite(io: PublishIo, dir: string, to: PublishTarget,
       // No prompts: the caller may be an agent with no terminal.
       '-o', 'BatchMode=yes',
       '-o', 'StrictHostKeyChecking=accept-new',
-      ...(identity ? ['-i', identity, '-o', 'IdentitiesOnly=yes'] : []),
+      // -i expands % too (home-ssh login escapes it the same way): a key path with %h/%r/%u in it must stay literal.
+      ...(identity ? ['-i', identity.replace(/%/g, '%%'), '-o', 'IdentitiesOnly=yes'] : []),
       '--', `tenant@${to.ssh.host}`, REMOTE_SCRIPT,
     ],
     uploadOf(site.files),

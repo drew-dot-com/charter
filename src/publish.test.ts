@@ -108,6 +108,12 @@ test('publishSite: sends the files over ssh as tenant and answers the address on
   assert.deepEqual(ssh, [['-p', '22003', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new', '-i', '/k/id', '-o', 'IdentitiesOnly=yes', '--', 'tenant@37.27.86.235', REMOTE_SCRIPT]]);
 });
 
+test('publishSite: a % in the identity path is escaped, so ssh does not expand it into another key file', async () => {
+  const { io, ssh } = fakeIo();
+  await publishSite(io, site({ 'index.html': 'hi' }), TO, '/k/%u/id');
+  assert.equal(ssh[0]![ssh[0]!.indexOf('-i') + 1], '/k/%%u/id');
+});
+
 test('publishSite: an address that keeps answering something else is said, not hidden; it waits for the host to read the folder', async () => {
   let n = 0;
   const later = fakeIo({ get: async () => (++n < 4 ? undefined : Buffer.from('hi')) });
