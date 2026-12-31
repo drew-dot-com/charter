@@ -483,6 +483,50 @@ test('a refund on the tick route changes nothing, and /settle is never called', 
   }
 });
 
+test('a yes of /verify whose numbers say the voucher is over the balance, or already claimed: the TypeScript host charges it, and Rattle refuses it', { skip }, async (t) => {
+  // The facilitator is asked because the numbers on record are stale, and its yes
+  // carries numbers under which the voucher cannot be charged: a balance one
+  // micro-USDC under the signed total, and then as much already claimed as the
+  // total. The library takes the yes and charges; Rattle judges the voucher
+  // again with the numbers beside the yes and refuses it, charging nothing.
+  for (const [name, numbers, error] of [
+    ['balance', { balance: (2n * PRICE - 1n).toString() }, 'invalid_batch_settlement_evm_cumulative_exceeds_balance'],
+    ['claimed', { totalClaimed: (2n * PRICE).toString() }, 'invalid_batch_settlement_evm_cumulative_below_claimed'],
+  ] as const) {
+    const hosts = await both(t);
+    for (const [n, it] of hosts.entries()) {
+      assert.equal(await tick(it, 0), null, name);
+      change(it, ({ onchainSyncedAt: _, ...record }) => record);
+      const before = it.record();
+      it.facilitator.calls.length = 0;
+      it.facilitator.reply = async (path, _body, usual) => {
+        const said = await usual();
+        return { body: path === '/verify' ? { ...said, extra: { ...(said.extra as object), ...numbers } } : said };
+      };
+      const said = await it.post(TICKS, body(1), { 'payment-signature': headerOf(await vouchers(it, 2n * PRICE)) });
+      assert.deepEqual(paths(it), ['/verify'], name);
+      if (n === 0) {
+        assert.equal(said.status, 200, name);
+        assert.equal(it.counted(), 2, name);
+        assert.equal(it.record()!.chargedCumulativeAmount, (2n * PRICE).toString(), name);
+        // The numbers beside the yes are kept on record, over the charge or not.
+        if (name === 'balance') assert.equal(it.record()!.balance, (2n * PRICE - 1n).toString(), name);
+        else assert.equal(it.record()!.totalClaimed, (2n * PRICE).toString(), name);
+      } else {
+        assert.equal(said.status, 402, name);
+        assert.equal(required(said).error, error, name);
+        assert.equal(it.counted(), 1, name);
+        assert.deepEqual(it.record(), before, name);
+        // With the facilitator's true numbers the same voucher then pays.
+        it.facilitator.reply = undefined;
+        assert.equal((await it.post(TICKS, body(1), { 'payment-signature': headerOf(await vouchers(it, 2n * PRICE)) })).status, 200, name);
+        assert.equal(it.counted(), 2, name);
+        assert.equal(it.record()!.chargedCumulativeAmount, (2n * PRICE).toString(), name);
+      }
+    }
+  }
+});
+
 test('the door hangs up: what was credited is charged all the same, once, and the next tick pays', { skip }, async (t) => {
   const it = await ourTill(t);
   // During /settle of the first deposit, and then while a lease takes its time over a voucher.
