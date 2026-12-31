@@ -905,8 +905,10 @@ export function doorPayer(o: {
          */
         const mayPay = async (r: PaymentRequirements): Promise<boolean> => {
           approved = undefined;
-          // The call timed out before this check began, and its caller has the answer: no payment is held back here.
-          if (inCharge && gone()) {
+          // The call timed out before this check began, and its caller has the answer: nothing is signed for it now.
+          // A payment signed past the timeout could never be sent (its fetch is aborted), yet a deposit in it would
+          // be booked as pending and lock the door's capital until its authorization lapses.
+          if (gone()) {
             refused.notChecked = true;
             return false;
           }
@@ -1069,10 +1071,17 @@ export function doorPayer(o: {
           ...signer,
           signTypedData: async (m) => {
             const voucher = m.primaryType === 'Voucher' ? { id: String(m.message.channelId).toLowerCase(), max: BigInt(String(m.message.maxClaimableAmount)) } : undefined;
+            // The last step before the key is also past the call's end: a signature now (a voucher, or a deposit's
+            // authorization) could never be sent, and a deposit signed here would be booked pending all the same.
+            if (gone()) {
+              refused.notChecked = true;
+              if (inCharge) held('the call ran out of time');
+              throw new NotCheckedError();
+            }
             if (inCharge) {
-              if (gone() || !approved || (voucher && (voucher.id !== approved.id || voucher.max !== approved.voucher))) {
+              if (!approved || (voucher && (voucher.id !== approved.id || voucher.max !== approved.voucher))) {
                 refused.notChecked = true;
-                held(gone() ? 'the call ran out of time' : 'the number to sign was not the one allowed');
+                held('the number to sign was not the one allowed');
                 throw new NotCheckedError();
               }
               if (voucher) approved = undefined;

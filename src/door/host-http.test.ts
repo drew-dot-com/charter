@@ -466,6 +466,34 @@ test('a deposit tick that fails leaves the deposit pending: no second deposit is
   }
 });
 
+test('a tick that times out while its channel is read from chain signs no deposit after the timeout', async () => {
+  const g = challengeGate([ASK], { settle: 'on2xx' });
+  const t = await setup(g.gate);
+  try {
+    const deposits: Array<[string, string, bigint]> = [];
+    let reads = 0;
+    const readContract: ReadContract = async () => {
+      // The first chain read (the resync before a first voucher) outlasts the tick's time limit.
+      if (++reads === 1) await new Promise((r) => setTimeout(r, 900));
+      return [0n, 0n];
+    };
+    const payer = t.payerFor({ readContract, onDeposit: (...a) => void deposits.push(a) });
+    const api = t.apiFor({ payer, timeoutMs: 500 });
+    const { leaseId } = await api.open(JOB);
+    await assert.rejects(api.tick(leaseId, 0), (e: unknown) => e instanceof SendTimeoutError);
+    // Let the timed-out call finish whatever it was doing in the background.
+    await new Promise((r) => setTimeout(r, 900));
+    assert.deepEqual(deposits, [], 'no deposit was signed for a call that had already timed out');
+    assert.equal(g.paid.length, 0, 'no payment reached the host');
+    // And nothing is left pending: the next tick can deposit and pay as usual.
+    const next = t.apiFor({ payer });
+    assert.equal((await next.tick(leaseId, 0)).paidIntervals, 1);
+    assert.equal(deposits.length, 1);
+  } finally {
+    t.done();
+  }
+});
+
 /** A Base reader that answers `channels(id)` from `chain`, counting each read. */
 function fakeChain(chain: Map<string, [bigint, bigint]>) {
   const reads: string[] = [];
