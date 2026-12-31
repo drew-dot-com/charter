@@ -192,6 +192,13 @@ test('a command typed wrong is refused with exit 2 before any action runs', asyn
   assert.deepEqual(t.calls, []);
 });
 
+test('put with over 20 MiB on stdin exits 2 before any action runs', async () => {
+  const t = io({}, 'x'.repeat(20 * 1024 * 1024 + 1));
+  const r = await cli(['put', ID, '-', 'x.txt'], t.i);
+  assert.equal(r.code, 2, r.out);
+  assert.deepEqual(t.calls, []);
+});
+
 test('a failure in an action is one JSON error and exit 1', async () => {
   const t = io();
   (t.i.actions() as unknown as Record<string, unknown>).lease = async () => {
