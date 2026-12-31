@@ -208,6 +208,43 @@ test('a payment header that comes twice, or beside the old one, is refused, and 
   assert.equal(await raw([`payment-signature: ${header}`]), 200);
 });
 
+test('an empty payment-signature beside x-payment: the TypeScript host asks for payment, and Rattle refuses the pair', { skip }, async (t) => {
+  const hosts = await both(t);
+  for (const [n, it] of hosts.entries()) {
+    assert.equal(await tick(it, 0), null);
+    const header = headerOf(await vouchers(it, 2n * PRICE));
+    it.facilitator.calls.length = 0;
+    const raw = async (lines: string[]): Promise<{ status: number; body: string; error?: string }> => {
+      const text = JSON.stringify(body(1));
+      const auth = await signDoorRequest(DOOR, ORIGIN, 'POST', TICKS, text, Date.now());
+      const socket = connect(it.port, '127.0.0.1');
+      socket.write([`POST ${TICKS} HTTP/1.1`, 'Host: a.example', 'Content-Type: application/json', `Content-Length: ${text.length}`, 'Connection: close', ...Object.entries(auth).map((h) => h.join(': ')), ...lines, '', text].join('\r\n'));
+      let said = '';
+      for await (const part of socket) said += String(part);
+      const [head, ...rest] = said.split('\r\n\r\n');
+      const wanted = head!.split('\r\n').find((line) => line.toLowerCase().startsWith('payment-required:'))?.slice('payment-required:'.length).trim();
+      return { status: Number(head!.split(' ')[1]), body: rest.join('\r\n\r\n'), error: wanted === undefined ? undefined : (unpack(wanted) as { error: string }).error };
+    };
+    // An empty payment-signature beside x-payment, whether that one is empty or a voucher that would pay:
+    // the library reads no payment there and asks for one, and Rattle refuses the pair as it does two full ones.
+    for (const lines of [['payment-signature: ', `x-payment: ${header}`], ['payment-signature: ', 'x-payment: ']]) {
+      const said = await raw(lines);
+      if (n === 0) assert.deepEqual(said, { status: 402, body: '{}', error: 'Payment required' });
+      else assert.deepEqual(said, { status: 403, body: '{"error":"not_door"}', error: undefined });
+    }
+    // Either header alone, empty or not, asks for payment on both hosts, and two full ones are refused by both.
+    for (const lines of [['payment-signature: '], ['x-payment: '], [`x-payment: ${header}`]]) {
+      assert.deepEqual(await raw(lines), { status: 402, body: '{}', error: 'Payment required' });
+    }
+    assert.deepEqual(await raw([`payment-signature: ${header}`, `x-payment: ${header}`]), { status: 403, body: '{"error":"not_door"}', error: undefined });
+    assert.equal(it.counted(), 1);
+    assert.deepEqual(it.facilitator.calls, []);
+    // The voucher itself pays on both hosts.
+    assert.equal((await raw([`payment-signature: ${header}`])).status, 200);
+    assert.equal(it.counted(), 2);
+  }
+});
+
 const PENDING = { success: false, errorReason: 'settlement_pending', transaction: `0x${'7'.repeat(64)}`, network: NETWORK, payer: DOOR.address };
 
 /** What may go wrong with a deposit after its `/verify`: `lands` says whether it is on the chain all the same, `asked` how often `/settle` is, if not once. */
