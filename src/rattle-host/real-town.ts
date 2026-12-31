@@ -58,9 +58,11 @@ export class RealTown extends RealMachine {
     return device !== undefined && this.isMine(device) && !device.clears;
   }
   private homes = new Map<string, string[]>();
-  /** What Docker is asked to make for a box that may be made. What it had of ports, names, network and runtime is gone already. */
+  /** What Docker is asked to make for a box that may be made. What it had of ports, names, network and runtime is gone already, and
+   * so is its environment: `sleep` needs none, and one could name a library for it to load from a folder or a disk of the test. */
   protected dressed(rest: Record<string, unknown>, host: Record<string, unknown>): unknown {
-    return { ...rest, User: rest.User || '10001:10001', Image: IMAGE, Entrypoint: ['sleep'], Cmd: ['600'], HostConfig: { ...host, NetworkMode: 'none' } };
+    const { Env: _, ...keep } = rest;
+    return { ...keep, User: rest.User || '10001:10001', Image: IMAGE, Entrypoint: ['sleep'], Cmd: ['600'], HostConfig: { ...host, NetworkMode: 'none' } };
   }
 
   override async pass(asked: Asked): Promise<Reply> {
@@ -79,7 +81,8 @@ export class RealTown extends RealMachine {
       const mounts = HostConfig.Mounts ?? [];
       this.homes.set(made, mounts.map((m) => m.Source.slice('charter-home-'.length)));
       const { PortBindings: _, Dns: __, ExtraHosts: ___, Runtime: ____, ...host } = HostConfig;
-      const { ExposedPorts: _____, ...rest } = top as Record<string, unknown>;
+      // No healthcheck of the host's either, in a sleeping box or a web one: Docker would run it in the box, and no host asks for one.
+      const { ExposedPorts: _____, Healthcheck: ______, ...rest } = top as Record<string, unknown>;
       this.made.add(made);
       return this.send({ method, path: path.replace(made, this.box(made)), body: this.dressed(rest, host) });
     }

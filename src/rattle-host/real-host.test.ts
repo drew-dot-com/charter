@@ -59,11 +59,13 @@ test('a whole host sees no box of another, and can\'t touch one, nor a volume or
   for (const [about, body] of bad) assert.equal((await ask('POST', `/containers/create?name=charter-${id}`, body) as { status?: number }).status, 500, about);
   assert.equal(passed.length, n);
 
-  // One of ours, with a name of this run, no port and no network.
-  await ask('POST', `/containers/create?name=charter-${id}`, box(mine));
+  // One of ours, with a name of this run, no port and no network. Its box only sleeps: a healthcheck, which Docker would run in
+  // it, and the host's environment, which could name a library for `sleep` to load, do not get to Docker either.
+  await ask('POST', `/containers/create?name=charter-${id}`, { ...box(mine), Env: ['LD_PRELOAD=/home/tenant/evil.so'], Healthcheck: { Test: ['CMD', 'sh', '-c', 'losetup -D'] } });
   const made = passed.at(-1)!;
   assert.equal(made.path, `/v1.45/containers/create?name=${ours}`);
-  const { HostConfig } = made.body as { HostConfig: Record<string, unknown> };
+  const { Env, Healthcheck, HostConfig } = made.body as { Env?: unknown; Healthcheck?: unknown; HostConfig: Record<string, unknown> };
+  assert.deepEqual([Env, Healthcheck], [undefined, undefined]);
   assert.deepEqual([HostConfig.PortBindings, HostConfig.NetworkMode, (HostConfig.Mounts as { Source: string }[])[0]!.Source], [undefined, 'none', `charter-stage3-t9-home-${mine}-cafe0123`]);
   assert.deepEqual(await ask('GET', '/containers/json?all=1'), { status: 200, json: [{ Names: [`/charter-${id}`] }] });
   await ask('POST', `/containers/charter-${id}/start`);
