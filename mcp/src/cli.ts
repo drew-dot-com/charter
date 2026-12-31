@@ -157,11 +157,11 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
   try {
     switch (cmd) {
       case 'offers':
-        parse(args, []);
-        return ok(await io.actions().offers());
-      case 'wallet':
-        parse(args, []);
-        return ok(await io.actions().wallet());
+      case 'wallet': {
+        const { rest } = parse(args, []);
+        if (rest.length !== 0) throw new UsageError(`${cmd} takes no arguments`);
+        return ok(await io.actions()[cmd]());
+      }
       case 'run-python': {
         const { rest, flags } = parse(args, ['wait', 'referral']);
         // A lone "-" is stdin, not an option.
