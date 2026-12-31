@@ -77,6 +77,23 @@ test('renew trusts the box clock file when it is ahead of the door: a tick paid 
   assert.ok(w.slept.length > 0, 'it waited instead of paying index 2 again');
 });
 
+test('renew counts a tick whose answer was lost once the door counts it, so the cap is not exceeded', async () => {
+  for (const opts of [{ maxIntervals: 1 }, { once: true }]) {
+    const w = world({ paidIntervals: 0, state: 'awaiting_first_tick', minutesLeft: 0 });
+    const pay = w.deps.pay;
+    let first = true;
+    w.deps.pay = async (path, json) => {
+      const answer = await pay(path, json); // the tick settles at the door...
+      if (first) { first = false; throw new Error('socket hang up'); } // ...but its answer is lost
+      return answer;
+    };
+    const why = await renewLoop({ leaseId: LEASE, ...opts }, w.deps);
+    assert.equal(why, opts.once ? 'once' : 'max');
+    assert.deepEqual(w.ticks.map((x) => x.index), [0], 'no second tick past the cap');
+    assert.ok(w.logs.some((l) => l.includes('outcome unknown')), w.logs.join('\n'));
+  }
+});
+
 test('renew stops when the lease is over, the door does not know it, or the wallet is blocked', async () => {
   const closed = world({ state: 'closed' });
   closed.lease.closedReason = 'missed_tick';

@@ -204,6 +204,8 @@ export async function renewLoop({ leaseId, maxIntervals = 720, once = false }, d
   const { get, pay, now, sleep, log, paidThroughFile = () => undefined } = deps;
   let paid = 0;
   let failures = 0;
+  // The index of a tick whose payment threw: it may have settled before the answer was lost.
+  let attempted;
   const retry = async () => {
     const ms = Math.min(RETRY_MS * 2 ** failures++, RETRY_MAX_MS);
     await sleep(ms);
@@ -232,6 +234,16 @@ export async function renewLoop({ leaseId, maxIntervals = 720, once = false }, d
       log(`renew: the lease is over (${lease.closedReason ?? lease.state}${st.body.stopped ? ', stopped by the door' : ''}). Open again with the same keys to get the same disk back.`);
       return 'over';
     }
+    if (attempted !== undefined && (lease.paidIntervals ?? 0) > attempted) {
+      // The tick whose answer was lost is counted by the door now, so it settled (or another payer
+      // paid that index; counting it either way is the safe side of the caller's cap). Count it
+      // before paying again, or --once / --max-intervals would buy one tick past the cap per lost answer.
+      paid++;
+      log(`renew: tick ${attempted} is counted by the door after all; ${paid} of ${maxIntervals}`);
+      attempted = undefined;
+      if (once) return 'once';
+      if (paid >= maxIntervals) return 'max';
+    }
     const interval = (st.body.offer?.intervalSeconds ?? 3600) * 1000;
     // The box's own file is rewritten by the host on every tick, so it is never behind the door's cached read.
     // A lease that sleeps shows a paid time stretched by the sleep. In the box that is a moment at the edge of a
@@ -248,15 +260,17 @@ export async function renewLoop({ leaseId, maxIntervals = 720, once = false }, d
       continue;
     }
     const index = lease.paidIntervals ?? 0;
+    attempted = index;
     let t;
     try {
       t = await pay(`/v1/leases/${leaseId}/ticks`, { index });
     } catch (e) {
       // The x402 client throws when the policy left nothing to sign, or the wallet could not sign.
-      log(`renew: tick ${index} not paid: ${String(e?.message ?? e).slice(0, 200)}; ${left(through, now())}, ${soon()}`);
+      log(`renew: tick ${index} outcome unknown (the payment may have settled before the answer was lost): ${String(e?.message ?? e).slice(0, 200)}; ${left(through, now())}, ${soon()}`);
       await retry();
       continue;
     }
+    attempted = undefined;
     if (t.status === 200) {
       failures = 0;
       paid++;
