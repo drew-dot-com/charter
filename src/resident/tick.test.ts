@@ -71,6 +71,7 @@ function fakeModel(onClassify?: (n: number) => void): Model & { classified: numb
 interface MbOpts {
   activity?: string[];
   ownPosts?: string[];
+  ownPostsFail?: () => Error | undefined;
   byPost?: Record<string, MbComment[]>;
   commentsFail?: (postId: string) => Error | undefined;
   alive?: (replyId: string) => boolean;
@@ -91,6 +92,8 @@ function fakeMb(o: MbOpts = {}, now: () => number = () => NOW) {
     },
     async ownPosts(_name: string) {
       calls.ownPosts++;
+      const f = o.ownPostsFail?.();
+      if (f) throw f;
       // By default every post in the activity feed is one of our own.
       return o.ownPosts ?? o.activity ?? ['p1'];
     },
@@ -466,6 +469,19 @@ test('a post that answers 404 is skipped and the other posts are read', async ()
   assert.deepEqual(parents(t.mb), ['c1']);
   assert.equal(t.store.get().lastFullReadDay, '2026-12-12');
   assert.ok(t.kill.get().log.some((r) => r.kind === 'error' && /gone/.test(r.text) && /404/.test(r.text)));
+});
+
+test('a profile failure on the full read still answers from the stored list, and retries next tick', async () => {
+  const t = setup({
+    activity: ['p1'],
+    byPost: { p1: [comment()] },
+    ownPostsFail: () => new MoltbookError(500, '500 profile down'),
+  });
+  t.store.update((s) => void (s.ownPostIds = ['p1']));
+  await t.tick();
+  assert.deepEqual(parents(t.mb), ['c1'], 'the stored list still gets its replies');
+  assert.equal(t.store.get().lastFullReadDay, undefined, 'the full read is not marked done');
+  assert.ok(t.kill.get().log.some((r) => r.kind === 'error' && /own posts list failed/.test(r.text)));
 });
 
 test('the full read happens once a UTC day', async () => {

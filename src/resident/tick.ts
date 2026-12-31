@@ -119,9 +119,18 @@ export async function residentTick(deps: ResidentDeps, sleep: (ms: number) => Pr
     // post of our own is ever read: one the profile lists, or one named in RESIDENT_POST_IDS.
     const activity = (await mb.home()).activity.map((a) => a.postId);
     let ownIds = store.get().ownPostIds;
+    // A profile failure must not starve replies the stored list already covers; the full
+    // read stays unfinished (complete = false below) so the profile is retried next tick.
+    let profileFailed = false;
     if (fullRead || ownIds.length === 0) {
-      ownIds = (await mb.ownPosts(cfg.agentName)).slice(0, OWN_POSTS_MAX);
-      if (!cfg.dryRun) store.update((s) => void (s.ownPostIds = ownIds));
+      try {
+        ownIds = (await mb.ownPosts(cfg.agentName)).slice(0, OWN_POSTS_MAX);
+        if (!cfg.dryRun) store.update((s) => void (s.ownPostIds = ownIds));
+      } catch (e) {
+        if (!(e instanceof MoltbookError)) throw e;
+        profileFailed = true;
+        log('error', `own posts list failed, reading the stored list: Moltbook ${e.message}`);
+      }
     }
     const own = new Set([...ownIds, ...cfg.postIds]);
     const postIds = activity.filter((id) => own.has(id));
@@ -138,7 +147,7 @@ export async function residentTick(deps: ResidentDeps, sleep: (ms: number) => Pr
     let sends = 0;
     // The full read is done when every post was read or answered with a 4xx that will not change by retrying.
     // A 408 or 429 is transient (the send path treats a 429 the same way), so it leaves the full read unfinished.
-    let complete = true;
+    let complete = !profileFailed;
     for (const postId of [...new Set(postIds)]) {
       let all: MbComment[];
       try {
