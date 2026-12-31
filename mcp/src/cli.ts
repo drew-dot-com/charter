@@ -123,6 +123,7 @@ function minutesOf(value: string | undefined, flag: string): number | undefined 
 
 function sleepAskOf(flags: Record<string, string>): SleepAsk {
   const wakeInMinutes = minutesOf(flags['wake-in'], '--wake-in');
+  if (wakeInMinutes !== undefined && flags['wake-at'] !== undefined) throw new UsageError('sleep takes --wake-in or --wake-at, not both');
   const everyMinutes = minutesOf(flags.every, '--every');
   const awakeMinutes = minutesOf(flags.awake, '--awake');
   return {
