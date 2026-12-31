@@ -192,6 +192,16 @@ test('a command typed wrong is refused with exit 2 before any action runs', asyn
   assert.deepEqual(t.calls, []);
 });
 
+test('offers or wallet with a stray word exits 2 before any action runs', async () => {
+  for (const argv of [['offers', 'extra'], ['wallet', 'extra']]) {
+    const t = io();
+    const r = await cli(argv, t.i);
+    assert.equal(r.code, 2, r.out);
+    assert.equal(t.made(), 0);
+    assert.deepEqual(t.calls, []);
+  }
+});
+
 test('a failure in an action is one JSON error and exit 1', async () => {
   const t = io();
   (t.i.actions() as unknown as Record<string, unknown>).lease = async () => {
