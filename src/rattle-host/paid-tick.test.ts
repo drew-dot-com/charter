@@ -208,6 +208,32 @@ test('a payment header that comes twice, or beside the old one, is refused, and 
   assert.equal(await raw([`payment-signature: ${header}`]), 200);
 });
 
+test('extensions that is null or a list: the TypeScript host pays, and Rattle asks for payment', { skip }, async (t) => {
+  const hosts = await both(t);
+  for (const [n, it] of hosts.entries()) {
+    assert.equal(await tick(it, 0), null);
+    it.facilitator.calls.length = 0;
+    const send = async (extensions: unknown): Promise<{ status: number; error?: string }> => {
+      const sent = structuredClone(await vouchers(it, BigInt(it.counted() + 1) * PRICE)) as Sent & Record<string, unknown>;
+      if (extensions !== undefined) sent.extensions = extensions;
+      const said = await it.post(TICKS, body(it.counted()), { 'payment-signature': headerOf(sent) });
+      return { status: said.status, error: said.status === 402 ? required(said).error : undefined };
+    };
+    // An empty object of extensions, and none at all, pay on both hosts.
+    assert.deepEqual(await send({}), { status: 200, error: undefined });
+    // Null and an empty list have nothing in them either, and the library pays with both;
+    // Rattle reads extensions only as an object, so the payment is not read there.
+    for (const extensions of [null, []]) {
+      const said = await send(extensions);
+      if (n === 0) assert.deepEqual(said, { status: 200, error: undefined });
+      else assert.deepEqual(said, { status: 402, error: 'Payment required' });
+    }
+    assert.deepEqual(await send(undefined), { status: 200, error: undefined });
+    assert.equal(it.counted(), n === 0 ? 5 : 3);
+    assert.deepEqual(it.facilitator.calls, []);
+  }
+});
+
 const PENDING = { success: false, errorReason: 'settlement_pending', transaction: `0x${'7'.repeat(64)}`, network: NETWORK, payer: DOOR.address };
 
 /** What may go wrong with a deposit after its `/verify`: `lands` says whether it is on the chain all the same, `asked` how often `/settle` is, if not once. */
