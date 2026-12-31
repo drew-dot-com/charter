@@ -13,6 +13,9 @@ import type { LogRow, SocialState } from './state.js';
 import type { Mention, XClient } from './x.js';
 
 export const MENTION_MAX_AGE_MS = 24 * 3_600_000;
+/** Classifier decisions (replies or silences) one author may draw in a day, and all mentions together: a flood of plain mentions must not spend the whole Gemini budget (default 200 calls) that event/daily posts also draw on. */
+export const MAX_DECISIONS_AUTHOR_DAY = 10;
+export const MAX_MENTION_DECISIONS_DAY = 100;
 
 export interface LoopDeps extends PublishDeps {
   cfg: SocialConfig;
@@ -66,6 +69,8 @@ export function replyGate(
   if (s.repliedConversations.includes(m.conversationId)) return no('conversation already replied');
   if (s.repliesToday >= MAX_REPLIES_DAY) return no('daily reply cap: 20 replies today');
   if ((s.authorRepliesToday[m.authorId] ?? 0) >= MAX_REPLIES_AUTHOR_DAY) return no('author reply cap: 2 replies today');
+  if ((s.authorDecisionsToday[m.authorId] ?? 0) >= MAX_DECISIONS_AUTHOR_DAY) return no('author decision cap: 10 mentions judged today');
+  if (s.mentionDecisionsToday >= MAX_MENTION_DECISIONS_DAY) return no('mention decision cap: 100 mentions judged today');
   return { ok: true };
 }
 
@@ -213,6 +218,11 @@ export async function handleMention(deps: LoopDeps, m: Mention): Promise<'replie
     return 'retry';
   }
 
+  // The decision is spent once the classifier is asked, whatever it labels the mention.
+  deps.state.update((s) => {
+    s.authorDecisionsToday[m.authorId] = (s.authorDecisionsToday[m.authorId] ?? 0) + 1;
+    s.mentionDecisionsToday += 1;
+  });
   const input = { text: m.text, authorHandle: m.authorHandle };
   const notes: string[] = [];
   let classifyFailed = false;

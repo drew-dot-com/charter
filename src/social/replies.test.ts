@@ -13,7 +13,7 @@ import { DEFAULT_BANNED, type ConfigFiles, type Optins } from './files.js';
 import type { Sources } from './sources.js';
 import type { OfferLite } from './facts.js';
 import { SelfOptinStore } from './optin.js';
-import { handleMention, preFilter, replyGate, MENTION_MAX_AGE_MS, type LoopDeps } from './replies.js';
+import { handleMention, preFilter, replyGate, MAX_DECISIONS_AUTHOR_DAY, MAX_MENTION_DECISIONS_DAY, MENTION_MAX_AGE_MS, type LoopDeps } from './replies.js';
 
 const NOW = Date.UTC(2026, 10, 24, 12);
 const SELF = '999';
@@ -432,4 +432,15 @@ test('a Gemini cap after an earlier candidate failed transiently still counts ag
   assert.equal(state.get().attempts['reply:m1'], 3);
   assert.equal(tg.sent.filter((m) => m.startsWith('reply dropped: gave up after 3 attempts')).length, 1);
   assert.equal(x.posts.length, 0);
+});
+
+test('replyGate refuses an author whose silent decisions spent the day, and mentions past the daily decision cap', () => {
+  const author = fresh();
+  author.authorDecisionsToday = { a1: MAX_DECISIONS_AUTHOR_DAY };
+  assert.equal(replyGate(mention(), author, ctx()).ok, false);
+  // Another author is unaffected by the first author's decisions.
+  assert.deepEqual(replyGate(mention({ authorId: 'a2', authorHandle: 'bob_x' }), author, ctx()), { ok: true });
+  const day = fresh();
+  day.mentionDecisionsToday = MAX_MENTION_DECISIONS_DAY;
+  assert.equal(replyGate(mention(), day, ctx()).ok, false);
 });

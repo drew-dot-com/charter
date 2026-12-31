@@ -18,6 +18,9 @@ export interface SocialState {
   postsToday: number;
   repliesToday: number;
   authorRepliesToday: Record<string, number>;
+  /** Mentions sent to the classifier today, per author and in total: silent decisions count, not only replies. */
+  authorDecisionsToday: Record<string, number>;
+  mentionDecisionsToday: number;
   spendUsdToday: number;
   geminiCallsToday: number;
   capAlerted: boolean;
@@ -56,6 +59,8 @@ function fresh(day: string): SocialState {
     postsToday: 0,
     repliesToday: 0,
     authorRepliesToday: {},
+    authorDecisionsToday: {},
+    mentionDecisionsToday: 0,
     spendUsdToday: 0,
     geminiCallsToday: 0,
     capAlerted: false,
@@ -114,6 +119,8 @@ export class StateStore {
       s.postsToday = 0;
       s.repliesToday = 0;
       s.authorRepliesToday = {};
+      s.authorDecisionsToday = {};
+      s.mentionDecisionsToday = 0;
       s.spendUsdToday = 0;
       s.geminiCallsToday = 0;
       s.capAlerted = false;
@@ -183,6 +190,8 @@ function checked(raw: Record<string, unknown>, day: string): SocialState {
     postsToday: isNum(raw.postsToday) ? raw.postsToday : d.postsToday,
     repliesToday: isNum(raw.repliesToday) ? raw.repliesToday : d.repliesToday,
     authorRepliesToday: isNumMap(raw.authorRepliesToday) ? raw.authorRepliesToday : d.authorRepliesToday,
+    authorDecisionsToday: isNumMap(raw.authorDecisionsToday) ? raw.authorDecisionsToday : d.authorDecisionsToday,
+    mentionDecisionsToday: isNum(raw.mentionDecisionsToday) ? raw.mentionDecisionsToday : d.mentionDecisionsToday,
     spendUsdToday: isNum(raw.spendUsdToday) ? raw.spendUsdToday : d.spendUsdToday,
     geminiCallsToday: isNum(raw.geminiCallsToday) ? raw.geminiCallsToday : d.geminiCallsToday,
     capAlerted: typeof raw.capAlerted === 'boolean' ? raw.capAlerted : d.capAlerted,
