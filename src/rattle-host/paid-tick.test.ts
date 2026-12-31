@@ -348,6 +348,30 @@ test('a settlement that names no network is no yes to either host', { skip }, as
   }));
 });
 
+test('a yes with half of a surrogate pair alone in a member nobody reads is a difference', { skip }, async (t) => {
+  // JSON.parse takes "\ud800", and the library's schema passes over a member
+  // it does not know, so that yes counts and the tick is charged. Here the
+  // answer is read as UTF-8 JSON, in which half of a surrogate pair alone is
+  // no character: the whole answer is refused, of `/verify` or of `/settle`,
+  // and the tick is not counted.
+  for (const path of ['/verify', '/settle']) {
+    const hosts = await both(t);
+    for (const [n, it] of hosts.entries()) {
+      it.facilitator.reply = async (asked, _, usual) => ({ body: asked === path ? { ...(await usual()), note: '\ud800' } : await usual() });
+      if (n === 0) {
+        assert.equal(await tick(it, 0), null, path);
+        const receipt = JSON.parse(Buffer.from(String(it.said.at(-1)!.headers['payment-response']), 'base64').toString()) as Record<string, unknown>;
+        assert.equal(receipt.success, true, path);
+        assert.deepEqual([paths(it), it.record()!.chargedCumulativeAmount, it.record()!.balance, it.counted()], [['/verify', '/settle'], PRICE.toString(), '100000', 1], path);
+        continue;
+      }
+      assert.match((await tick(it, 0)) ?? 'paid', /^HostError/, path);
+      assert.equal(it.said.at(-1)!.status, 500, path);
+      assert.deepEqual([paths(it), it.counted()], [path === '/verify' ? ['/verify'] : ['/verify', '/settle'], 0], path);
+    }
+  }
+});
+
 test('settlement_pending: the facilitator is asked once more with the same words, at once, as by the library', { skip }, async (t) => {
   await Promise.all([200, 402].map(async (status) => {
     for (const it of await both(t)) {
