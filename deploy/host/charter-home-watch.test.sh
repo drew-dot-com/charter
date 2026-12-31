@@ -122,5 +122,24 @@ if printf '%s\n' "$a" | grep -qE 'iiii9999|llll2222|^lapsed-kkkk'; then echo "  
 : > "$T/alerts"; out=$(run3)
 if printf '%s\n' "$(cat "$T/alerts")" | grep -q '^left-'; then echo "  FAIL: the note was sent twice"; fails=$((fails + 1)); else echo "  pass: the note is sent once"; fi
 
+echo "== part 4: a swept or skipped home's sub-threshold miss count is dropped"
+D=$T/data4; mkdir -p "$D" "$T/state4"
+{
+  echo '['
+  lease s1 cccc3333cccc3333 "$old" '{"ssh":{"host":"203.0.113.7","port":22004,"user":"tenant"}}'; echo ,
+  lease s2 dddd4444dddd4444 "$fresh" '{"ssh":{"host":"203.0.113.7","port":22005,"user":"tenant"}}'
+  echo ']'
+} > "$D/leases.json"
+echo '[{"homeId":"cccc3333cccc3333"},{"homeId":"dddd4444dddd4444"}]' > "$D/homes.json"
+echo 2 > "$T/state4/ssh-aaaa1111aaaa1111.misses"
+echo 2 > "$T/state4/onion-bbbb2222bbbb2222.misses"
+echo 2 > "$T/state4/ssh-cccc3333cccc3333.misses"
+echo 2 > "$T/state4/ssh-dddd4444dddd4444.misses"
+out=$(CHARTER_OPS_ENV=/nonexistent CHARTER_DATA_DIR="$D" CHARTER_OPS_STATE="$T/state4" CHARTER_ALERT="$T/fakealert" HOME_ONION_RESTART=0 HOME_ONION_PROBE="$T/up" HOME_WATCH_SKIP=cccc3333 bash "$watch" --alert); echo "$out"
+for f in ssh-aaaa1111aaaa1111.misses onion-bbbb2222bbbb2222.misses ssh-cccc3333cccc3333.misses; do
+  if [ -e "$T/state4/$f" ]; then echo "  FAIL: stale $f survived"; fails=$((fails + 1)); else echo "  pass: stale $f dropped"; fi
+done
+if [ -e "$T/state4/ssh-dddd4444dddd4444.misses" ]; then echo "  pass: a seen home keeps its miss count"; else echo "  FAIL: a seen home lost its miss count"; fails=$((fails + 1)); fi
+
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED: $fails"; exit 1; fi
