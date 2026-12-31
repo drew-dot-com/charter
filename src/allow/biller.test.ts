@@ -1545,6 +1545,24 @@ test('a short or spent_for_period allowance returns to active when paying a tick
   }
 });
 
+test('a short or spent_for_period allowance returns to active when the tick answers 409 duplicate or out_of_order', async () => {
+  for (const state of ['short', 'spent_for_period'] as const) {
+    for (const error of ['duplicate', 'out_of_order'] as const) {
+      const r = rig();
+      const { id } = r.door.home({ state });
+      r.chain.spent = 5_208_000n;
+      r.state.entries[id] = { allowanceId: id, creditMicro: '14000' };
+      r.door.onPay = (path) => (path.endsWith('/ticks') ? { status: 409, body: { error } } : undefined);
+      await r.run();
+      assert.equal(r.door.tickPays().length, 1);
+      assert.deepEqual(r.chain.sends(), []);
+      assert.equal(r.door.stateOf(id), 'active');
+      assert.equal(r.credit(id), '14000');
+      assert.equal(r.door.a(id).hoursPaid, 0);
+    }
+  }
+});
+
 test('a short or spent_for_period allowance returns to active when re-opening a closed home from credit', async () => {
   for (const state of ['short', 'spent_for_period'] as const) {
     const r = rig();

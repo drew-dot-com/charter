@@ -800,6 +800,8 @@ class One {
     // and the tick. Either way nothing was paid and the next read has the host's new count.
     if (a.status === 409 && (errOf(a) === 'duplicate' || errOf(a) === 'out_of_order')) {
       this.save();
+      // The tick is already counted and the held credit covers it, so a short or spent allowance is active again.
+      if (this.a.state === 'short' || this.a.state === 'spent_for_period') await this.post({ state: 'active' });
       return;
     }
     this.backOff('tick', `tick ${index} on lease ${short(leaseId)} answered ${a.status} ${errOf(a)}; credit unchanged, trying again in 5 minutes`);
