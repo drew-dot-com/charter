@@ -56,8 +56,14 @@ function refuse(res: ServerResponse, home: NotServing): void {
   return note(res, 503, `This home is asleep until ${new Date(home.wakeAt).toISOString()}.`);
 }
 
-function passed(headers: IncomingMessage['headers']): Record<string, string | string[]> {
+function passed(headers: IncomingMessage['headers'], status?: number): Record<string, string | string[]> {
   const skip = new Set(HOP);
+  // No body follows a 204 or a 304, whatever its head says, so its length is not passed on: the
+  // Rattle host drops it too. Handed to Node with the status, it cuts the answer off whole.
+  if (status === 204 || status === 304) {
+    skip.add('content-length');
+    skip.add('transfer-encoding');
+  }
   const conn = headers.connection;
   const connRaw = Array.isArray(conn) ? conn.join(',') : (conn ?? '');
   for (const token of connRaw.split(',')) {
@@ -165,15 +171,20 @@ export function homeWebHandler(deps: HomeWebDeps): RequestListener {
       req.resume();
       return void serve();
     }
+    // An answer with no body to come: a 204, a 304, or any answer to HEAD. Bytes a home sends
+    // after such a head are no body, and Node's parser calls them an error on its connection;
+    // the answer itself is whole by then, so it is ended, not cut, as the Rattle host has it.
+    let whole = false;
     const up = request(
       { host: '127.0.0.1', port: home.port, method: req.method, path: req.url, headers: passed(req.headers), timeout: deps.timeoutMs ?? 60_000 },
       (answer) => {
         // The timeout is for starting to answer: a stream already under way (SSE, a slow
         // download) may idle far longer than that between chunks and must not be cut.
         up.setTimeout(0);
-        res.writeHead(answer.statusCode ?? 502, passed(answer.headers));
+        whole = answer.statusCode === 204 || answer.statusCode === 304 || req.method === 'HEAD';
+        res.writeHead(answer.statusCode ?? 502, passed(answer.headers, answer.statusCode));
         answer.pipe(res);
-        answer.on('error', () => res.destroy());
+        answer.on('error', () => (whole && !res.writableEnded ? res.end() : res.destroy()));
       },
     );
     up.on('timeout', () => {
@@ -182,6 +193,7 @@ export function homeWebHandler(deps: HomeWebDeps): RequestListener {
     });
     let timedOut = false;
     up.on('error', () => {
+      if (whole && !res.writableEnded && !res.destroyed) return void res.end();
       if (res.headersSent || res.destroyed) return void res.destroy();
       const nothing = () => note(res, 502, `Nothing in this home is answering on port ${HOME_WEB_PORT}.`);
       if (timedOut || (req.method !== 'GET' && req.method !== 'HEAD')) return nothing();
