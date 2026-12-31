@@ -214,6 +214,13 @@ test('the usage text marks every paid command and has no em dash', () => {
   assert.ok(!USAGE.includes(String.fromCharCode(0x2014)));
 });
 
+test('a pitch --found-via over 200 characters exits 2 before any action runs', async () => {
+  const t = io({ 'keys.pub': 'ssh-ed25519 AAAA one\n', 'pitch.txt': 'hi\n' });
+  const r = await cli(['pitch', '--name', 'Ada', '--keys', 'keys.pub', '--pitch-file', 'pitch.txt', '--found-via', 'a'.repeat(201)], t.i);
+  assert.equal(r.code, 2, r.out);
+  assert.deepEqual(t.calls, []);
+});
+
 test('cli pitch reads keys and pitch from files', async () => {
   const t = io({ 'keys.pub': '# mine\nssh-ed25519 AAAA one\n', 'pitch.txt': 'I run a bot.\nIt needs a home.\n', 'tok.txt': 'secret\n' });
   const run = async (...argv: string[]) => {
