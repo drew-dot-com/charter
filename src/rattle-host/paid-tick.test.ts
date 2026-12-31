@@ -25,7 +25,7 @@ const LAST_ID = 'f'.repeat(32);
 const body = (n: number): { index: number } => ({ index: n + 1 });
 
 const unpack = (header: string | undefined): unknown => (header === undefined ? undefined : JSON.parse(Buffer.from(header, 'base64').toString()));
-type Required402 = { error: string; accepts: Array<{ extra: Record<string, unknown> }> };
+type Required402 = { error: string; resource: { url: string }; accepts: Array<{ extra: Record<string, unknown> }> };
 const required = (said: Said): Required402 => unpack(said.headers['payment-required']) as Required402;
 
 /** An answer with its headers decoded, but for the port, which is each host's own, and for headers of HTTP itself. */
@@ -685,4 +685,37 @@ test('what is there for tests can\'t be had by a host that a door can reach', { 
     for (const bad of [[...args, ...args], args.slice(0, -1)]) assert.equal((await startProgram(['run', ...bad], env).ended).status, 2, bad.join(' '));
   }
   assert.equal((await startProgram(['run', '--test-lease', dataDir], env).ended).status, 2);
+});
+
+test('a tick whose lease id is spelled with an escape: the TypeScript host prices it as the lease, and Rattle knows no such lease', { skip }, async (t) => {
+  const hosts = await both(t);
+  const escaped = `/v1/leases/%61${LEASE.slice(1)}/ticks`;
+  const unknown = `/v1/leases/%66${'f'.repeat(31)}/ticks`;
+  const plains: unknown[] = [];
+  for (const [n, it] of hosts.entries()) {
+    // The door's own signed tick, unpaid: spelled plainly, both hosts price it the same.
+    const plainly = await it.post(TICKS, body(0));
+    assert.equal(plainly.status, 402);
+    assert.equal(plainly.body, '{}');
+    plains.push(plain(plainly));
+    // The same tick with the first letter of the id escaped, signed over that spelling.
+    const said = await it.post(escaped, body(0));
+    if (n === 0) {
+      // Express reads the escape, so the gate prices the lease, and names the spelling it was asked by.
+      assert.equal(said.status, 402);
+      assert.equal(said.body, '{}');
+      assert.match(required(said).resource.url, /\/v1\/leases\/%61a{31}\/ticks$/);
+    } else {
+      // Rattle looks the id up as spelled, and no lease is spelled that way.
+      assert.equal(said.status, 404);
+      assert.deepEqual(JSON.parse(said.body), { error: 'not_found' });
+    }
+    // An escape that reads as no lease is unknown to both.
+    const noLease = await it.post(unknown, body(0));
+    assert.equal(noLease.status, 404);
+    assert.deepEqual(JSON.parse(noLease.body), { error: 'not_found' });
+    assert.equal(it.counted(), 0);
+    assert.deepEqual(it.facilitator.calls, []);
+  }
+  assert.deepEqual(plains[1], plains[0]);
 });
