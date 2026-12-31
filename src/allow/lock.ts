@@ -131,6 +131,11 @@ export function takeLock(dir: string, w: LockWho = defaultWho(), log: (msg: stri
       if (!mine()) return false;
       const tmp = `${file}.${nonce}.tmp`;
       writeFileSync(tmp, body(), { mode: 0o600 });
+      // A stall above can let a replacement loop take over; never rename over its lock.
+      if (!mine()) {
+        try { unlinkSync(tmp); } catch { /* already gone */ }
+        return false;
+      }
       renameSync(tmp, file);
       return true;
     },

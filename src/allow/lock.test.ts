@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -115,4 +115,23 @@ test('losing the stale-lock takeover race throws LockHeld instead of raw EEXIST'
   );
   const onDisk = JSON.parse(readFileSync(file, 'utf8')) as { pid: number; host: string; nonce: string; at: number };
   assert.deepEqual(onDisk, { pid: 300, host: 'winner', nonce: 'live', at: T0 + 1000 });
+});
+
+test('beat does not overwrite a takeover lock acquired while it writes', () => {
+  const d = dir();
+  const file = join(d, LOCK_FILE);
+  let nowCalls = 0;
+  const held = takeLock(d, who({
+    pid: 100,
+    now: () => {
+      nowCalls++;
+      // The stall: while beat() builds its body, a replacement loop takes over.
+      if (nowCalls === 2) writeFileSync(file, JSON.stringify({ pid: 300, host: 'winner', nonce: 'live', at: T0 + 1000 }));
+      return T0 + 1000;
+    },
+  }));
+  assert.equal(held.beat(), false);
+  const onDisk = JSON.parse(readFileSync(file, 'utf8')) as { pid: number; host: string; nonce: string };
+  assert.deepEqual([onDisk.pid, onDisk.host, onDisk.nonce], [300, 'winner', 'live']);
+  assert.deepEqual(readdirSync(d), [LOCK_FILE], 'no temp file left behind');
 });
