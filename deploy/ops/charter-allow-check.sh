@@ -44,6 +44,12 @@ if [ "$age" -gt "$STALE_MS" ]; then
   [ "$alert" = 1 ] && "$here/charter-alert.sh" allow fail "$title" "$msg"
   exit 1
 fi
+if [ "$age" -lt $(( -STALE_MS )) ]; then
+  msg="the biller's last cycle is stamped $(( -age / 60000 )) minutes in the future, so the clock stepped back or the health file came from a newer snapshot and this check cannot tell whether it is running${list:+; problems: $list}"
+  echo "FAIL: $msg"
+  [ "$alert" = 1 ] && "$here/charter-alert.sh" allow fail "$title" "$msg"
+  exit 1
+fi
 if [ "$n" -gt 0 ]; then
   msg="$n problem(s): $list. Read docs/ops.md, section Allowances (docker exec charter-allow node dist/allow/main.js status)."
   echo "FAIL: $msg"
