@@ -208,6 +208,38 @@ test('a payment header that comes twice, or beside the old one, is refused, and 
   assert.equal(await raw([`payment-signature: ${header}`]), 200);
 });
 
+test('a voucher whose payer is not the door: the TypeScript host asks the facilitator and answers 402, and Rattle answers 403 at once', { skip }, async (t) => {
+  const hosts = await both(t);
+  for (const [n, it] of hosts.entries()) {
+    assert.equal(await tick(it, 0), null);
+    it.facilitator.calls.length = 0;
+    // A channel of a stranger's, signed by the stranger for one price. It has no record on either host.
+    const { accepts } = required(await it.post(TICKS, body(0)));
+    const accepted = { ...accepts[0], extra: Object.fromEntries(Object.entries(accepts[0]!.extra).filter(([name]) => !name.endsWith('State'))) };
+    const channelConfig = { ...CHANNEL, payer: STRANGER.address, payerAuthorizer: STRANGER.address };
+    const channelId = idOf(channelConfig);
+    const voucher = { channelId, maxClaimableAmount: PRICE.toString(), signature: await signVoucher(STRANGER, channelId, PRICE) };
+    const sent = { x402Version: 2, accepted, payload: { type: 'voucher', channelConfig, voucher } };
+    const said = await it.post(TICKS, body(1), { 'payment-signature': headerOf(sent) });
+    // The library verifies the payment before the host's gate looks at who pays, so the facilitator is
+    // asked and its no is the answer. Rattle judges the payer itself and asks nobody.
+    if (n === 0) {
+      assert.equal(said.status, 402);
+      assert.equal(required(said).error, 'invalid_batch_settlement_evm_channel_not_found');
+      assert.deepEqual(paths(it), ['/verify']);
+    } else {
+      assert.equal(said.status, 403);
+      assert.deepEqual(JSON.parse(said.body), { error: 'not_door' });
+      assert.deepEqual(it.facilitator.calls, []);
+    }
+    assert.equal(it.counted(), 1);
+    // The door's own voucher for the same tick still pays on both hosts.
+    const own = await vouchers(it, 2n * PRICE);
+    assert.equal((await it.post(TICKS, body(1), { 'payment-signature': headerOf(own) })).status, 200);
+    assert.equal(it.counted(), 2);
+  }
+});
+
 const PENDING = { success: false, errorReason: 'settlement_pending', transaction: `0x${'7'.repeat(64)}`, network: NETWORK, payer: DOOR.address };
 
 /** What may go wrong with a deposit after its `/verify`: `lands` says whether it is on the chain all the same, `asked` how often `/settle` is, if not once. */
