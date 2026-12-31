@@ -88,6 +88,29 @@ test('sleep and wake through the door: the host\'s lease comes back, and neither
   }
 });
 
+test('sleep and wake answers repeat only a way in that checks out, as the lease read does', async () => {
+  const bad = { ssh: { host: '-oProxyCommand=evil', port: 22, user: 'root' }, http: { url: 'https://127.0.0.1', port: 8080 }, note: 'trust me' };
+  const mixed = { ssh: { host: 'home.example.com', port: 2222, user: 'tenant', extra: 'x' }, http: { url: 'https://192.168.1.1', port: 8080 } };
+  const d = await rig({
+    api: (real) => ({
+      ...real,
+      sleep: async (id, ask) => ({ ...(await real.sleep!(id, ask)), access: bad as unknown as Lease['access'] }),
+      wake: async (id) => ({ ...(await real.wake!(id)), access: mixed as unknown as Lease['access'] }),
+    }),
+  });
+  try {
+    const id = await d.rent(3);
+    const r = await d.req('POST', `/v1/leases/${id}/sleep`, {});
+    assert.equal(r.status, 200);
+    assert.equal(r.body.lease.access, null, 'no refused way in is forwarded');
+    const w = await d.req('POST', `/v1/leases/${id}/wake`, {});
+    assert.equal(w.status, 200);
+    assert.deepEqual(w.body.lease.access, { ssh: { host: 'home.example.com', port: 2222, user: 'tenant' } });
+  } finally {
+    d.close();
+  }
+});
+
 test('one tick paid asleep is one host tick and one settled payment, and buys twelve hours', async () => {
   const d = await rig();
   try {

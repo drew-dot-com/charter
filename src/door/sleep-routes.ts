@@ -1,4 +1,5 @@
 import type express from 'express';
+import { cleanAccess } from '../access.js';
 import { HostError, type HostApi } from '../tenant/host-api.js';
 import { parseSleep } from '../sleep.js';
 import type { Lease } from '../types.js';
@@ -83,7 +84,11 @@ export function mountSleep(app: express.Express, d: SleepRoutesDeps): void {
       const lease = await asked;
       if (!isLeaseOf(id, lease)) return void res.status(502).json({ error: 'bad_host_answer' });
       d.seen(id, lease);
-      res.json({ lease: d.shown(id, lease) });
+      // The host sent this lease and the answer hands it to whoever holds the lease id, so its access is
+      // repeated only when it checks out, as on the lease read (src/access.ts); a refused way in is dropped.
+      const shown = d.shown(id, lease);
+      const access = cleanAccess(shown.access);
+      res.json({ lease: { ...shown, ...(access === undefined ? {} : { access }) } });
     } catch (e) {
       if (!(e instanceof HostError)) return void res.status(502).json({ error: 'host_unreachable' });
       // A host from before sleep has no such route; one with it off says so. The lease is fine on both.
