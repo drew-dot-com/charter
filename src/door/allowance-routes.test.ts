@@ -53,7 +53,7 @@ async function start(over: { noBiller?: boolean; noAllowances?: boolean; paid?: 
     fetch(base + path, { method, headers: { 'content-type': 'application/json', ...headers }, ...(b === undefined ? {} : { body: JSON.stringify(b) }) });
   return {
     base, dir, clock, allowances, ledger, registry, grants, close: () => void server.close(), call,
-    create: (b: unknown = { sshKeys: [KEY] }) => call('POST', '/v1/allowances', b),
+    create: (b: unknown = { sshKeys: [KEY], leaseId: LEASE }) => call('POST', '/v1/allowances', b),
     bill: (method: string, path: string, b?: unknown) => call(method, path, b, { authorization: `Bearer ${BILLER_TOKEN}` }),
   };
 }
@@ -85,6 +85,17 @@ test('POST /v1/allowances: 201 for a home with a paid tick, with token and appro
   assert.equal(s.allowances.get(j.allowanceId)!.tickMicro, '5100', 'tick price plus fee');
   assert.ok(s.allowances.tokenOk(j.allowanceId, j.ownerToken));
   s.close();
+});
+
+test('POST /v1/allowances: public keys alone cannot ask, so a squatter cannot claim the home', async () => {
+  const s = await start();
+  try {
+    assert.equal((await s.create({ sshKeys: [KEY] })).status, 400, 'no leaseId');
+    assert.equal((await s.create({ sshKeys: [KEY], leaseId: 'd'.repeat(32) })).status, 403, 'a lease that is not this home\'s paid lease');
+    assert.equal((await s.create()).status, 201, 'the lease holder can ask');
+  } finally {
+    s.close();
+  }
 });
 
 test('POST /v1/allowances prices from the home host\'s lease, not a newer lease on another host', async () => {

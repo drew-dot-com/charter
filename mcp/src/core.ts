@@ -779,6 +779,8 @@ const ALLOWANCE_ID = /^[0-9a-f]{32}$/;
 
 export interface AllowanceRequest {
   sshKeys: string[];
+  /** A paid lease of the home: proof the caller holds it (public keys alone are public). */
+  leaseId: string;
   image?: 'charter-home' | 'charter-hermes';
 }
 
@@ -808,6 +810,7 @@ export function allowanceMessage(approveUrl: string): string {
 function allowanceRefusal(r: Answer): Error {
   const code = typeof r.body?.error === 'string' ? r.body.error.slice(0, 60) : `status ${r.status}`;
   if (code === 'no_home') return new Error('this key set has no home yet: open the home and pay its first hour first (charter_rent_home), then ask for the link again (no_home). Nothing was paid.');
+  if (code === 'not_your_lease') return new Error('that leaseId is not a paid lease of this home (not_your_lease): pass the leaseId charter_rent_home returned for this home. Nothing was paid.');
   if (code === 'already_live') {
     // The door does not say which allowance: anyone who knows a home's public keys can ask.
     return new Error('this home already has an approved allowance (already_live). If you asked for it, read it with charter_allowance_status or stop it with charter_allowance_stop, using the allowanceId and ownerToken its link returned. A new link can be asked for once it has ended. Nothing was paid.');
@@ -828,7 +831,8 @@ export async function allowanceLink(d: Pick<Deps, 'post'>, p: AllowanceRequest):
   const bad = keys.find((k) => k.length > 1023 || !isSshKeyLine(k));
   if (bad !== undefined) throw new Error(/PRIVATE KEY/.test(bad) ? 'that is a private key. Pass the PUBLIC key line only (the .pub file); nothing was sent' : 'each key must be one public key line starting with ssh-ed25519, ecdsa-sha2-nistp256/384/521 or ssh-rsa');
   if (p.image !== undefined && p.image !== 'charter-home' && p.image !== 'charter-hermes') throw new Error('the image is charter-home or charter-hermes');
-  const r = await d.post('/v1/allowances', { sshKeys: keys, ...(p.image ? { image: p.image } : {}) });
+  if (typeof p.leaseId !== 'string' || !ALLOWANCE_ID.test(p.leaseId)) throw new Error('give the leaseId of a paid lease of this home: it proves you hold the home');
+  const r = await d.post('/v1/allowances', { sshKeys: keys, leaseId: p.leaseId, ...(p.image ? { image: p.image } : {}) });
   const b = r.body;
   if (r.status !== 201 || typeof b?.allowanceId !== 'string' || typeof b?.ownerToken !== 'string' || typeof b?.approveUrl !== 'string') throw allowanceRefusal(r);
   return {

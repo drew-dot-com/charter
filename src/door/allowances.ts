@@ -76,14 +76,17 @@ export const MIN_TICKS = 720n;
 export const BASE_CHAIN_ID = 8453;
 export const USDC_BASE = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 
-export function validateRequest(body: unknown): { ok: true; sshKeys: string[]; image: Allowance['image'] } | { ok: false; error: string } {
+export function validateRequest(body: unknown): { ok: true; sshKeys: string[]; image: Allowance['image']; leaseId: string } | { ok: false; error: string } {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return { ok: false, error: 'body must be a JSON object' };
   const b = body as Record<string, unknown>;
   const image = b.image === undefined ? 'charter-home' : b.image;
   if (image !== 'charter-home' && image !== 'charter-hermes') return { ok: false, error: 'image must be charter-home or charter-hermes' };
   const keys = normalizeSshKeys(b.sshKeys);
   if (!keys) return { ok: false, error: 'sshKeys must be 1 to 8 public key lines' };
-  return { ok: true, sshKeys: keys, image };
+  // The leaseId is the proof this caller holds the home: public keys alone are public, and an
+  // approved allowance claims the home, so keys alone must not be enough to ask for one.
+  if (typeof b.leaseId !== 'string' || !/^[0-9a-f]{32}$/.test(b.leaseId)) return { ok: false, error: 'leaseId must be the id of a paid lease of this home' };
+  return { ok: true, sshKeys: keys, image, leaseId: b.leaseId };
 }
 
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;

@@ -915,9 +915,10 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
     {
       title: 'Get a link your person approves to keep this home paid',
       description:
-        'Free. Asks Charter for an approval link for a monthly spend allowance on a home you already rent: your person opens it, approves once, and Charter keeps the home paid, up to the amount they choose per 30 days. No payment is made and this server\'s wallet is not used. The home must exist and have its first hour paid. Send the returned message to your person as it is. Keep the ownerToken: it is the only way to read or stop the allowance. Once charter_allowance_status shows active, stop your own renew loop. Pass the same 1 to 8 SSH PUBLIC keys the home was rented with.',
+        'Free. Asks Charter for an approval link for a monthly spend allowance on a home you already rent: your person opens it, approves once, and Charter keeps the home paid, up to the amount they choose per 30 days. No payment is made and this server\'s wallet is not used. The home must exist and have its first hour paid. Send the returned message to your person as it is. Keep the ownerToken: it is the only way to read or stop the allowance. Once charter_allowance_status shows active, stop your own renew loop. Pass the same 1 to 8 SSH PUBLIC keys the home was rented with, and the leaseId of its paid lease: that proves you hold the home, since public keys alone are public.',
       inputSchema: {
         sshKeys: z.array(z.string().max(1023)).min(1).max(8).describe('the SSH public key lines of the home. Public keys only: never a private key.'),
+        leaseId: z.string().regex(/^[0-9a-f]{32}$/).describe('the leaseId of a paid lease of this home, as charter_rent_home returned it'),
         image: z.enum(['charter-home', 'charter-hermes']).optional().describe('the home\'s image, when it is not the default charter-home'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },

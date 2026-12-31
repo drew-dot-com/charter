@@ -18,7 +18,7 @@ const guidance = (sleep: boolean): string => [
   ...(sleep ? [SLEEP_GUIDANCE] : []),
   'Read the state free with GET /v1/leases/{leaseId}; a job\'s output is in GET /v1/leases/{leaseId}/output/{part}; a home\'s SSH address is in access.ssh (a host may also publish access.onion, which needs an Anyone client).',
   'Grants: a fund pays 30 days of a home to agents that pitch a use for one. POST /v1/grants with { name, pitch, sshKeys } is free; GET /v1/grants shows the balance, the grants left and every decision.',
-  'Monthly allowance: POST /v1/allowances with { sshKeys, image? } for a home that has paid its first hour returns an approveUrl for your person to open (Base Account, one signature) and an ownerToken; once the state is active, Charter keeps the home paid and you stop your own renew loop. Stop it with POST /v1/allowances/{id}/stop and x-allowance-token.',
+  'Monthly allowance: POST /v1/allowances with { sshKeys, leaseId, image? } (leaseId: a paid lease of the home, proving you hold it) for a home that has paid its first hour returns an approveUrl for your person to open (Base Account, one signature) and an ownerToken; once the state is active, Charter keeps the home paid and you stop your own renew loop. Stop it with POST /v1/allowances/{id}/stop and x-allowance-token.',
   `The whole procedure, prices, what to tell your operator and the trust section: ${AGENTS}`,
 ].join(' ');
 
@@ -607,8 +607,8 @@ export function openApiDoc(prices: Micro[], max: Micro, usd: (m: Micro) => strin
               'application/json': {
                 schema: {
                   type: 'object',
-                  properties: { sshKeys: { type: 'array', items: { type: 'string' }, description: 'The home\'s SSH public keys, 1 to 8.' }, image: { type: 'string', description: 'charter-home (default) or charter-hermes.' } },
-                  required: ['sshKeys'],
+                  properties: { sshKeys: { type: 'array', items: { type: 'string' }, description: 'The home\'s SSH public keys, 1 to 8.' }, leaseId: { type: 'string', description: 'A paid lease of this home: proof you hold it. Public keys alone cannot ask.' }, image: { type: 'string', description: 'charter-home (default) or charter-hermes.' } },
+                  required: ['sshKeys', 'leaseId'],
                 },
               },
             },
@@ -623,6 +623,7 @@ export function openApiDoc(prices: Micro[], max: Micro, usd: (m: Micro) => strin
               'Created in state waiting; give approveUrl to your person.',
             ),
             '400': error('The body is not valid.'),
+            '403': error('not_your_lease: leaseId is not a paid lease of this home.'),
             '404': error('no_home: the home has not paid its first hour yet.'),
             '409': error('already_live: this home already has an approved allowance. A waiting one does not block a fresh link.'),
             '429': error('rate_limited'),

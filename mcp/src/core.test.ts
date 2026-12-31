@@ -697,8 +697,8 @@ const LINK = { allowanceId: AID, ownerToken: 'owner-tok', approveUrl: 'https://c
 test('allowanceLink posts the keys, returns the token and a message for the person', async () => {
   const d = fake({});
   d.postAnswer = { status: 201, body: LINK };
-  const r = await allowanceLink(d, { sshKeys: [KEY], image: 'charter-hermes' });
-  assert.deepEqual(d.posts, [{ path: '/v1/allowances', json: { sshKeys: [KEY], image: 'charter-hermes' } }]);
+  const r = await allowanceLink(d, { sshKeys: [KEY], leaseId: AID, image: 'charter-hermes' });
+  assert.deepEqual(d.posts, [{ path: '/v1/allowances', json: { sshKeys: [KEY], leaseId: AID, image: 'charter-hermes' } }]);
   assert.equal(r.allowanceId, AID);
   assert.equal(r.ownerToken, 'owner-tok');
   assert.equal(r.approveUrl, LINK.approveUrl);
@@ -713,15 +713,15 @@ test('allowanceLink posts the keys, returns the token and a message for the pers
 test('allowanceLink checks keys before any request, refuses private keys, and maps door errors', async () => {
   const d = fake({});
   for (const keys of [[], [KEY, KEY, KEY, KEY, KEY, KEY, KEY, KEY, KEY], ['-----BEGIN OPENSSH PRIVATE KEY-----'], ['nonsense'], [JUNK_KEY]]) {
-    await assert.rejects(allowanceLink(d, { sshKeys: keys }), Error);
+    await assert.rejects(allowanceLink(d, { sshKeys: keys, leaseId: AID }), Error);
   }
-  await assert.rejects(allowanceLink(d, { sshKeys: ['-----BEGIN OPENSSH PRIVATE KEY-----'] }), /private key/);
-  await assert.rejects(allowanceLink(d, { sshKeys: [KEY], image: 'other' as any }), /image/);
+  await assert.rejects(allowanceLink(d, { sshKeys: ['-----BEGIN OPENSSH PRIVATE KEY-----'], leaseId: AID }), /private key/);
+  await assert.rejects(allowanceLink(d, { sshKeys: [KEY], leaseId: AID, image: 'other' as any }), /image/);
   assert.deepEqual(d.posts, []);
   d.postAnswer = { status: 404, body: { error: 'no_home' } };
-  await assert.rejects(allowanceLink(d, { sshKeys: [KEY] }), /open the home and pay its first hour first/);
+  await assert.rejects(allowanceLink(d, { sshKeys: [KEY], leaseId: AID }), /open the home and pay its first hour first/);
   d.postAnswer = { status: 409, body: { error: 'already_live' } };
-  await assert.rejects(allowanceLink(d, { sshKeys: [KEY] }), (e: unknown) => {
+  await assert.rejects(allowanceLink(d, { sshKeys: [KEY], leaseId: AID }), (e: unknown) => {
     const m = (e as Error).message;
     // The door never names the live allowance; the agent is told one exists and to use its saved token.
     assert.match(m, /already has an approved allowance \(already_live\)/);
@@ -730,7 +730,7 @@ test('allowanceLink checks keys before any request, refuses private keys, and ma
     return true;
   });
   d.postAnswer = { status: 429, body: { error: 'rate_limited' } };
-  await assert.rejects(allowanceLink(d, { sshKeys: [KEY] }), /rate_limited/);
+  await assert.rejects(allowanceLink(d, { sshKeys: [KEY], leaseId: AID }), /rate_limited/);
 });
 
 test('allowanceStatus reads the owner view with the token header', async () => {

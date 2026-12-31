@@ -845,8 +845,13 @@ export function doorApp(deps: DoorDeps): express.Express {
       const own = ownLease(homeId);
       const paid = ledger.all().some((l) => l.homeId === homeId && l.ticksPaidByRenter > 0);
       if (!own || !paid) return void res.status(404).json({ error: 'no_home' });
-      // A waiting allowance is not the singleton: anyone who knows a home's public keys can ask for
-      // one, so it must not block the owner (or a lost first response) from getting a usable link.
+      // Only the holder of a paid lease of this home may ask: anyone who knows the home's public
+      // keys could otherwise approve an empty allowance of their own and claim the home (the
+      // biller parks it in `short`, which still claims) ahead of the owner.
+      const held = ledger.get(v.leaseId);
+      if (!held || held.homeId !== homeId || held.ticksPaidByRenter === 0) return void res.status(403).json({ error: 'not_your_lease' });
+      // A waiting allowance is not the singleton: it must not block the owner (or a lost first
+      // response) from getting a usable link.
       // Only an approved-or-later allowance refuses, and never by naming it.
       if (allowances.claimedForHome(homeId)) return void res.status(409).json({ error: 'already_live' });
       const token = randomBytes(32).toString('hex');

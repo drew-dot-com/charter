@@ -561,18 +561,18 @@ test('charter_allowance_link is a free POST and hands back the message and token
   const { client, call } = await connect(options(), fetchFn);
   const t = (await client.listTools()).tools.find((x) => x.name === 'charter_allowance_link')!;
   assert.ok(t.description!.startsWith('Free.'));
-  const r = await call('charter_allowance_link', { sshKeys: [AKEY] });
+  const r = await call('charter_allowance_link', { sshKeys: [AKEY], leaseId: AID });
   assert.equal(r.isError, false, r.text);
   const b = JSON.parse(r.text);
   assert.equal(b.ownerToken, 'tok9');
   assert.match(b.message, /Coinbase/);
-  assert.deepEqual(posted, { url: `${DOOR}/v1/allowances`, pay: false, body: { sshKeys: [AKEY] } });
+  assert.deepEqual(posted, { url: `${DOOR}/v1/allowances`, pay: false, body: { sshKeys: [AKEY], leaseId: AID } });
 });
 
 test('charter_allowance_link says to open the home first when the door has none', async () => {
   const fetchFn = (async () => new Response(JSON.stringify({ error: 'no_home' }), { status: 404 })) as typeof fetch;
   const { call } = await connect(options(), fetchFn);
-  const r = await call('charter_allowance_link', { sshKeys: [AKEY] });
+  const r = await call('charter_allowance_link', { sshKeys: [AKEY], leaseId: AID });
   assert.equal(r.isError, true);
   assert.match(r.text, /open the home and pay its first hour first/);
 });

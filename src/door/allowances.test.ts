@@ -16,7 +16,7 @@ function store(now = { t: 1_000 }) {
   return { file, now, s: new AllowanceStore(file, () => now.t) };
 }
 function req() {
-  const v = validateRequest({ sshKeys: [KEY] });
+  const v = validateRequest({ sshKeys: [KEY], leaseId: 'c'.repeat(32) });
   assert.equal(v.ok, true);
   const r = v as Extract<typeof v, { ok: true }>;
   return { sshKeys: r.sshKeys, image: r.image, tickMicro: 7000n };
@@ -98,12 +98,12 @@ test('update refuses a move the table does not allow', () => {
   assert.throws(() => s.update(a.allowanceId, { state: 'active' }), BadMove);
 });
 
-test('validateRequest takes keys and defaults the image', () => {
-  const v = validateRequest({ sshKeys: [KEY] });
+test('validateRequest takes keys and a leaseId, and defaults the image', () => {
+  const v = validateRequest({ sshKeys: [KEY], leaseId: 'c'.repeat(32) });
   assert.equal(v.ok, true);
   if (v.ok) assert.equal(v.image, 'charter-home');
-  assert.equal(validateRequest({ sshKeys: [KEY], image: 'x' }).ok, false);
-  assert.equal(validateRequest({ sshKeys: [KEY], image: 'charter-hermes' }).ok, true);
+  assert.equal(validateRequest({ sshKeys: [KEY], leaseId: 'c'.repeat(32), image: 'x' }).ok, false);
+  assert.equal(validateRequest({ sshKeys: [KEY], leaseId: 'c'.repeat(32), image: 'charter-hermes' }).ok, true);
   // Nine real keys: the refusal is the count, not the key bytes.
   const keyN = (i: number) => {
     const field = (b: Buffer) => {
@@ -117,6 +117,7 @@ test('validateRequest takes keys and defaults the image', () => {
   };
   const keys = Array.from({ length: 9 }, (_, i) => keyN(i));
   assert.equal(validateRequest({ sshKeys: keys }).ok, false);
+  assert.equal(validateRequest({ sshKeys: [KEY] }).ok, false, 'public keys alone cannot ask');
   assert.equal(validateRequest(null).ok, false);
 });
 
