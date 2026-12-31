@@ -147,8 +147,10 @@ export function parseCard(raw: string): { payTo: string } | undefined {
     const { name, method, path, priceMicro } = s as Record<string, unknown>;
     if (!text(name, 60)) return undefined;
     if (typeof method !== 'string' || !METHODS.has(method)) return undefined;
-    // On the home: one leading slash, so "//host/x" and "https://..." are out.
-    if (!text(path, 200) || !path.startsWith('/') || path.startsWith('//')) return undefined;
+    // On the home: one leading slash, so "//host/x" and "https://..." are out. A backslash
+    // counts as a slash and tab/CR/LF are stripped by URL parsing, so "/\host/x" and
+    // "/<TAB>/host/x" would leave the home too; refuse those characters anywhere in the path.
+    if (!text(path, 200) || !path.startsWith('/') || path.startsWith('//') || /[\\\t\r\n]/.test(path)) return undefined;
     if (typeof priceMicro !== 'number' || !Number.isSafeInteger(priceMicro) || priceMicro < 0) return undefined;
   }
   return { payTo: card.payTo.toLowerCase() };
