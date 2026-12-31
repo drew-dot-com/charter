@@ -58,6 +58,23 @@ export class Answers {
     this.save();
   }
 
+  /**
+   * Keeps that a tick was cut off, of which nothing is kept yet: this program was killed before it could say how it ended. Not once the ledger has the tick.
+   * `booked`: what is booked for it then in all.
+   */
+  keepCutOff(host: string, tick: TickId, cost: bigint, booked: bigint): void {
+    const key = keyOf(tick.lease, tick.index);
+    if (this.all.has(key)) return;
+    try {
+      if ((this.leaseOf(tick.lease)?.nextIndex ?? 0) > tick.index) return;
+    } catch {
+      // The ledger does not read now, so the door may ask.
+    }
+    this.all.set(key, { host, lease: tick.lease, index: tick.index, at: this.now(), done: { cost: String(cost), refused: 'cut_off' }, booked: String(booked) });
+    this.unsaved.set(key, () => {});
+    this.save();
+  }
+
   /** Each tick whose answer is kept, with what was booked for it when it had ended. */
   booked(): Array<{ host: string; tick: TickId; all: bigint }> {
     return [...this.all.values()].map((k) => ({ host: k.host, tick: { lease: k.lease, index: k.index }, all: BigInt(k.booked) }));
