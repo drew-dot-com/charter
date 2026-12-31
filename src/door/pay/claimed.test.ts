@@ -467,6 +467,34 @@ test('a call that ran out of time and ends late does not take off the mark of th
   assert.deepEqual(sent(), {});
 });
 
+test('a call that ran out of time and ends late does not book the next tick as unanswered', async (t) => {
+  const d = door(t);
+  await d.tick(await d.start(), LEASE, 0);
+  let end!: () => void;
+  let paid = 0;
+  let late = false;
+  const api = await d.start({ timeoutMs: 300, fetch: async (input, init) => {
+    if (!pays(input, init)) {
+      // The next tick fails before anything is signed for it, while the timed-out call ends dropped.
+      if (late) {
+        end();
+        await new Promise((r) => setTimeout(r, 50));
+        throw new TypeError('the connection dropped');
+      }
+      return d.host.fetch(input, init);
+    }
+    // The first call does not hear that its time is over.
+    if (++paid === 1) await new Promise<void>((r) => (end = r));
+    return d.host.fetch(input, init);
+  } });
+  d.host.acts.push('drop');
+  assert.equal((await d.tick(api, OTHER, 0))[1], 'SendTimeoutError');
+  late = true;
+  // Nothing was signed or charged for this tick: the late drop was the timed-out call's, so it
+  // must not book this tick in full as unanswered.
+  assert.deepEqual(await d.tick(api, LEASE, 1), [0n, 'TypeError']);
+});
+
 test('a mark that cannot be written: nothing is signed or sent, and the tick may be tried again', async (t) => {
   const d = door(t);
   const api = await d.start();
