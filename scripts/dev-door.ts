@@ -98,7 +98,7 @@ const apiFor = (o: Offer): HostApi => ({
     const id = Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
     const now = Date.now();
     leases.set(id, {
-      urls: (job.args.URLS ?? '').split(','),
+      urls: (job.args.URLS ?? '').startsWith('\n') ? (job.args.URLS ?? '').slice(1).split('\n') : (job.args.URLS ?? '').split(','),
       nextIndex: 0,
       lease: { id, offerId: o.id, job, state: 'awaiting_first_tick', createdAt: now, paidIntervals: 0 },
     });

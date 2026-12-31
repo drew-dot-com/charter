@@ -428,20 +428,20 @@ async function showRecent(host: HTMLElement, token: number): Promise<void> {
   );
 }
 
-/** One address per line: 1 to 5 http(s) URLs, none with a comma (the job joins them with commas). */
+/** One address per line: 1 to 5 http(s) URLs (commas are fine; the job joins them with newlines). */
 function parseUrls(text: string): string[] | string {
   const urls = text.split('\n').map((l) => l.trim()).filter(Boolean);
   if (urls.length < 1) return 'Enter at least one web address.';
   if (urls.length > MAX_URLS) return `Enter at most ${MAX_URLS} web addresses.`;
   for (const u of urls) {
-    let ok = !u.includes(',') && u.length <= 2000;
+    let ok = u.length <= 2000;
     try {
       const p = new URL(u);
       ok = ok && (p.protocol === 'http:' || p.protocol === 'https:');
     } catch {
       ok = false;
     }
-    if (!ok) return `"${u.length > 60 ? `${u.slice(0, 60)}...` : u}" is not a web address starting with http:// or https:// (no commas).`;
+    if (!ok) return `"${u.length > 60 ? `${u.slice(0, 60)}...` : u}" is not a web address starting with http:// or https://.`;
   }
   return urls;
 }

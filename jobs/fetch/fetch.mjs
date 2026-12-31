@@ -1,4 +1,5 @@
-// Charter fetch job. Input: env URLS (comma list, at most 5), optional CHARTER_PROXY.
+// Charter fetch job. Input: env URLS (newline list behind a leading newline, at most 5;
+// the legacy comma list is still read), optional CHARTER_PROXY.
 // Output: /out/result.json { pages: [{ url, text, jpegBase64 } | { url, error, text: '' }] }, exit 0:
 // a page that fails is an error entry, never the whole job. On a bad input or a browser that
 // cannot start: /out/error.txt and exit 2.
@@ -26,8 +27,8 @@ function truncateUtf8(s, max) {
 }
 
 async function main() {
-  const urls = (process.env.URLS ?? '')
-    .split(',')
+  const rawUrls = process.env.URLS ?? '';
+  const urls = (rawUrls.startsWith('\n') ? rawUrls.slice(1).split('\n') : rawUrls.split(','))
     .map((u) => u.trim())
     .filter(Boolean);
   if (urls.length === 0) throw new Error('URLS is empty');

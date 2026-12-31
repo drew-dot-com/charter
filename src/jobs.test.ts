@@ -7,12 +7,13 @@ import { FETCH_IMAGE, HOME_IMAGES, JOB_IMAGES, MAX_RATTLE_BYTES, MAX_RATTLE_FILE
 
 test('the job images are the only ones a renter can ask for', () => {
   assert.deepEqual(JOB_IMAGES, ['charter-job-fetch', 'charter-job-python', 'charter-job-rattle', 'charter-home', 'charter-hermes', 'charter-rattle-home']);
-  assert.deepEqual(fetchJob(['https://a.com', 'http://b.com/x?y=1']), { image: FETCH_IMAGE, args: { URLS: 'https://a.com,http://b.com/x?y=1' } });
+  assert.deepEqual(fetchJob(['https://a.com', 'http://b.com/x?y=1']), { image: FETCH_IMAGE, args: { URLS: '\nhttps://a.com\nhttp://b.com/x?y=1' } });
   assert.deepEqual(pythonJob('print(1)'), { image: PYTHON_IMAGE, args: { SCRIPT: 'print(1)' } });
 });
 
-test('jobFromBody: { urls } is a fetch job of 1 to 5 http(s) URLs with no comma', () => {
+test('jobFromBody: { urls } is a fetch job of 1 to 5 http(s) URLs, commas included', () => {
   assert.deepEqual(jobFromBody({ urls: ['https://a.com'] }), fetchJob(['https://a.com']));
+  assert.deepEqual(jobFromBody({ urls: ['https://api.example.test/items?ids=1,2'] }), fetchJob(['https://api.example.test/items?ids=1,2']));
   const five = Array.from({ length: MAX_URLS }, (_, i) => `https://e${i}.com/`);
   assert.deepEqual(jobFromBody({ urls: five }), fetchJob(five));
   for (const [why, urls] of [
@@ -23,7 +24,8 @@ test('jobFromBody: { urls } is a fetch job of 1 to 5 http(s) URLs with no comma'
     ['ftp', ['ftp://a.com']],
     ['no scheme', ['a.com']],
     ['not a url', ['not a url']],
-    ['a comma, which would split the job arg', ['https://a.com/x,y']],
+    ['a space', ['https://a.com/x y']],
+    ['a newline, which would split the job arg', ['https://a.com/x\nhttps://b.com']],
     ['over 2000 chars', ['https://a.com/' + 'x'.repeat(2000)]],
     ['a number among them', ['https://a.com', 5]],
     ['null among them', ['https://a.com', null]],

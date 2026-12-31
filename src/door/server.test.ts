@@ -154,7 +154,7 @@ test('open, tick and status return the host state, and the ledger counts both si
     const open = await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
     assert.equal(open.status, 200);
     assert.deepEqual(await open.json(), { leaseId: LEASE, state: 'awaiting_first_tick' });
-    assert.deepEqual(host.opened, [{ image: 'charter-job-fetch', args: { URLS: URLS.join(',') } }]);
+    assert.deepEqual(host.opened, [{ image: 'charter-job-fetch', args: { URLS: '\n' + URLS.join('\n') } }]);
 
     const tick = await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'x-test-payer': '0xabc' });
     assert.equal(tick.status, 200);
@@ -2644,7 +2644,7 @@ test('rent: one call opens the lease and pays tick 0; the ledger counts the open
     assert.deepEqual(body.next, { path: `/v1/leases/${LEASE}/ticks`, index: 1 });
     assert.equal((body.offer as { offerId: string }).offerId, OFFER_ID);
     assert.deepEqual(host.calls, ['open', 'tick:0'], 'no status read: a lease just opened cannot have finished');
-    assert.deepEqual(host.opened, [{ image: 'charter-job-fetch', args: { URLS: URLS.join(',') } }]);
+    assert.deepEqual(host.opened, [{ image: 'charter-job-fetch', args: { URLS: '\n' + URLS.join('\n') } }]);
     assert.deepEqual(d.settled, [{ leaseId: LEASE, price: 5000n }]);
     const rec = d.ledger.get(LEASE)!;
     assert.equal(rec.offerId, OFFER_ID);
