@@ -236,6 +236,18 @@ test('stop: only the bound handle can undo it, and then the code can be used aga
   assert.equal(w.selfOptins.read().renters[RENTER]!.handle, 'eve');
 });
 
+test('toggling opt-in and stop tells Drew at most once an hour per outcome, however many mentions', async () => {
+  const w = world();
+  const code = w.door.codeFor('lease', 'L1');
+  for (let i = 0; i < 6; i++) {
+    await handleMention(w.deps, mention({ id: `m${i * 2}`, conversationId: `c${i * 2}`, text: code }));
+    await handleMention(w.deps, mention({ id: `m${i * 2 + 1}`, conversationId: `c${i * 2 + 1}`, text: `${code} stop` }));
+  }
+  assert.equal(w.sent.filter((t) => t.startsWith('opt-in:')).length, 1);
+  assert.equal(w.sent.filter((t) => t.startsWith('opt-out:')).length, 1);
+  assert.deepEqual(w.selfOptins.read().renters, {});
+});
+
 test('a repeated opt-in, and a stop from nobody, change nothing and get no reply', async () => {
   const w = world();
   const code = w.door.codeFor('lease', 'L1');

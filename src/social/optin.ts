@@ -218,7 +218,15 @@ export async function handleOptin(deps: LoopDeps, m: Mention, parsed: ParsedOpti
 
   const who = `${NOUN[subject.section]} (${subject.key.slice(0, 10)})`;
   note(`${outcome} @${handle} as ${who}`);
-  await tell(deps.tg, outcome === 'bound' ? `opt-in: @${handle} is now named as ${who}. To undo it, add the handle to blocklist.json.` : `opt-out: @${handle} is no longer named as ${who}.`);
+  // A code holder can toggle bound/unbound every mention (up to 100 a tick): the binding, log and
+  // fixed reply still happen each time, but Drew is told at most once an hour per subject and outcome.
+  let due = false;
+  try {
+    deps.state.update((s) => void (due = hourlyAlertDue(s, `optin:${subject.section}:${subject.key}:${outcome}`, now)));
+  } catch {
+    // best effort: no state, no Telegram notice
+  }
+  if (due) await tell(deps.tg, outcome === 'bound' ? `opt-in: @${handle} is now named as ${who}. To undo it, add the handle to blocklist.json.` : `opt-out: @${handle} is no longer named as ${who}.`);
 
   if (!m.conversationId) return 'silent';
   const result = await publish(deps, { kind: 'reply', key: `reply:${m.id}`, text: OPTIN_REPLY[outcome], replyTo: m.id, author: m.authorId, conversationId: m.conversationId });
