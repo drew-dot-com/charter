@@ -169,6 +169,8 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
         const wait = waitOf(flags);
         const referral = referralOf(flags);
         const script = rest[0] === '-' ? await io.readStdin() : io.readFile(rest[0]!);
+        const noop = script.trim();
+        if (/^(?:pass|\.\.\.)(?:\s*;\s*(?:pass|\.\.\.))*;?$/.test(noop) || /^[rRbBuU]{0,2}(?:"""|''')[\s\S]*(?:"""|''')$/.test(noop) || /^[rRbBuU]{0,2}(?:'[^'\n]*'|"[^"\n]*")$/.test(noop)) throw new UsageError('run-python takes a script with code in it, not only pass or a docstring');
         return ok(await io.actions().runPython(script, wait, referral));
       }
       case 'run-rattle': {
