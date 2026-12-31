@@ -21,6 +21,9 @@ import {
 import { OWN_POSTS_MAX, type ResidentState } from './store.js';
 
 export const TICK_MS = 5 * 60_000, MAX_PER_TICK = 2, SEND_GAP_MS = 60_000;
+/** Live decisions (classify calls) one tick may spend, sends or silences alike: a flood of plain comments
+ *  must not burn the day's Gemini budget in one tick, as OUTSIDE_JUDGED bounds the outside pass. */
+export const MAX_DECISIONS_PER_TICK = 20;
 
 /** How often the posts of others that hold a comment of ours are read for replies to it, and for how long. */
 export const OUTSIDE_READ_MS = 3_600_000, OUTSIDE_FOLLOW_MS = 7 * 24 * 3_600_000;
@@ -136,6 +139,7 @@ export async function residentTick(deps: ResidentDeps, sleep: (ms: number) => Pr
 
     // 7. The comments on each post, oldest first.
     let sends = 0;
+    let decisions = 0;
     // The full read is done when every post was read or answered with a 4xx that will not change by retrying.
     // A 408 or 429 is transient (the send path treats a 429 the same way), so it leaves the full read unfinished.
     let complete = true;
@@ -169,11 +173,13 @@ export async function residentTick(deps: ResidentDeps, sleep: (ms: number) => Pr
         if (!cfg.dryRun && !(await sendGap(deps, sleep, log))) return;
         if (stopped(deps)) return;
         const sendBefore = store.get().lastSendAt;
+        decisions++;
         const result = await handleComment(deps, c);
         // A send reservation counts toward the cap whatever came of it.
         if (store.get().lastSendAt !== sendBefore) sends++;
         if (result === 'retry' || result === 'halted') return;
         if (!cfg.dryRun && sends >= MAX_PER_TICK) return;
+        if (!cfg.dryRun && decisions >= MAX_DECISIONS_PER_TICK) return;
       }
 
       if (!cfg.dryRun) {

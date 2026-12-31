@@ -12,7 +12,7 @@ import type { ResidentConfig } from './config.js';
 import { writeFileSync } from 'node:fs';
 import { ResidentStore, SET_ASIDE_REASON } from './store.js';
 import { halt, RESIDENT_CLASSIFIER, type ResidentDeps } from './replies.js';
-import { MAX_PER_TICK, residentTick, SEND_GAP_MS, TICK_MS } from './tick.js';
+import { MAX_DECISIONS_PER_TICK, MAX_PER_TICK, residentTick, SEND_GAP_MS, TICK_MS } from './tick.js';
 
 const NOW = Date.UTC(2026, 11, 12, 12);
 const DAY = 24 * 3_600_000;
@@ -51,14 +51,14 @@ function fakeTg(): Telegram & { sent: string[] } {
   };
 }
 
-function fakeModel(onClassify?: (n: number) => void): Model & { classified: number } {
+function fakeModel(onClassify?: (n: number) => void, label = 'question'): Model & { classified: number } {
   const m = {
     classified: 0,
     async json<T>(_model: string, _prompt: string, system?: string): Promise<T> {
       if (system === RESIDENT_CLASSIFIER) {
         m.classified++;
         onClassify?.(m.classified);
-        return { label: 'question' } as T;
+        return { label } as T;
       }
       if (system?.startsWith('You write')) return { candidates: [REPLY] } as T;
       if (system?.startsWith('You check')) return { claims: [{ claim: 'paid by the hour from a wallet', factId: 'facts.md:1' }] } as T;
@@ -177,6 +177,7 @@ interface SetupOpts extends MbOpts {
   blocklist?: string[];
   /** Called on each classification, with the clock: n counts from 1. */
   onClassify?: (n: number, advance: (ms: number) => void) => void;
+  label?: string;
 }
 function setup(o: SetupOpts = {}) {
   let clock = NOW;
@@ -186,7 +187,7 @@ function setup(o: SetupOpts = {}) {
   const beat = () => kill.update((s) => void (s.heartbeatAt = clock - 60_000));
   beat();
   const store = new ResidentStore(join(dir, 'resident-state.json'), now);
-  const model = fakeModel((n) => o.onClassify?.(n, (ms) => (clock += ms)));
+  const model = fakeModel((n) => o.onClassify?.(n, (ms) => (clock += ms)), o.label);
   const mb = fakeMb(o, now);
   const tg = fakeTg();
   const waits: number[] = [];
@@ -852,4 +853,17 @@ test('a dry run does not store the own-post list', async () => {
   await t.tick();
   assert.deepEqual(t.store.get().ownPostIds, []);
   assert.ok(!t.mb.calls.comments.includes('px'));
+});
+
+test('a flood of silent comments spends at most MAX_DECISIONS_PER_TICK classify calls in one tick', async () => {
+  const flood = Array.from({ length: 30 }, (_, i) =>
+    comment({ id: `f${i}`, text: `nice post number ${i}`, createdAt: NOW - (30 - i) * 1000 }),
+  ).reverse();
+  const t = setup({ byPost: { p1: flood }, label: 'other' });
+  await t.tick();
+  assert.equal(t.model.classified, MAX_DECISIONS_PER_TICK);
+  assert.equal(t.store.get().handled.length, MAX_DECISIONS_PER_TICK);
+  assert.deepEqual(t.mb.posted, []);
+  await t.next();
+  assert.equal(t.model.classified, 30, 'the rest are decided next tick, not dropped');
 });
