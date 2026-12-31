@@ -192,3 +192,27 @@ test('doorWatch and hostRegistrar time out a door that accepts but never finishe
   assert.ok(regLogs.some((m) => m.includes(`register with ${doorUrl} failed:`)));
   r.stop();
 });
+
+test('doorWatch retries a failed first read after a minute, then settles to ten', async () => {
+  let up = false;
+  const timers: Array<{ fn: () => void; ms: number }> = [];
+  const w = doorWatch({
+    doorUrl: DOOR_URL,
+    log: () => undefined,
+    fetch: (async () => (up ? Response.json({ payer: PAYER }) : new Response('down', { status: 502 }))) as typeof fetch,
+    schedule: (fn, ms) => {
+      timers.push({ fn, ms });
+      return () => undefined;
+    },
+  });
+  await w.refresh(); // the boot read, while the door is briefly unreachable
+  assert.equal(w.door(), undefined);
+  w.start();
+  assert.equal(timers[0]!.ms, 60_000, 'no payer yet: retry at the registrar pace, not in ten minutes');
+  up = true;
+  timers[0]!.fn();
+  await new Promise((res) => setImmediate(res));
+  assert.equal(w.door(), PAYER);
+  assert.equal(timers[1]!.ms, 600_000, 'payer known: back to the ten-minute read');
+  w.stop();
+});

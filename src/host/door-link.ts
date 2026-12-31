@@ -15,7 +15,14 @@ const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
  * The door's payer address, from `GET {doorUrl}/v1/door` field `payer`: the only caller the host answers.
  * Read by `refresh` and every DOOR_READ_EVERY_MS once started; a failed or malformed read keeps the last one.
  */
-export function doorWatch(o: { doorUrl: string; fetch?: typeof fetch; timeoutMs?: number; log: (m: string) => void }): {
+export function doorWatch(o: {
+  doorUrl: string;
+  fetch?: typeof fetch;
+  timeoutMs?: number;
+  log: (m: string) => void;
+  /** Runs `fn` after `ms`; returns a cancel. Default setTimeout (unref'd). */
+  schedule?: (fn: () => void, ms: number) => () => void;
+}): {
   door: () => `0x${string}` | undefined;
   refresh: () => Promise<void>;
   start: () => void;
@@ -24,7 +31,15 @@ export function doorWatch(o: { doorUrl: string; fetch?: typeof fetch; timeoutMs?
   const f = o.fetch ?? fetch;
   const timeoutMs = o.timeoutMs ?? DOOR_LINK_TIMEOUT_MS;
   let door: `0x${string}` | undefined;
-  let timer: NodeJS.Timeout | undefined;
+  const schedule =
+    o.schedule ??
+    ((fn: () => void, ms: number) => {
+      const t = setTimeout(fn, ms);
+      t.unref();
+      return () => clearTimeout(t);
+    });
+  let cancel: (() => void) | undefined;
+  let stopped = false;
   const refresh = async (): Promise<void> => {
     const signal = AbortSignal.timeout(timeoutMs);
     try {
@@ -47,10 +62,24 @@ export function doorWatch(o: { doorUrl: string; fetch?: typeof fetch; timeoutMs?
     door: () => door,
     refresh,
     start: () => {
-      timer ??= setInterval(() => void refresh(), DOOR_READ_EVERY_MS);
-      timer.unref();
+      if (cancel) return;
+      stopped = false;
+      // Until the payer is first known every lease route answers not_door, so a boot read that failed
+      // (the door briefly unreachable) is retried at the registrar's pace, not after ten minutes.
+      const again = (): void => {
+        cancel = schedule(() => {
+          void refresh().then(() => {
+            if (!stopped) again();
+          });
+        }, door === undefined ? REGISTER_RETRY_MS : DOOR_READ_EVERY_MS);
+      };
+      again();
     },
-    stop: () => clearInterval(timer),
+    stop: () => {
+      stopped = true;
+      cancel?.();
+      cancel = undefined;
+    },
   };
 }
 
