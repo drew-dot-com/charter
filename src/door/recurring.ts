@@ -127,9 +127,13 @@ export type HoursPaidIn = (leaseId: string, from: number, to: number) => number;
 export function paidHoursBetween(leases: DoorLease[], homeId: string, payer: string, from: number, to: number, paidIn: HoursPaidIn = () => 0): number {
   let ms = 0;
   for (const l of leases) {
-    if (l.homeId !== homeId || l.payer?.toLowerCase() !== payer) continue;
+    if (l.homeId !== homeId) continue;
+    // Only the ticks this payer settled: a lease the grant fund paid for, then the grantee paid one tick of,
+    // is one hour of the grantee's, not the whole lease. A lease with no per-payer count keeps the old reading.
+    const ownTicks = l.ticksByPayer ? (l.ticksByPayer[payer] ?? 0) : l.payer?.toLowerCase() === payer ? l.ticksPaidByRenter : 0;
+    if (ownTicks === 0) continue;
     const intervalMs = l.offer.intervalSeconds * 1000;
-    const bought = l.ticksPaidByRenter * intervalMs;
+    const bought = ownTicks * intervalMs;
     if (l.slept) {
       ms += Math.min(bought, paidIn(l.leaseId, from, to) * intervalMs);
       continue;

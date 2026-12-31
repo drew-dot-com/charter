@@ -98,6 +98,11 @@ test('paidHoursBetween counts only this home, this payer, and time inside the pe
   assert.equal(hours([leaseOf({ ticksPaidByRenter: 50, paidThrough: START + 50 * HOUR }), leaseOf({ leaseId: lease32(2), createdAt: START + 60 * HOUR, ticksPaidByRenter: 100, paidThrough: START + 160 * HOUR })]), 150);
   // A lease from before the ledger kept paidThrough.
   assert.equal(hours([leaseOf({ ticksPaidByRenter: 30 })]), 30);
+  // A lease the grant fund paid 200 ticks of and this payer then paid one tick of: one hour is theirs,
+  // however the lease's last payer reads. The fund's hours are the fund's.
+  const shared = leaseOf({ ticksPaidByRenter: 201, paidThrough: START + 201 * HOUR, ticksByPayer: { [w(2)]: 200, [w(1)]: 1 } });
+  assert.equal(hours([shared]), 1);
+  assert.equal(paidHoursBetween([shared], home(1), w(2), START, end), 168);
 });
 
 test('paidHoursBetween: a home that slept counts the hours paid in the period, not the hours they lasted', () => {

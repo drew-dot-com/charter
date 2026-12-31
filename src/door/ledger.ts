@@ -43,6 +43,8 @@ export interface DoorLease {
   payer?: string;
   /** Ticks whose x402 payment settled. */
   ticksPaidByRenter: number;
+  /** Settled ticks by payer address (lower case). Absent on a lease no tick has settled on since the ledger kept it. */
+  ticksByPayer?: Record<string, number>;
   /** Ticks the host answered 2xx. */
   ticksPaidToHost: number;
   /** Micro-USDC the door paid a host for ticks the renter's payment never settled. */
@@ -254,8 +256,14 @@ export class DoorLedger {
   /** The renter's payment for a tick settled. */
   renterTick(leaseId: string, payer?: string): void {
     this.update(leaseId, (l) => {
+      // A lease from before ticks were kept by payer: its settled ticks stay with the payer last recorded,
+      // so a later payer is credited only with the ticks they settle from here on.
+      l.ticksByPayer ??= l.payer && l.ticksPaidByRenter > 0 ? { [l.payer.toLowerCase()]: l.ticksPaidByRenter } : {};
       l.ticksPaidByRenter++;
-      if (payer) l.payer = payer.toLowerCase();
+      if (payer) {
+        l.payer = payer.toLowerCase();
+        l.ticksByPayer[l.payer] = (l.ticksByPayer[l.payer] ?? 0) + 1;
+      }
     });
   }
 
