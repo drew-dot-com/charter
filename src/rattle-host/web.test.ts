@@ -363,7 +363,7 @@ test('a request that could be read in two ways reaches no home', { skip, timeout
     'a byte over 0x7f in a method': head([], 'G\u00c9T / HTTP/1.1'),
     'a byte over 0x7f in a target': head([], 'GET /\u00e9 HTTP/1.1'),
     'a byte over 0x7f in a length': head(['Content-Length: 5\u00a0'], undefined, 'hello'),
-    'a byte over 0x7f in a coding': head(['Transfer-Encoding: chunked^E'], undefined, '0\r\n\r\n'),
+    'a byte over 0x7f in a coding': head(['Transfer-Encoding: chunked\u0085'], undefined, '0\r\n\r\n'),
     'two hosts': head([`Host: ${NOBODY}`]),
     'one host twice': head([`Host: ${a.name}`]),
     'no host': 'GET / HTTP/1.1\r\n\r\n',
