@@ -686,3 +686,30 @@ test('what is there for tests can\'t be had by a host that a door can reach', { 
   }
   assert.equal((await startProgram(['run', '--test-lease', dataDir], env).ended).status, 2);
 });
+
+test('a voucher signed for less than one price, with no record: the TypeScript host tells the door a provisional state, and Rattle tells it none', { skip }, async (t) => {
+  const hosts = await both(t);
+  for (const [n, it] of hosts.entries()) {
+    // No tick has been paid, so neither host has a record of the channel. The voucher is the door's own,
+    // for a total under one price: the same mismatch from both, and the facilitator is asked by neither.
+    const said = await it.post(TICKS, body(0), { 'payment-signature': headerOf(await vouchers(it, 1n)) });
+    assert.equal(said.status, 402);
+    assert.equal(said.body, '{}');
+    const { error, accepts } = required(said);
+    assert.equal(error, 'invalid_batch_settlement_evm_cumulative_amount_mismatch');
+    assert.deepEqual(it.facilitator.calls, []);
+    const extra = accepts[0]!.extra;
+    if (n === 0) {
+      // The library makes a provisional channel of nothing and tells the door of it, and of its own voucher.
+      assert.deepEqual(extra.channelState, {
+        channelId: ID, balance: '0', totalClaimed: '0', withdrawRequestedAt: 0, refundNonce: '0', chargedCumulativeAmount: '0',
+      });
+      assert.equal((extra.voucherState as { signedMaxClaimable: string }).signedMaxClaimable, '1');
+      assert.match((extra.voucherState as { signature: string }).signature, /^0x[0-9a-f]+$/);
+    } else {
+      // Rattle tells the door of a state only when it has the record to tell it from.
+      assert.equal(extra.channelState, undefined);
+      assert.equal(extra.voucherState, undefined);
+    }
+  }
+});

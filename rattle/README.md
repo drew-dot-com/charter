@@ -716,6 +716,7 @@ that these steps are done, or in this order. It differs from the TypeScript host
 | A refund | Sent to the facilitator (`/verify` and `/settle`), and no tick | 402, as for no payment, and nobody is asked | `a refund on the tick route changes nothing` |
 | A voucher over the balance on record, while the channel is reserved | 402 `..exceeds_balance` | 402 `..channel_busy`, since what is reserved may be a deposit that the balance does not have yet | `a deposit that is settled, and whose reservation can't be ended` |
 | A reservation that can't be ended | Waits for the lock without end | Tries for 5 minutes | `a reservation that can't be cleared` |
+| A voucher signed for less than one price, with no record of the channel | 402 `..cumulative_amount_mismatch`, and `PAYMENT-REQUIRED` tells the door a provisional `channelState` of nothing and its own `voucherState` | The same 402, with neither state, since there is no record to tell it from | `a voucher signed for less than one price` |
 
 ### The collector
 
