@@ -934,6 +934,7 @@ The TypeScript host takes these, and this one does not:
 | `Connection` that names `Host`, `Content-Length` or `Transfer-Encoding` | That header is dropped, and the rest goes on | 400, or 502 for an answer |
 | An answer with 101 that nobody asked for | The request hangs or fails | 502 |
 | Trailers, and extensions of chunks | Trailers are dropped | Both are dropped |
+| A `POST`, `PUT` or `PATCH` with no body and no length said | Node's client writes `Content-Length: 0` to the home | Passed on as written, with no length |
 | `/ask` written in another way, such as `/./ask`, or with an escape in the name | Read as `URL` does | 404 |
 | A path with `//` or `/\` at its start, for no home | Read as `URL` does, where what follows is a host | 400 |
 | A request while another lease has begun in the same home | Goes on | Cut |

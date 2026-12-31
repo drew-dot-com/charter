@@ -363,7 +363,7 @@ test('a request that could be read in two ways reaches no home', { skip, timeout
     'a byte over 0x7f in a method': head([], 'G\u00c9T / HTTP/1.1'),
     'a byte over 0x7f in a target': head([], 'GET /\u00e9 HTTP/1.1'),
     'a byte over 0x7f in a length': head(['Content-Length: 5\u00a0'], undefined, 'hello'),
-    'a byte over 0x7f in a coding': head(['Transfer-Encoding: chunked\u0085'], undefined, '0\r\n\r\n'),
+    'a byte over 0x7f in a coding': head(['Transfer-Encoding: chunked^E'], undefined, '0\r\n\r\n'),
     'two hosts': head([`Host: ${NOBODY}`]),
     'one host twice': head([`Host: ${a.name}`]),
     'no host': 'GET / HTTP/1.1\r\n\r\n',
@@ -422,6 +422,31 @@ test('what the two hosts do in two ways: a header that comes twice, another Expe
   }
   assert.deepEqual(got.theirs, { home: ['x-a: 1, 2', 'cookie: a=1; b=2', 'user-agent: a'], client: ['x-a: 1, 2', 'server: a', 'set-cookie: a', 'set-cookie: b'], expects: ['417', 0], half: '' });
   assert.deepEqual(got.ours, { home: ['x-a: 1', 'cookie: a=1', 'x-a: 2', 'cookie: b=2', 'user-agent: a', 'user-agent: b'], client: ['x-a: 1', 'x-a: 2', 'server: a', 'server: b', 'set-cookie: a', 'set-cookie: b'], expects: ['200', 1], half: '' });
+});
+
+test('a POST with no body and no length said is a difference', { skip, timeout: 60_000 }, async (t) => {
+  // The request says no length, so it has no body. The TypeScript host
+  // passes it on with node:http's client (src/host/web.ts), which writes
+  // Content-Length: 0 for a POST, PUT or PATCH that was given none. Here
+  // the head is written anew as it was read (request_head in
+  // http/relay.rt), so no length goes to the home. A POST that says
+  // Content-Length: 0 itself is passed on with it by both.
+  const got: Record<string, unknown> = {};
+  for (const kind of KINDS) {
+    const { w, port } = await webHost(t, kind);
+    const a = await up(w, 0);
+    const home = await rawHome(t, a.port, (socket) => socket.end('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok'));
+    const lines = (text: string): string[] => text.split('\r\n\r\n')[0]!.split('\r\n').slice(1).map((line) => line.toLowerCase()).filter((line) => /^(content-length|x-pass)/.test(line));
+    const send = (length: string): Promise<{ text: string }> => raw(port, `POST / HTTP/1.1\r\nHost: ${a.name}\r\n${length}X-Pass: ok\r\nConnection: close\r\n\r\n`);
+    assert.match((await send('')).text, /^HTTP\/1\.1 200 /, kind);
+    const unsaid = lines(home.got[0]!);
+    assert.match((await send('Content-Length: 0\r\n')).text, /^HTTP\/1\.1 200 /, kind);
+    got[kind] = { unsaid, said: lines(home.got[1]!) };
+    await w.kill();
+    await home.stop();
+  }
+  assert.deepEqual(got.theirs, { unsaid: ['x-pass: ok', 'content-length: 0'], said: ['content-length: 0', 'x-pass: ok'] });
+  assert.deepEqual(got.ours, { unsaid: ['x-pass: ok'], said: ['x-pass: ok', 'content-length: 0'] });
 });
 
 test('a request is cut when another lease begins in the same home', { skip, timeout: 60_000 }, async (t) => {
