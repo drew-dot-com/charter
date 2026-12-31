@@ -26,12 +26,13 @@ async function searchFrom(
   x: LeadsDeps['x'],
   query: string,
   sinceId: string | undefined,
-): Promise<{ posts: Mention[]; newestId?: string; cursorRefused: boolean }> {
+  maxPages: number,
+): Promise<{ posts: Mention[]; newestId?: string; truncated?: boolean; cursorRefused: boolean }> {
   try {
-    return { ...(await x.search(query, sinceId)), cursorRefused: false };
+    return { ...(await x.search(query, sinceId, maxPages)), cursorRefused: false };
   } catch (e) {
     if (!sinceId || !(e instanceof XError) || e.status !== 400 || !/since_id/.test(e.message)) throw e;
-    return { ...(await x.search(query, undefined)), cursorRefused: true };
+    return { ...(await x.search(query, undefined, maxPages)), cursorRefused: true };
   }
 }
 
@@ -118,7 +119,9 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
 
     let r: Awaited<ReturnType<typeof searchFrom>>;
     try {
-      r = await searchFrom(deps.x, query, st.leads.cursors[query]);
+      // Pages the day's remaining read budget can cover, so pagination never reads past the budget.
+      const maxPages = Math.min(20, Math.floor((cfg.maxReadsPerDay - st.leads.readsToday) / PAGE));
+      r = await searchFrom(deps.x, query, st.leads.cursors[query], maxPages);
     } catch (e) {
       // No query read yet: the run never happened, so its slot is not spent either (as with a facts
       // failure above) and the next tick retries. Once a search has answered, the run stands.
@@ -131,6 +134,17 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
       throw e;
     }
     searched = true;
+    if (r.truncated) {
+      // More pages sit unread past the budget-sized cap, older than everything returned. Handling this page
+      // and moving the cursor would drop them for good, so the reads are counted, the cursor stays, and the
+      // whole range is read again once the budget can cover it.
+      deps.state.update((s) => {
+        s.spendUsdToday += costOf('read', { count: r.posts.length });
+        s.leads.readsToday += r.posts.length;
+        s.log.push({ at: now, kind: 'skip', text: `lead search (${query}): more pages than the read budget covers, cursor held` });
+      });
+      continue;
+    }
     const posts = [...r.posts].sort((a, b) => (idNum(a.id) < idNum(b.id) ? -1 : 1));
     const newest = r.newestId ?? posts[posts.length - 1]?.id;
     deps.state.update((s) => {

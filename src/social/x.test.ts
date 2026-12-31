@@ -120,3 +120,36 @@ test('search asks recent search for original English posts and maps them like me
   assert.equal(u.searchParams.get('max_results'), '10');
   assert.deepEqual(r, { posts: [{ id: '7', text: 'where do I host my agent', authorId: 'u1', authorHandle: 'ada', conversationId: '7', createdAt: Date.parse('2026-11-26T10:00:00.000Z') }], newestId: '7' });
 });
+
+test('search follows pagination_token so posts past the first page are not dropped', async () => {
+  const seen: string[] = [];
+  const page = (id: string, meta: unknown) => ({
+    data: [{ id, text: 'host my agent', author_id: 'u1', conversation_id: id, created_at: '2026-11-26T10:00:00.000Z' }],
+    includes: { users: [{ id: 'u1', username: 'ada' }] },
+    meta,
+  });
+  const fetchFn = (async (url: string | URL) => {
+    seen.push(String(url));
+    const token = new URL(String(url)).searchParams.get('pagination_token');
+    const body = token === 'tok2' ? page('9', { newest_id: '9', result_count: 1 }) : page('10', { newest_id: '10', result_count: 1, next_token: 'tok2' });
+    return new Response(JSON.stringify(body), { status: 200 });
+  }) as typeof fetch;
+  const r = await new XClient(keys, fetchFn).search('host my agent', '5');
+  assert.deepEqual(r.posts.map((p) => p.id), ['10', '9']);
+  assert.equal(r.newestId, '10');
+  assert.equal(r.truncated, undefined);
+  assert.equal(seen.length, 2);
+  assert.equal(new URL(seen[1]!).searchParams.get('pagination_token'), 'tok2');
+  assert.equal(new URL(seen[1]!).searchParams.get('since_id'), '5');
+});
+
+test('search reports truncated when the page cap stops it with pages still unread', async () => {
+  const fetchFn = (async () => new Response(JSON.stringify({
+    data: [{ id: '10', text: 'host my agent', author_id: 'u1', conversation_id: '10', created_at: '2026-11-26T10:00:00.000Z' }],
+    includes: { users: [{ id: 'u1', username: 'ada' }] },
+    meta: { newest_id: '10', result_count: 1, next_token: 'tok2' },
+  }), { status: 200 })) as typeof fetch;
+  const r = await new XClient(keys, fetchFn).search('host my agent', '5', 1);
+  assert.deepEqual(r.posts.map((p) => p.id), ['10']);
+  assert.equal(r.truncated, true);
+});

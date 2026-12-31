@@ -59,7 +59,7 @@ function fakeModel(o: { lead?: (prompt: string) => unknown; write?: unknown; cap
   };
 }
 
-function setup(o: { model?: Model; files?: () => ConfigFiles; results?: Record<string, { posts: Mention[]; newestId?: string }> } = {}) {
+function setup(o: { model?: Model; files?: () => ConfigFiles; results?: Record<string, { posts: Mention[]; newestId?: string; truncated?: boolean }> } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'social-leads-data-'));
   writeFileSync(join(dataDir, 'door-ledger.json'), '[]');
   const clock = { now: NOW };
@@ -67,13 +67,14 @@ function setup(o: { model?: Model; files?: () => ConfigFiles; results?: Record<s
   const sent: string[] = [];
   const tg: Telegram = { async send(t) { sent.push(t); }, async updates() { return []; } };
   const searches: { query: string; sinceId?: string }[] = [];
+  const searchPages: (number | undefined)[] = [];
   const posts: string[] = [];
   const results = o.results ?? { 'host my agent': { posts: [post()], newestId: '100' } };
   const x = {
     async post(text: string) { posts.push(text); return '1'; },
     async delete() {},
     async mentions() { return { mentions: [] }; },
-    async search(query: string, sinceId?: string) { searches.push({ query, sinceId }); return results[query] ?? { posts: [] }; },
+    async search(query: string, sinceId?: string, maxPages?: number) { searches.push({ query, sinceId }); searchPages.push(maxPages); return results[query] ?? { posts: [] }; },
   };
   const model = (o.model ?? fakeModel()) as Model & { prompts: string[] };
   const deps: LeadsDeps = {
@@ -83,7 +84,7 @@ function setup(o: { model?: Model; files?: () => ConfigFiles; results?: Record<s
   };
   const beat = () => state.update((s) => void (s.heartbeatAt = clock.now));
   beat();
-  return { deps, state, sent, searches, posts, model, clock, beat };
+  return { deps, state, sent, searches, searchPages, posts, model, clock, beat };
 }
 
 test('no leads.json: the loop reads nothing', async () => {
@@ -545,4 +546,16 @@ test('leads.json: defaults, bounds, and a bad file throws', () => {
     writeFileSync(join(d, 'leads.json'), JSON.stringify(bad));
     assert.throws(() => loadConfigFiles(d), /leads\.json/);
   }
+});
+
+test('a truncated search holds the cursor and counts the reads, judging nothing', async () => {
+  const t = setup({ results: { 'host my agent': { posts: [post()], newestId: '100', truncated: true } } });
+  await leadsTick(t.deps);
+  // The page cap is sized to the day's read budget: 40 reads at 10 a page.
+  assert.deepEqual(t.searchPages, [4]);
+  assert.equal(t.sent.length, 0);
+  assert.equal(t.model.prompts.length, 0);
+  const s = t.state.get();
+  assert.equal(s.leads.readsToday, 1);
+  assert.equal(s.leads.cursors['host my agent'], undefined);
 });
