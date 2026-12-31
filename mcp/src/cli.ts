@@ -268,6 +268,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'pitch': {
         const { rest, flags } = parse(args, ['name', 'keys', 'pitch-file', 'image', 'link', 'found-via']);
         if (rest.length !== 0 || !flags.name || !flags.keys || !flags['pitch-file']) throw new UsageError('pitch takes --name, --keys <file> and --pitch-file <file>');
+        if (flags.link !== undefined && /^https:\/\/(?:\d+|0[xX][0-9a-fA-F]+)(?=[:/?#]|$)/.test(flags.link)) throw new UsageError('pitch takes --link <https url> with a host name or dotted address, not a number in disguise');
         const sshKeys = io
           .readFile(flags.keys)
           .split('\n')
