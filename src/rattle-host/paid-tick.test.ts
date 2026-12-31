@@ -373,6 +373,37 @@ test('settlement_pending: the facilitator is asked once more with the same words
   }
 });
 
+test('a settlement_pending that names no network is a difference', { skip }, async (t) => {
+  // The library reads each answer of `/settle` through a schema in which
+  // `network` is a string that is there, before it looks for a
+  // `settlement_pending` to ask once more about. One that names no network
+  // is no answer it can use, so it is not asked once more and the tick is
+  // not paid, though the deposit is on the chain. Here a pending answer is
+  // known by its reason and its transaction alone, so it is asked once
+  // more, as one that names its network is, and the tick is charged.
+  for (const [n, it] of (await both(t)).entries()) {
+    let settled: Record<string, unknown> | undefined;
+    it.facilitator.reply = async (path, _, usual) => {
+      if (path === '/verify') return { body: await usual() };
+      if (settled) return { body: settled };
+      settled = await usual();
+      return { body: { ...PENDING, network: undefined } };
+    };
+    if (n === 0) {
+      assert.match((await tick(it, 0)) ?? 'paid', /^HostError/);
+      assert.equal(it.said.at(-1)!.status, 502);
+      assert.deepEqual([paths(it), it.counted()], [['/verify', '/settle'], 0]);
+      continue;
+    }
+    assert.equal(await tick(it, 0), null);
+    const receipt = JSON.parse(Buffer.from(String(it.said.at(-1)!.headers['payment-response']), 'base64').toString()) as Record<string, unknown>;
+    assert.equal(receipt.success, true);
+    assert.deepEqual(paths(it), ['/verify', '/settle', '/settle']);
+    assert.deepEqual(it.facilitator.calls[2], it.facilitator.calls[1]);
+    assert.deepEqual([it.record()!.chargedCumulativeAmount, it.record()!.balance, it.counted(), it.deposits], [PRICE.toString(), '100000', 1, [100_000n]]);
+  }
+});
+
 test('a settlement that takes 45 seconds is charged within the 60 that the door gives it', { skip, timeout: 90_000 }, async (t) => {
   const it = await ourTill(t);
   it.facilitator.reply = async (path, _, usual) => {
