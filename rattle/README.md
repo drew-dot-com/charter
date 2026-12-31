@@ -938,6 +938,7 @@ The TypeScript host takes these, and this one does not:
 | A path with `//` or `/\` at its start, for no home | Read as `URL` does, where what follows is a host | 400 |
 | A request while another lease has begun in the same home | Goes on | Cut |
 | A header that comes twice, on either side | Node joins the two with a comma (`Cookie` with `;`), and of some, such as `User-Agent` and `Server`, it drops the second. `Set-Cookie` stays as it is | Both go on, in their order, as they came: what they mean is for the home and the client to say |
+| A header named with a number, such as `10` and `2` between two others, on either side | The numbered ones come first, in the order of their numbers, before the rest: Node's headers object sorts its numbered names so | They go on in the order that they came |
 | `Expect` with anything but `100-continue` | 417, and the home is not asked | The home gets it, and answers. `Expect: 100-continue` goes to the home from both hosts, which have answered it by then |
 | How long a copy of the files is fresh | 10 seconds from the start of the read | From its end. A read may take 20 seconds |
 | A home that is down while it waits for its disk or for Docker | Asked, and 502 | 503 |
