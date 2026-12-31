@@ -331,6 +331,31 @@ test('headers named in Connection are stripped as hop-by-hop in both directions'
   }
 });
 
+test('a cookie a home scopes to the shared parent name comes back host-only', async () => {
+  const up = createServer((_req, res) => {
+    res.writeHead(200, {
+      'set-cookie': [
+        `session=abc; Domain=${DOMAIN}; Path=/; Secure; HttpOnly`,
+        `own=1; domain=.${DOMAIN}; Path=/`,
+        'plain=2; Path=/',
+      ],
+    });
+    res.end('ok');
+  });
+  await new Promise<void>((resolve) => up.listen(0, '127.0.0.1', resolve));
+  const upPort = (up.address() as AddressInfo).port;
+  const r = await router(() => ({ port: upPort }));
+  try {
+    const res = await call(r.port, NAME);
+    assert.equal(res.status, 200);
+    // No Domain attribute: each cookie belongs to this home's name alone, not to every home under DOMAIN.
+    assert.deepEqual(res.headers['set-cookie'], ['session=abc; Path=/; Secure; HttpOnly', 'own=1; Path=/', 'plain=2; Path=/']);
+  } finally {
+    await r.close();
+    await new Promise<void>((resolve) => up.close(() => resolve()));
+  }
+});
+
 /** A home's own web server that counts what reaches it: in static mode nothing may. */
 async function tenantServer() {
   const seen: string[] = [];

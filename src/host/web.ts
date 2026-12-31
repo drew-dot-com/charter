@@ -69,6 +69,25 @@ function passed(headers: IncomingMessage['headers']): Record<string, string | st
   return out;
 }
 
+/**
+ * A home's answer headers. Homes share the parent name (`h<homeId>.<domain>`), so a cookie the home
+ * scopes to that parent with `Domain=` would be sent to every other home under it: the attribute is
+ * dropped, leaving the cookie host-only for this home's own name. Every other attribute stands.
+ */
+function answered(headers: IncomingMessage['headers']): Record<string, string | string[]> {
+  const out = passed(headers);
+  const cookies = out['set-cookie'];
+  if (cookies !== undefined) {
+    const hostOnly = (cookie: string): string =>
+      cookie
+        .split(';')
+        .filter((part, i) => i === 0 || !/^\s*domain\s*(=|$)/i.test(part))
+        .join(';');
+    out['set-cookie'] = Array.isArray(cookies) ? cookies.map(hostOnly) : hostOnly(cookies);
+  }
+  return out;
+}
+
 /** Whether a TLS certificate may be issued for `name`: only a home this host holds (Caddy's on-demand `ask`). */
 export function webAsk(deps: HomeWebDeps, name: string | undefined): boolean {
   const id = homeIdOfWebName(name, deps.domain);
@@ -171,7 +190,7 @@ export function homeWebHandler(deps: HomeWebDeps): RequestListener {
         // The timeout is for starting to answer: a stream already under way (SSE, a slow
         // download) may idle far longer than that between chunks and must not be cut.
         up.setTimeout(0);
-        res.writeHead(answer.statusCode ?? 502, passed(answer.headers));
+        res.writeHead(answer.statusCode ?? 502, answered(answer.headers));
         answer.pipe(res);
         answer.on('error', () => res.destroy());
       },
