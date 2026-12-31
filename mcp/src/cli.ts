@@ -82,13 +82,13 @@ function parse(args: string[], known: string[], bare: string[] = []): { rest: st
     const a = args[i]!;
     if (a.startsWith('--')) {
       const name = a.slice(2);
-      if (name in flags) throw new UsageError(`option ${a} given twice`);
       if (bare.includes(name)) {
         flags[name] = 'true';
         continue;
       }
       const value = args[i + 1];
       if (!known.includes(name) || value === undefined) throw new UsageError(`unknown or incomplete option ${a}`);
+      if (name in flags) throw new UsageError(`option ${a} given twice`);
       flags[name] = value;
       i++;
     } else {
