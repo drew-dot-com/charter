@@ -2563,6 +2563,39 @@ test('a voucher on a channel whose payer asked to withdraw is 409 channel_withdr
   }
 });
 
+test('a tick claim that never returns stops holding the lease at 409 busy once it is stale (#3569)', async () => {
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  let hostTicks = 0;
+  const host = fakeHost({
+    tick: async (_id, index) => {
+      hostTicks++;
+      if (hostTicks === 1) await held;
+      return { paidIntervals: index + 1, paidThrough: 31_000, duplicate: false };
+    },
+  });
+  const d = await start(host);
+  try {
+    await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    const first = d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'payment-signature': pay('0xa1', '0x01') });
+    while (hostTicks === 0) await new Promise((r) => setTimeout(r, 2));
+    // While the claim is fresh the lease is busy, as before.
+    const busy = await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'payment-signature': pay('0xa2', '0x02') });
+    assert.equal(busy.status, 409);
+    assert.deepEqual(await busy.json(), { error: 'busy' });
+    // Past twice the longest payment window the claim is stale: the same index is let in
+    // instead of answering 409 busy until the door restarts.
+    d.clock.t += 11 * 60_000;
+    const retry = await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'payment-signature': pay('0xa3', '0x03') });
+    assert.equal(retry.status, 200);
+    release();
+    await first;
+    assert.equal(hostTicks, 2);
+  } finally {
+    d.close();
+  }
+});
+
 test('tickGuard releases ticking when withdrawing() rejects so subsequent ticks are not stuck at 409 busy', async () => {
   let failOnce = true;
   const d = await start(fakeHost(), {
