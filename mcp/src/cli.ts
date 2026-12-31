@@ -214,7 +214,9 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'put': {
         const { rest, flags } = parse(args, HOME_FLAGS, ['executable', 'root']);
         if (rest.length !== 3) throw new UsageError('put takes a leaseId, one file (or - for stdin) and its path in the home');
-        const from = rest[1] === '-' ? { content: await io.readStdin() } : { localPath: rest[1]! };
+        const stdin = rest[1] === '-' ? await io.readStdin() : undefined;
+        if (stdin !== undefined && new TextEncoder().encode(stdin).length > 20 * 1024 * 1024) throw new UsageError('put takes one file of 20 MiB at most; what was given on stdin is over that');
+        const from = stdin !== undefined ? { content: stdin } : { localPath: rest[1]! };
         return ok(await io.actions().homePut(rest[0]!, { path: rest[2]!, ...from, ...(flags.executable ? { executable: true } : {}), ...homeOpts(flags) }));
       }
       case 'get': {
