@@ -430,7 +430,18 @@ export async function backupLoop({ every, keep, takeOver, rounds = Infinity }, m
   for (let n = 0; n < rounds; n++) {
     if (due > deps.now()) deps.log(`next backup at ${utc(due)}`);
     while (deps.now() < due) await deps.sleep(Math.min(due - deps.now(), HOUR));
-    deps = await make();
+    try {
+      deps = await make();
+    } catch (e) {
+      // Fresh settings are read each round, so a settings file caught half-edited, or a full disk
+      // where the work folder is made, must not end the loop: the last round's log and clock say
+      // so, and the next round reads the settings again.
+      deps.log(`backup FAILED: ${e.message}`);
+      if (deps.stopped?.()) return 1;
+      failures++;
+      due = deps.now() + Math.min(RETRY_MS * 2 ** (failures - 1), HOUR, every);
+      continue;
+    }
     const began = deps.now();
     // The box is held for the run alone: a restore, or root, can work while this sleeps.
     const { locked = (fn) => fn() } = deps;

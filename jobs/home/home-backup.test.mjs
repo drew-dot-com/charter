@@ -445,6 +445,20 @@ test('the loop outlives a full disk: it says so and tries again', async (t) => {
   assert.equal(w.complete().length, 1);
 });
 
+test('the loop outlives settings it cannot read one round: it says so and reads them again', async (t) => {
+  const w = world(t);
+  let calls = 0;
+  // The first make is the loop's own look at the storage; the second is the first round's fresh
+  // settings, caught half-edited. The round after must still back up.
+  const make = async () => {
+    if (++calls === 2) throw new Error('backup.env line 3 is not one of the settings');
+    return w.deps;
+  };
+  assert.equal(await backupLoop({ every: DAY, rounds: 2 }, make), 0);
+  assert.match(w.said(), /FAILED: backup\.env line 3/);
+  assert.equal(w.complete().length, 1);
+});
+
 test('the box is held for each run and free while the loop sleeps', async (t) => {
   const w = world(t);
   const held = [];
