@@ -483,6 +483,35 @@ test('a refund on the tick route changes nothing, and /settle is never called', 
   }
 });
 
+test('a voucher whose channel is not on the host\'s terms: the TypeScript host asks the facilitator, and Rattle asks nobody', { skip }, async (t) => {
+  const hosts = await both(t);
+  for (const [n, it] of hosts.entries()) {
+    assert.equal(await tick(it, 0), null);
+    const right = await vouchers(it, 2n * PRICE);
+    const before = it.record();
+    it.facilitator.calls.length = 0;
+    // The door's own voucher, signed by it, but for a channel whose withdraw delay, and then
+    // whose receiver, is not the one in the terms the host asked to be paid on.
+    for (const [config, error] of [
+      [{ ...CHANNEL, withdrawDelay: CHANNEL.withdrawDelay + 1 }, 'invalid_batch_settlement_evm_withdraw_delay_mismatch'],
+      [{ ...CHANNEL, receiver: STRANGER.address }, 'invalid_batch_settlement_evm_receiver_mismatch'],
+    ] as const) {
+      const channelId = idOf(config);
+      const voucher = { channelId, maxClaimableAmount: (2n * PRICE).toString(), signature: await signVoucher(DOOR, channelId, 2n * PRICE) };
+      const said = await it.post(TICKS, body(1), { 'payment-signature': headerOf({ ...right, payload: { ...right.payload, channelConfig: config, voucher } }) });
+      assert.equal(said.status, 402);
+      assert.equal(required(said).error, error);
+    }
+    // Both hosts name the same mismatch. The library asks the facilitator about each one
+    // first; Rattle judges the channel against its own terms and asks nobody.
+    assert.deepEqual(paths(it), n === 0 ? ['/verify', '/verify'] : []);
+    assert.deepEqual([it.record(), it.counted()], [before, 1]);
+    // On the host's terms, the same voucher pays on both hosts.
+    assert.equal((await it.post(TICKS, body(1), { 'payment-signature': headerOf(right) })).status, 200);
+    assert.equal(it.counted(), 2);
+  }
+});
+
 test('the door hangs up: what was credited is charged all the same, once, and the next tick pays', { skip }, async (t) => {
   const it = await ourTill(t);
   // During /settle of the first deposit, and then while a lease takes its time over a voucher.
