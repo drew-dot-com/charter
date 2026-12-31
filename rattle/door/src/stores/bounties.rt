@@ -1,0 +1,249 @@
+//! The claims of bounties: `bounty-claims.jsonl`, as `BountyStore` in src/door/bounties.ts has it. The door adds claims and reads them. **That one was paid or rejected is written by `charter-door bounties` beside it**, so the file is read again before each use
+//! if it is another since. If it can't be read then, that is an error and no answer: a claim must not count as pending because its payment can't be read. Which bounties there are is not here.
+
+use std::io;
+
+use super::log::{self, Contents, Entry, Kind, Log};
+use super::{hash_of, is_token};
+use crate::base::json::Json;
+use crate::base::members::{Members, add, add_number, add_text, count, name, named, needed, number, object, string, text, with_other};
+use crate::base::whole::Unsaved;
+use crate::ledger::shown;
+
+pub const CLAIMS: Kind = Kind { file: "bounty-claims.jsonl", id: "claimId", is_shared: true };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Pending,
+    Paid,
+    Rejected,
+}
+
+const STATES: [(&str, State); 3] = [("pending", State::Pending), ("paid", State::Paid), ("rejected", State::Rejected)];
+
+pub fn state_name(it: State) -> &'static str {
+    match it {
+        State::Pending => "pending",
+        State::Paid => "paid",
+        State::Rejected => "rejected",
+    }
+}
+
+#[derive(Drop, Clone)]
+pub struct Claim {
+    pub claim_id: String,
+    pub bounty_id: String,
+    pub state: State,
+    pub payout_wallet: String,
+    pub lease_id: String,
+    pub report: Option<String>,
+    pub url: Option<String>,
+    pub tx_hash: Option<String>,
+    pub token_hash: String,
+    pub created_at: u64,
+    pub updated_at: u64,
+    /// Of one that was paid.
+    pub payout_tx: Option<String>,
+    /// Of one that was rejected.
+    pub reason: Option<String>,
+    /// Of a bounty that pays again each period.
+    pub period: Option<u64>,
+    pub period_start: Option<u64>,
+    pub pay_micro: Option<String>,
+    pub home_id: Option<String>,
+    pub other: Members,
+}
+
+/// What a claim of a bounty that pays again each period has besides.
+#[derive(Drop)]
+pub struct Terms {
+    pub period: u64,
+    pub period_start: u64,
+    pub pay_micro: String,
+    pub home_id: String,
+}
+
+#[derive(Drop)]
+pub struct NewClaim {
+    pub claim_id: String,
+    pub bounty_id: String,
+    pub payout_wallet: String,
+    pub lease_id: String,
+    pub report: Option<String>,
+    pub url: Option<String>,
+    pub tx_hash: Option<String>,
+    pub terms: Option<Terms>,
+}
+
+impl Entry for Claim {
+    fn read(v: Json) -> Result<Claim, String> {
+        let mut from = object(v, "form")?;
+        Ok(Claim {
+            claim_id: needed(string(&mut from, "claimId")?, "claimId")?,
+            bounty_id: needed(string(&mut from, "bountyId")?, "bountyId")?,
+            state: needed(named(&STATES, needed(string(&mut from, "state")?, "state")?.as_str()), "state")?,
+            payout_wallet: needed(string(&mut from, "payoutWallet")?, "payoutWallet")?,
+            lease_id: needed(string(&mut from, "leaseId")?, "leaseId")?,
+            report: string(&mut from, "report")?,
+            url: string(&mut from, "url")?,
+            tx_hash: string(&mut from, "txHash")?,
+            token_hash: needed(string(&mut from, "tokenHash")?, "tokenHash")?,
+            created_at: needed(count(&mut from, "createdAt")?, "createdAt")?,
+            updated_at: needed(count(&mut from, "updatedAt")?, "updatedAt")?,
+            payout_tx: string(&mut from, "payoutTx")?,
+            reason: string(&mut from, "reason")?,
+            period: count(&mut from, "period")?,
+            period_start: count(&mut from, "periodStart")?,
+            pay_micro: string(&mut from, "payMicro")?,
+            home_id: string(&mut from, "homeId")?,
+            other: from,
+        })
+    }
+
+    fn json(&self) -> Option<Json> {
+        let mut out: Members = Vec::new();
+        add(&mut out, "claimId", text(&self.claim_id));
+        add(&mut out, "bountyId", text(&self.bounty_id));
+        add(&mut out, "state", name(state_name(self.state)));
+        add(&mut out, "payoutWallet", text(&self.payout_wallet));
+        add(&mut out, "leaseId", text(&self.lease_id));
+        add_text(&mut out, "report", &self.report);
+        add_text(&mut out, "url", &self.url);
+        add_text(&mut out, "txHash", &self.tx_hash);
+        add_number(&mut out, "period", self.period)?;
+        add_number(&mut out, "periodStart", self.period_start)?;
+        add_text(&mut out, "payMicro", &self.pay_micro);
+        add_text(&mut out, "homeId", &self.home_id);
+        add(&mut out, "tokenHash", text(&self.token_hash));
+        add(&mut out, "createdAt", number(self.created_at)?);
+        add(&mut out, "updatedAt", number(self.updated_at)?);
+        add_text(&mut out, "payoutTx", &self.payout_tx);
+        add_text(&mut out, "reason", &self.reason);
+        Some(with_other(out, &self.other))
+    }
+
+    fn id(&self) -> &str {
+        self.claim_id.as_str()
+    }
+}
+
+/// `contents.all()` has every claim and `contents.get(id)` one.
+impl Contents<Claim> {
+    pub fn add(&mut self, new: NewClaim, token: &str, now: u64) {
+        let (period, period_start, pay_micro, home_id) = match new.terms {
+            Some(it) => (Some(it.period), Some(it.period_start), Some(it.pay_micro), Some(it.home_id)),
+            None => (None, None, None, None),
+        };
+        self.put(Claim {
+            claim_id: new.claim_id,
+            bounty_id: new.bounty_id,
+            state: State::Pending,
+            payout_wallet: new.payout_wallet,
+            lease_id: new.lease_id,
+            report: new.report,
+            url: new.url,
+            tx_hash: new.tx_hash,
+            token_hash: hash_of(token),
+            created_at: now,
+            updated_at: now,
+            payout_tx: None,
+            reason: None,
+            period,
+            period_start,
+            pay_micro,
+            home_id,
+            other: Vec::new(),
+        });
+    }
+
+    pub fn for_bounty(&self, bounty_id: &str) -> Vec<&Claim> {
+        self.those(bounty_id, |_| true)
+    }
+
+    /// Those that are pending or paid: each holds its place.
+    pub fn live_for(&self, bounty_id: &str) -> Vec<&Claim> {
+        self.those(bounty_id, |state| state != State::Rejected)
+    }
+
+    /// Those that were paid, the oldest first.
+    pub fn paid_for(&self, bounty_id: &str) -> Vec<&Claim> {
+        let mut rest = self.those(bounty_id, |state| state == State::Paid);
+        let mut out: Vec<&Claim> = Vec::new();
+        while rest.len() > 0 {
+            let mut first: Option<&Claim> = None;
+            for c in rest.as_slice() {
+                match first {
+                    Some(it) if it.created_at <= c.created_at => {}
+                    _ => first = Some(*c),
+                }
+            }
+            let Some(first) = first else { break; };
+            out.push(first);
+            let mut later: Vec<&Claim> = Vec::new();
+            for c in rest {
+                if c.claim_id.as_str() != first.claim_id.as_str() {
+                    later.push(c);
+                }
+            }
+            rest = later;
+        }
+        out
+    }
+
+    fn those<F: Fn(State) -> bool + Unconditional + Drop>(&self, bounty_id: &str, which: F) -> Vec<&Claim> {
+        let mut out: Vec<&Claim> = Vec::new();
+        for c in self.all() {
+            if c.bounty_id.as_str() == bounty_id && which(c.state) {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    pub fn token_ok(&self, id: &str, token: &str) -> bool {
+        match self.get(id) {
+            Some(c) => is_token(token, c.token_hash.as_str()),
+            None => false,
+        }
+    }
+}
+
+#[derive(Drop)]
+pub struct Bounties(Log<Claim>);
+
+impl Bounties {
+    /// As `Log::alert_length`.
+    pub fn alert_length(&self) -> Option<usize> {
+        self.0.alert_length()
+    }
+
+    #[unconfined]
+    pub fn open(data_dir: &str) -> Result<Bounties, String> {
+        Ok(Bounties(Log::open(data_dir, CLAIMS)?))
+    }
+
+    #[unconfined]
+    pub fn with<R: Drop, F: FnOnce(&Contents<Claim>) -> R + Unconditional + Drop>(&self, f: F) -> io::Result<R> {
+        self.0.with(f)
+    }
+
+    #[unconfined]
+    pub fn change<R: Drop, E: Drop, F: FnOnce(&mut Contents<Claim>) -> Result<R, E> + Unconditional + Drop>(&self, f: F) -> Result<R, Unsaved<E>> {
+        self.0.change(f)
+    }
+}
+
+#[unconfined]
+pub fn look(data_dir: &str) -> Result<Option<Members>, String> {
+    log::look(data_dir, CLAIMS, |all: &[Claim]| {
+        let (mut pending, mut paid): (u64, u64) = (0, 0);
+        for c in all {
+            match c.state {
+                State::Pending => pending = pending.saturating_add(1),
+                State::Paid => paid = paid.saturating_add(1),
+                State::Rejected => {}
+            }
+        }
+        shown(&[("pending", pending), ("paid", paid)])
+    })
+}

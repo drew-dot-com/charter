@@ -1,0 +1,560 @@
+//! `/mcp`: the free tools of the door for a client of the Model Context Protocol, as src/door/mcp.ts has them. mcp.rt has the messages, and view.rt what is shown.
+//!
+//! **A tool asks the API of this door**, as if its caller had: with the same limits, the same places at the hosts and a line of its own in the request log. It does so here and not over a connection. Each such call runs in a thread of its own, so that
+//! a tool ends after 25 seconds whatever a host does; the call then goes on to its end, as at the other door. How many there are is bounded, and so is the time of a whole post.
+//!
+//! No contract speaks of any of this: src/rattle-door/mcp.test.ts asks both doors.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, Builder};
+use std::time::{Duration, Instant};
+
+use crate::api::{Api, Busy, inner};
+use crate::base::base64::decode_any;
+use crate::base::http::head::Request;
+use crate::base::http::relay::has_left;
+use crate::base::http::server::{Answer, STACK};
+use crate::base::json::{self, Json, get};
+use crate::base::members::{Members, add, name};
+use crate::bodies::ARGUMENTS;
+use crate::config::Trust;
+use crate::door::Door;
+use crate::jobs::trimmed;
+use crate::mcp::{Given, answer, calls, id_of, refusal, wanted, wrong, Wanted};
+use crate::offer::safe;
+use crate::room::{Full, Piece, Rooms, Written};
+use crate::routes::Asked;
+use crate::stores::papers::{PART_BYTES, PART_CHARS, has_part, stored_part};
+use crate::view::{View, output, pretty, put, text, view};
+
+/// For one call, and for all of a post.
+const CALL_MS: u64 = 25000;
+const POST_MS: u64 = 120000;
+/// How many calls may be under way at once, also those for which nobody waits any more. It is more than there are posts at once (`Kind::Tools`) and places for those that wait for a host (seats.rt).
+const MOST_CALLS: usize = 128;
+/// The longest between two looks for the answer of a call.
+const LOOK_MS: u64 = 16;
+/// More than the answer to a pitch has beside its id, which may have all of a post.
+const PITCHED: usize = 40960;
+/// The most parts of an output that are read.
+const MOST_PARTS: u64 = 16;
+/// Of an error of the door, in units of UTF-16.
+const LONGEST_WORD: usize = 60;
+const LATE: &str = "The operation was aborted due to timeout";
+const SITE: &str = "https://charterhome.dev/v1/leases/";
+
+/// What the calls of the tools share.
+#[derive(Drop)]
+pub struct Tools {
+    running: AtomicUsize,
+    /// For the answers.
+    rooms: Rooms,
+    /// Held while a post or an output is taken apart.
+    reading: Mutex<()>,
+}
+
+impl Tools {
+    pub fn new() -> Tools {
+        Tools { running: AtomicUsize::new(0), rooms: Rooms::new(), reading: Mutex::new(()) }
+    }
+}
+
+// ---- The answer
+
+/// Any method. Any origin may ask: nothing here reads a cookie or a wallet.
+#[unconfined]
+pub fn mcp(door: &Door, asked: &Asked) -> Answer {
+    let mut answer = said(door, asked);
+    answer.headers.push(("Access-Control-Allow-Origin".to_string(), "*".to_string()));
+    answer.headers.push(("Access-Control-Expose-Headers".to_string(), "Mcp-Protocol-Version".to_string()));
+    answer
+}
+
+#[unconfined]
+fn said(door: &Door, asked: &Asked) -> Answer {
+    match asked.request.method.as_str() {
+        "OPTIONS" => {
+            let mut headers: Vec<(String, String)> = Vec::new();
+            headers.push(("Access-Control-Allow-Methods".to_string(), "POST, OPTIONS".to_string()));
+            headers.push(("Access-Control-Allow-Headers".to_string(), "Content-Type, Accept, Mcp-Protocol-Version, Mcp-Session-Id, Last-Event-ID".to_string()));
+            headers.push(("Access-Control-Max-Age".to_string(), "600".to_string()));
+            return Answer { status: 204, headers, body: Vec::new() };
+        }
+        "POST" => {}
+        _ => {
+            let mut answer = Answer::json(405, &refusal(-32000, "Method not allowed: this server is stateless, POST only."));
+            answer.headers.push(("Allow".to_string(), "POST".to_string()));
+            return answer;
+        }
+    }
+    if !door.limits.mcp.allows(asked.client.as_str(), asked.now) {
+        return Answer::json(429, &refusal(-32000, "rate_limited: wait a minute and ask again."));
+    }
+    let accept = asked.header("accept").unwrap_or("");
+    if !accept.contains("application/json") || !accept.contains("text/event-stream") {
+        return plain(406, &refusal(-32000, "Not Acceptable: Client must accept both application/json and text/event-stream"));
+    }
+    // One at a time, as below: a request of a few KB may have thousands of members, which are put in order.
+    let held = door.tools.reading.lock();
+    let all = calls(asked.body.as_ref(), asked.header("mcp-protocol-version"));
+    std::alloc::release_kept();
+    drop(held);
+    let all = match all {
+        Ok(all) => all,
+        Err((status, code, why)) => return plain(status, &refusal(code, why.as_str())),
+    };
+    // Of two with one id the first is answered. The other is done as well.
+    let mut asks: Vec<(Json, bool)> = Vec::new();
+    let mut answers: usize = 0;
+    for call in &all {
+        let id = id_of(call);
+        let is_new = !asks.iter().any(|(it, _)| is_same(it, &id));
+        if is_new {
+            answers = answers.saturating_add(1);
+        }
+        asks.push((id, is_new));
+    }
+    if answers == 0 {
+        return Answer { status: 202, headers: Vec::new(), body: Vec::new() };
+    }
+    // By its messages, also those that get no answer.
+    let is_alone = !matches!(&asked.body, Some(Json::Arr(items)) if items.len() != 1);
+    let mut out = Written::new(&door.tools.rooms, is_alone);
+    let caller = Caller { door, asked, start: Instant::try_now().ok() };
+    let mut before = if answers == 1 { "" } else { "[" };
+    for (call, (id, is_new)) in all.iter().zip(&asks) {
+        let held = door.tools.reading.lock();
+        let wanted = wanted(&door.texts.mcp, call);
+        std::alloc::release_kept();
+        drop(held);
+        let given = match wanted {
+            Wanted::Said(it) => it,
+            Wanted::Tool(tool, arguments) => caller.tool(tool, arguments, &mut out).unwrap_or_else(|why| Given::Full(why)),
+        };
+        if !*is_new {
+            out.settle();
+            continue;
+        }
+        let written = answer(&mut out, before, id, &given);
+        drop(given);
+        // Else what was written before stays in memory beside the longer copy of it.
+        std::alloc::release_kept();
+        if let Err(why) = written {
+            let _ = answer(&mut out, before, id, &Given::Full(why));
+        }
+        before = ",";
+    }
+    if answers > 1 {
+        out.short(&[Piece::Bytes(b"]")]);
+    }
+    let (body, room) = out.end();
+    *asked.room.lock() = Some(room);
+    Answer { status: 200, headers: plain_type(), body }
+}
+
+fn is_same(a: &Json, b: &Json) -> bool {
+    match (a, b) {
+        (Json::Int(a), Json::Int(b)) => a == b,
+        (Json::Str(a), Json::Str(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// As the package of the protocol answers, past Express: by this type `finished` in api.rt knows that no `ETag` goes with it.
+fn plain(status: u16, it: &Json) -> Answer {
+    let mut body: Vec<u8> = Vec::new();
+    json::write(it, &mut body);
+    Answer { status, headers: plain_type(), body }
+}
+
+fn plain_type() -> Vec<(String, String)> {
+    vec![("Content-Type".to_string(), "application/json".to_string())]
+}
+
+// ---- The tools
+
+/// Whoever calls the tools of one post.
+#[derive(Clone, Copy)]
+struct Caller<'a> {
+    door: &'a Door,
+    asked: &'a Asked,
+    start: Option<Instant>,
+}
+
+/// What the API answered. The body is null if it is no JSON.
+#[derive(Drop)]
+struct Got {
+    status: u16,
+    body: Json,
+}
+
+impl Got {
+    fn has_text(&self, name: &str) -> bool {
+        matches!(get(&self.body, name), Some(Json::Str(_)))
+    }
+
+    /// The door's own word for what is wrong, or the status.
+    fn error(&self) -> String {
+        if let Some(Json::Str(word)) = get(&self.body, "error") {
+            let mut out = String::new();
+            let mut left = LONGEST_WORD;
+            for c in word.chars() {
+                left = match left.checked_sub(c.len_utf16()) {
+                    Some(it) => it,
+                    None => {
+                        if left > 0 {
+                            out.push('\u{fffd}');
+                        }
+                        break;
+                    }
+                };
+                out.push(c);
+            }
+            return out;
+        }
+        joined(&["status ", self.status.to_string().as_str()])
+    }
+}
+
+fn joined(parts: &[&str]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        out.push_str(*part);
+    }
+    out
+}
+
+const NOT_KNOWN: &str = "the door does not know this lease (only a lease opened through the door can be read here)";
+const TOO_OFTEN: &str = "the door is rate limiting reads from you (rate_limited). Wait a minute and ask again.";
+
+fn result(words: String, is_error: bool) -> Json {
+    let mut one: Members = Vec::new();
+    add(&mut one, "type", name("text"));
+    add(&mut one, "text", Json::Str(words));
+    let mut out: Members = Vec::new();
+    add(&mut out, "content", Json::Arr(vec![Json::Obj(one)]));
+    if is_error {
+        add(&mut out, "isError", Json::Bool(true));
+    }
+    Json::Obj(out)
+}
+
+/// The text of an argument, which is one by now.
+fn argument<'a>(from: Option<&'a Json>, name: &str) -> &'a str {
+    match from.and_then(|it| get(it, name)) {
+        Some(Json::Str(it)) => it.as_str(),
+        _ => "",
+    }
+}
+
+impl Caller<'_> {
+    #[unconfined]
+    fn tool(&self, tool: &str, arguments: Option<&Json>, out: &mut Written) -> Result<Given<'_>, Full> {
+        if let Some(why) = wrong(tool, arguments) {
+            return Ok(Given::Result(result(why, true)));
+        }
+        if tool == "charter_how_to_rent" {
+            return Ok(Given::Same(self.door.texts.mcp.how_to_rent.as_slice()));
+        }
+        if tool == "charter_grant_pitch" {
+            // Its token is shown only once, so no grant is made if there is no room for it.
+            out.sure(PITCHED)?;
+        }
+        let shown = if tool == "charter_lease" { self.lease(argument(arguments, "leaseId"), out)? } else { self.shown(tool, arguments).map(|it| pretty(&it)) };
+        if let Ok(it) = &shown {
+            out.sure(it.len())?;
+        }
+        Ok(Given::Result(match shown {
+            Ok(it) => result(it, false),
+            Err(why) => result(joined(&["Error: ", why.as_str()]), true),
+        }))
+    }
+
+    #[unconfined]
+    fn shown(&self, tool: &str, arguments: Option<&Json>) -> Result<View, String> {
+        match tool {
+            "charter_offers" => {
+                let got = self.get("/v1/offers")?;
+                if got.status != 200 {
+                    return Err(joined(&["the offers read answered ", got.error().as_str()]));
+                }
+                Ok(view(&got.body))
+            }
+            "charter_residents" => {
+                let got = self.get("/v1/residents")?;
+                match (got.status, &got.body) {
+                    (429, _) => Err(TOO_OFTEN.to_string()),
+                    (200, Json::Arr(_)) => Ok(view(&got.body)),
+                    _ => Err(joined(&["the residents read answered ", got.error().as_str(), " (this door may not run the resident directory)"])),
+                }
+            }
+            "charter_bounties" => {
+                let got = self.get("/v1/bounties")?;
+                match got.status {
+                    429 => Err(TOO_OFTEN.to_string()),
+                    404 => {
+                        let mut out: Vec<(String, View)> = Vec::new();
+                        put(&mut out, "bounties", View::List(Vec::new()));
+                        put(&mut out, "note", text("No bounties are open right now."));
+                        Ok(View::Map(out))
+                    }
+                    200 => Ok(view(&got.body)),
+                    _ => Err(joined(&["the bounties read answered ", got.error().as_str()])),
+                }
+            }
+            "charter_receipt" => {
+                let got = self.get(joined(&["/v1/leases/", argument(arguments, "leaseId"), "/receipt"]).as_str())?;
+                match got.status {
+                    404 => Err(NOT_KNOWN.to_string()),
+                    429 => Err("the door is rate limiting reads from you, or the lease has no free reads left (rate_limited). Wait a minute and ask again.".to_string()),
+                    200 if got.has_text("signature") => Ok(view(&got.body)),
+                    _ => Err(joined(&["the door signed no receipt (", got.error().as_str(), "). no_output: the job has not finished with output. unpaid: no interval was paid. home_lease: a home declares its own hash."])),
+                }
+            }
+            "charter_grant_pitch" => self.pitch(arguments),
+            "charter_grant_status" => {
+                let token = sendable(trimmed(argument(arguments, "grantToken")))?;
+                let got = self.call("GET", joined(&["/v1/grants/", argument(arguments, "grantId")]).as_str(), None, Some(token))?;
+                match got.status {
+                    200 => Ok(view(&got.body)),
+                    403 => Err("the token does not match this grant (status 403). Use the grantToken the pitch returned.".to_string()),
+                    404 => Err("the door does not know this grant (status 404)".to_string()),
+                    _ => Err(joined(&["the grant read answered ", got.error().as_str()])),
+                }
+            }
+            // `charter_referral_status`.
+            _ => {
+                let got = self.get(joined(&["/v1/referrals/", argument(arguments, "address")]).as_str())?;
+                match got.status {
+                    200 => Ok(view(&got.body)),
+                    400 => Err("the referral address was refused by the door (bad_referral): it must be a 0x address with a valid checksum".to_string()),
+                    _ => Err(joined(&["the referral read answered ", got.error().as_str()])),
+                }
+            }
+        }
+    }
+
+    /// Its output is held only if there is room for so many bytes. The API gives only the ways into a home that check out (access.rt), so they are not judged again.
+    #[unconfined]
+    fn lease(&self, id: &str, room: &mut Written) -> Result<Result<String, String>, Full> {
+        let (mut out, parts) = match self.lease_alone(id) {
+            Ok(it) => it,
+            Err(why) => return Ok(Err(why)),
+        };
+        if parts > 0 {
+            if parts > MOST_PARTS {
+                if let View::Map(members) = &mut out {
+                    put(members, "output", too_long(id, parts));
+                }
+                return Ok(Ok(pretty(&out)));
+            }
+            // A host may be slow, and nobody else is to go without room for that. So what is not on the disk is asked for first, and the API puts it there.
+            let dir = self.door.config.data_dir.as_str();
+            let mut came: Vec<u64> = Vec::new();
+            for n in 0..parts {
+                if !has_part(dir, id, n) {
+                    if let Err(why) = self.part(id, n) {
+                        return Ok(Err(why));
+                    }
+                    came.push(n);
+                }
+            }
+            // With a third more, since most are longer once they are written.
+            room.ahead((parts as usize).saturating_mul(PART_CHARS))?;
+            let bytes = match self.output(id, parts, came.as_slice()) {
+                Ok(it) => it,
+                Err(why) => return Ok(Err(why)),
+            };
+            // One at a time, since it takes some four times what it leaves.
+            let held = self.door.tools.reading.lock();
+            if let View::Map(members) = &mut out {
+                put(members, "output", output(bytes.as_slice()));
+            }
+            drop(bytes);
+            let shown = pretty(&out);
+            drop(out);
+            std::alloc::release_kept();
+            // It may be longer than the bytes were.
+            let has_room = room.sure(shown.len());
+            drop(held);
+            has_room?;
+            return Ok(Ok(shown));
+        }
+        Ok(Ok(pretty(&out)))
+    }
+
+    /// A lease, and how many parts of an output there are to read.
+    #[unconfined]
+    fn lease_alone(&self, id: &str) -> Result<(View, u64), String> {
+        let got = self.get(joined(&["/v1/leases/", id]).as_str())?;
+        match got.status {
+            404 => return Err(NOT_KNOWN.to_string()),
+            429 => return Err(TOO_OFTEN.to_string()),
+            _ => {}
+        }
+        let (200, Some(lease)) = (got.status, get(&got.body, "lease")) else { return Err(joined(&["the lease read answered ", got.error().as_str()])); };
+        let is_over = matches!(get(lease, "state"), Some(Json::Str(it)) if matches!(it.as_str(), "done" | "closed"));
+        let parts = get(lease, "outputParts").and_then(|it| safe(it)).unwrap_or(0);
+        Ok((view(&got.body), if is_over { parts } else { 0 }))
+    }
+
+    /// The bytes of an output. Each part is asked for once, and `came` says which were already.
+    #[unconfined]
+    fn output(&self, id: &str, parts: u64, came: &[u64]) -> Result<Vec<u8>, String> {
+        let mut all: Vec<u8> = Vec::new();
+        let _ = all.try_reserve_exact((parts as usize).saturating_mul(PART_BYTES));
+        for n in 0..parts {
+            let kept = if came.contains(&n) { stored_part(self.door.config.data_dir.as_str(), id, n).ok().flatten() } else { None };
+            let data = match kept {
+                Some(it) => it.data,
+                None => self.part(id, n)?,
+            };
+            // It has 48 KiB at the most (stores/papers.rt).
+            all.extend_from_slice(decode_any(data.as_str()).unwrap_or(Vec::new()).as_slice());
+        }
+        Ok(all)
+    }
+
+    /// One part of it, in base64, by the API.
+    #[unconfined]
+    fn part(&self, id: &str, n: u64) -> Result<String, String> {
+        let n = n.to_string();
+        let got = self.get(joined(&["/v1/leases/", id, "/output/", n.as_str()]).as_str())?;
+        match get(&got.body, "data") {
+            Some(Json::Str(it)) if got.status == 200 => Ok(it.clone()),
+            _ => Err(joined(&["output part ", n.as_str(), " answered ", got.error().as_str()])),
+        }
+    }
+
+    #[unconfined]
+    fn pitch(&self, arguments: Option<&Json>) -> Result<View, String> {
+        let keys = arguments.and_then(|it| get(it, "sshKeys"));
+        if let Some(Json::Arr(keys)) = keys && keys.iter().any(|it| matches!(it, Json::Str(it) if it.contains("PRIVATE KEY"))) {
+            return Err("that is a private key. Pass the PUBLIC key line only (the .pub file); nothing was sent and nothing was paid".to_string());
+        }
+        let mut body: Members = Vec::new();
+        for (member, is_needed) in [("name", true), ("pitch", true), ("sshKeys", true), ("image", false), ("link", false), ("foundVia", false)] {
+            if let Some(it) = arguments.and_then(|it| get(it, member)) && (is_needed || !matches!(it, Json::Str(it) if it.len() == 0)) {
+                add(&mut body, member, it.clone());
+            }
+        }
+        let got = self.call("POST", "/v1/grants", Some(Json::Obj(body)), None)?;
+        if got.status != 201 || !got.has_text("grantId") || !got.has_text("grantToken") {
+            return Err(joined(&["the door refused the pitch (", got.error().as_str(), "). Pitching is free; nothing was paid."]));
+        }
+        let mut out = view(&got.body);
+        if let View::Map(members) = &mut out {
+            put(members, "keep", text("Keep grantId and grantToken: charter_grant_status needs both, and the token is shown only once."));
+        }
+        Ok(out)
+    }
+
+    #[unconfined]
+    fn get(&self, path: &str) -> Result<Got, String> {
+        self.call("GET", path, None, None)
+    }
+
+    /// Asks the API, and waits as long as a tool may. No more calls begin when the door ends, or when the client has left.
+    #[unconfined]
+    fn call(&self, method: &str, path: &str, body: Option<Json>, token: Option<String>) -> Result<Got, String> {
+        let left = match (self.start, Instant::try_now()) {
+            (Some(start), Ok(now)) => (POST_MS as u128).saturating_sub(now.saturating_duration_since(start).as_millis()),
+            _ => 0,
+        };
+        let ms = u64::try_from(left).unwrap_or(0).min(CALL_MS);
+        let Some(api) = self.asked.api.as_ref().filter(|it| ms > 0 && !it.is_stopping() && !self.asked.stream.as_ref().is_some_and(|it| has_left(it))) else { return Err(LATE.to_string()); };
+        let mut headers: Vec<(String, String)> = Vec::new();
+        headers.push(("user-agent".to_string(), "charter-door-mcp".to_string()));
+        headers.push(("x-forwarded-for".to_string(), self.asked.client.clone()));
+        if let Some(token) = token {
+            headers.push(("x-grant-token".to_string(), token));
+        }
+        // For the pitch, whose members have the names of the arguments.
+        let mut halved: Vec<String> = Vec::new();
+        for it in &self.asked.halved {
+            if let Some(name) = it.strip_prefix(ARGUMENTS) {
+                halved.push(name.to_string());
+            }
+        }
+        let request = Request { method: method.to_string(), target: path.to_string(), headers, is_old: false };
+        let Some(answer) = within(api, request, body, halved, ms) else { return Err(LATE.to_string()); };
+        Ok(Got { status: answer.status, body: json::read(answer.body.as_slice()).unwrap_or(Json::Null) })
+    }
+}
+
+fn too_long(id: &str, parts: u64) -> View {
+    let note = joined(&["the output is ", parts.to_string().as_str(), " parts, more than this server reads; read the parts yourself at ", SITE, id, "/output/<n>, n from 0 to ", parts.saturating_sub(1).to_string().as_str()]);
+    let mut out: Vec<(String, View)> = Vec::new();
+    put(&mut out, "note", text(note.as_str()));
+    View::Map(out)
+}
+
+/// A token as the value of a header, for which the other door has it. The error is the one that a client there got.
+fn sendable(token: &str) -> Result<String, String> {
+    let mut at: usize = 0;
+    for c in token.chars() {
+        if c as u32 > 255 {
+            let mut pair = [0u16; 2];
+            let _ = c.encode_utf16(&mut pair);
+            let [first, _] = pair;
+            return Err(joined(&["Cannot convert argument to a ByteString because the character at index ", at.to_string().as_str(), " has a value of ", first.to_string().as_str(), " which is greater than 255."]));
+        }
+        at = at.saturating_add(1);
+    }
+    if token.contains(|c: char| matches!(c, '\0' | '\r' | '\n')) {
+        return Err(joined(&["Headers.append: \"", token, "\" is an invalid header value."]));
+    }
+    if token.contains(|c: char| (c < ' ' && c != '\t') || c == '\u{7f}') {
+        return Err("fetch failed".to_string());
+    }
+    Ok(token.to_string())
+}
+
+// ---- A call in a thread of its own
+
+/// One of the calls under way, until it is dropped. The door does not end before that.
+struct Running {
+    api: Arc<Api>,
+    _busy: Busy,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.api.door.tools.running.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// The answer of the API, or none after so many milliseconds. The call goes on then.
+#[unconfined]
+fn within(api: &Arc<Api>, request: Request, body: Option<Json>, halved: Vec<String>, ms: u64) -> Option<Answer> {
+    let before = api.door.tools.running.fetch_add(1, Ordering::SeqCst);
+    let running = Running { api: api.clone(), _busy: api.begin() };
+    if before >= MOST_CALLS {
+        return Some(Answer::error(503, "capacity"));
+    }
+    let given: Arc<Mutex<Option<Answer>>> = Arc::new(Mutex::new(None));
+    let theirs = given.clone();
+    let begun = Builder::new().stack_size(STACK).spawn(move || {
+        let answer = inner(&running.api, request, body, halved);
+        *theirs.lock() = Some(answer);
+        std::alloc::release_kept();
+        drop(running);
+    });
+    if begun.is_err() {
+        return Some(Answer::error(503, "capacity"));
+    }
+    let start = Instant::try_now().ok()?;
+    // Rattle has no wait that ends after a time. Most answers are there at once, and to look for one costs next to nothing.
+    let mut pause: u64 = 1;
+    loop {
+        if let Some(it) = given.lock().take() {
+            return Some(it);
+        }
+        if Instant::try_now().ok()?.saturating_duration_since(start).as_millis() >= ms as u128 {
+            return None;
+        }
+        let _ = thread::try_sleep(Duration::from_millis(pause));
+        pause = pause.saturating_mul(2).min(LOOK_MS);
+    }
+}

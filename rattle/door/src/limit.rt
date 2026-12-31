@@ -1,0 +1,75 @@
+//! How often somebody may do something: `slidingLimit` of src/door/limit.ts. What is refused does not count. No contract speaks of any of this.
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+pub const MINUTE_MS: u64 = 60000;
+pub const HOUR_MS: u64 = 3600000;
+
+/// With more names than this, those whose time is over are forgotten.
+const TIDY: usize = 256;
+/// The most names, which strangers choose. With as many, the one who was let through longest ago is forgotten. By reckoning a limit takes at most some 100 bytes for each name and 8 for each time,
+/// of which there is room for up to twice as many: 20,000 with 120 times are some 23 MB, and 20,000 with 10 some 5.
+const MOST: usize = 20000;
+
+#[derive(Drop)]
+pub struct Limit {
+    /// So many in so many milliseconds.
+    most: usize,
+    ms: u64,
+    names: usize,
+    /// When each was let through, the oldest first.
+    seen: Mutex<BTreeMap<String, Vec<u64>>>,
+}
+
+impl Limit {
+    pub fn new(most: usize, ms: u64) -> Limit {
+        Limit::among(most, ms, MOST)
+    }
+
+    /// With so many names at the most.
+    pub fn among(most: usize, ms: u64, names: usize) -> Limit {
+        Limit { most, ms, names, seen: Mutex::new(BTreeMap::new()) }
+    }
+
+    /// Whether it may be done once more, and counts it if so.
+    #[unconfined]
+    pub fn allows(&self, name: &str, now: u64) -> bool {
+        let mut seen = self.seen.lock();
+        if seen.len() > TIDY {
+            seen.retain(|_, times| times.last().is_some_and(|at| self.counts(*at, now)));
+        }
+        let mut recent: Vec<u64> = Vec::new();
+        if let Some(times) = seen.get(name) {
+            for at in times {
+                if self.counts(*at, now) {
+                    recent.push(*at);
+                }
+            }
+        }
+        if recent.len() >= self.most {
+            return false;
+        }
+        recent.push(now);
+        if seen.len() >= self.names && !seen.contains_key(name) && let Some(oldest) = oldest(&*seen) {
+            let _ = seen.remove(oldest.as_str());
+        }
+        let _ = seen.insert(name.to_string(), recent);
+        true
+    }
+
+    fn counts(&self, at: u64, now: u64) -> bool {
+        at.saturating_add(self.ms) > now
+    }
+}
+
+fn oldest(seen: &BTreeMap<String, Vec<u64>>) -> Option<String> {
+    let mut found: Option<(u64, &String)> = None;
+    for (name, times) in seen {
+        let at = times.last().copied().unwrap_or(0);
+        if found.is_none_or(|(before, _)| at < before) {
+            found = Some((at, name));
+        }
+    }
+    found.map(|(_, name)| name.clone())
+}

@@ -1,0 +1,247 @@
+//! JSON objects as the records of a service: their members are taken out one by one by name, and what is left over is kept and written back.
+//!
+//! Reading: `Err` is the name of the member that is not what it has to be. Writing: None if a number is over 2^53 - 1, which JavaScript would round. No contract speaks of any of this.
+
+use super::json::{self, Json};
+
+/// The largest whole number that JavaScript holds with none of its neighbours lost: 2^53 - 1.
+const LARGEST: u64 = 9007199254740991;
+
+pub type Members = Vec<(String, Json)>;
+
+// ---- Copies
+
+impl Clone for Json {
+    fn clone(&self) -> Json {
+        copy(self)
+    }
+}
+
+fn copy(v: &Json) -> Json {
+    match v {
+        Json::Null => Json::Null,
+        Json::Bool(it) => Json::Bool(*it),
+        Json::Int(n) => Json::Int(*n),
+        Json::Raw(it) => Json::Raw(it.as_str().to_string()),
+        Json::Str(it) => Json::Str(it.as_str().to_string()),
+        Json::Arr(items) => {
+            let mut out: Vec<Json> = Vec::new();
+            for item in items.as_slice() {
+                out.push(copy(item));
+            }
+            Json::Arr(out)
+        }
+        Json::Obj(members) => {
+            let mut out: Members = Vec::new();
+            for (name, item) in members.as_slice() {
+                out.push((name.as_str().to_string(), copy(item)));
+            }
+            Json::Obj(out)
+        }
+    }
+}
+
+// ---- The text of a file
+
+/// The text with U+FFFD for each `\u` escape that is half of a surrogate pair, alone, which `json::read` refuses. The host in
+/// TypeScript writes them, if a job has them. It gives docker the job as UTF-8, where each is U+FFFD, so that is what the box got.
+///
+/// A backslash stands only in a string, or the text is not JSON, and then it is not JSON after this either. What this gives is never
+/// longer than the text.
+pub fn whole_pairs(text: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut rest = text;
+    while let Some((first, after)) = json::next(rest) {
+        if first != b'\\' {
+            out.push(first);
+            rest = after;
+            continue;
+        }
+        let length = match unit(rest) {
+            // Another escape, of two bytes: what follows a backslash that is escaped is plain.
+            None => 2,
+            Some(high) if is_high(high) => match unit(tail(rest, 6)) {
+                Some(low) if is_low(low) => 12,
+                _ => 0,
+            },
+            Some(low) if is_low(low) => 0,
+            Some(_) => 6,
+        };
+        if length == 0 {
+            out.extend_from_slice(b"\xef\xbf\xbd");
+            rest = tail(rest, 6);
+        } else {
+            out.extend_from_slice(head(rest, length));
+            rest = tail(rest, length);
+        }
+    }
+    out
+}
+
+/// The number of the `\u` escape that the text starts with.
+fn unit(text: &[u8]) -> Option<u32> {
+    let [b'\\', b'u', a, b, c, d, ..] = text else { return None; };
+    let mut n: u32 = 0;
+    for byte in [*a, *b, *c, *d] {
+        let digit = match byte {
+            b'0'..=b'9' => byte.saturating_sub(b'0'),
+            b'a'..=b'f' => byte.saturating_sub(b'a').saturating_add(10),
+            b'A'..=b'F' => byte.saturating_sub(b'A').saturating_add(10),
+            _ => return None,
+        };
+        n = n.saturating_mul(16).saturating_add(digit as u32);
+    }
+    Some(n)
+}
+
+fn is_high(n: u32) -> bool {
+    n >= 0xd800 && n <= 0xdbff
+}
+
+fn is_low(n: u32) -> bool {
+    n >= 0xdc00 && n <= 0xdfff
+}
+
+/// The first `count` bytes, or all if there are fewer.
+fn head(text: &[u8], count: usize) -> &[u8] {
+    if count < text.len() { text.split_at(count).0 } else { text }
+}
+
+/// What follows them.
+fn tail(text: &[u8], count: usize) -> &[u8] {
+    if count < text.len() { text.split_at(count).1 } else { text.split_at(text.len()).1 }
+}
+
+// ---- Reading
+
+pub fn object(v: Json, name: &str) -> Result<Members, String> {
+    match v {
+        Json::Obj(members) => Ok(members),
+        _ => Err(name.to_string()),
+    }
+}
+
+/// Takes out every member with this name, and gives the last, which is the one that JavaScript has.
+pub fn take(from: &mut Members, wanted: &str) -> Option<Json> {
+    let mut found = None;
+    let mut rest: Members = Vec::new();
+    for (name, item) in std::mem::replace(from, Vec::new()) {
+        if name.as_str() == wanted {
+            found = Some(item);
+        } else {
+            rest.push((name, item));
+        }
+    }
+    *from = rest;
+    found
+}
+
+pub fn needed<T: Drop>(it: Option<T>, name: &str) -> Result<T, String> {
+    match it {
+        Some(it) => Ok(it),
+        None => Err(name.to_string()),
+    }
+}
+
+pub fn string(from: &mut Members, name: &str) -> Result<Option<String>, String> {
+    match take(from, name) {
+        None => Ok(None),
+        Some(Json::Str(it)) => Ok(Some(it)),
+        Some(_) => Err(name.to_string()),
+    }
+}
+
+/// A whole number from 0 to 2^53 - 1.
+pub fn count(from: &mut Members, name: &str) -> Result<Option<u64>, String> {
+    let n = match take(from, name) {
+        None => return Ok(None),
+        Some(Json::Int(n)) => n,
+        Some(_) => return Err(name.to_string()),
+    };
+    match u64::try_from(n) {
+        Ok(n) => Ok(Some(n)),
+        Err(_) => Err(name.to_string()),
+    }
+}
+
+/// A member that is `true` or not there.
+pub fn is_true(from: &mut Members, name: &str) -> Result<bool, String> {
+    match take(from, name) {
+        None => Ok(false),
+        Some(Json::Bool(true)) => Ok(true),
+        Some(_) => Err(name.to_string()),
+    }
+}
+
+pub fn named<T: Copy>(names: &[(&str, T)], wanted: &str) -> Option<T> {
+    for (name, it) in names {
+        if *name == wanted {
+            return Some(*it);
+        }
+    }
+    None
+}
+
+/// Whether a text is this many hex digits in lower case.
+pub fn is_hex(text: &str, length: usize) -> bool {
+    for &byte in text.as_bytes() {
+        if !(byte >= b'0' && byte <= b'9') && !(byte >= b'a' && byte <= b'f') {
+            return false;
+        }
+    }
+    text.len() == length
+}
+
+// ---- Writing
+
+/// What is not known comes last.
+pub fn with_other(mut out: Members, other: &Members) -> Json {
+    for (name, item) in other.as_slice() {
+        add(&mut out, name.as_str(), copy(item));
+    }
+    Json::Obj(out)
+}
+
+pub fn name(it: &str) -> Json {
+    Json::Str(it.to_string())
+}
+
+pub fn number(n: u64) -> Option<Json> {
+    if n > LARGEST {
+        return None;
+    }
+    match i64::try_from(n) {
+        Ok(n) => Some(Json::Int(n)),
+        Err(_) => None,
+    }
+}
+
+/// Adds nothing for one that is not there.
+pub fn add_number(out: &mut Members, name: &str, n: Option<u64>) -> Option<()> {
+    if let Some(n) = n {
+        add(out, name, number(n)?);
+    }
+    Some(())
+}
+
+pub fn add_text(out: &mut Members, name: &str, it: &Option<String>) {
+    if let Some(it) = it {
+        add(out, name, text(it));
+    }
+}
+
+pub fn add(out: &mut Members, name: &str, value: Json) {
+    out.push((name.to_string(), value));
+}
+
+pub fn text(it: &String) -> Json {
+    Json::Str(it.as_str().to_string())
+}
+
+pub fn texts(items: &[String]) -> Json {
+    let mut out: Vec<Json> = Vec::new();
+    for item in items {
+        out.push(text(item));
+    }
+    Json::Arr(out)
+}

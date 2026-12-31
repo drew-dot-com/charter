@@ -25,6 +25,20 @@ pub const LONGEST: usize = 67108864;
 /// one, and a power cut may bring the old one back. A `<path>.tmp-rt` that a stopped process left is removed first.
 #[unconfined]
 pub fn replace(path: &str, bytes: &[u8]) -> io::Result<()> {
+    prepare(path, bytes)?.put()
+}
+
+/// New bytes for a file, synced under `<path>.tmp-rt`, that are not in its place yet. It has to end with `put` or `discard`.
+#[derive(Drop)]
+pub struct Ready {
+    temporary: String,
+    path: String,
+    folder: File,
+}
+
+/// The first half of `replace`: what may fail for want of room fails here, with the file as it was. So a caller with several files prepares them all before it puts the first.
+#[unconfined]
+pub fn prepare(path: &str, bytes: &[u8]) -> io::Result<Ready> {
     if bytes.len() > LONGEST {
         return Err(io::Error::from(ErrorKind::FileTooLarge));
     }
@@ -32,26 +46,50 @@ pub fn replace(path: &str, bytes: &[u8]) -> io::Result<()> {
     let folder = open_folder(path)?;
     let mut temporary = path.to_string();
     temporary.push_str(".tmp-rt");
-    let temporary = temporary.as_str();
-    match fs::remove_file(temporary) {
+    match fs::remove_file(temporary.as_str()) {
         Err(error) if !is_absent(&error) => return Err(error),
         _ => {}
     }
-    if let Err(error) = move_in(temporary, path, bytes) {
-        let _ = fs::remove_file(temporary);
+    if let Err(error) = write_new(temporary.as_str(), bytes) {
+        let _ = fs::remove_file(temporary.as_str());
         return Err(error);
     }
-    folder.sync_all()
+    Ok(Ready { temporary, path: path.to_string(), folder })
 }
 
-/// Writes a new file and gives it the name of the old one.
+impl Ready {
+    /// Where the new bytes are until `put`.
+    pub fn temporary(&self) -> &str {
+        self.temporary.as_str()
+    }
+
+    /// Gives it the name of the old one.
+    #[unconfined]
+    pub fn put(self) -> io::Result<()> {
+        self.place().map_err(|(error, _)| error)
+    }
+
+    /// The same. With an error it says whether the new file is in its place all the same.
+    #[unconfined]
+    pub fn place(self) -> Result<(), (io::Error, bool)> {
+        if let Err(error) = fs::rename(self.temporary.as_str(), self.path.as_str()) {
+            let _ = fs::remove_file(self.temporary.as_str());
+            return Err((error, false));
+        }
+        self.folder.sync_all().map_err(|error| (error, true))
+    }
+
+    #[unconfined]
+    pub fn discard(self) {
+        let _ = fs::remove_file(self.temporary.as_str());
+    }
+}
+
 #[unconfined]
-fn move_in(temporary: &str, path: &str, bytes: &[u8]) -> io::Result<()> {
-    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(temporary)?;
+fn write_new(path: &str, bytes: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
     file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(temporary, path)
+    file.sync_all()
 }
 
 /// The value that the file holds. None only when there is no file of that name. One that is not JSON is an error,
@@ -72,6 +110,46 @@ pub fn load_bytes(path: &str) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(read(&mut file)?))
 }
 
+/// Gives the function each line of a file, one after another, without its line feed, a torn last one too. The file is read in parts of 64 KiB, and may be of any length. A line of more than `longest`
+/// bytes is passed over, and so is an empty one. No file is no lines.
+#[unconfined]
+pub fn each_line<F: FnMut(&[u8]) + Unconditional + Drop>(path: &str, longest: usize, mut f: F) -> io::Result<()> {
+    let Some(mut file) = open(path)? else { return Ok(()); };
+    let mut part: Vec<u8> = Vec::new();
+    part.resize(65536, 0);
+    let mut line: Vec<u8> = Vec::new();
+    let mut is_long = false;
+    loop {
+        let count = match file.read(part.as_mut_slice()) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        let Some(bytes) = part.as_slice().get(..count) else { return Err(io::Error::from(ErrorKind::InvalidData)); };
+        let mut is_next = false;
+        for piece in bytes.split(|&byte| byte == b'\n') {
+            if is_next {
+                if line.len() > 0 && !is_long {
+                    f(line.as_slice());
+                }
+                line.clear();
+                is_long = false;
+            }
+            is_next = true;
+            if is_long || line.len().saturating_add(piece.len()) > longest {
+                is_long = true;
+            } else {
+                line.extend_from_slice(piece);
+            }
+        }
+    }
+    if line.len() > 0 && !is_long {
+        f(line.as_slice());
+    }
+    Ok(())
+}
+
 /// Adds a record on a line of its own, in one write, and makes the file with mode 0600 if there is none. If the last line is
 /// torn, the write starts with the line feed that ends it.
 ///
@@ -87,6 +165,13 @@ pub fn load_bytes(path: &str) -> io::Result<Option<Vec<u8>>> {
 /// bare number that was cut short, what is left is another number.
 #[unconfined]
 pub fn append(path: &str, record: &Json) -> io::Result<()> {
+    let (mut file, length, is_torn) = open_to_add(path)?;
+    add(&mut file, length, lines::line(record, is_torn).as_slice())
+}
+
+/// The file, to add to it, made if there is none, how long it is, and whether its last line is torn.
+#[unconfined]
+fn open_to_add(path: &str) -> io::Result<(File, usize, bool)> {
     let mut file = match OpenOptions::new().read(true).append(true).open(path) {
         Err(error) if is_absent(&error) => {
             OpenOptions::new().read(true).append(true).create_new(true).mode(0o600).open(path)?
@@ -99,13 +184,116 @@ pub fn append(path: &str, record: &Json) -> io::Result<()> {
         // elsewhere, and has some already, is left to whoever made it.
         open_folder(path)?.sync_all()?;
     }
-    add(&mut file, length, lines::line(record, is_torn).as_slice())
+    Ok((file, length, is_torn))
+}
+
+/// Whole lines that were added to a file, or that a failed write may have left there in part: where they begin, and where they end at the most.
+#[derive(Clone, Copy)]
+pub struct Span {
+    pub from: usize,
+    pub to: usize,
+}
+
+/// Adds lines, each with its line feed, in one write, and says where they are. A torn last line is ended first, as in `append`. After an error with a span
+/// some of them may be there: `cut` takes them out.
+#[unconfined]
+pub fn add_lines(path: &str, text: &[u8]) -> Result<Span, (io::Error, Option<Span>)> {
+    let (mut file, length, is_torn) = match open_to_add(path) {
+        Ok(it) => it,
+        Err(error) => return Err((error, None)),
+    };
+    let mut bytes: Vec<u8> = Vec::new();
+    if is_torn {
+        bytes.push(b'\n');
+    }
+    bytes.extend_from_slice(text);
+    let span = Span { from: length, to: length.saturating_add(bytes.len()) };
+    match add(&mut file, length, bytes.as_slice()) {
+        Ok(()) => Ok(span),
+        Err(error) => Err((error, Some(span))),
+    }
+}
+
+/// Takes a span out again. It has to be the last thing in the file: if there is something after it, nothing is cut, and the error is `InvalidInput`.
+#[unconfined]
+pub fn cut(path: &str, span: Span) -> io::Result<()> {
+    let file = OpenOptions::new().write(true).open(path)?;
+    let length = file.metadata()?.len();
+    if length > span.to as u64 {
+        return Err(io::Error::from(ErrorKind::InvalidInput));
+    }
+    if length > span.from as u64 {
+        file.set_len(span.from as u64)?;
+    }
+    file.sync_all()
+}
+
+/// Takes a span out of a file to which another program adds lines too: spaces are written over the bytes of `text`, which `add_lines` was given, so the file is never made shorter and what the other adds meanwhile stays. A line of spaces is no
+/// record.
+///
+/// Only bytes that are known to be of `text` are written over: those from the beginning of the span, if they and nothing else are there, or if a line of the other follows them with no line feed between. `start` is how each line of the other begins,
+/// and must be something that can't be inside a record. Where a whole line of the other follows, or anything else is there, nothing is written over. Whatever is there is synced.
+///
+/// **It may be called again after an error.** A space counts as a byte of `text`, since an earlier call may have written it, and is written again: after a sync that failed Linux may show it and never have it on the disk. Once there is such a space
+/// the bytes of `text` are no record any more, so then the rest of them goes also where a whole line of the other follows.
+#[unconfined]
+pub fn blank(path: &str, span: Span, text: &[u8], start: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+    if file.metadata()?.len() > span.from as u64 {
+        file.seek(SeekFrom::Start(span.from as u64))?;
+        let there = read(&mut file)?;
+        // The line feed that ended a torn line of before stays.
+        let is_after_torn = span.to.saturating_sub(span.from) > text.len();
+        let (at, there) = match there.as_slice() {
+            [b'\n', rest @ ..] if is_after_torn => (span.from.saturating_add(1), rest),
+            all => (span.from, all),
+        };
+        let mut over: Vec<u8> = Vec::new();
+        for &byte in there.split_at(ours(there, text, start).min(there.len())).0 {
+            over.push(if byte == b'\n' { b'\n' } else { b' ' });
+        }
+        if over.len() > 0 {
+            file.seek(SeekFrom::Start(at as u64))?;
+            file.write_all(over.as_slice())?;
+        }
+    }
+    file.sync_all()
+}
+
+/// How many of the first bytes are of `text`, or spaces in the place of such, and may be written over.
+fn ours(there: &[u8], text: &[u8], start: &[u8]) -> usize {
+    // Where the last line begins that may be the other's, with only bytes of `text` before it.
+    let mut end: usize = 0;
+    let mut is_begun = false;
+    let mut before: u8 = b'\n';
+    let mut wanted = text;
+    let mut rest = there;
+    let mut at: usize = 0;
+    while let Some((&byte, after)) = rest.split_first() {
+        if at > 0 && rest.starts_with(start) && (is_begun || before != b'\n') {
+            end = at;
+        }
+        let Some((&own, more)) = wanted.split_first() else { return end; };
+        if byte != own {
+            if byte != b' ' {
+                return end;
+            }
+            is_begun = true;
+        }
+        before = byte;
+        wanted = more;
+        rest = after;
+        at = at.saturating_add(1);
+    }
+    there.len()
 }
 
 /// The records of the file, in order, and how many lines could not be read. No file is no records. A torn last line is ended
 /// first, in the file too, and then it is read as any other: a record that lacks only its line feed is not lost.
 ///
 /// A line that is not JSON or not UTF-8 is lost and counted. One with nothing in it but space is neither, as in `GrantStore`.
+///
+/// If the disk is too full to end that line, the file stays as it is: `append` and `add_lines` end it before their next one.
 ///
 /// The file is synced before its records are given, so one that a stopped process wrote and did not sync is on the disk by
 /// then. That does not hold for one whose sync failed (`append`). If this sync fails, that is the error.
@@ -116,12 +304,20 @@ pub fn records(path: &str) -> io::Result<(Vec<Json>, usize)> {
     match bytes.as_slice().last() {
         Some(&last) if last != b'\n' => {
             let mut end = OpenOptions::new().append(true).open(path)?;
-            add(&mut end, bytes.len(), b"\n")?;
+            match add(&mut end, bytes.len(), b"\n") {
+                Err(error) if is_full(&error) => file.sync_data()?,
+                ended => ended?,
+            }
             bytes.push(b'\n');
         }
         _ => file.sync_data()?,
     }
     Ok(lines::parse(bytes.as_slice()))
+}
+
+/// Whether a write failed for want of room, which there may be again. `WriteZero` is that of a write that found room for some of its bytes.
+pub fn is_full(error: &io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded | ErrorKind::WriteZero)
 }
 
 /// Adds bytes to the end of a file that has `length`, in one write, and syncs them.

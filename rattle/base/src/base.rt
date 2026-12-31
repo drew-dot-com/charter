@@ -24,6 +24,9 @@ pub mod keccak;
 /// A file of lines, as bytes: one JSON value on each.
 pub mod lines;
 
+/// The members of a JSON object, as those of a record.
+pub mod members;
+
 /// secp256k1: the key that made a signature.
 pub mod secp256k1;
 
@@ -35,3 +38,9 @@ pub mod signer;
 
 /// Files: one that is replaced whole, and one that records are added to.
 pub mod store;
+
+/// A file that is replaced whole, and what it holds.
+pub mod whole;
+
+/// Payments by x402's `batch-settlement`, for one who is paid.
+pub mod x402;

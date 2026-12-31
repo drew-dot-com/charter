@@ -1,0 +1,810 @@
+//! The probes: a small paid job at each host that is due, as `startProbes` and `probeHost` of src/door/probe.ts have it. The job hashes a number that nobody else knows, so a host passes only if it ran it.
+//!
+//! **No host is blamed for what is the door's own fault**: without money, without an answer of the key program, or with a way out that takes no call.
+//!
+//! **Once a host was asked to open, a probe is over for the day, whatever comes of it.** An end that is no pass and no failure sets when the host was probed (`After::NoResult`), so none can choose an end after which it is due again at once. What is noted less of is a closed list, and it is in `After`.
+//!
+//! **A name that is not found may be the fault of the host or of the name service**, and a host can serve its own name as it likes: `judge` finds out. If nobody can say, nothing is noted for or against the host.
+//!
+//! The hour is paid as that of a renter (`ticks::pay_probe`). The key program pays it only by the host's own offer in hosts.json, so that is on the disk first. No contract speaks of any of this: src/rattle-door/probes.test.ts asks both doors.
+
+use std::collections::BTreeMap;
+
+use crate::address::{HostUrl, read_url};
+use crate::api::Api;
+use crate::base::base64;
+use crate::base::json::{Json, get};
+use crate::base::members::{Members, add, is_hex};
+use crate::base::sha256::{hex, sha256};
+use crate::base::whole::Unsaved;
+use crate::config::LARGE_MAX_TICK;
+use crate::door::{Door, say, tell};
+use crate::host_api::{self, Bad, Read, Way};
+use crate::jobs;
+use crate::offer::Offer;
+use crate::offers::{Refused, check};
+use crate::registry::State;
+use crate::reqlog::now;
+use crate::stores::new_id;
+use crate::ticks::{Probed, pay_probe};
+use crate::timers::{Clock, Round, Times, host_of, plain, why_not};
+use crate::way_out::{Caller, Fault, Found};
+
+/// How many other hosts are asked for by name, to see whether the name service works, and how long each may take.
+const WITNESSES: usize = 4;
+const WITNESS_MS: u64 = 5000;
+
+/// How many hosts that nobody has heard from are asked for their offer before a round.
+const FORGET_ASKS: usize = 5;
+
+/// How far a probe had come.
+#[derive(Clone, Copy, PartialEq)]
+enum Step {
+    /// The host was not asked to open yet.
+    Start,
+    Opened,
+}
+
+/// What a probe came to.
+#[derive(Drop)]
+enum End {
+    Passed,
+    /// The host has no room, by its answer to the open.
+    Full,
+    /// In the word of the other door, or the host's own.
+    Failed(String),
+    /// The host's name was not found, or not in time. The word is what it failed with if that is its fault.
+    Unnamed { word: &'static str, step: Step },
+    /// No result.
+    Nothing { why: String, then: Then },
+    /// The operator dropped the host meanwhile, or the door stops.
+    Over,
+}
+
+/// What is noted of a probe without a result.
+#[derive(Clone, Copy)]
+enum Then {
+    /// Nothing: the host was not asked to open.
+    Nothing,
+    /// That it was the first probe of a new host, which is not due again before a day. One that is listed or hidden stays due.
+    NewWaits,
+    /// The same of a new host, and no other is due again before its usual day either.
+    Day,
+}
+
+/// What a probe came to once the host was asked to open. **Whatever is no pass, no failure and not in the list below is `NoResult`**, after which it is not due before its usual day.
+#[derive(Drop)]
+enum After {
+    Passed,
+    /// Its answer to the open says that it has no room: nothing was paid, and it is asked again after `Times::busy`.
+    Full,
+    Failed(String),
+    /// Its name was not found, or not in time.
+    Unnamed,
+    NoResult(String),
+    // The exceptions.
+    /// The key program's own words, before anything was signed: there is no money for a deposit, or one is under way. Once a voucher is out it has others for the same (`VoucherKeptError` in src/door/pay/payer.ts), and those are failures.
+    ///
+    /// A host that is listed or hidden stays due with nothing noted. A new host has had its first probe with this, like any other new host that was asked to open, and waits its day, as after `NoResult`. A new host that the door had no
+    /// money for before the open was not asked at all (`waits`), and nothing is noted of it.
+    NoMoney(String),
+    /// The operator dropped the host, or the door stops.
+    Over,
+    // And hosts.json that can't be written: then nothing can be noted (`UNWRITTEN`).
+}
+
+impl After {
+    fn end(self) -> End {
+        match self {
+            After::Passed => End::Passed,
+            After::Full => End::Full,
+            After::Failed(why) => End::Failed(why),
+            After::Unnamed => End::Unnamed { word: "unreachable", step: Step::Opened },
+            After::NoResult(why) => End::Nothing { why, then: Then::Day },
+            After::NoMoney(why) => End::Nothing { why, then: Then::NewWaits },
+            After::Over => End::Over,
+        }
+    }
+}
+
+fn failed(word: &str) -> End {
+    End::Failed(word.to_string())
+}
+
+fn lost(word: &str) -> After {
+    After::Failed(word.to_string())
+}
+
+fn nothing(why: &str, then: Then) -> End {
+    End::Nothing { why: why.to_string(), then }
+}
+
+/// What the rounds know of hosts beside `hosts.json`, by the host: when it was, by the clock of the rounds. A start forgets it. Each has one entry at the most for a host.
+#[derive(Drop)]
+pub struct Memory {
+    /// Those that had no room.
+    full: BTreeMap<String, u64>,
+    /// Those that were asked to open, without a result. The records can't say of one that a failure hid that it is not due after half an hour.
+    asked: BTreeMap<String, u64>,
+    /// Those whose name was gone before the open, and back at the second look.
+    excused: BTreeMap<String, u64>,
+    /// The ids of the leases of the probes, by the id, and their number.
+    leases: BTreeMap<String, u64>,
+    count: u64,
+}
+
+impl Memory {
+    pub fn new() -> Memory {
+        Memory { full: BTreeMap::new(), asked: BTreeMap::new(), excused: BTreeMap::new(), leases: BTreeMap::new(), count: 0 }
+    }
+
+    /// Takes out what is too old to say anything.
+    #[unconfined]
+    fn tidy(&mut self, clock: Clock, times: &Times) {
+        let Some(at) = clock.ms() else { return; };
+        drop_old(&mut self.full, at, times.busy);
+        drop_old(&mut self.asked, at, times.day);
+        drop_old(&mut self.excused, at, times.day);
+        // The last ones alone.
+        drop_old(&mut self.leases, self.count, LEASES);
+    }
+
+    /// Whether no other probe has had a lease with this id.
+    #[unconfined]
+    fn is_new(&mut self, lease: &str) -> bool {
+        self.count = self.count.saturating_add(1);
+        self.leases.insert(lease.to_string(), self.count).is_none()
+    }
+}
+
+/// How many leases of probes are kept in mind.
+const LEASES: u64 = 10000;
+
+#[unconfined]
+fn drop_old(of: &mut BTreeMap<String, u64>, at: u64, most: u64) {
+    let mut old: Vec<String> = Vec::new();
+    for (id, &since) in of.iter() {
+        if at.saturating_sub(since) >= most {
+            old.push(id.clone());
+        }
+    }
+    for id in &old {
+        let _ = of.remove(id);
+    }
+}
+
+/// Whether it is there and less than `ms` old, or nobody can say how old. One that is older is taken out.
+#[unconfined]
+fn is_recent(of: &mut BTreeMap<String, u64>, id: &str, clock: Clock, ms: u64) -> bool {
+    let id = id.to_string();
+    let Some(&since) = of.get(&id) else { return false; };
+    if clock.ms().is_none_or(|at| at.saturating_sub(since) < ms) {
+        return true;
+    }
+    let _ = of.remove(&id);
+    false
+}
+
+/// Probes each host that is due, one after another, so that each sees the money that the one before took. A new host for which there is none leaves its place among the first probes of the day to the next one.
+#[unconfined]
+pub fn round(api: &Api, times: &Times, clock: Clock, memory: &mut Memory) -> Round {
+    let door = &api.door;
+    memory.tidy(clock, times);
+    let Some(at) = now() else { return Round::NotTaken; };
+    forget_unheard(api, at);
+    let (mut places, due) = door.books.registry.with(|hosts| (door.config.funding.probes_per_day.saturating_sub(hosts.first_probes_today(at)), hosts.due_within(at, u64::MAX, times.day, times.retry)));
+    let mut waiting: u64 = 0;
+    for id in &due {
+        if api.is_stopping() {
+            return Round::Done;
+        }
+        if is_recent(&mut memory.asked, id.as_str(), clock, times.day) {
+            continue;
+        }
+        let Some((url, is_new)) = there(door, id.as_str()) else { continue; };
+        if is_new && places == 0 {
+            continue;
+        }
+        let Ok(waits) = door.keys.waits(id.as_str()) else { return Round::NotTaken; };
+        if waits {
+            // Of a long line of new hosts only the first is named.
+            if !is_new || waiting == 0 {
+                line(url.as_str(), "waits for door capital");
+            }
+            if is_new {
+                waiting = waiting.saturating_add(1);
+            }
+            continue;
+        }
+        if is_new {
+            places = places.saturating_sub(1);
+        }
+        let end = match door.out.url(url.as_str()) {
+            Some(it) => probe_at(api, times, clock, id.as_str(), &it, url.as_str(), memory),
+            None => Some(failed("bad_offer")),
+        };
+        if let Some(end) = end {
+            conclude(api, id.as_str(), url.as_str(), end, clock, memory);
+        }
+    }
+    if waiting > 1 {
+        of_many(waiting.saturating_sub(1), " more new hosts wait for door capital");
+    }
+    Round::Done
+}
+
+/// What a host says that is asked whether it is still there.
+#[derive(Drop)]
+enum Heard {
+    Offer(Offer),
+    /// Nothing that the door would take.
+    Nothing,
+    /// The fault may be the door's own.
+    CantTell,
+}
+
+/// Before each round: a few of the hosts that were never probed and that nobody has heard from for 30 days are asked for their offer once more. One that gives a good one stays, and so does one with which the door has, or had, dealings: a lease, money or a channel. **If the key program does not say what there is, no host is forgotten.** Nothing is held while a host is asked, and one that was heard from meanwhile stays.
+#[unconfined]
+fn forget_unheard(api: &Api, now: u64) {
+    let door = &api.door;
+    let unheard = door.books.registry.with(|hosts| hosts.unheard(now));
+    if unheard.len() == 0 {
+        return;
+    }
+    // It has a row for each host that ever got money, and for each that has a folder of channels.
+    let Ok(rows) = door.keys.books() else { return; };
+    let mut dealt: Vec<String> = Vec::new();
+    for row in rows {
+        dealt.push(row.host_id);
+    }
+    door.books.ledger.with(|books| {
+        for lease in books.leases() {
+            if let Some(id) = host_of(lease) && unheard.iter().any(|it| it.as_str() == id) {
+                dealt.push(id.to_string());
+            }
+        }
+    });
+    let mut gone: Vec<String> = Vec::new();
+    let mut asked: usize = 0;
+    for id in &unheard {
+        if api.is_stopping() {
+            return;
+        }
+        if asked >= FORGET_ASKS {
+            break;
+        }
+        if dealt.contains(id) {
+            continue;
+        }
+        let Some(url) = url_of(door, id.as_str()) else { continue; };
+        asked = asked.saturating_add(1);
+        match heard(api, url.as_str()) {
+            Heard::Offer(offer) => {
+                let _ = keep_offer(api, id.as_str(), &offer);
+            }
+            Heard::Nothing => gone.push(id.clone()),
+            Heard::CantTell => {}
+        }
+    }
+    if gone.len() == 0 {
+        return;
+    }
+    let _busy = api.begin();
+    match door.books.registry.change(|hosts| Ok::<u64, ()>(hosts.forget(gone.as_slice(), now))) {
+        Ok(0) => {}
+        Ok(count) => of_many(count, " hosts forgotten, never probed and not heard from"),
+        Err(_) => say("charter-door: probes: no host forgotten, hosts.json can't be written"),
+    }
+}
+
+#[unconfined]
+fn heard(api: &Api, url: &str) -> Heard {
+    let door = &api.door;
+    let Some(at) = door.out.url(url) else { return Heard::Nothing; };
+    let is_unnamed = match door.out.find(&at) {
+        Found::Forbidden => false,
+        Found::Missing | Found::CantTell => true,
+        Found::Address | Found::Named => match check(&door.out, Caller::Paid, &at) {
+            Ok(offer) => return Heard::Offer(offer),
+            Err(Refused::Call(why)) => match why.fault() {
+                Some(Fault::Door) => return Heard::CantTell,
+                Some(Fault::Name) => true,
+                Some(Fault::Host) | None => false,
+            },
+            Err(Refused::For(_)) => false,
+        },
+    };
+    // Its name is not looked up once more: a host whose name comes and goes would hold one of the few places in each round.
+    if is_unnamed && !matches!(judge(api, &at, Step::Start, true), Some(Whose::Host)) { Heard::CantTell } else { Heard::Nothing }
+}
+
+/// Looks for the name of the host and probes it. If its name is not found, now or later, this says whose fault that is.
+#[unconfined]
+fn probe_at(api: &Api, times: &Times, clock: Clock, id: &str, at: &HostUrl, url: &str, memory: &mut Memory) -> Option<End> {
+    match api.door.out.find(at) {
+        Found::Address | Found::Named => {}
+        Found::Forbidden => return Some(failed("bad_offer")),
+        Found::Missing | Found::CantTell => match judge(api, at, Step::Start, is_recent(&mut memory.excused, id, clock, times.day)) {
+            Some(Whose::Host) => return Some(failed("bad_offer")),
+            // It is found now.
+            Some(Whose::Nobodys) => {
+                let _ = memory.excused.insert(id.to_string(), clock.ms().unwrap_or(0));
+            }
+            Some(Whose::Unknown) => return Some(nothing(NO_NAMES, Then::Nothing)),
+            None => return Some(End::Over),
+        },
+    }
+    match probe(api, times, clock, id, at, url, memory)? {
+        End::Unnamed { word, step } => {
+            let then = if step == Step::Start { Then::NewWaits } else { Then::Day };
+            Some(match judge(api, at, step, is_recent(&mut memory.excused, id, clock, times.day)) {
+                Some(Whose::Host) => failed(word),
+                Some(Whose::Nobodys) => {
+                    let _ = memory.excused.insert(id.to_string(), clock.ms().unwrap_or(0));
+                    nothing("no result, its name was not found for a moment", then)
+                }
+                Some(Whose::Unknown) => nothing(NO_NAMES, then),
+                None => End::Over,
+            })
+        }
+        it => Some(it),
+    }
+}
+
+const NO_NAMES: &str = "no result, no name of a host can be looked up";
+
+/// Whose fault it is that a name was not found.
+#[derive(Clone, Copy)]
+enum Whose {
+    Host,
+    /// It is found again, and the host was not asked for anything yet.
+    Nobodys,
+    /// No other name is found either.
+    Unknown,
+}
+
+/// Whose fault it is that the name of a host was just not found: the host's, if the name service finds another one right now. None if the door stops.
+///
+/// Until the host was asked to open, its name is looked up once more, so that a short fault of the name service blames nobody. After that it is no excuse that the name is back: the host may have seen to it. Nor is it if the host `was_excused` within a day.
+#[unconfined]
+fn judge(api: &Api, at: &HostUrl, step: Step, was_excused: bool) -> Option<Whose> {
+    let door = &api.door;
+    let mut is_working = false;
+    for it in witnesses(door, at) {
+        if api.is_stopping() {
+            return None;
+        }
+        // Wherever it leads: it is not called.
+        if matches!(door.out.find_within(&it, WITNESS_MS), Found::Named | Found::Forbidden) {
+            is_working = true;
+            break;
+        }
+    }
+    if !is_working {
+        return Some(Whose::Unknown);
+    }
+    if api.is_stopping() {
+        return None;
+    }
+    if step == Step::Start && !was_excused && matches!(door.out.find(at), Found::Named) {
+        return Some(Whose::Nobodys);
+    }
+    Some(Whose::Host)
+}
+
+/// The names that show whether the name service works. First those of the facilitator and of the RPC, which no host has a say in, and then those of other hosts that ever passed a probe: the listed ones first, and as few as can be under one domain, since that may have one owner. None that is an address, and not
+/// the name of the host itself, at whatever port.
+#[unconfined]
+fn witnesses(door: &Door, at: &HostUrl) -> Vec<HostUrl> {
+    let mut out: Vec<HostUrl> = Vec::new();
+    for text in [door.config.facilitator_url.as_str(), door.config.rpc_url.as_str()] {
+        if let Some(it) = origin(text) && it.ip.is_none() && it.host != at.host {
+            out.push(it);
+        }
+    }
+    let (mut listed, mut hidden): (Vec<HostUrl>, Vec<HostUrl>) = (Vec::new(), Vec::new());
+    for (is_listed, url) in proven(door) {
+        if let Some(it) = door.out.url(url.as_str()) && it.ip.is_none() && it.host != at.host {
+            if is_listed { listed.push(it) } else { hidden.push(it) }
+        }
+    }
+    listed.extend(hidden);
+    let mut first: Vec<HostUrl> = Vec::new();
+    let mut rest: Vec<HostUrl> = Vec::new();
+    for it in listed {
+        let domain = domain_of(it.host.as_str());
+        let is_known = domain == domain_of(at.host.as_str()) || first.iter().any(|other| domain_of(other.host.as_str()) == domain);
+        if is_known { rest.push(it) } else { first.push(it) }
+    }
+    first.extend(rest);
+    out.extend(first.into_iter().take(WITNESSES));
+    out
+}
+
+/// `https://name:port` of a URL that has a path.
+fn origin(text: &str) -> Option<HostUrl> {
+    let rest = text.strip_prefix("https://")?;
+    let mut out = "https://".to_string();
+    out.push_str(rest.split('/').next()?);
+    read_url(out.as_str())
+}
+
+/// The last two parts of a name.
+fn domain_of(name: &str) -> &str {
+    let Some((before, _)) = name.rsplit_once('.') else { return name; };
+    match before.rsplit_once('.') {
+        Some((first, _)) => name.get(first.len().saturating_add(1)..).unwrap_or(name),
+        None => name,
+    }
+}
+
+/// Whether it is listed and the URL of each host that ever passed a probe and is not dropped, the oldest first.
+#[unconfined]
+fn proven(door: &Door) -> Vec<(bool, String)> {
+    door.books.registry.with(|hosts| {
+        let mut out: Vec<(bool, String)> = Vec::new();
+        for host in hosts.hosts() {
+            if host.is_proven() && !matches!(host.state, State::Dropped) {
+                out.push((host.is_listed(), host.url.clone()));
+            }
+        }
+        out
+    })
+}
+
+/// The URL of a host that is not dropped, and whether it is new.
+#[unconfined]
+fn there(door: &Door, id: &str) -> Option<(String, bool)> {
+    door.books.registry.with(|hosts| hosts.host(id).filter(|it| !matches!(it.state, State::Dropped)).map(|it| (it.url.clone(), matches!(it.state, State::Probing))))
+}
+
+#[unconfined]
+fn url_of(door: &Door, id: &str) -> Option<String> {
+    there(door, id).map(|(url, _)| url)
+}
+
+/// `charter-door: probe <url>: <what>`.
+#[unconfined]
+fn line(url: &str, what: &str) {
+    let mut out = "charter-door: probe ".to_string();
+    out.push_str(url);
+    out.push_str(": ");
+    out.push_str(what);
+    say(out.as_str());
+}
+
+/// `charter-door: probes: <count><what>`.
+#[unconfined]
+fn of_many(count: u64, what: &str) {
+    let mut out = "charter-door: probes: ".to_string();
+    out.push_str(count.to_string().as_str());
+    out.push_str(what);
+    say(out.as_str());
+}
+
+/// Notes what a probe came to, and says it.
+#[unconfined]
+fn conclude(api: &Api, id: &str, url: &str, end: End, clock: Clock, memory: &mut Memory) {
+    let (has_passed, is_full, why) = match end {
+        End::Passed => (true, false, String::new()),
+        End::Full => (false, true, "busy".to_string()),
+        End::Failed(why) => (false, false, why),
+        End::Nothing { why, then } => {
+            if matches!(then, Then::Day) {
+                let _ = memory.asked.insert(id.to_string(), clock.ms().unwrap_or(0));
+            }
+            if !matches!(then, Then::Nothing) && note(api, id, What::Unclear(then), false).is_err() {
+                line(url, UNWRITTEN);
+            }
+            return line(url, why.as_str());
+        }
+        End::Over | End::Unnamed { .. } => return,
+    };
+    match note(api, id, What::Result(has_passed), is_full) {
+        Ok(Noted::Yes) if has_passed => line(url, "passed"),
+        Ok(Noted::Yes) => {
+            let mut what = "failed, ".to_string();
+            what.push_str(plain(why.as_str()));
+            line(url, what.as_str());
+        }
+        Ok(Noted::IsFull) => {
+            let _ = memory.full.insert(id.to_string(), clock.ms().unwrap_or(0));
+            line(url, "host busy, tried again in an hour");
+        }
+        Ok(Noted::No) => {}
+        Err(()) => line(url, UNWRITTEN),
+    }
+}
+
+const UNWRITTEN: &str = "hosts.json can't be written, so its probe is not noted";
+
+#[derive(Clone, Copy)]
+enum What {
+    /// Whether it passed.
+    Result(bool),
+    Unclear(Then),
+}
+
+#[derive(Clone, Copy)]
+enum Noted {
+    Yes,
+    /// Nothing, since the operator dropped the host.
+    No,
+    /// Nothing, since a host that serves renters may have no room.
+    IsFull,
+}
+
+/// In one change: that this was the first probe of a new host, and what came of it, if anything did. The host is read again here, since a probe takes a while.
+#[unconfined]
+fn note(api: &Api, id: &str, what: What, is_full: bool) -> Result<Noted, ()> {
+    let at = now().ok_or(())?;
+    let _busy = api.begin();
+    let given = api.door.books.registry.change(|hosts| {
+        let state = match hosts.host(id) {
+            Some(it) if it.operator_dropped_at.is_none() => it.state,
+            _ => return Err(Noted::No),
+        };
+        let is_new = matches!(state, State::Probing);
+        // One that is new has no renters to be full with.
+        if is_full && !is_new {
+            return Err(Noted::IsFull);
+        }
+        if is_new {
+            hosts.count_first_probe(at);
+        }
+        let is_later = match what {
+            What::Result(it) => {
+                let _ = hosts.probe_result(id, it, at);
+                false
+            }
+            What::Unclear(Then::Day) => true,
+            What::Unclear(Then::NewWaits) => is_new,
+            What::Unclear(Then::Nothing) => false,
+        };
+        if is_later {
+            let _ = hosts.probe_unclear(id, at);
+        }
+        Ok(Noted::Yes)
+    });
+    match given {
+        Ok(it) | Err(Unsaved::Declined(it)) => Ok(it),
+        Err(Unsaved::Unwritten(_)) => Err(()),
+    }
+}
+
+/// One probe. None if the host was full less than an hour ago: then only its offer is read.
+#[unconfined]
+fn probe(api: &Api, times: &Times, clock: Clock, id: &str, at: &HostUrl, url: &str, memory: &mut Memory) -> Option<End> {
+    let door = &api.door;
+    let offer = match check(&door.out, Caller::Paid, at) {
+        Ok(it) => it,
+        Err(Refused::Call(why)) => return Some(match why.fault() {
+            Some(Fault::Door) => nothing("no result, the door's way out did not take the call", Then::Nothing),
+            Some(Fault::Name) => End::Unnamed { word: "bad_offer", step: Step::Start },
+            Some(Fault::Host) | None => failed("bad_offer"),
+        }),
+        Err(Refused::For(_)) => return Some(failed("bad_offer")),
+    };
+    match keep_offer(api, id, &offer) {
+        Ok(true) => {}
+        Ok(false) => return Some(End::Over),
+        Err(()) => return Some(nothing("no result, hosts.json can't be written", Then::Nothing)),
+    }
+    if is_recent(&mut memory.full, id, clock, times.busy) {
+        return None;
+    }
+    Some(ask_host(api, times, clock, &offer, memory))
+}
+
+/// The key program pays by this offer. False if the operator dropped the host.
+#[unconfined]
+fn keep_offer(api: &Api, id: &str, offer: &Offer) -> Result<bool, ()> {
+    let at = now().ok_or(())?;
+    let copy = offer.clone();
+    let _busy = api.begin();
+    match api.door.books.registry.change(|hosts| {
+        if hosts.host(id).is_none_or(|it| it.operator_dropped_at.is_some()) {
+            return Err(());
+        }
+        hosts.set_offer(id, copy, at).map_err(|_| ())
+    }) {
+        Ok(()) => Ok(true),
+        Err(Unsaved::Declined(())) => Ok(false),
+        Err(Unsaved::Unwritten(_)) => Err(()),
+    }
+}
+
+/// What the script of a probe is, for a number in hex.
+fn script(nonce: &str) -> String {
+    let mut out = "import hashlib\nprint(hashlib.sha256(b\"".to_string();
+    out.push_str(nonce);
+    out.push_str("\").hexdigest())");
+    out
+}
+
+/// What a call to the host that failed says of it.
+enum Of {
+    Failure(&'static str),
+    Name,
+    /// Only the door can cause these, and the host was not asked.
+    Ours(String),
+}
+
+fn blame(why: &Bad) -> Of {
+    match why {
+        Bad::Refused { .. } => Of::Failure("host_error"),
+        Bad::NotAsked { is_by_name: true } | Bad::NoAddress { is_forbidden: false } => Of::Name,
+        Bad::NotAsked { is_by_name: false } | Bad::Capacity | Bad::Budget | Bad::Unsaved => {
+            let mut out = "no result, ".to_string();
+            out.push_str(why_not(why).as_str());
+            Of::Ours(out)
+        }
+        Bad::NoAddress { is_forbidden: true } | Bad::BadAnswer | Bad::Timeout | Bad::Unreachable => Of::Failure("unreachable"),
+    }
+}
+
+/// The same of a call after the open.
+fn bad(why: &Bad) -> After {
+    match blame(why) {
+        Of::Failure(word) => lost(word),
+        Of::Name => After::Unnamed,
+        Of::Ours(why) => After::NoResult(why),
+    }
+}
+
+/// A host's own word for why a lease is closed.
+fn closed(lease: &Json, otherwise: &str) -> String {
+    match get(lease, "closedReason") {
+        None | Some(Json::Null) => otherwise.to_string(),
+        Some(Json::Str(it)) => it.clone(),
+        Some(_) => "another word".to_string(),
+    }
+}
+
+fn is_in(lease: &Json, state: &str) -> bool {
+    matches!(get(lease, "state"), Some(Json::Str(it)) if it.as_str() == state)
+}
+
+/// Opens the job, pays its hour, waits until it is done, and reads what it printed: `probeHost`.
+#[unconfined]
+fn ask_host(api: &Api, times: &Times, clock: Clock, offer: &Offer, memory: &mut Memory) -> End {
+    let door = &api.door;
+    let funding = &door.config.funding;
+    let most = if funding.large_hosts.contains(&offer.host_id) { LARGE_MAX_TICK } else { funding.probe_max_tick };
+    if offer.tick_price.micro() > most {
+        return failed("price_too_high");
+    }
+    let Some(nonce) = new_id() else { return nothing("no result, the system gives no random number", Then::Nothing); };
+    let mut python: Members = Vec::new();
+    add(&mut python, "script", Json::Str(script(nonce.as_str())));
+    let mut body: Members = Vec::new();
+    add(&mut body, "python", Json::Obj(python));
+    let Some(job) = jobs::from_body(&Json::Obj(body)) else { return nothing("no result, its job can't be made", Then::Nothing); };
+    if api.is_stopping() {
+        return End::Over;
+    }
+    let way = Way { out: &door.out, keys: &door.keys, who: Caller::Paid, offer };
+    let opened = match host_api::open(way, job.json(None)) {
+        Ok(it) => it.unwrap_or(Json::Null),
+        Err(why) => return match blame(&why) {
+            Of::Failure(word) => failed(word),
+            Of::Name => End::Unnamed { word: "unreachable", step: Step::Start },
+            Of::Ours(why) => End::Nothing { why, then: Then::Nothing },
+        },
+    };
+    after_open(api, times, clock, way, &opened, nonce.as_str(), memory).end()
+}
+
+/// The rest of it, once the host has answered the open.
+#[unconfined]
+fn after_open(api: &Api, times: &Times, clock: Clock, way: Way, opened: &Json, nonce: &str, memory: &mut Memory) -> After {
+    let (door, offer) = (&api.door, way.offer);
+    if is_in(opened, "closed") {
+        let why = closed(opened, "boot_failed");
+        // `busy` means full only here. Later it is a failure like any other word.
+        return if why.as_str() == "busy" { After::Full } else { After::Failed(why) };
+    }
+    // The key program pays for no other id, so the other door's `undefined` in its place can't come up.
+    let id = match get(opened, "leaseId") {
+        Some(Json::Str(it)) if is_hex(it.as_str(), 32) => it.clone(),
+        _ => return lost("unreachable"),
+    };
+    let id = id.as_str();
+    {
+        // A voucher that is under way is carried to its end, as that of a renter's hour.
+        let _busy = api.begin();
+        if api.is_stopping() || url_of(door, offer.host_id.as_str()).is_none() {
+            return After::Over;
+        }
+        // The lease of a renter, or of an earlier probe. The other door finds that the hour has had its price, and says the same.
+        if door.books.ledger.with(|books| books.lease(id).is_some()) || !memory.is_new(id) {
+            return lost("host_error");
+        }
+        match pay_probe(door, offer, id) {
+            Probed::Well => {}
+            Probed::Failed(word) => return lost(word),
+            Probed::Unnamed => return After::Unnamed,
+            Probed::NoCapital => return no_money("no capital for host ", offer.host_id.as_str(), ""),
+            Probed::DepositPending => return no_money("a deposit for host ", offer.host_id.as_str(), " is unconfirmed"),
+            // The key program says of a host that was dropped that it does not know it.
+            Probed::Nothing(_) if url_of(door, offer.host_id.as_str()).is_none() => return After::Over,
+            Probed::Nothing(why) => {
+                let mut out = "no result, ".to_string();
+                out.push_str(why);
+                return After::NoResult(out);
+            }
+        }
+    }
+    let interval = offer.interval_seconds.saturating_mul(1000);
+    let until = clock.ms().unwrap_or(0).saturating_add(if interval < times.wait { interval } else { times.wait });
+    loop {
+        if api.is_stopping() || url_of(door, offer.host_id.as_str()).is_none() {
+            return After::Over;
+        }
+        let lease = match host_api::status(way, id, || Ok(())) {
+            Ok(Read::Lease(Some(it))) if !matches!(it, Json::Null) => it,
+            Ok(_) => return lost("unreachable"),
+            Err(why) => return bad(&why),
+        };
+        if is_in(&lease, "done") {
+            if !has_output(get(&lease, "outputParts")) {
+                return lost("wrong_output");
+            }
+            if api.is_stopping() || url_of(door, offer.host_id.as_str()).is_none() {
+                return After::Over;
+            }
+            return match host_api::first_data(way, id) {
+                Ok(Some(data)) if has_digest(data.as_str(), nonce) => After::Passed,
+                Ok(Some(_)) => lost("wrong_output"),
+                Ok(None) => lost("unreachable"),
+                Err(why) => bad(&why),
+            };
+        }
+        if is_in(&lease, "closed") {
+            return After::Failed(closed(&lease, "closed"));
+        }
+        let at = clock.ms().unwrap_or(until);
+        if at >= until {
+            return lost("timeout");
+        }
+        if !clock.wait(api, at.saturating_add(times.poll)) {
+            return After::Over;
+        }
+    }
+}
+
+fn no_money(before: &str, host_id: &str, after: &str) -> After {
+    let mut why = "waits for door capital, ".to_string();
+    why.push_str(before);
+    why.push_str(host_id);
+    why.push_str(after);
+    After::NoMoney(why)
+}
+
+/// What JavaScript takes for true.
+fn has_output(parts: Option<&Json>) -> bool {
+    match parts {
+        None | Some(Json::Null) | Some(Json::Bool(false)) => false,
+        Some(Json::Str(it)) => it.len() > 0,
+        Some(Json::Int(it)) => *it != 0,
+        Some(Json::Raw(it)) => !is_zero(it.as_str()),
+        Some(_) => true,
+    }
+}
+
+/// `-0`, `0.0` or `0e5`.
+fn is_zero(it: &str) -> bool {
+    it.bytes().take_while(|byte| *byte != b'e' && *byte != b'E').all(|byte| matches!(byte, b'0' | b'-' | b'.'))
+}
+
+/// Whether what the job printed, in base64, has the digest of the number in it.
+pub fn has_digest(data: &str, nonce: &str) -> bool {
+    let wanted = hex(&sha256(nonce.as_bytes()));
+    let printed = base64::decode_loose(data);
+    let mut rest = printed.as_slice();
+    while !rest.starts_with(wanted.as_bytes()) {
+        let Some((_, next)) = rest.split_first() else { return false; };
+        rest = next;
+    }
+    true
+}

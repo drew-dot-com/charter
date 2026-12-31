@@ -1,0 +1,107 @@
+//! The ways into a home that a host sent, as far as they may be repeated to whoever will build a login from them: `cleanAccess` of src/access.ts. Each one that checks out has its own members alone. No contract speaks of any of this:
+//! src/rattle-door/leases.test.ts asks both doors.
+
+use std::net::Ipv4Addr;
+
+use crate::base::json::{Json, get};
+use crate::base::members::{Members, add, text};
+use crate::offer::whole;
+use crate::offers::amount;
+
+/// The user of a way in.
+const TENANT: &str = "tenant";
+const ONION_PORT: u64 = 22;
+/// Of a web address whose port is none.
+const WEB_PORT: u64 = 8080;
+
+/// The access of a lease with the ways in that check out. Null if there is none.
+pub fn clean(access: &Json) -> Json {
+    let mut out: Members = Vec::new();
+    for (name, is_onion) in [("ssh", false), ("onion", true)] {
+        if let Some(it) = get(access, name).and_then(|it| login(it, is_onion)) {
+            add(&mut out, name, it);
+        }
+    }
+    if let Some(it) = get(access, "http").and_then(|it| web(it)) {
+        add(&mut out, "http", it);
+    }
+    if out.len() == 0 { Json::Null } else { Json::Obj(out) }
+}
+
+/// A login, on a public host or at an onion name.
+fn login(it: &Json, is_only_onion: bool) -> Option<Json> {
+    let (Some(Json::Str(host)), Some(Json::Str(user))) = (get(it, "host"), get(it, "user")) else { return None; };
+    let port = port_of(it)?;
+    if user.as_str() != TENANT {
+        return None;
+    }
+    let is_good = if is_onion(host.as_str()) { port == ONION_PORT } else { !is_only_onion && is_public(host.as_str()) };
+    if !is_good {
+        return None;
+    }
+    let mut out: Members = Vec::new();
+    add(&mut out, "host", text(host));
+    add(&mut out, "port", amount(port));
+    add(&mut out, "user", text(user));
+    Some(Json::Obj(out))
+}
+
+/// `https://` and a public name, with nothing after it.
+fn web(it: &Json) -> Option<Json> {
+    let Some(Json::Str(url)) = get(it, "url") else { return None; };
+    let host = url.as_str().strip_prefix("https://")?;
+    if !is_public(host) {
+        return None;
+    }
+    let mut out: Members = Vec::new();
+    add(&mut out, "url", text(url));
+    add(&mut out, "port", amount(port_of(it).unwrap_or(WEB_PORT)));
+    if matches!(get(it, "static"), Some(Json::Bool(true))) {
+        add(&mut out, "static", Json::Bool(true));
+    }
+    Some(Json::Obj(out))
+}
+
+fn port_of(it: &Json) -> Option<u64> {
+    let port = whole(get(it, "port")?)?;
+    if port >= 1 && port <= 65535 { Some(port) } else { None }
+}
+
+fn is_onion(host: &str) -> bool {
+    let Some(name) = host.strip_suffix(".anyone") else { return false; };
+    name.len() == 56 && name.bytes().all(|byte| (byte >= b'a' && byte <= b'z') || (byte >= b'2' && byte <= b'7'))
+}
+
+/// A public IPv4 address, or a name that can be one of the public DNS.
+fn is_public(host: &str) -> bool {
+    if !is_name(host) {
+        return false;
+    }
+    if let Ok(ip) = host.parse::<Ipv4Addr>() {
+        return is_public_ip(ip);
+    }
+    let low = host.to_ascii_lowercase();
+    let low = low.as_str();
+    low.contains('.') && !low.ends_with(".localhost") && !low.ends_with(".local") && !low.ends_with(".anyone") && !low.split('.').all(|label| is_number(label))
+}
+
+/// The form of a DNS name: labels of 1 to 63 letters, digits and dashes, with no dash at an end.
+fn is_name(host: &str) -> bool {
+    host.len() <= 253 && host.split('.').all(|label| {
+        label.len() >= 1 && label.len() <= 63 && !label.starts_with('-') && !label.ends_with('-') && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    })
+}
+
+/// A label that `inet_aton` reads as a number, so that a name of such labels alone is an address: `127.1`, `0x7f.1`.
+fn is_number(label: &str) -> bool {
+    match label.strip_prefix("0x") {
+        Some(rest) => rest.len() > 0 && rest.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        None => label.len() > 0 && label.bytes().all(|byte| byte.is_ascii_digit()),
+    }
+}
+
+/// Not one of the nets that are never a rented home. The list is that of src/access.ts, which is shorter than that of address.rt: this is what is shown, and that is what is called.
+fn is_public_ip(ip: Ipv4Addr) -> bool {
+    !matches!(ip.octets(),
+        [0 | 10 | 127, ..] | [100, 64..=127, ..] | [169, 254, ..] | [172, 16..=31, ..] | [192, 168, ..] | [192, 0, 0 | 2, _] | [198, 18..=19, ..] | [198, 51, 100, _] | [203, 0, 113, _] | [224..=255, ..])
+}

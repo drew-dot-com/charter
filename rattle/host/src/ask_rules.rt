@@ -6,12 +6,14 @@ use std::thread;
 
 use crate::ask::{count, shape};
 use crate::base::json::{self, Json};
+use crate::base::members::whole_pairs;
 use crate::base::store;
 use crate::kept::{self, HomeRecord};
 use crate::lease::{self, CloseReason, Lease, Refused, Tick};
 use crate::offer::number;
-use crate::records::{Contents, Records, Unsaved};
-use crate::shapes::{Record, lease_json, read_home, read_lease, reason_name, whole_pairs};
+use crate::base::whole::Unsaved;
+use crate::records::{Contents, Records};
+use crate::shapes::{Record, lease_json, read_home, read_lease, reason_name};
 use crate::sleep::{self, Repeat, Schedule};
 use crate::slots;
 

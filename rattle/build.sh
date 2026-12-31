@@ -15,9 +15,12 @@
 # A program says `mod base;` in src/main.rt, and `pub mod Base` in specs/Lib.antt, proofs/Lib.antt and
 # proofs/Invariants.antt. A new module of `base/` is named in base.rt and the two Base.antt, and nowhere else.
 #
-# The rule of paid time has one source, in `core/`. Its two files are copied into the crate of `host`:
+# Three rules have one source, in `core/`. The two files of each are copied into the crate that has it: that of paid time into
+# `host`, and those of the paid time a payer is shown and of deposits that ran out of time into `door`:
 #
-#   core/src/rules/paid.rt, core/specs/Paid.antt     src/paid.rt, specs/Paid.antt
+#   core/src/rules/paid.rt, core/specs/Paid.antt       src/paid.rt, specs/Paid.antt
+#   core/src/rules/floor.rt, core/specs/Floor.antt     src/floor.rt, specs/Floor.antt
+#   core/src/rules/timeout.rt, core/specs/Timeout.antt src/timeout.rt, specs/Timeout.antt
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -35,8 +38,10 @@ compiler=$(docker run --rm --network none --entrypoint sha256sum "$image" /opt/r
 [ "$compiler" = "$COMPILER" ] || die "the image has another compiler: $compiler"
 
 PAID=(../core/src/rules/paid.rt ../core/specs/Paid.antt)
+FLOOR=(../core/src/rules/floor.rt ../core/specs/Floor.antt)
+TIMEOUT=(../core/src/rules/timeout.rt ../core/specs/Timeout.antt)
 
-# lay_out <program> <crate>: the program's folder with `base/` in it, and the rule of paid time in that of `host`, as above.
+# lay_out <program> <crate>: the program's folder with `base/` in it, and the rules from `core/` that it has, as above.
 lay_out() {
   local part module
   mkdir -p "$2"
@@ -52,6 +57,10 @@ lay_out() {
     cp "${PAID[0]}" "$2/src/"
     cp "${PAID[1]}" "$2/specs/"
   fi
+  if [ "$1" = door ]; then
+    cp "${FLOOR[0]}" "${TIMEOUT[0]}" "$2/src/"
+    cp "${FLOOR[1]}" "${TIMEOUT[1]}" "$2/specs/"
+  fi
   chmod -R a+rX "$2"
 }
 
@@ -60,7 +69,7 @@ prove() {
   mkdir -p "$work/$1"
   chmod 777 "$work/$1"
   # Named after the work folder, so that two builds at once do not meet.
-  docker run --rm --name "charter-rattle-${work##*.}-$1" --network none --memory 4g --cpus 3 \
+  docker run --rm --name "charter-rattle-${work##*.}-$1" --network none --memory 6500m --cpus 4.5 -e CHARTER_RATTLE_THREADS=5 \
     -v "$2:/crate:ro" -v "$work/$1:/out" --entrypoint python3 "$image" \
     /opt/rattle/driver /crate prove /out >"$work/$1.log" 2>&1
 }
@@ -100,10 +109,10 @@ refused() {
   echo "refused: $1"
 }
 
-# as_many <command>...: runs it beside the others, three at a time (9 CPUs and 12 GB). One that fails ends the build.
+# as_many <command>...: runs it beside the others, two at a time (9 CPUs and 13 GB). `door` needs more than 6 GB: with 4 its proof waits for the disk most of the time. One that fails ends the build.
 running=0
 as_many() {
-  if [ "$running" -ge 3 ]; then wait -n; running=$((running - 1)); fi
+  if [ "$running" -ge 2 ]; then wait -n; running=$((running - 1)); fi
   ("$@") &
   running=$((running + 1))
 }
@@ -164,10 +173,22 @@ as_many refused past-the-block check "$(goals base-keccak-absorb)" src/base/kecc
 as_many refused past-the-rounds door "$(goals sha1-compress)" src/sha1.rt 'while i < 80 {' 'while i < 81 {'
 # Paid time, which `host` has from core/. core/build.sh has more of these: this one shows that the contract came along.
 as_many refused credits-half-the-time host "$(goals paid-decide)" src/paid.rt 'Credited::Until(from + add)' 'Credited::Until(from + add / 2)'
+# The same for the paid time that is shown, which `door` has: one that says what the host does, though more was paid for.
+as_many refused believes-the-host door "$(goals floor-decide)" src/floor.rt 'if said > floor {' 'if said > 0 {'
+# Payments by `exact` that were used: one that the ledger has, and that is taken again.
+as_many refused a-payment-twice door "$(goals used-take)" src/used.rt 'if kept.contains(&key) || going' 'if going'
+# A paid hour: a payment that is settled with no yes of the host on record, or with one for another hour, and an hour that is booked though the payment failed. The cost of a day: an hour that is sold though the cap is reached.
+as_many refused settles-before-the-host door 'goal returns-clause-settles' src/hour.rt 'HostIs::Paid => Step::BookHost' 'HostIs::Paid => Step::Settle'
+as_many refused settles-for-another-hour door 'goal returns-in-Some-clause-settles' src/hour.rt 'if booked.lease != so_far.wanted.lease || booked.index != so_far.wanted.index {' 'if false {'
+as_many refused books-an-unpaid-hour door 'goal returns-in-Some-clause-books' src/hour.rt 'Settled::Failed => Step::BookLoss' 'Settled::Failed => Step::BookHour'
+as_many refused one-at-the-cap door "$(goals day-may_spend)" src/day.rt 'Some(all) => all < cap,' 'Some(all) => all <= cap,'
+# A share: more than its part of what the renter paid, and more than the door's fee for a host that is not of the operator's list.
+as_many refused a-share-too-large door 'goal returns-clause-part' src/share.rt '(bps as u128) / 10000;' '(bps as u128) / 9999;'
+as_many refused a-share-over-the-fee door 'goal returns-clause-fee' src/share.rt 'if is_listed || part <= fee { part } else { fee }' 'part'
 # What a voucher pays: more than one price, more than its channel holds, and a new total that nobody signed.
-as_many refused more-than-one-price host 'goal returns-then-signed-balance-clause-decides' src/payment.rt 'if signed != total {' 'if signed < total {'
-as_many refused no-look-at-the-balance host 'goal returns-then-signed-claimed-clause-decides' src/payment.rt 'if signed > balance {' 'if false {'
-as_many refused one-more-than-signed host 'goal returns-clause-decides' src/payment.rt 'Charge::To(signed)' 'Charge::To(signed.saturating_add(1))'
+as_many refused more-than-one-price host 'goal returns-then-signed-balance-clause-decides' src/base/x402/payment.rt 'if signed != total {' 'if signed < total {'
+as_many refused no-look-at-the-balance host 'goal returns-then-signed-claimed-clause-decides' src/base/x402/payment.rt 'if signed > balance {' 'if false {'
+as_many refused one-more-than-signed host 'goal returns-clause-decides' src/base/x402/payment.rt 'Charge::To(signed)' 'Charge::To(signed.saturating_add(1))'
 # Leases. A tick that was counted before and is counted again; one lease over the limit; an interval taken back at the full rate
 # though the home sleeps.
 as_many refused a-tick-twice host "$(goals lease-on_tick)" src/lease.rt 'if index < l.paid_intervals {' 'if false {'
@@ -187,13 +208,15 @@ for program in "${programs[@]}"; do
   hashes+="${hashes:+, }\"$name\": \"$(sha256sum "bin/$name" | cut -d' ' -f1)\""
 done
 # src/rattle-base/built.test.ts checks this file against the source and the programs. The fields are those of
-# core/bin/built.json, but `program` has a hash for each program, by its name, and `paid` is that of the files from `core/`.
+# core/bin/built.json, but `program` has a hash for each program, by its name, and `paid`, `floor` and `timeout` are those of the files from `core/`.
 cat >bin/built.json <<JSON
 {
   "rattle": "$RATTLE",
   "compiler": "$compiler",
   "source": "$(find . -type f -not -path './bin/*' -not -path ./README.md | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d' ' -f1)",
   "paid": "$(cat "${PAID[@]}" | sha256sum | cut -d' ' -f1)",
+  "floor": "$(cat "${FLOOR[@]}" | sha256sum | cut -d' ' -f1)",
+  "timeout": "$(cat "${TIMEOUT[@]}" | sha256sum | cut -d' ' -f1)",
   "program": { $hashes }
 }
 JSON

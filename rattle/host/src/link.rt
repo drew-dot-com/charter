@@ -6,9 +6,9 @@
 
 use crate::base::http::client::{To, call};
 use crate::base::json::{self, Json, get};
+use crate::base::members::add;
 use crate::base::signer::{Address, checksummed, parse_address};
 use crate::host::{Host, log};
-use crate::offer::add;
 
 /// The limit on one call, so that a door that does not answer holds up neither the start nor a retry.
 const TIME_MS: u64 = 20000;

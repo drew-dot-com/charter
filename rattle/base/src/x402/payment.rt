@@ -2,16 +2,18 @@
 //! socket is opened here (channels.rt has the files).
 //!
 //! A door pays each host on one channel of x402's `batch-settlement`, with vouchers that it signs for a running total. A wrong yes
-//! gives time away or charges the door twice. What `charge` promises is specs/Charge.antt. That a payment is read rightly, that a
+//! gives time away or charges the door twice. What `charge` promises is specs/Charge.antt of base/. That a payment is read rightly, that a
 //! channel's id and a voucher's signer are found rightly, and that `judge` puts these together is tested against @x402/evm
 //! 2.28.0 (src/rattle-host/payment.test.ts), and no contract says it. rattle/README.md lists where the two differ.
+
+ghost { use Rattle.job.specs.Base.Charge as rule };
 
 use crate::base::base64;
 use crate::base::json::{self, Json, get};
 use crate::base::keccak::keccak256;
+use crate::base::members::{self, add};
 use crate::base::sha256::{hex, unhex};
 use crate::base::signer::{Address, checksummed, of_digest, parse_address};
-use crate::offer::{add, number};
 
 const SCHEME: &str = "batch-settlement";
 /// Base, as x402 names it and as typed data does.
@@ -19,7 +21,7 @@ pub const NETWORK: &str = "eip155:8453";
 const CHAIN: u64 = 8453;
 
 /// USDC on Base, and x402's `x402BatchSettlement`.
-const USDC: Address = [0x83, 0x35, 0x89, 0xfc, 0xd6, 0xed, 0xb6, 0xe0, 0x8f, 0x4c, 0x7c, 0x32, 0xd4, 0xf7, 0x1b, 0x54, 0xbd, 0xa0, 0x29, 0x13];
+pub const USDC: Address = [0x83, 0x35, 0x89, 0xfc, 0xd6, 0xed, 0xb6, 0xe0, 0x8f, 0x4c, 0x7c, 0x32, 0xd4, 0xf7, 0x1b, 0x54, 0xbd, 0xa0, 0x29, 0x13];
 const SETTLEMENT: Address = [0x40, 0x20, 0x07, 0x4e, 0x9d, 0xf2, 0xce, 0x1d, 0xee, 0x5a, 0x9c, 0x1b, 0x5c, 0x3f, 0x54, 0x1d, 0x02, 0xa1, 0x00, 0x03];
 
 /// How long the door has to wait for a withdrawal of its own: `WITHDRAW_DELAY_SECONDS` of src/x402/seller.ts.
@@ -51,8 +53,8 @@ pub enum Charge {
 /// which `claimed` is collected.
 #[total]
 pub fn charge(old: u64, price: u64, signed: u64, balance: u64, claimed: u64) -> Charge
-    ensures decides { result ≡ specs.decide_charge old price signed balance claimed }
-    ensures charges { (total : ℕ) → result ≡ types.To total → specs.Charges old price signed balance claimed total }
+    ensures decides { result ≡ rule.decide_charge old price signed balance claimed }
+    ensures charges { (total : ℕ) → result ≡ types.To total → rule.Charges old price signed balance claimed total }
 {
     let Some(total) = old.checked_add(price) else { return Charge::Mismatch; };
     if signed != total {
@@ -79,6 +81,8 @@ pub struct Payment {
     pub signed: u64,
     /// `0x` and 130 hex digits, or what is not a signature at all: `voucher_signer` says.
     pub signature: String,
+    /// When a deposit's authorization is good. None for a voucher, which is good until the next one.
+    pub window: Option<Window>,
     /// All of it, as the facilitator is to have it.
     pub whole: Json,
 }
@@ -89,6 +93,22 @@ pub enum Kind {
     /// It also brings `amount` micro-USDC to the channel, by an EIP-3009 authorization. What that authorization is worth only the
     /// facilitator can say.
     Deposit { amount: u64 },
+}
+
+/// The seconds since 1970 between which an EIP-3009 authorization is good.
+#[derive(Clone, Copy)]
+pub struct Window {
+    pub after: u64,
+    pub before: u64,
+}
+
+/// Who sends the payments that are read.
+#[derive(Clone, Copy, PartialEq)]
+enum Sender {
+    /// The door, whose client writes one shape. A payment to a host.
+    Door,
+    /// Any client of x402. A payment to the door.
+    Anyone,
 }
 
 /// The settings of a channel. Its id is their digest, so another setting is another channel.
@@ -109,15 +129,10 @@ pub struct ChannelConfig {
 ///
 /// What this gives was only read. `judge` says whether it pays.
 pub fn read(header: &str) -> Option<Payment> {
-    if header.len() > LONGEST {
+    let whole = whole_of(header)?;
+    if !has_only(&whole, &["x402Version", "payload", "accepted"], &["resource", "extensions"]) {
         return None;
     }
-    let bytes = base64::decode(header)?;
-    let Ok(whole) = json::read(bytes.as_slice()) else { return None; };
-    if repeats(&whole) || !has_only(&whole, &["x402Version", "payload", "accepted"], &["resource", "extensions"]) {
-        return None;
-    }
-    let Json::Int(2) = get(&whole, "x402Version")? else { return None; };
     if let Some(extensions) = get(&whole, "extensions") {
         // This host offers none.
         let Json::Obj(members) = extensions else { return None; };
@@ -125,64 +140,120 @@ pub fn read(header: &str) -> Option<Payment> {
             return None;
         }
     }
+    batch(whole, Sender::Door)
+}
+
+/// The JSON in a payment's header. None for a version other than 2, and if any object in it has a member twice.
+pub fn whole_of(header: &str) -> Option<Json> {
+    if header.len() > LONGEST {
+        return None;
+    }
+    let bytes = base64::decode(header)?;
+    let Ok(whole) = json::read(bytes.as_slice()) else { return None; };
+    if repeats(&whole) {
+        return None;
+    }
+    let Json::Int(2) = get(&whole, "x402Version")? else { return None; };
+    Some(whole)
+}
+
+/// The same as `read` of what any client of x402 may send, for `whole_of` a header. A member that is not known is passed over, but for one that is another way to pay, addresses and ids may have capitals, and
+/// a signature is what the facilitator says it is.
+pub fn read_any(whole: Json) -> Option<Payment> {
+    batch(whole, Sender::Anyone)
+}
+
+fn batch(whole: Json, from: Sender) -> Option<Payment> {
     let payload = get(&whole, "payload")?;
-    let kind = match text(payload, "type")? {
+    let (kind, window) = match text(payload, "type")? {
         "voucher" => {
-            if !has_only(payload, &["type", "channelConfig", "voucher"], &[]) {
+            if !is_in_shape(payload, &["type", "channelConfig", "voucher"], from) {
                 return None;
             }
-            Kind::Voucher
+            (Kind::Voucher, None)
         }
         "deposit" => {
-            if !has_only(payload, &["type", "channelConfig", "voucher", "deposit"], &[]) {
+            if !is_in_shape(payload, &["type", "channelConfig", "voucher", "deposit"], from) {
                 return None;
             }
-            Kind::Deposit { amount: deposit(get(payload, "deposit")?)? }
+            let (amount, window) = deposit(get(payload, "deposit")?, from)?;
+            (Kind::Deposit { amount }, Some(window))
         }
         _ => return None,
     };
     let voucher = get(payload, "voucher")?;
-    if !has_only(voucher, &["channelId", "maxClaimableAmount", "signature"], &[]) {
+    if !is_in_shape(voucher, &["channelId", "maxClaimableAmount", "signature"], from) {
         return None;
     }
-    let named = parse_id(text(voucher, "channelId")?)?;
+    let named = parse_id(cased(text(voucher, "channelId")?, from).as_str())?;
     let signed = amount(text(voucher, "maxClaimableAmount")?)?;
     let signature = text(voucher, "signature")?.to_string();
-    let channel = channel_config(get(payload, "channelConfig")?)?;
-    Some(Payment { kind, channel, named, signed, signature, whole })
+    let channel = config(get(payload, "channelConfig")?, from)?;
+    Some(Payment { kind, channel, named, signed, signature, window, whole })
 }
 
-/// How much a deposit brings. Its authorization has to be one of EIP-3009 and in form.
-fn deposit(v: &Json) -> Option<u64> {
-    if !has_only(v, &["amount", "authorization"], &[]) {
+/// Whether an object has each of these members, and no other that this sender does not write.
+fn is_in_shape(v: &Json, needed: &[&str], from: Sender) -> bool {
+    if from == Sender::Door {
+        return has_only(v, needed, &[]);
+    }
+    for name in needed {
+        if get(v, name).is_none() {
+            return false;
+        }
+    }
+    // Another way to pay beside the one that is read: the facilitator might take that one.
+    get(v, "authorization").is_none_or(|_| is_among("authorization", needed)) && get(v, "permit2Authorization").is_none()
+}
+
+/// A text of hex as it is read: of anyone's in lower case.
+fn cased(it: &str, from: Sender) -> String {
+    if from == Sender::Door { it.to_string() } else { it.to_ascii_lowercase() }
+}
+
+/// How much a deposit brings, and when. Its authorization has to be one of EIP-3009 and in form.
+fn deposit(v: &Json, from: Sender) -> Option<(u64, Window)> {
+    if !is_in_shape(v, &["amount", "authorization"], from) {
         return None;
     }
     let authorization = get(v, "authorization")?;
-    if !has_only(authorization, &["erc3009Authorization"], &[]) {
+    if !is_in_shape(authorization, &["erc3009Authorization"], from) {
         return None;
     }
     let it = get(authorization, "erc3009Authorization")?;
-    if !has_only(it, &["validAfter", "validBefore", "salt", "signature"], &[]) {
+    if !is_in_shape(it, &["validAfter", "validBefore", "salt", "signature"], from) {
         return None;
     }
-    for name in ["validAfter", "validBefore"] {
-        let seconds = text(it, name)?;
-        // As many digits as `SECONDS` of src/x402/seller.ts takes.
-        if seconds.len() > 15 || amount(seconds).is_none() {
+    let window = window(it)?;
+    let _ = parse_id(cased(text(it, "salt")?, from).as_str())?;
+    let signature = text(it, "signature")?;
+    if from == Sender::Door && (signature.len() != 132 || unhex(signature.strip_prefix("0x")?).is_none()) {
+        return None;
+    }
+    Some((amount(text(v, "amount")?)?, window))
+}
+
+/// The window of an authorization, from its `validAfter` and `validBefore`: texts with as many digits as `SECONDS` of src/x402/seller.ts takes.
+pub fn window(v: &Json) -> Option<Window> {
+    let mut seconds = [0; 2];
+    for (at, name) in ["validAfter", "validBefore"].into_iter().enumerate() {
+        let it = text(v, name)?;
+        if it.len() > 15 {
             return None;
         }
+        *seconds.get_mut(at)? = amount(it)?;
     }
-    let _ = parse_id(text(it, "salt")?)?;
-    let signature = text(it, "signature")?;
-    if signature.len() != 132 || unhex(signature.strip_prefix("0x")?).is_none() {
-        return None;
-    }
-    amount(text(v, "amount")?)
+    let [after, before] = seconds;
+    Some(Window { after, before })
 }
 
 /// The settings of a channel, from an object with these seven members and no other.
 pub fn channel_config(v: &Json) -> Option<ChannelConfig> {
-    if !has_only(v, &["payer", "payerAuthorizer", "receiver", "receiverAuthorizer", "token", "withdrawDelay", "salt"], &[]) {
+    config(v, Sender::Door)
+}
+
+fn config(v: &Json, from: Sender) -> Option<ChannelConfig> {
+    if !is_in_shape(v, &["payer", "payerAuthorizer", "receiver", "receiverAuthorizer", "token", "withdrawDelay", "salt"], from) {
         return None;
     }
     let Json::Int(delay) = get(v, "withdrawDelay")? else { return None; };
@@ -192,14 +263,18 @@ pub fn channel_config(v: &Json) -> Option<ChannelConfig> {
         return None;
     }
     Some(ChannelConfig {
-        payer: parse_address(text(v, "payer")?)?,
-        payer_authorizer: parse_address(text(v, "payerAuthorizer")?)?,
-        receiver: parse_address(text(v, "receiver")?)?,
-        receiver_authorizer: parse_address(text(v, "receiverAuthorizer")?)?,
-        token: parse_address(text(v, "token")?)?,
+        payer: address(v, "payer", from)?,
+        payer_authorizer: address(v, "payerAuthorizer", from)?,
+        receiver: address(v, "receiver", from)?,
+        receiver_authorizer: address(v, "receiverAuthorizer", from)?,
+        token: address(v, "token", from)?,
         withdraw_delay,
-        salt: parse_id(text(v, "salt")?)?,
+        salt: parse_id(cased(text(v, "salt")?, from).as_str())?,
     })
+}
+
+fn address(v: &Json, name: &str, from: Sender) -> Option<Address> {
+    parse_address(cased(text(v, name)?, from).as_str())
 }
 
 /// Whether any object in it has two members of the same name. Another reader might take the other one.
@@ -349,14 +424,14 @@ fn put_number(out: &mut Vec<u8>, n: u64) {
     out.extend_from_slice(&n.to_be_bytes());
 }
 
-// ---- What this host asks for
+// ---- What is asked for
 
 /// What a tick has to be paid with.
 #[derive(Drop)]
 pub struct Terms {
-    /// The door's address: the only one that may pay, and the only one that may sign.
-    pub door: Address,
-    /// `Config::pay_to` as it was written, and what it says.
+    /// The hosts' only payer, which is also the only one that may sign: the door. None if anyone may pay.
+    pub payer: Option<Address>,
+    /// The address that is paid, as the setting has it, and what it says.
     pay_to: String,
     receiver: Address,
     /// The claim key's address.
@@ -367,12 +442,12 @@ pub struct Terms {
 
 impl Terms {
     /// None for a price of 0, which would let one voucher pay any number of times, or if `pay_to` is no address.
-    pub fn new(door: Address, pay_to: &str, claim: Address, price: u64) -> Option<Terms> {
+    pub fn new(payer: Option<Address>, pay_to: &str, claim: Address, price: u64) -> Option<Terms> {
         if price == 0 {
             return None;
         }
         let receiver = parse_address(pay_to.to_ascii_lowercase().as_str())?;
-        Some(Terms { door, pay_to: pay_to.to_string(), receiver, claim, price })
+        Some(Terms { payer, pay_to: pay_to.to_string(), receiver, claim, price })
     }
 }
 
@@ -397,7 +472,7 @@ pub fn requirements(terms: &Terms) -> Json {
 }
 
 /// Whether `accepted` has each member that is wanted, with the same value, and no other. Its `extra` may have more.
-fn agrees(accepted: &Json, wanted: &Json) -> bool {
+pub fn agrees(accepted: &Json, wanted: &Json) -> bool {
     let (Json::Obj(given), Json::Obj(members)) = (accepted, wanted) else { return false; };
     for (name, _) in given {
         if get(wanted, name.as_str()).is_none() {
@@ -492,9 +567,9 @@ pub enum Refusal {
     Claimer,
     Token,
     Delay,
-    /// Somebody other than the door pays, or signs the vouchers of this channel.
+    /// Somebody other than the only payer pays, or signs the vouchers of this channel.
     Payer,
-    /// The door did not sign this voucher.
+    /// The only payer did not sign this voucher.
     Signature,
     /// The channel does not hold that much.
     Balance,
@@ -540,16 +615,19 @@ pub fn judge(terms: &Terms, payment: &Payment, standing: Option<Standing>, seen:
     if config.withdraw_delay != WITHDRAW_DELAY {
         return Err(Refusal::Delay);
     }
-    if config.payer != terms.door || config.payer_authorizer != terms.door {
-        return Err(Refusal::Payer);
-    }
-    match voucher_signer(&id, payment.signed, payment.signature.as_str()) {
-        Some(signer) if signer == terms.door => {}
-        _ => return Err(Refusal::Signature),
+    if let Some(payer) = terms.payer {
+        if config.payer != payer || config.payer_authorizer != payer {
+            return Err(Refusal::Payer);
+        }
+        match voucher_signer(&id, payment.signed, payment.signature.as_str()) {
+            Some(signer) if signer == payer => {}
+            _ => return Err(Refusal::Signature),
+        }
     }
     let numbers = match (seen, standing, payment.kind) {
         (Some(it), _, _) => it.numbers,
-        (None, Some(it), Kind::Voucher) if is_fresh(it.synced_at, now) => it.numbers,
+        // Of one whom anyone may pay the facilitator is asked each time. It also says who signed: a wallet that is a contract signs in its own way.
+        (None, Some(it), Kind::Voucher) if terms.payer.is_some() && is_fresh(it.synced_at, now) => it.numbers,
         _ => return Ok(Verdict::Ask),
     };
     // Before a deposit is settled the chain does not count it.
@@ -583,4 +661,9 @@ pub fn because(charge: Charge) -> Refusal {
         Charge::BelowClaimed => Refusal::Claimed,
         _ => Refusal::Amount,
     }
+}
+
+/// A number that is over 2^53 - 1 is written as that. None here is, nor any time.
+pub fn number(n: u64) -> Json {
+    members::number(n).unwrap_or(Json::Int(9007199254740991))
 }

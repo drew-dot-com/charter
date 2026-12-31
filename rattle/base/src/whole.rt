@@ -1,0 +1,187 @@
+//! A file that holds one JSON value and is replaced whole, and what a service remembers of it, so that a file that would not change is not written, and a failed write
+//! can be put back. `Records` of the host and the stores of the door are made of these.
+//!
+//! One writer for each file, as in store.rt. No contract speaks of any of this.
+
+use std::io::{self, ErrorKind};
+
+use super::json::{self, Json};
+use super::members::whole_pairs;
+use super::store::{self, Ready};
+
+/// Why `change` saved nothing. The two are one error, so that a caller who writes `?` or `is_ok()` never takes a refusal for a success.
+#[derive(Drop)]
+pub enum Unsaved<E> {
+    /// The function gave this error of its own.
+    Declined(E),
+    /// The files could not be written.
+    Unwritten(io::Error),
+}
+
+/// One of the files.
+#[derive(Drop, Clone)]
+pub struct Kept {
+    path: String,
+    /// What it holds, as this service writes it. None after a write that failed, when it is not known.
+    text: Option<Vec<u8>>,
+    /// Its bytes, when it was last read or written.
+    pub length: usize,
+}
+
+impl Kept {
+    /// The file, and what it holds. The caller has to say so with `holds`, once it has read the records.
+    #[unconfined]
+    pub fn open(data_dir: &str, name: &str) -> Result<(Kept, Option<Json>), String> {
+        let mut path = data_dir.trim_end_matches('/').to_string();
+        path.push('/');
+        path.push_str(name);
+        let held = match load(path.as_str()) {
+            Ok(held) => held,
+            Err(error) => return Err(cannot(name, match error.kind() {
+                ErrorKind::InvalidData => "it is not JSON",
+                ErrorKind::FileTooLarge => "it is over 64 MiB",
+                ErrorKind::PermissionDenied => "permission denied",
+                ErrorKind::IsADirectory => "it is a folder",
+                _ => "reading it failed",
+            })),
+        };
+        Ok((Kept { path, text: None, length: 0 }, held))
+    }
+
+    /// The text of what was read, as this service writes it. A file that is not there is then not made before there is something to write.
+    pub fn holds(&mut self, text: io::Result<Vec<u8>>) {
+        if let Ok(text) = text {
+            self.length = text.len();
+            self.text = Some(text);
+        }
+    }
+
+    /// Whether it is known what the file holds. If not, it is to be written with the next change.
+    pub fn is_known(&self) -> bool {
+        self.text.is_some()
+    }
+
+    /// Has it written with the next change, whatever that changes.
+    pub fn forget(&mut self) {
+        self.text = None;
+    }
+
+    fn has(&self, next: &[u8]) -> bool {
+        match &self.text {
+            Some(text) => text.as_slice() == next,
+            None => false,
+        }
+    }
+
+    /// Writes the file, unless it holds this already. After an error it holds what it did, if it could be put back.
+    #[unconfined]
+    pub fn replace(&mut self, next: Vec<u8>) -> io::Result<()> {
+        let before = std::mem::replace(&mut self.text, None);
+        if let Some(text) = &before {
+            if text.as_slice() == next.as_slice() {
+                self.text = before;
+                return Ok(());
+            }
+        }
+        if let Err(error) = store::replace(self.path.as_str(), next.as_slice()) {
+            // Only the last step of it can fail with the new file in place. That is rare, and to write the old one again does no harm.
+            if let Some(text) = before {
+                if store::replace(self.path.as_str(), text.as_slice()).is_ok() {
+                    self.text = Some(text);
+                }
+            }
+            return Err(error);
+        }
+        self.length = next.len();
+        self.text = Some(next);
+        Ok(())
+    }
+}
+
+/// A file, and what it is to hold from now on.
+#[derive(Drop)]
+pub struct Step<'a> {
+    pub file: &'a mut Kept,
+    pub next: Vec<u8>,
+}
+
+/// Replaces several files, those whose text would not change left out, or none of them: **after an error each file holds what it did**, but for a disk that refuses twice (below). All that needs room on the disk is
+/// written before the first is put in its place, and then `between` is called, which may write something of its own: if that is an error, so is this.
+///
+/// They are put in their order, one after another, so a process that is stopped meanwhile leaves the first ones new and the others old. Only a rename or the sync of a folder
+/// can fail once one is new. Then the old texts are written back in reverse. **If a file that has its new text does not take the old one, those that were put before it are left new too.** So what holds for a
+/// process that is stopped holds here as well: a file is new only if all before it are. Each file that is not back is written the next time, whatever is to be in it (`is_known`).
+#[unconfined]
+pub fn replace_all<'a, F: FnOnce() -> io::Result<()> + Unconditional + Drop>(steps: Vec<Step<'a>>, between: F) -> io::Result<()> {
+    let mut all: Vec<(Step<'a>, Ready)> = Vec::new();
+    let mut trouble: Option<io::Error> = None;
+    for step in steps {
+        if trouble.is_some() || step.file.has(step.next.as_slice()) {
+            continue;
+        }
+        match store::prepare(step.file.path.as_str(), step.next.as_slice()) {
+            Ok(ready) => all.push((step, ready)),
+            Err(error) => trouble = Some(error),
+        }
+    }
+    if trouble.is_none() {
+        trouble = between().err();
+    }
+    // Each with its old text, and whether it has the new one.
+    let mut put: Vec<(&'a mut Kept, Option<Vec<u8>>, bool)> = Vec::new();
+    for (step, ready) in all {
+        if trouble.is_some() {
+            ready.discard();
+            continue;
+        }
+        let Step { file, next } = step;
+        let before = std::mem::replace(&mut file.text, None);
+        let mut is_new = true;
+        match ready.place() {
+            Ok(()) => {
+                file.length = next.len();
+                file.text = Some(next);
+            }
+            Err((error, is_there)) => {
+                trouble = Some(error);
+                is_new = is_there;
+            }
+        }
+        put.push((file, before, is_new));
+    }
+    let Some(error) = trouble else { return Ok(()); };
+    let mut is_stuck = false;
+    while let Some((file, before, is_new)) = put.pop() {
+        file.text = None;
+        if is_stuck {
+            continue;
+        }
+        if let Some(text) = before {
+            if store::replace(file.path.as_str(), text.as_slice()).is_ok() {
+                file.length = text.len();
+                file.text = Some(text);
+            }
+        }
+        is_stuck = is_new && file.text.is_none();
+    }
+    Err(error)
+}
+
+/// As `store::load`, but that it takes half of a surrogate pair (`whole_pairs`).
+#[unconfined]
+pub fn load(path: &str) -> io::Result<Option<Json>> {
+    let Some(bytes) = store::load_bytes(path)? else { return Ok(None); };
+    match json::read(whole_pairs(bytes.as_slice()).as_slice()) {
+        Ok(v) => Ok(Some(v)),
+        Err(_) => Err(io::Error::from(ErrorKind::InvalidData)),
+    }
+}
+
+/// The error of a start.
+pub fn cannot(name: &str, why: &str) -> String {
+    let mut out = "can't read ".to_string();
+    out.push_str(name);
+    out.push_str(" in CHARTER_DATA_DIR: ");
+    out.push_str(why);
+    out
+}

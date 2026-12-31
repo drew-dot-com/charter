@@ -13,13 +13,13 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use crate::base::base64;
 use crate::base::json::Json;
+use crate::base::members::{add, is_hex, text};
 use crate::base::sha256::{hex, sha256};
 use crate::config::{self, Config, Home, LARGEST};
 use crate::docker::{self, DockerBad};
 use crate::kept::HomeRecord;
 use crate::lease::{Job, Lease, arg, is_home_image};
-use crate::offer::{add, number, text};
-use crate::shapes::is_hex;
+use crate::offer::number;
 
 /// The most bytes of `result.json`: 8 MiB.
 const LONGEST_OUTPUT: u64 = 8388608;

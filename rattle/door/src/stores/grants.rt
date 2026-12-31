@@ -1,0 +1,406 @@
+//! The grants: `grants.jsonl`, as `GrantStore` in src/door/grants.ts has it. The fund, a program of its own, approves them and pays their hours, and says through the door what it paid. What a pitch may be, and who sees what of a grant, is not here.
+
+use std::io;
+
+use super::log::{self, Contents, Entry, Kind, Log};
+use super::order::Order;
+use super::{Refused, hash_of, is_token};
+use crate::base::json::Json;
+use crate::base::members::{Members, add, add_number, add_text, count, name, named, needed, number, object, string, take, text, texts};
+use crate::base::whole::Unsaved;
+use crate::ledger::shown;
+
+pub const GRANTS: Kind = Kind { file: "grants.jsonl", id: "grantId", is_shared: false };
+
+/// The members that this door knows.
+const NAMES: [&str; 18] = [
+    "grantId", "state", "name", "link", "image", "sshKeys", "homeId", "pitch", "foundVia", "tokenHash", "createdAt", "decidedAt", "summary", "reason", "leaseId", "paidHours", "renewedByGrantee", "updatedAt",
+];
+/// Those of a new one, in their order.
+const FIRST: [&str; 14] = ["grantId", "state", "name", "link", "image", "sshKeys", "homeId", "pitch", "foundVia", "tokenHash", "createdAt", "paidHours", "renewedByGrantee", "updatedAt"];
+
+/// How long the text of a pitch is kept.
+const PITCH_KEEP_MS: u64 = 2592000000;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Queued,
+    Declined,
+    ApprovedWaiting,
+    Active,
+    Completed,
+    EndedEarly,
+    Stopped,
+    Expired,
+}
+
+const STATES: [(&str, State); 8] = [
+    ("queued", State::Queued),
+    ("declined", State::Declined),
+    ("approved_waiting", State::ApprovedWaiting),
+    ("active", State::Active),
+    ("completed", State::Completed),
+    ("ended_early", State::EndedEarly),
+    ("stopped", State::Stopped),
+    ("expired", State::Expired),
+];
+
+pub fn state_of(word: &str) -> Option<State> {
+    named(&STATES, word)
+}
+
+pub fn state_name(it: State) -> &'static str {
+    match it {
+        State::Queued => "queued",
+        State::Declined => "declined",
+        State::ApprovedWaiting => "approved_waiting",
+        State::Active => "active",
+        State::Completed => "completed",
+        State::EndedEarly => "ended_early",
+        State::Stopped => "stopped",
+        State::Expired => "expired",
+    }
+}
+
+/// `ALLOWED_MOVES`, and to stay.
+fn may_move(from: State, to: State) -> bool {
+    from == to || match from {
+        State::Queued => matches!(to, State::Declined | State::ApprovedWaiting),
+        State::ApprovedWaiting => matches!(to, State::Active | State::Expired | State::Stopped | State::EndedEarly),
+        State::Active => matches!(to, State::Completed | State::EndedEarly | State::Stopped),
+        _ => false,
+    }
+}
+
+/// What a home on a grant may have of the web.
+#[derive(Clone, Copy)]
+pub enum Web {
+    /// The grantee has paid an hour of their own.
+    On,
+    /// Files only.
+    Static,
+}
+
+#[derive(Drop, Clone)]
+pub struct Grant {
+    pub grant_id: String,
+    pub state: State,
+    pub name: String,
+    pub link: Option<String>,
+    pub image: String,
+    pub ssh_keys: Vec<String>,
+    pub home_id: String,
+    /// Dropped 30 days after `created_at`.
+    pub pitch: Option<String>,
+    /// Never public.
+    pub found_via: Option<String>,
+    pub token_hash: String,
+    pub created_at: u64,
+    pub decided_at: Option<u64>,
+    pub summary: Option<String>,
+    pub reason: Option<String>,
+    pub lease_id: Option<String>,
+    /// What the fund says that it paid.
+    pub paid_hours: u64,
+    pub is_renewed: bool,
+    pub updated_at: u64,
+    pub other: Members,
+    order: Order,
+}
+
+/// What a new grant begins with.
+#[derive(Drop)]
+pub struct NewGrant {
+    pub grant_id: String,
+    pub name: String,
+    pub link: Option<String>,
+    pub image: String,
+    pub ssh_keys: Vec<String>,
+    pub home_id: String,
+    pub pitch: String,
+    pub found_via: Option<String>,
+}
+
+/// What the fund changes. What is None stays.
+#[derive(Drop)]
+pub struct Patch {
+    pub state: Option<State>,
+    pub summary: Option<String>,
+    pub reason: Option<String>,
+    pub lease_id: Option<String>,
+    pub paid_hours: Option<u64>,
+    pub is_renewed: Option<bool>,
+    pub decided_at: Option<u64>,
+    /// The names of its members, in the order in which the fund said them. Only the order counts here.
+    pub said: Vec<String>,
+}
+
+/// Every text of a list.
+pub fn strings(from: &mut Members, wanted: &str) -> Result<Vec<String>, String> {
+    let Some(Json::Arr(items)) = take(from, wanted) else { return Err(wanted.to_string()); };
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        let Json::Str(it) = item else { return Err(wanted.to_string()); };
+        out.push(it);
+    }
+    Ok(out)
+}
+
+impl Entry for Grant {
+    fn read(v: Json) -> Result<Grant, String> {
+        let mut from = object(v, "form")?;
+        let order = Order::of(&NAMES, &from);
+        Ok(Grant {
+            grant_id: needed(string(&mut from, "grantId")?, "grantId")?,
+            state: needed(state_of(needed(string(&mut from, "state")?, "state")?.as_str()), "state")?,
+            name: needed(string(&mut from, "name")?, "name")?,
+            link: string(&mut from, "link")?,
+            image: needed(string(&mut from, "image")?, "image")?,
+            ssh_keys: strings(&mut from, "sshKeys")?,
+            home_id: needed(string(&mut from, "homeId")?, "homeId")?,
+            pitch: string(&mut from, "pitch")?,
+            found_via: string(&mut from, "foundVia")?,
+            token_hash: needed(string(&mut from, "tokenHash")?, "tokenHash")?,
+            created_at: needed(count(&mut from, "createdAt")?, "createdAt")?,
+            decided_at: count(&mut from, "decidedAt")?,
+            summary: string(&mut from, "summary")?,
+            reason: string(&mut from, "reason")?,
+            lease_id: string(&mut from, "leaseId")?,
+            paid_hours: needed(count(&mut from, "paidHours")?, "paidHours")?,
+            is_renewed: match take(&mut from, "renewedByGrantee") {
+                Some(Json::Bool(it)) => it,
+                _ => return Err("renewedByGrantee".to_string()),
+            },
+            updated_at: needed(count(&mut from, "updatedAt")?, "updatedAt")?,
+            other: from,
+            order,
+        })
+    }
+
+    fn json(&self) -> Option<Json> {
+        let mut out: Members = Vec::new();
+        add(&mut out, "grantId", text(&self.grant_id));
+        add(&mut out, "state", name(state_name(self.state)));
+        add(&mut out, "name", text(&self.name));
+        add_text(&mut out, "link", &self.link);
+        add(&mut out, "image", text(&self.image));
+        add(&mut out, "sshKeys", texts(self.ssh_keys.as_slice()));
+        add(&mut out, "homeId", text(&self.home_id));
+        add_text(&mut out, "pitch", &self.pitch);
+        add_text(&mut out, "foundVia", &self.found_via);
+        add(&mut out, "tokenHash", text(&self.token_hash));
+        add(&mut out, "createdAt", number(self.created_at)?);
+        add_number(&mut out, "decidedAt", self.decided_at)?;
+        add_text(&mut out, "summary", &self.summary);
+        add_text(&mut out, "reason", &self.reason);
+        add_text(&mut out, "leaseId", &self.lease_id);
+        add(&mut out, "paidHours", number(self.paid_hours)?);
+        add(&mut out, "renewedByGrantee", Json::Bool(self.is_renewed));
+        add(&mut out, "updatedAt", number(self.updated_at)?);
+        Some(self.order.laid(&NAMES, out, &self.other))
+    }
+
+    fn id(&self) -> &str {
+        self.grant_id.as_str()
+    }
+}
+
+/// `contents.all()` has every grant and `contents.get(id)` one.
+impl Contents<Grant> {
+    pub fn queued(&self) -> Vec<&Grant> {
+        let mut out: Vec<&Grant> = Vec::new();
+        for g in self.all() {
+            if g.state == State::Queued {
+                out.push(g);
+            }
+        }
+        out
+    }
+
+    /// Whether a grant on this home has left the queue for `approved_waiting`, or gone on from there.
+    pub fn home_id_granted(&self, home_id: &str) -> bool {
+        self.has(home_id, |state| !matches!(state, State::Queued | State::Declined))
+    }
+
+    /// Whether the fund pays this home now.
+    pub fn home_id_paid(&self, home_id: &str) -> bool {
+        self.has(home_id, |state| state == State::Active)
+    }
+
+    /// Whether a grant on this home is approved or being paid.
+    pub fn home_id_on_grant(&self, home_id: &str) -> bool {
+        self.has(home_id, is_live)
+    }
+
+    fn has<F: Fn(State) -> bool + Unconditional + Drop>(&self, home_id: &str, which: F) -> bool {
+        for g in self.all() {
+            if g.home_id.as_str() == home_id && which(g.state) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// What a home on a grant may have of the web. None for one that no grant has a say over.
+    pub fn grant_web(&self, home_id: &str) -> Option<Web> {
+        let (mut live, mut waiting, mut renewed) = (false, false, false);
+        for g in self.all() {
+            if g.home_id.as_str() == home_id {
+                live = live || is_live(g.state);
+                waiting = waiting || (is_live(g.state) && !g.is_renewed);
+                renewed = renewed || g.is_renewed;
+            }
+        }
+        match (live, waiting, renewed) {
+            (true, true, _) => Some(Web::Static),
+            (true, false, _) | (false, _, true) => Some(Web::On),
+            _ => None,
+        }
+    }
+
+    pub fn token_ok(&self, id: &str, token: &str) -> bool {
+        match self.get(id) {
+            Some(g) => is_token(token, g.token_hash.as_str()),
+            None => false,
+        }
+    }
+
+    /// Adds a pitch to the queue. Its owner is whoever has the token.
+    pub fn add(&mut self, new: NewGrant, token: &str, now: u64) {
+        self.put(Grant {
+            grant_id: new.grant_id,
+            state: State::Queued,
+            name: new.name,
+            link: new.link,
+            image: new.image,
+            ssh_keys: new.ssh_keys,
+            home_id: new.home_id,
+            pitch: Some(new.pitch),
+            found_via: new.found_via,
+            token_hash: hash_of(token),
+            created_at: now,
+            decided_at: None,
+            summary: None,
+            reason: None,
+            lease_id: None,
+            paid_hours: 0,
+            is_renewed: false,
+            updated_at: now,
+            other: Vec::new(),
+            order: Order::new(&NAMES, &FIRST),
+        });
+    }
+
+    /// Whatever the patch says of the hours is written, also fewer than before, as in TypeScript: only the fund, which paid them, may say it.
+    pub fn update(&mut self, id: &str, patch: Patch, now: u64) -> Result<(), Refused> {
+        match (self.get(id), patch.state) {
+            (None, _) => return Err(Refused::Unknown),
+            (Some(g), Some(to)) if !may_move(g.state, to) => return Err(Refused::BadMove),
+            _ => {}
+        }
+        let Some(g) = self.edit(id) else { return Err(Refused::Unknown); };
+        if let Some(it) = patch.state {
+            g.state = it;
+        }
+        if let Some(it) = patch.paid_hours {
+            g.paid_hours = it;
+        }
+        if let Some(it) = patch.is_renewed {
+            g.is_renewed = it;
+        }
+        if patch.summary.is_some() {
+            g.summary = patch.summary;
+        }
+        if patch.reason.is_some() {
+            g.reason = patch.reason;
+        }
+        if patch.lease_id.is_some() {
+            g.lease_id = patch.lease_id;
+        }
+        if patch.decided_at.is_some() {
+            g.decided_at = patch.decided_at;
+        }
+        g.updated_at = now;
+        for name in &patch.said {
+            g.order.add(&NAMES, name.as_str());
+        }
+        for (name, is_there) in [("decidedAt", g.decided_at.is_some()), ("summary", g.summary.is_some()), ("reason", g.reason.is_some()), ("leaseId", g.lease_id.is_some())] {
+            if is_there {
+                g.order.add(&NAMES, name);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn is_live(state: State) -> bool {
+    matches!(state, State::ApprovedWaiting | State::Active)
+}
+
+#[derive(Drop)]
+pub struct Grants(Log<Grant>);
+
+impl Grants {
+    /// As `Log::alert_length`.
+    pub fn alert_length(&self) -> Option<usize> {
+        self.0.alert_length()
+    }
+
+    #[unconfined]
+    pub fn open(data_dir: &str) -> Result<Grants, String> {
+        Ok(Grants(Log::open(data_dir, GRANTS)?))
+    }
+
+    /// The file has one writer, so this is never an error.
+    #[unconfined]
+    pub fn with<R: Drop, F: FnOnce(&Contents<Grant>) -> R + Unconditional + Drop>(&self, f: F) -> io::Result<R> {
+        self.0.with(f)
+    }
+
+    #[unconfined]
+    pub fn change<R: Drop, E: Drop, F: FnOnce(&mut Contents<Grant>) -> Result<R, E> + Unconditional + Drop>(&self, f: F) -> Result<R, Unsaved<E>> {
+        self.0.change(f)
+    }
+
+    /// Takes the text out of each pitch that is over 30 days old, and the key lines out of those of them that were declined, and off the disk. The home's id stays. At the start and every hour.
+    #[unconfined]
+    pub fn drop_old_pitches(&self, now: u64) -> io::Result<()> {
+        self.0.change_whole(|c| {
+            let mut old: Vec<String> = Vec::new();
+            for g in c.all() {
+                if g.created_at < now.saturating_sub(PITCH_KEEP_MS) && (g.pitch.is_some() || has_old_keys(g)) {
+                    old.push(g.grant_id.clone());
+                }
+            }
+            for id in old {
+                if let Some(g) = c.edit(id.as_str()) {
+                    g.pitch = None;
+                    if has_old_keys(g) {
+                        g.ssh_keys = Vec::new();
+                    }
+                }
+            }
+        })
+    }
+}
+
+/// Nobody needs the keys of one that was declined.
+fn has_old_keys(g: &Grant) -> bool {
+    g.state == State::Declined && g.ssh_keys.len() > 0
+}
+
+#[unconfined]
+pub fn look(data_dir: &str) -> Result<Option<Members>, String> {
+    log::look(data_dir, GRANTS, |all: &[Grant]| {
+        let (mut live, mut queued, mut hours, mut pitches): (u64, u64, u64, u64) = (0, 0, 0, 0);
+        for g in all {
+            hours = hours.saturating_add(g.paid_hours);
+            for (is_so, n) in [(is_live(g.state), &mut live), (g.state == State::Queued, &mut queued), (g.pitch.is_some(), &mut pitches)] {
+                if is_so {
+                    *n = n.saturating_add(1);
+                }
+            }
+        }
+        shown(&[("queued", queued), ("live", live), ("paidHours", hours), ("withPitch", pitches)])
+    })
+}

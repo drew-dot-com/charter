@@ -1,0 +1,230 @@
+//! What anybody may read who has the id of a lease, and what a referrer earned: `GET /v1/leases/:id`, its output, and `GET /v1/referrals/:address` of src/door/server.ts. No contract speaks of any of this: src/rattle-door/leases.test.ts asks both doors.
+
+use crate::access::clean;
+use crate::base::framed::{ERRORS, write_all};
+use crate::base::http::server::Answer;
+use crate::base::json::{Json, get};
+use crate::base::members::{Members, add, is_hex, name, text};
+use crate::base::signer::parse_address;
+use crate::config::{Mode, digits};
+use crate::door::Door;
+use crate::host_api::Bad;
+use crate::keys::OptinKind;
+use crate::offer::{Offer, safe};
+use crate::offers::{amount, public_offer, share_of};
+use crate::paid_time::{Record, put};
+use crate::reqlog::now;
+use crate::routes::{Asked, not_found};
+use crate::statuses::{fetch_part, read};
+use crate::stores::allowances;
+use crate::stores::codes::Subject;
+use crate::stores::grants;
+use crate::stores::papers::{MOST_PARTS, part_json, stored_part};
+
+/// How many payouts a referrer sees.
+const PAYOUTS: usize = 50;
+const NOBODY: &str = "0x0000000000000000000000000000000000000000";
+
+/// The id of a lease of this door, from the third part of the path.
+#[unconfined]
+pub fn known<'a>(door: &Door, asked: &'a Asked) -> Option<&'a str> {
+    let id = asked.part(2);
+    if is_hex(id, 32) && door.books.ledger.with(|books| books.lease(id).is_some()) { Some(id) } else { None }
+}
+
+/// For a free read that failed. A host's own 404 and 409 are passed on.
+pub fn failed(why: Bad) -> Answer {
+    match why {
+        Bad::Capacity => Answer::error(503, "capacity"),
+        Bad::Budget => Answer::error(429, "rate_limited"),
+        Bad::Refused { status, word, .. } => said(if status == 404 || status == 409 { status } else { 502 }, word),
+        Bad::BadAnswer => Answer::error(502, "bad_host_answer"),
+        Bad::Timeout => Answer::error(502, "host_timeout"),
+        Bad::Unreachable | Bad::NotAsked { .. } | Bad::NoAddress { .. } | Bad::Unsaved => Answer::error(502, "host_unreachable"),
+    }
+}
+
+fn said(status: u16, word: String) -> Answer {
+    let mut out: Members = Vec::new();
+    add(&mut out, "error", Json::Str(word));
+    Answer::json(status, &Json::Obj(out))
+}
+
+/// Of the ledger, what is shown with a lease.
+#[derive(Drop)]
+struct Facts {
+    record: Record,
+    is_stopped: bool,
+    fee: u64,
+    offer: Offer,
+    home_id: Option<String>,
+}
+
+/// `GET /v1/leases/:id`.
+#[unconfined]
+pub fn lease(door: &Door, asked: &Asked) -> Answer {
+    let Some(id) = known(door, asked) else { return not_found(); };
+    let mut seat = None;
+    let it = match read(door, id, &mut seat) {
+        Ok(it) => it,
+        Err(why) => return failed(why),
+    };
+    // The key program may take long too, and that is not the host's place to pay for.
+    drop(seat);
+    // After the call, since it may have taken long.
+    let facts = door.books.ledger.with(|books| {
+        let it = books.lease(id)?;
+        Some(Facts { record: Record::of(it)?, is_stopped: it.is_stopped, fee: it.fee.unwrap_or(0), offer: it.offer.offer()?.clone(), home_id: it.home_id.clone() })
+    });
+    let (Some(lease), Some(facts), Some(now)) = (it.lease(), facts, now()) else { return failed(Bad::Unreachable); };
+    let is_paying = facts.record.is_paying(&lease);
+    // The rule is a part of this door, so there is nothing to compare it with. In charge or not differs only in a time that it can't give.
+    if matches!(door.config.core.floor, Mode::On) && !facts.record.is_known(&lease, now) {
+        return Answer::error(503, "retry_later");
+    }
+    let lease = facts.record.shown(lease, now);
+    let access = get(&lease, "access").map(|it| clean(it));
+    let mut lease: Members = match lease {
+        Json::Obj(members) => members,
+        _ => Vec::new(),
+    };
+    if let Some(access) = access {
+        put(&mut lease, "access", access);
+    }
+
+    let mut out: Members = Vec::new();
+    add(&mut out, "lease", Json::Obj(lease));
+    add(&mut out, "stopped", Json::Bool(facts.is_stopped));
+    if is_paying {
+        // By the door's own record, and not the host's word.
+        add(&mut out, "paidAtLeast", facts.record.at_least(now));
+    }
+    match paid_by(door, id, facts.home_id.as_ref(), now) {
+        Ok(Some(who)) => add(&mut out, "paidBy", name(who)),
+        Ok(None) => {}
+        Err(()) => return failed(Bad::Unreachable),
+    }
+    let (offer, fee) = (&facts.offer, facts.fee);
+    let share = share_of(&door.config, offer, fee);
+    let offer = door.books.registry.with(|hosts| public_offer(offer, hosts.host(offer.host_id.as_str()), fee, false, share, door.config.can_sleep));
+    add(&mut out, "offer", Json::Obj(offer));
+    if let Some(social) = social(door, OptinKind::Lease, Subject::Lease, id) {
+        add(&mut out, "social", social);
+    }
+    Answer::json(200, &Json::Obj(out))
+}
+
+/// Who pays the lease besides its renter: a grant that pays it or its home, or an allowance that pays its home. One that is short or spent may stop, so it is not named. An error is one of the records.
+#[unconfined]
+pub fn paid_by(door: &Door, id: &str, home_id: Option<&String>, now: u64) -> Result<Option<&'static str>, ()> {
+    let has_grant = door.grants.with(|grants| {
+        grants.all().iter().any(|it| it.state == grants::State::Active && (it.lease_id.as_ref().is_some_and(|it| it.as_str() == id) || home_id.is_some_and(|home| home.as_str() == it.home_id.as_str())))
+    }).map_err(|_| ())?;
+    if has_grant {
+        return Ok(Some("grant"));
+    }
+    let Some(home_id) = home_id else { return Ok(None); };
+    if door.allow_token.is_none() || door.config.allow_address.is_none() {
+        return Ok(None);
+    }
+    // It changes something: an old one that still waits expires.
+    let has_allowance = door.allowances.change(|all| {
+        Ok::<bool, ()>(all.claimed_for_home(home_id.as_str(), now).is_some_and(|it| matches!(it.state, allowances::State::Approved | allowances::State::Active)))
+    }).map_err(|_| ())?;
+    Ok(if has_allowance { Some("allowance") } else { None })
+}
+
+/// The code by which whoever has the whole id may agree to be named. None if this door shows none, or the key program does not say it now.
+#[unconfined]
+pub fn social(door: &Door, kind: OptinKind, subject: Subject, id: &str) -> Option<Json> {
+    let (codes, handle) = (door.codes.as_ref()?, door.config.social_handle.as_ref()?);
+    let code = door.keys.optin(kind, id).ok()?;
+    if codes.note(subject, id, code.as_str()).is_err() {
+        let _ = write_all(ERRORS, b"charter-door: the hash of an opt-in code can't be written to optin-codes.jsonl\n");
+    }
+    let mut post = "@".to_string();
+    post.push_str(handle.as_str());
+    post.push(' ');
+    post.push_str(code.as_str());
+    let mut how = "Optional. Charter's X account @".to_string();
+    how.push_str(handle.as_str());
+    how.push_str(" names nobody who has not asked. To be named by your X handle in its posts, post the text in \"post\" from your X account. To undo it, post the same text with the word stop. The code is secret until you post it, and it locks to the first account that posts it.");
+    let mut out: Members = Vec::new();
+    add(&mut out, "optinCode", Json::Str(code));
+    add(&mut out, "post", Json::Str(post));
+    add(&mut out, "how", Json::Str(how));
+    Some(Json::Obj(out))
+}
+
+/// `GET /v1/leases/:id/output/:part`.
+#[unconfined]
+pub fn output(door: &Door, asked: &Asked) -> Answer {
+    let Some(part) = digits(asked.part(4)).filter(|it| *it < MOST_PARTS) else { return not_found(); };
+    let Some(id) = known(door, asked) else { return not_found(); };
+    let kept = match stored_part(door.config.data_dir.as_str(), id, part) {
+        Ok(it) => it,
+        Err(_) => return failed(Bad::Unreachable),
+    };
+    let it = match kept {
+        Some(it) => it,
+        None => {
+            // One place for both calls, so that a read is not spent for nothing.
+            let mut seat = None;
+            let lease = match read(door, id, &mut seat) {
+                Ok(it) => it.lease(),
+                Err(why) => return failed(why),
+            };
+            let parts = lease.and_then(|it| get(&it, "outputParts").and_then(|it| safe(it)));
+            let Some(parts) = parts.filter(|it| *it >= 1 && *it <= MOST_PARTS && part < *it) else { return not_found(); };
+            match fetch_part(door, id, part, parts, &mut seat) {
+                Ok(it) => it,
+                Err(why) => return failed(why),
+            }
+        }
+    };
+    match part_json(&it) {
+        Some(it) => Answer::json(200, &it),
+        None => Answer::error(500, "internal"),
+    }
+}
+
+/// `GET /v1/referrals/:address`. That payouts are held is said, and never why.
+#[unconfined]
+pub fn referral(door: &Door, asked: &Asked) -> Answer {
+    if !door.limits.gets.allows(asked.client.as_str(), asked.now) {
+        return Answer::error(429, "rate_limited");
+    }
+    let address = asked.part(2).to_ascii_lowercase();
+    let address = address.as_str();
+    if parse_address(asked.part(2)).is_none() || address == NOBODY {
+        return Answer::error(400, "bad_referral");
+    }
+    let Ok(sent) = door.payouts.sent_to(address, PAYOUTS) else { return Answer::error(500, "internal"); };
+    let mut out = door.books.referrals.with(|all| {
+        let (hours, earned, paid, is_held) = match all.get(address) {
+            Some(it) => (it.hours, it.earned, it.paid, it.held.is_some()),
+            None => (0, 0, 0, false),
+        };
+        let mut out: Members = Vec::new();
+        add(&mut out, "address", name(address));
+        add(&mut out, "bps", amount(door.config.referral.bps as u64));
+        add(&mut out, "hours", amount(hours));
+        add(&mut out, "earned", Json::Str(earned.to_string()));
+        add(&mut out, "paid", Json::Str(paid.to_string()));
+        add(&mut out, "owed", Json::Str(all.owed(address).to_string()));
+        add(&mut out, "held", Json::Bool(is_held));
+        out
+    });
+    let mut payouts: Vec<Json> = Vec::new();
+    for it in &sent {
+        let mut one: Members = Vec::new();
+        add(&mut one, "amount", text(&it.amount));
+        if let Some(tx) = &it.tx {
+            add(&mut one, "tx", text(tx));
+        }
+        add(&mut one, "at", amount(it.at));
+        payouts.push(Json::Obj(one));
+    }
+    add(&mut out, "payouts", Json::Arr(payouts));
+    Answer::json(200, &Json::Obj(out))
+}

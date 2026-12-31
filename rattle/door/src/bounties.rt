@@ -1,0 +1,519 @@
+//! What a bounty is, when it takes a claim, and what is shown of it: src/door/bounties.ts and src/door/recurring.ts, but for the records (stores/bounties.rt) and the routes (routes/bounties.rt). Which bounties there are, with all their numbers,
+//! is in `bounties.json`, which scripts/door-texts.ts writes from the code of the TypeScript door.
+//!
+//! **The door never says that a claim was paid.** A person does that beside it, and pays by hand.
+//!
+//! No contract speaks of any of this: src/rattle-door/bounties.test.ts compares it with those functions, and asks both doors.
+
+use std::collections::BTreeMap;
+
+use crate::base::json::{Json, get};
+use crate::base::members::{Members, add, count, name, needed, object, string, take, text};
+use crate::config::{Recurring, digits, is_address};
+use crate::jobs::{trimmed, units};
+use crate::lease::Lease;
+use crate::link;
+use crate::offers::amount;
+use crate::residents::interval_ms;
+use crate::stores::bounties::{Claim, State};
+
+const HOUR_MS: u64 = 3600000;
+const DAY_MS: u64 = 86400000;
+/// How long the bounties that pay once are open, all together.
+const OPEN_MS: u64 = 2592000000;
+/// Claims of one bounty that wait for a person.
+pub const MOST_PENDING: usize = 20;
+/// The paid hours that watching the door needs.
+pub const WATCH_HOURS: u64 = 168;
+const LEAST_REPORT: usize = 200;
+const LONGEST_REPORT: usize = 8000;
+const LONGEST_URL: usize = 200;
+const FILE: &str = "bounties.json";
+
+#[derive(Drop)]
+pub struct Bounty {
+    pub id: String,
+    title: String,
+    /// In micro-USDC.
+    pay: u64,
+    pub pay_micro: String,
+    summary: String,
+    proof: Vec<String>,
+    checks: String,
+    slots: u64,
+    pub again: Option<Again>,
+}
+
+/// Of a bounty that pays again each period.
+#[derive(Drop)]
+pub struct Again {
+    period_days: u64,
+    takers: u64,
+    periods: u64,
+    /// The most that it ever pays, in micro-USDC.
+    cap: u64,
+    pub least_hours: u64,
+    grace_hours: u64,
+}
+
+impl Again {
+    fn length(&self) -> u64 {
+        self.period_days.saturating_mul(DAY_MS)
+    }
+
+    fn grace(&self) -> u64 {
+        self.grace_hours.saturating_mul(HOUR_MS)
+    }
+}
+
+/// All bounties, and what is said of all.
+#[derive(Drop)]
+pub struct Board {
+    pub paid_from: String,
+    pub rules: String,
+    pub recurring_rules: String,
+    pub once: Vec<Bounty>,
+    pub recurring: Vec<Bounty>,
+}
+
+pub fn read_board(it: Json) -> Result<Board, String> {
+    let mut from = object(it, FILE)?;
+    let (mut once, mut recurring): (Vec<Bounty>, Vec<Bounty>) = (Vec::new(), Vec::new());
+    let Some(Json::Arr(items)) = take(&mut from, "bounties") else { return Err(FILE.to_string()); };
+    for item in items {
+        let it = read_bounty(item)?;
+        if it.again.is_some() { recurring.push(it) } else { once.push(it) }
+    }
+    Ok(Board {
+        paid_from: needed(string(&mut from, "paidFrom")?, FILE)?,
+        rules: needed(string(&mut from, "rules")?, FILE)?,
+        recurring_rules: needed(string(&mut from, "recurringRules")?, FILE)?,
+        once,
+        recurring,
+    })
+}
+
+pub fn read_bounty(it: Json) -> Result<Bounty, String> {
+    let wrong = || FILE.to_string();
+    let mut from = object(it, FILE)?;
+    let pay_micro = needed(string(&mut from, "payMicro")?, FILE)?;
+    let pay = digits(pay_micro.as_str()).filter(|it| *it > 0).ok_or(wrong())?;
+    let mut proof: Vec<String> = Vec::new();
+    let Some(Json::Arr(items)) = take(&mut from, "proof") else { return Err(wrong()); };
+    for item in items {
+        let Json::Str(it) = item else { return Err(wrong()); };
+        proof.push(it);
+    }
+    let again = match take(&mut from, "recurring") {
+        None => None,
+        Some(it) => {
+            let mut from = object(it, FILE)?;
+            let mut of = |name: &str| -> Result<u64, String> { needed(count(&mut from, name)?.filter(|it| *it > 0), FILE) };
+            let (period_days, takers, periods, least_hours, grace_hours) = (of("periodDays")?, of("takersPerPeriod")?, of("maxPeriods")?, of("minPaidHours")?, of("claimGraceHours")?);
+            let cap = needed(string(&mut from, "capMicro")?.and_then(|it| digits(it.as_str())), FILE)?;
+            Some(Again { period_days, takers, periods, cap, least_hours, grace_hours })
+        }
+    };
+    Ok(Bounty {
+        id: needed(string(&mut from, "id")?, FILE)?,
+        title: needed(string(&mut from, "title")?, FILE)?,
+        pay,
+        pay_micro,
+        summary: needed(string(&mut from, "summary")?, FILE)?,
+        proof,
+        checks: needed(string(&mut from, "checks")?, FILE)?,
+        slots: count(&mut from, "slots")?.unwrap_or(1),
+        again,
+    })
+}
+
+pub fn id_of(it: Recurring) -> &'static str {
+    match it {
+        Recurring::NetworkWeek => "network-week",
+        Recurring::WeeklyFault => "weekly-fault",
+    }
+}
+
+// ---- What a claim says
+
+/// The parts of a claim that are kept.
+#[derive(Drop, Clone)]
+pub struct Said {
+    /// In lower case.
+    pub wallet: String,
+    pub lease_id: String,
+    pub report: Option<String>,
+    pub url: Option<String>,
+    pub tx_hash: Option<String>,
+}
+
+/// `is_halved`: the report had half of a surrogate pair. The error is what is told.
+pub fn read_claim(bounty: &Bounty, body: Option<&Json>, is_halved: bool) -> Result<Said, &'static str> {
+    let Some(body) = body.filter(|it| matches!(it, Json::Obj(_))) else { return Err("body must be a JSON object"); };
+    let wallet = match get(body, "payoutWallet") {
+        Some(Json::Str(it)) if is_address(it.as_str()) => it.to_ascii_lowercase(),
+        _ => return Err("payoutWallet must be a 0x address on Base"),
+    };
+    let lease_id = match get(body, "leaseId") {
+        Some(Json::Str(it)) if is_low_hex(it.as_str(), 32) => it.clone(),
+        _ => return Err("leaseId must be the 32 hex character lease id the door gave you"),
+    };
+    let mut out = Said { wallet, lease_id, report: None, url: None, tx_hash: None };
+    if bounty.wants("report") {
+        out.report = match get(body, "report") {
+            Some(Json::Str(it)) if !is_halved && units(trimmed(it.as_str())) >= LEAST_REPORT && units(it.as_str()) <= LONGEST_REPORT => Some(it.clone()),
+            _ => return Err("report must be 200 to 8000 characters"),
+        };
+    }
+    if bounty.wants("url") {
+        let href = match get(body, "url") {
+            Some(Json::Str(it)) if units(it.as_str()) <= LONGEST_URL => link::href(it.as_str()).ok().filter(|it| it.len() <= LONGEST_URL),
+            _ => None,
+        };
+        if href.is_none() {
+            return Err("url must be an https URL of at most 200 characters");
+        }
+        out.url = href;
+    }
+    if bounty.wants("txHash") {
+        out.tx_hash = match get(body, "txHash") {
+            Some(Json::Str(it)) if it.strip_prefix("0x").is_some_and(|it| is_low_hex(it.to_ascii_lowercase().as_str(), 64)) => Some(it.to_ascii_lowercase()),
+            _ => return Err("txHash must be a 0x transaction hash on Base"),
+        };
+    }
+    Ok(out)
+}
+
+fn is_low_hex(text: &str, length: usize) -> bool {
+    text.len() == length && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+impl Bounty {
+    fn wants(&self, what: &str) -> bool {
+        self.proof.iter().any(|it| it.as_str() == what)
+    }
+}
+
+// ---- When a bounty takes a claim
+
+/// `open`, `taken`, `not_open` or `closed`, of a bounty that pays once. `claims` are all of this bounty.
+pub fn status_of(b: &Bounty, claims: &[&Claim], opens_at: u64, now: u64) -> &'static str {
+    if number_of(claims, State::Paid) >= b.slots {
+        "taken"
+    } else if now < opens_at {
+        "not_open"
+    } else if now >= closes_at(opens_at) {
+        "closed"
+    } else {
+        "open"
+    }
+}
+
+pub fn closes_at(opens_at: u64) -> u64 {
+    opens_at.saturating_add(OPEN_MS)
+}
+
+pub fn number_of(claims: &[&Claim], state: State) -> u64 {
+    claims.iter().filter(|it| it.state == state).count() as u64
+}
+
+#[derive(Clone, Copy)]
+pub struct Period {
+    /// 1 for the first.
+    pub number: u64,
+    pub start: u64,
+}
+
+fn period_at(b: &Again, start: u64, index: u64) -> Period {
+    let i = index.min(b.periods.saturating_sub(1));
+    Period { number: i.saturating_add(1), start: start.saturating_add(i.saturating_mul(b.length())) }
+}
+
+/// Which period a claim is for that comes now. None before the start, and after the last grace.
+pub fn claim_period(b: &Again, start: u64, now: u64) -> Option<Period> {
+    let end = start.saturating_add(b.periods.saturating_mul(b.length())).saturating_add(b.grace());
+    if now < start || now >= end {
+        return None;
+    }
+    let index = now.saturating_sub(start).saturating_sub(b.grace()).checked_div(b.length()).unwrap_or(0);
+    Some(period_at(b, start, index))
+}
+
+/// The end of the time of which the paid hours count.
+pub fn counted_to(b: &Again, period: Period, now: u64) -> u64 {
+    now.min(period.start.saturating_add(b.length()))
+}
+
+/// Whole hours between `from` and `to` that this wallet paid for the home. `settled` gives the hours of a lease that settled between two times: of a home that ever slept only those count, since sleep stretches its paid time.
+/// None if `settled` can't say.
+#[unconfined]
+pub fn paid_hours_between<F: Fn(&str, u64, u64) -> Option<u64> + Unconditional + Drop>(leases: &[Lease], home_id: &str, wallet: &str, from: u64, to: u64, settled: F) -> Option<u64> {
+    let mut ms: u64 = 0;
+    for it in leases {
+        if it.home_id.as_ref().is_none_or(|it| it.as_str() != home_id) || it.payer.as_ref().is_none_or(|it| it.to_ascii_lowercase().as_str() != wallet) {
+            continue;
+        }
+        let interval = interval_ms(it);
+        let bought = it.ticks_paid_by_renter.saturating_mul(interval);
+        let more = if it.has_slept {
+            settled(it.lease_id.as_str(), from, to)?.saturating_mul(interval)
+        } else {
+            let end = it.paid_through.unwrap_or(it.created_at.saturating_add(bought)).min(to);
+            end.saturating_sub(it.created_at.max(from))
+        };
+        ms = ms.saturating_add(bought.min(more));
+    }
+    Some(ms.min(to.saturating_sub(from)) / HOUR_MS)
+}
+
+/// Whether the address is at the web name of this home, whatever its domain.
+pub fn is_at_home(href: &str, home_id: &str) -> bool {
+    href.strip_prefix("https://h").and_then(|it| it.strip_prefix(home_id)).is_some_and(|it| it.starts_with('.'))
+}
+
+/// What was promised with a claim. A number that can't be read counts as more than there is.
+fn promised(b: &Bounty, c: &Claim) -> u64 {
+    match &c.pay_micro {
+        Some(it) => digits(it.as_str()).unwrap_or(u64::MAX),
+        None => b.pay,
+    }
+}
+
+/// Of those that were paid, or of those that are pending too.
+fn total(b: &Bounty, claims: &[&Claim], only_paid: bool) -> u64 {
+    let mut sum: u64 = 0;
+    for c in claims {
+        if if only_paid { is_paid(c.state) } else { is_live(c.state) } {
+            sum = sum.saturating_add(promised(b, c));
+        }
+    }
+    sum
+}
+
+fn is_live(state: State) -> bool {
+    state != State::Rejected
+}
+
+fn is_paid(state: State) -> bool {
+    state == State::Paid
+}
+
+/// Whether the period of a claim has any time in common with the one that starts then.
+fn is_of(b: &Again, c: &Claim, start: u64) -> bool {
+    c.period_start.is_some_and(|it| it.abs_diff(start) < b.length())
+}
+
+/// Why one more claim has no place beside those of this bounty that are pending or paid.
+pub fn no_place(bounty: &Bounty, b: &Again, claims: &[&Claim], period: Period, wallet: &str, home_id: &str) -> Option<&'static str> {
+    let mut same: u64 = 0;
+    // The other periods, by their starts.
+    let mut others: BTreeMap<Option<u64>, ()> = BTreeMap::new();
+    for c in claims {
+        if !is_live(c.state) {
+            continue;
+        }
+        if is_of(b, c, period.start) {
+            if c.payout_wallet.as_str() == wallet || c.home_id.as_ref().is_some_and(|it| it.as_str() == home_id) {
+                return Some("already_claimed");
+            }
+            same = same.saturating_add(1);
+        }
+        if c.period_start != Some(period.start) {
+            let _ = others.insert(c.period_start, ());
+        }
+    }
+    if period.number > b.periods || others.len() as u64 >= b.periods {
+        Some("closed")
+    } else if same >= b.takers {
+        Some("period_full")
+    } else if total(bounty, claims, false).saturating_add(bounty.pay) > b.cap {
+        Some("cap_reached")
+    } else {
+        None
+    }
+}
+
+/// A report without what its spaces and capitals are.
+fn plain(report: &str) -> String {
+    let mut out = String::new();
+    let mut was_space = false;
+    for c in trimmed(report).chars() {
+        let mut one = [0u8; 4];
+        let is_space = trimmed(c.encode_utf8(&mut one)).len() == 0;
+        if !is_space {
+            out.push(c);
+        } else if !was_space {
+            out.push(' ');
+        }
+        was_space = is_space;
+    }
+    out.as_str().to_lowercase()
+}
+
+/// An address without its query and its fragment.
+fn place(href: &str) -> &str {
+    href.split_once(|c: char| c == '?' || c == '#').map_or(href, |(it, _)| it)
+}
+
+/// Whether one of the claims of any bounty that are pending or paid has the same transaction, address or report.
+pub fn is_reused(claims: &[Claim], said: &Said) -> bool {
+    let report = said.report.as_ref().map(|it| plain(it.as_str()));
+    claims.iter().any(|c| {
+        is_live(c.state)
+            && (said.tx_hash.is_some() && c.tx_hash == said.tx_hash
+                || matches!((&said.url, &c.url), (Some(a), Some(b)) if place(a.as_str()) == place(b.as_str()))
+                || matches!((&report, &c.report), (Some(a), Some(b)) if *a == plain(b.as_str())))
+    })
+}
+
+/// When the next period opens. None if there is none left.
+pub fn next_opens_at(bounty: &Bounty, b: &Again, claims: &[&Claim], start: u64, now: u64) -> Option<u64> {
+    if total(bounty, claims, true).saturating_add(bounty.pay) > b.cap {
+        return None;
+    }
+    let index = if now < start { 0 } else { now.saturating_sub(start).checked_div(b.length()).unwrap_or(0).saturating_add(1) };
+    if index < b.periods { Some(start.saturating_add(index.saturating_mul(b.length()))) } else { None }
+}
+
+// ---- What is shown
+
+/// Micro-USDC with two decimals.
+fn usdc(micro: u64) -> Json {
+    let cents = micro.saturating_add(5000) / 10000;
+    let mut out = (cents / 100).to_string();
+    out.push('.');
+    if cents % 100 < 10 {
+        out.push('0');
+    }
+    out.push_str((cents % 100).to_string().as_str());
+    Json::Str(out)
+}
+
+pub fn maybe(it: Option<u64>) -> Json {
+    it.map_or(Json::Null, |it| amount(it))
+}
+
+/// The start of both.
+fn shown(b: &Bounty) -> Members {
+    let mut proof: Vec<Json> = vec![name("payoutWallet")];
+    for it in &b.proof {
+        proof.push(text(it));
+    }
+    let mut out: Members = Vec::new();
+    add(&mut out, "id", text(&b.id));
+    add(&mut out, "title", text(&b.title));
+    add(&mut out, "payUsdc", usdc(b.pay));
+    add(&mut out, "summary", text(&b.summary));
+    add(&mut out, "proof", Json::Arr(proof));
+    add(&mut out, "checks", text(&b.checks));
+    out
+}
+
+/// The payouts of a bounty, the claim that came first at the front.
+fn payouts(claims: &[&Claim]) -> Vec<Json> {
+    let mut paid: Vec<(u64, Json)> = Vec::new();
+    for c in claims {
+        if is_paid(c.state) {
+            paid.push((c.created_at, c.payout_tx.as_ref().map_or(name(""), |it| text(it))));
+        }
+    }
+    paid.sort_by_key(|(at, _)| *at);
+    let mut out: Vec<Json> = Vec::new();
+    for (_, it) in paid {
+        out.push(it);
+    }
+    out
+}
+
+fn has_text(it: &Json) -> bool {
+    matches!(it, Json::Str(it) if it.len() > 0)
+}
+
+fn add_end(out: &mut Members, b: &Bounty, payouts: Vec<Json>) {
+    let mut txs: Vec<Json> = Vec::new();
+    for it in payouts {
+        if has_text(&it) {
+            txs.push(it);
+        }
+    }
+    add(out, "payoutTxs", Json::Arr(txs));
+    let mut path = "/v1/bounties/".to_string();
+    path.push_str(b.id.as_str());
+    path.push_str("/claims");
+    add(out, "claim", Json::Str(path));
+}
+
+/// What anybody sees of a bounty that pays once: nothing of whose claims there are. `claims` are all of this bounty.
+pub fn show_once(b: &Bounty, claims: &[&Claim], opens_at: u64, now: u64) -> Json {
+    let payouts = payouts(claims);
+    let mut out = shown(b);
+    add(&mut out, "status", name(status_of(b, claims, opens_at, now)));
+    add(&mut out, "pendingClaims", amount(number_of(claims, State::Pending)));
+    add(&mut out, "slots", amount(b.slots));
+    add(&mut out, "slotsLeft", amount(b.slots.saturating_sub(payouts.len() as u64)));
+    if let Some(first) = payouts.first().filter(|it| has_text(it)) {
+        add(&mut out, "payoutTx", first.clone());
+    }
+    add_end(&mut out, b, payouts);
+    Json::Obj(out)
+}
+
+/// And of one that pays again each period.
+pub fn show_again(bounty: &Bounty, b: &Again, claims: &[&Claim], start: u64, now: u64) -> Json {
+    let room = |only_paid: bool| b.cap.saturating_sub(total(bounty, claims, only_paid)).checked_div(bounty.pay).unwrap_or(0);
+    let left = |it: Period| b.takers.saturating_sub(claims.iter().filter(|c| is_live(c.state) && is_of(b, c, it.start)).count() as u64).min(room(false));
+    let claim_by = |it: Period| it.start.saturating_add(b.length()).saturating_add(b.grace());
+    let current = if now < start { None } else { Some(period_at(b, start, now.saturating_sub(start).checked_div(b.length()).unwrap_or(0))) };
+    let claiming = claim_period(b, start, now);
+    let places = current.map_or(0, |it| left(it)).max(claiming.map_or(0, |it| left(it)));
+    let status = if current.is_none() {
+        "not_open"
+    } else if claiming.is_none() || room(true) == 0 {
+        "closed"
+    } else if places > 0 {
+        "open"
+    } else {
+        "full"
+    };
+    let is_closed = status == "closed";
+    let slots_left = if is_closed { 0 } else { left(current.unwrap_or(period_at(b, start, 0))) };
+    let mut out = shown(bounty);
+    add(&mut out, "status", name(status));
+    add(&mut out, "pendingClaims", amount(number_of(claims, State::Pending)));
+    add(&mut out, "slots", amount(b.takers));
+    add(&mut out, "slotsLeft", amount(slots_left));
+    let mut limits: Members = Vec::new();
+    add(&mut limits, "periodDays", amount(b.period_days));
+    add(&mut limits, "takersPerPeriod", amount(b.takers));
+    add(&mut limits, "maxPeriods", amount(b.periods));
+    add(&mut limits, "capUsdc", usdc(b.cap));
+    add(&mut limits, "paidUsdc", usdc(total(bounty, claims, true)));
+    add(&mut limits, "minPaidHours", amount(b.least_hours));
+    add(&mut limits, "claimGraceHours", amount(b.grace_hours));
+    add(&mut out, "recurring", Json::Obj(limits));
+    add(&mut out, "period", match current {
+        Some(it) if !is_closed => {
+            let mut out: Members = Vec::new();
+            add(&mut out, "number", amount(it.number));
+            add(&mut out, "opensAt", amount(it.start));
+            add(&mut out, "endsAt", amount(it.start.saturating_add(b.length())));
+            add(&mut out, "claimBy", amount(claim_by(it)));
+            add(&mut out, "placesLeft", amount(slots_left));
+            Json::Obj(out)
+        }
+        _ => Json::Null,
+    });
+    add(&mut out, "claimsCountFor", match claiming {
+        Some(it) if !is_closed => {
+            let mut out: Members = Vec::new();
+            add(&mut out, "number", amount(it.number));
+            add(&mut out, "placesLeft", amount(left(it)));
+            add(&mut out, "claimBy", amount(claim_by(it)));
+            Json::Obj(out)
+        }
+        _ => Json::Null,
+    });
+    add(&mut out, "nextPeriodOpensAt", maybe(next_opens_at(bounty, b, claims, start, now)));
+    add_end(&mut out, bounty, payouts(claims));
+    Json::Obj(out)
+}

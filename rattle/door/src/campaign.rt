@@ -1,0 +1,89 @@
+//! `moltbook.jsonl`: whether the link in Charter's posts on Moltbook leads to anything, by the rules of src/door/campaign.ts. The request log rolls over in days, so these few rows have a file of their own. A row says that somebody came by the
+//! link, or that one who did rented or asked for a grant later the same day of UTC. No visitor's code is in it.
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use crate::base::json::{Json, get};
+use crate::base::members::{Members, add, name};
+use crate::reqlog::{Log, Room};
+
+pub const FILE: &str = "moltbook.jsonl";
+/// The address that the posts link to.
+const LINK: &str = "/moltbook";
+
+/// The most visitors of one day that are remembered. Of any more there are no rows, so that nobody fills the disk by this.
+const MOST_SEEN: usize = 10000;
+
+#[derive(Drop)]
+pub struct Campaign {
+    seen: Mutex<Seen>,
+    /// It never rolls over.
+    pub rows: Log,
+}
+
+#[derive(Drop)]
+struct Seen {
+    day: String,
+    codes: BTreeMap<String, ()>,
+}
+
+impl Campaign {
+    pub fn new(data_dir: &str) -> Campaign {
+        let room = Room { lines: 200, bytes: 16384, file: usize::MAX, day_ms: 86400000 };
+        Campaign { seen: Mutex::new(Seen { day: String::new(), codes: BTreeMap::new() }), rows: Log::new("charter-door", data_dir, FILE, room) }
+    }
+
+    /// Looks at a line of the request log.
+    #[unconfined]
+    pub fn note(&self, entry: &Json) {
+        if let Some(row) = self.row(entry) {
+            self.rows.add(&row);
+        }
+    }
+
+    pub fn row(&self, entry: &Json) -> Option<Json> {
+        let (at, path, method) = (text(entry, "t")?, text(entry, "p")?, text(entry, "m")?);
+        let code = text(entry, "v");
+        let day = at.split_at_checked(10)?.0;
+        let mut seen = self.seen.lock();
+        if seen.day.as_str() != day {
+            seen.day = day.to_string();
+            seen.codes = BTreeMap::new();
+        }
+        if path == LINK && method == "GET" {
+            if let Some(code) = code {
+                if seen.codes.get(code).is_some() || seen.codes.len() >= MOST_SEEN {
+                    return None;
+                }
+                let _ = seen.codes.insert(code.to_string(), ());
+            }
+            return Some(row_of(at, "visit"));
+        }
+        let is_good = matches!(get(entry, "s"), Some(Json::Int(200..=299)));
+        if seen.codes.get(code?).is_none() || method != "POST" || !is_good {
+            return None;
+        }
+        if path == "/v1/rent" && matches!(get(entry, "paid"), Some(Json::Bool(true))) {
+            Some(row_of(at, "rent"))
+        } else if path == "/v1/grants" {
+            Some(row_of(at, "grant"))
+        } else {
+            None
+        }
+    }
+}
+
+fn text<'a>(entry: &'a Json, key: &str) -> Option<&'a str> {
+    match get(entry, key) {
+        Some(Json::Str(it)) => Some(it.as_str()),
+        _ => None,
+    }
+}
+
+fn row_of(at: &str, what: &str) -> Json {
+    let mut out: Members = Vec::new();
+    add(&mut out, "t", name(at));
+    add(&mut out, "what", name(what));
+    Json::Obj(out)
+}

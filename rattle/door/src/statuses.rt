@@ -1,0 +1,423 @@
+//! What the hosts last said of their leases, the free reads of each lease, and what is told of a host by them: `hostLease`, `seen`, `spendRead` and `fetchPart` of src/door/server.ts.
+//!
+//! Of those who ask for the same at once, one asks the host. **No lock is held during a call**, and what was read before one is read again after it. No contract speaks of any of this: src/rattle-door/leases.test.ts asks both doors.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use crate::base::json::{self, Json, get};
+use crate::base::whole::Unsaved;
+use crate::door::Door;
+use crate::host_api::{self, Bad, Read, Way};
+use crate::lease::Outcome;
+use crate::ledger::Contents;
+use crate::offer::{Offer, whole};
+use crate::once::Flights;
+use crate::paid_time::{is_asleep, is_over, is_word};
+use crate::reqlog::now;
+use crate::seats::{READS as WAIT, Seat, Seats};
+use crate::sleep_record::read_asleep;
+use crate::stores::papers::{Part, store_part, stored_part};
+use crate::way_out::Caller;
+
+/// How long an answer counts.
+const STATUS_MS: u64 = 5000;
+/// The most bytes that are kept, some 16,000 leases of usual length, and what each counts beside its text. With more, those that nobody has read for longest are forgotten, and their hosts are asked again. The other door forgets none.
+const MOST_BYTES: usize = 16777216;
+const BESIDE: usize = 256;
+
+/// What the door may spend in a day of its own money, in micro-USDC.
+pub const DAILY_CAP: u64 = 500000;
+/// How long a host that failed is not asked again for a lease whose reads can't be counted.
+const FAILED_MS: u64 = 30000;
+/// The free reads of a lease: so many, so many more for each paid hour, and one for each paid minute, of a day at most for each hour.
+const READS: u64 = 40;
+const READS_PER_TICK: u64 = 8;
+const LONGEST_INTERVAL: u64 = 86400;
+
+/// The last answer of a host for one lease.
+#[derive(Drop)]
+pub struct Said {
+    /// The lease as JSON. None if the answer had none: then the other door can't read this lease until it starts again, and neither can this one.
+    text: Option<Vec<u8>>,
+    at: u64,
+    /// It is done or closed, so it is never asked for again.
+    is_final: bool,
+    /// Its home sleeps. It is asked for each time, since a payer who got the paid time of a sleeping home after it woke would let it lapse.
+    is_resting: bool,
+}
+
+impl Said {
+    pub fn of(lease: Option<Json>, at: u64) -> Said {
+        match lease {
+            None | Some(Json::Null) => Said { text: None, at, is_final: false, is_resting: false },
+            Some(lease) => {
+                let mut text: Vec<u8> = Vec::new();
+                json::write(&lease, &mut text);
+                let is_final = is_over(&lease);
+                Said { text: Some(text), at, is_final, is_resting: !is_final && is_asleep(&lease) }
+            }
+        }
+    }
+
+    pub fn lease(&self) -> Option<Json> {
+        json::read(self.text.as_ref()?.as_slice()).ok()
+    }
+
+    fn bytes(&self) -> usize {
+        self.text.as_ref().map_or(0, |it| it.len()).saturating_add(BESIDE)
+    }
+}
+
+#[derive(Drop)]
+pub struct Statuses {
+    held: Mutex<Held>,
+    most: usize,
+    asking: Flights<Result<Arc<Said>, Bad>>,
+    parts: Flights<Result<Part, Bad>>,
+    /// Those that wait for a host here.
+    seats: Seats,
+}
+
+#[derive(Drop)]
+struct Held {
+    all: BTreeMap<String, Kept>,
+    bytes: usize,
+    /// Counts the reads.
+    turn: u64,
+    /// What the last read of a lease ended with that could not be counted, and until when that stands. One for each lease of the ledger at the most.
+    failed: BTreeMap<String, (u64, Bad)>,
+}
+
+#[derive(Drop)]
+struct Kept {
+    said: Arc<Said>,
+    /// The turn in which it was last read.
+    read: u64,
+}
+
+impl Held {
+    fn next(&mut self) -> u64 {
+        self.turn = self.turn.saturating_add(1);
+        self.turn
+    }
+}
+
+impl Statuses {
+    pub fn new() -> Statuses {
+        Statuses::among(MOST_BYTES)
+    }
+
+    /// With so many bytes at the most.
+    pub fn among(most: usize) -> Statuses {
+        Statuses { held: Mutex::new(Held { all: BTreeMap::new(), bytes: 0, turn: 0, failed: BTreeMap::new() }), most, asking: Flights::new(), parts: Flights::new(), seats: Seats::new(WAIT.0, WAIT.1) }
+    }
+
+    /// The last answer, however old. This is what counts as a read of it.
+    #[unconfined]
+    pub fn last(&self, id: &str) -> Option<Arc<Said>> {
+        let mut held = self.held.lock();
+        let turn = held.next();
+        let it = held.all.get_mut(id)?;
+        it.read = turn;
+        Some(it.said.clone())
+    }
+
+    /// Why this lease is not asked for now, though its read can't be counted.
+    #[unconfined]
+    fn failed(&self, id: &str) -> Option<Bad> {
+        let at = now()?;
+        self.held.lock().failed.get(id).filter(|(until, _)| *until > at).map(|(_, why)| why.clone())
+    }
+
+    #[unconfined]
+    fn fail(&self, id: &str, why: Bad) {
+        let Some(at) = now() else { return; };
+        let mut held = self.held.lock();
+        held.failed.retain(|_, (until, _)| *until > at);
+        let _ = held.failed.insert(id.to_string(), (at.saturating_add(FAILED_MS), why));
+    }
+
+    #[unconfined]
+    pub fn keep(&self, id: &str, it: Arc<Said>) {
+        let mut held = self.held.lock();
+        held.bytes = held.bytes.saturating_add(it.bytes());
+        let read = held.next();
+        if let Some(before) = held.all.insert(id.to_string(), Kept { said: it, read }) {
+            held.bytes = held.bytes.saturating_sub(before.said.bytes());
+        }
+        while held.bytes > self.most {
+            let mut oldest: Option<(u64, &String)> = None;
+            for (id, it) in &held.all {
+                if oldest.is_none_or(|(read, _)| it.read < read) {
+                    oldest = Some((it.read, id));
+                }
+            }
+            let Some(oldest) = oldest.map(|(_, id)| id.clone()) else { return; };
+            if let Some(gone) = held.all.remove(oldest.as_str()) {
+                held.bytes = held.bytes.saturating_sub(gone.said.bytes());
+            }
+        }
+    }
+}
+
+/// The lease as its host says it: from memory while that is fresh, and else by one free read of the lease. One that has none left gets the last answer, however old, and so does one whose read can't be counted, as on a full disk. If there is no last answer, as after a start, that one is asked for all the same: the next has it then. If that fails, the host is not asked again for 30 seconds, and the next get the same. A read of a sleeping home costs none.
+///
+/// Who has to wait has a place, in `seat` from then on. If one is there already, that one will do. **Where there is none, the answer is as for a lease that has no read left**, and none is counted.
+#[unconfined]
+pub fn read<'a>(door: &'a Door, id: &str, seat: &mut Option<Seat<'a>>) -> Result<Arc<Said>, Bad> {
+    if let Some(it) = fresh(door, id) {
+        return it;
+    }
+    if !is_seated(door, id, seat) {
+        return last_awake(door, id).ok_or_else(|| no_place(door, id));
+    }
+    door.statuses.asking.run(id, || {
+        if let Some(it) = fresh(door, id) {
+            return it;
+        }
+        let last = last_awake(door, id);
+        let is_resting = door.statuses.last(id).is_some_and(|it| it.is_resting);
+        match asked(door, id, is_resting, last.is_none()) {
+            Err(why @ (Bad::Capacity | Bad::Budget | Bad::Unsaved)) => last.ok_or(why),
+            it => it,
+        }
+    })
+}
+
+/// The last answer, unless the home slept then: a payer who got its paid time after it woke would let it lapse.
+#[unconfined]
+fn last_awake(door: &Door, id: &str) -> Option<Arc<Said>> {
+    door.statuses.last(id).filter(|it| !it.is_resting)
+}
+
+/// Whether `read` has something to give: an answer that is there, or a place to wait for one.
+#[unconfined]
+pub fn has_place<'a>(door: &'a Door, id: &str, seat: &mut Option<Seat<'a>>) -> bool {
+    fresh(door, id).is_some() || is_seated(door, id, seat) || last_awake(door, id).is_some()
+}
+
+/// Whether there is a place in `seat`, or could be put there. A lease from before hosts had an address is asked of nobody, and needs none.
+#[unconfined]
+fn is_seated<'a>(door: &'a Door, id: &str, seat: &mut Option<Seat<'a>>) -> bool {
+    if seat.is_some() {
+        return true;
+    }
+    let host = door.books.ledger.with(|books| books.lease(id).and_then(|it| it.offer.offer()).map(|it| it.host_id.clone()));
+    let Some(host) = host else { return true; };
+    *seat = door.statuses.seats.take(host.as_str());
+    seat.is_some()
+}
+
+/// Why a read that has no place gives nothing: what would refuse it anyway, or that there is none.
+#[unconfined]
+fn no_place(door: &Door, id: &str) -> Bad {
+    let is_resting = door.statuses.last(id).is_some_and(|it| it.is_resting);
+    let Some(at) = now() else { return Bad::Unreachable; };
+    let is_full = is_over_cap(door, at);
+    door.books.ledger.with(|books| may_read(books, id, is_resting, is_full)).err().unwrap_or(Bad::Capacity)
+}
+
+/// What needs no call.
+#[unconfined]
+fn fresh(door: &Door, id: &str) -> Option<Result<Arc<Said>, Bad>> {
+    let it = door.statuses.last(id)?;
+    if it.text.is_none() {
+        return Some(Err(Bad::Unreachable));
+    }
+    let is_young = !it.is_resting && now()?.saturating_sub(it.at) < STATUS_MS;
+    if it.is_final || is_young { Some(Ok(it)) } else { None }
+}
+
+#[unconfined]
+fn asked(door: &Door, id: &str, is_resting: bool, is_first: bool) -> Result<Arc<Said>, Bad> {
+    let offer = offer_of(door, id, is_resting)?;
+    let mut is_uncounted = false;
+    let given = host_api::status(way(door, &offer), id, || match spend(door, id, is_resting) {
+        Err(Bad::Unsaved) if is_first => match door.statuses.failed(id) {
+            Some(why) => Err(why),
+            None => {
+                is_uncounted = true;
+                Ok(())
+            }
+        },
+        it => it,
+    });
+    let given = match given {
+        Ok(Read::Lease(lease)) => return seen(door, id, lease),
+        Ok(Read::Null) => Bad::Unreachable,
+        Err(why) => why,
+    };
+    // A host that was never reached did not fail.
+    if is_uncounted && !matches!(given, Bad::NotAsked { .. }) {
+        door.statuses.fail(id, without_body(&given));
+    }
+    Err(given)
+}
+
+/// What a host wrote with its no can be long, and nobody asks for it here.
+fn without_body(it: &Bad) -> Bad {
+    match it {
+        Bad::Refused { status, word, .. } => Bad::Refused { status: *status, word: word.clone(), body: Json::Null },
+        it => it.clone(),
+    }
+}
+
+fn way<'a>(door: &'a Door, offer: &'a Offer) -> Way<'a> {
+    Way { out: &door.out, keys: &door.keys, who: Caller::Free, offer }
+}
+
+/// The offer of the lease, if the lease may be read. So a read that may not be costs no signature.
+#[unconfined]
+fn offer_of(door: &Door, id: &str, is_resting: bool) -> Result<Offer, Bad> {
+    let at = now().ok_or(Bad::Unreachable)?;
+    let is_full = is_over_cap(door, at);
+    let offer = door.books.ledger.with(|books| {
+        may_read(books, id, is_resting, is_full)?;
+        Ok::<Option<Offer>, Bad>(books.lease(id).and_then(|it| it.offer.offer()).cloned())
+    })?;
+    match offer {
+        Some(it) => Ok(it),
+        None => {
+            // One from before hosts had an address. The other door counts the read before it finds that out.
+            spend(door, id, is_resting)?;
+            Err(Bad::Unreachable)
+        }
+    }
+}
+
+/// Counts a read, if there is one left. It is on the disk before the host is asked.
+#[unconfined]
+fn spend(door: &Door, id: &str, is_resting: bool) -> Result<(), Bad> {
+    let at = now().ok_or(Bad::Unreachable)?;
+    let is_full = is_over_cap(door, at);
+    if is_resting {
+        return door.books.ledger.with(|books| may_read(books, id, true, is_full));
+    }
+    door.books.ledger.change(|books| {
+        may_read(books, id, false, is_full)?;
+        books.host_read(id).map_err(|_| Bad::Unreachable)
+    }).map_err(|why| match why {
+        Unsaved::Declined(it) => it,
+        Unsaved::Unwritten(_) => Bad::Unsaved,
+    })
+}
+
+fn may_read(books: &Contents, id: &str, is_resting: bool, is_full: bool) -> Result<(), Bad> {
+    if is_full {
+        return Err(Bad::Capacity);
+    }
+    let Some(lease) = books.lease(id) else { return Err(Bad::Unreachable); };
+    let interval = match lease.offer.offer() {
+        Some(offer) if !is_resting => offer.interval_seconds,
+        _ => return Ok(()),
+    };
+    if lease.host_reads >= budget(lease.ticks_paid_by_renter, interval) { Err(Bad::Budget) } else { Ok(()) }
+}
+
+/// Whether the door has spent what it may of its own in the UTC day of `now`, with the hours of which it is not known yet how they ended. Not to be called with the ledger held.
+#[unconfined]
+fn is_over_cap(door: &Door, now: u64) -> bool {
+    !door.desk.has_room(door, "", now)
+}
+
+fn budget(ticks: u64, interval: u64) -> u64 {
+    let interval = if interval > LONGEST_INTERVAL { LONGEST_INTERVAL } else { interval };
+    READS.saturating_add(ticks.saturating_mul(READS_PER_TICK)).saturating_add(ticks.saturating_mul(interval).checked_div(60).unwrap_or(0))
+}
+
+/// Keeps what a host just answered, and tells the records what it says of the lease and of the host.
+#[unconfined]
+pub fn seen(door: &Door, id: &str, lease: Option<Json>) -> Result<Arc<Said>, Bad> {
+    let at = now().ok_or(Bad::Unreachable)?;
+    let it = Arc::new(Said::of(lease.clone(), at));
+    door.statuses.keep(id, it.clone());
+    let Some(lease) = lease.filter(|_| it.text.is_some()) else { return Err(Bad::Unreachable); };
+    let is_running = is_word(&lease, "state", "running");
+
+    // A home that the door is not sure of, and whose host says that it is asleep: its sleep counts from here.
+    if is_running && is_asleep(&lease) && let Some(sleep) = get(&lease, "sleep") {
+        book(door.books.ledger.change(|books| {
+            let next = books.lease(id).filter(|it| it.has_slept).and_then(|it| read_asleep(&it.sleeping, at, sleep)).ok_or(())?;
+            books.set_sleeping(id, Some(next)).map_err(|_| ())
+        }))?;
+    }
+
+    let facts = door.books.ledger.with(|books| {
+        let it = books.lease(id)?;
+        Some((it.offer.offer()?.host_id.clone(), it.ticks_paid_to_host, it.home_id.is_some()))
+    });
+    let Some((host_id, ticks, is_home)) = facts else { return Ok(it); };
+    let host_id = host_id.as_str();
+    // Whether the registry has the host, and whether its homes are known to work.
+    let Some(is_tested) = door.books.registry.with(|hosts| hosts.host(host_id).map(|it| it.is_home_tested)) else { return Ok(it); };
+
+    // Only a lease on which the door paid an hour can have run to its end.
+    let outcome = if ticks > 0 && (is_word(&lease, "state", "done") || (is_word(&lease, "state", "closed") && is_word(&lease, "closedReason", "max_intervals"))) {
+        Some(Outcome::Finished)
+    } else if is_word(&lease, "state", "closed") && is_word(&lease, "closedReason", "boot_failed") {
+        Some(Outcome::HostFailed)
+    } else {
+        None
+    };
+    if let Some(outcome) = outcome {
+        // The lease keeps it, so that the host is told once.
+        let is_first = book(door.books.ledger.change(|books| if books.outcome(id, outcome).map_err(|_| ())? { Ok(()) } else { Err(()) }))?;
+        if is_first {
+            let _ = book(door.books.registry.change(|hosts| match outcome {
+                Outcome::Finished => hosts.lease_finished(host_id, ticks),
+                Outcome::HostFailed => hosts.lease_host_failed(host_id),
+            }))?;
+        }
+    }
+    // A paid home that runs, with a way in: the homes of the host work.
+    if !is_tested && is_home && ticks > 0 && is_running && get(&lease, "access").is_some_and(|it| is_true(it)) {
+        let _ = book(door.books.registry.change(|hosts| hosts.mark_home_tested(host_id)))?;
+    }
+    Ok(it)
+}
+
+/// Whether something changed. A record that can't be written ends the read, as in the other door.
+fn book<E: Drop>(it: Result<(), Unsaved<E>>) -> Result<bool, Bad> {
+    match it {
+        Ok(()) => Ok(true),
+        Err(Unsaved::Declined(_)) => Ok(false),
+        Err(Unsaved::Unwritten(_)) => Err(Bad::Unreachable),
+    }
+}
+
+/// What JavaScript takes for true.
+pub fn is_true(v: &Json) -> bool {
+    match v {
+        Json::Null => false,
+        Json::Bool(it) => *it,
+        Json::Int(_) | Json::Raw(_) => whole(v) != Some(0),
+        Json::Str(it) => it.len() > 0,
+        Json::Arr(_) | Json::Obj(_) => true,
+    }
+}
+
+/// A part of the output of a lease that has so many, from its host. It is kept on the disk, and never asked for again. `seat` is as for `read`.
+#[unconfined]
+pub fn fetch_part<'a>(door: &'a Door, id: &str, part: u64, parts: u64, seat: &mut Option<Seat<'a>>) -> Result<Part, Bad> {
+    let mut name = id.to_string();
+    name.push(':');
+    name.push_str(part.to_string().as_str());
+    let dir = door.config.data_dir.as_str();
+    if !is_seated(door, id, seat) {
+        return Err(no_place(door, id));
+    }
+    let got = door.statuses.parts.run(name.as_str(), || {
+        if let Ok(Some(it)) = stored_part(dir, id, part) && it.parts == parts {
+            return Ok(it);
+        }
+        let offer = offer_of(door, id, false)?;
+        let it = host_api::output_part(way(door, &offer), id, part, || spend(door, id, false))?;
+        if it.parts != parts {
+            return Err(Bad::BadAnswer);
+        }
+        store_part(dir, id, &it).map_err(|_| Bad::Unreachable)?;
+        Ok(it)
+    })?;
+    if got.parts == parts { Ok(got) } else { Err(Bad::BadAnswer) }
+}

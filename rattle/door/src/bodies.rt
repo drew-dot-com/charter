@@ -1,0 +1,258 @@
+//! The body of a request, judged as the door in TypeScript does it before any of its routes sees the request (`express.json` in src/door/server.ts). What differs is in rattle/README.md, "The door".
+//!
+//! No contract speaks of any of this: src/rattle-door/bodies.test.ts asks both doors.
+
+use std::net::TcpStream;
+
+use crate::base::http::body::{Chunks, Length};
+use crate::base::http::head::{Request, is_called};
+use crate::base::http::socket::{after, read_some};
+use crate::base::json::{self, Json};
+use crate::base::members::whole_pairs;
+
+/// The most bytes of a body, and of one that brings a job.
+pub const SMALL: usize = 32768;
+pub const LARGE: usize = 163840;
+
+/// The most values in one body. A body of many small values takes a hundred times its length in memory, and no client sends so many.
+const MOST_VALUES: usize = 4096;
+
+/// Why a request gets no further: the status and the word of its answer.
+#[derive(Clone, Copy)]
+pub struct Refusal {
+    pub status: u16,
+    pub word: &'static str,
+}
+
+const fn bad(status: u16) -> Refusal {
+    Refusal { status, word: "bad_request" }
+}
+
+/// Looks at what the head says of the body, in the order of the other door. `path` has no query.
+pub fn judge(request: &Request, path: &str, length: Length, most: usize) -> Result<(), Refusal> {
+    // Node takes the first of two and says nothing, so a proxy in front may have looked at the other.
+    if count(request, b"content-type") > 1 || count(request, b"authorization") > 1 {
+        return Err(bad(400));
+    }
+    let is_said = !matches!(length, Length::None);
+    let kind = value(request, b"content-type");
+    // What an x402 index sends to learn the price.
+    let is_probe = path == "/v1/rent" && count(request, b"payment-signature") == 0 && count(request, b"x-payment") == 0 && kind.unwrap_or("").len() == 0;
+    if request.method.as_str() == "POST" && !is_probe && !(is_said && kind.is_some_and(|it| is_json(it))) {
+        return Err(Refusal { status: 415, word: "unsupported_media_type" });
+    }
+    if !is_said {
+        return Ok(());
+    }
+    if !kind.is_none_or(|it| is_utf8(it)) || is_encoded(request) {
+        return Err(bad(415));
+    }
+    match length {
+        Length::Fixed(bytes) if bytes > most => Err(bad(413)),
+        _ => Ok(()),
+    }
+}
+
+fn count(request: &Request, name: &[u8]) -> usize {
+    let mut found: usize = 0;
+    for (one, _) in &request.headers {
+        if is_called(one.as_bytes(), name) {
+            found = found.saturating_add(1);
+        }
+    }
+    found
+}
+
+fn value<'a>(request: &'a Request, name: &[u8]) -> Option<&'a str> {
+    for (one, value) in &request.headers {
+        if is_called(one.as_bytes(), name) {
+            return Some(value.as_str());
+        }
+    }
+    None
+}
+
+fn is_encoded(request: &Request) -> bool {
+    for (one, value) in &request.headers {
+        if is_called(one.as_bytes(), b"content-encoding") && value.len() > 0 && !value.eq_ignore_ascii_case("identity") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a `Content-Type` is `application/json`, whatever follows it.
+fn is_json(kind: &str) -> bool {
+    first_part(kind).0.eq_ignore_ascii_case("application/json")
+}
+
+/// Whether it names no other charset than UTF-8.
+fn is_utf8(kind: &str) -> bool {
+    let (_, mut rest) = first_part(kind);
+    while let Some(text) = rest {
+        let (one, after) = first_part(text);
+        rest = after;
+        let Some((name, value)) = one.split_once('=') else { continue; };
+        if name.trim_ascii().eq_ignore_ascii_case("charset") {
+            let value = value.trim_ascii().trim_matches('"');
+            return value.len() == 0 || value.eq_ignore_ascii_case("utf-8");
+        }
+    }
+    true
+}
+
+fn first_part(text: &str) -> (&str, Option<&str>) {
+    match text.split_once(';') {
+        Some((one, after)) => (one.trim_ascii(), Some(after)),
+        None => (text.trim_ascii(), None),
+    }
+}
+
+/// Why a body did not come.
+#[derive(Clone, Copy)]
+pub enum Cut {
+    /// Its client left, or was too slow. Nobody is there to be answered.
+    Gone,
+    Refused(Refusal),
+}
+
+/// Reads a body into `body`, which is empty and has room for `most` bytes, so that it never grows. `came` has what came of it already, and keeps what came after it.
+/// `spare` is for that.
+#[unconfined]
+pub fn take(stream: &TcpStream, came: &mut Vec<u8>, spare: &mut Vec<u8>, length: Length, most: usize, ms: u64, body: &mut Vec<u8>) -> Result<(), Cut> {
+    let Ok(until) = after(ms) else { return Err(Cut::Gone); };
+    match length {
+        Length::None => Ok(()),
+        Length::Fixed(count) => loop {
+            let left = count.saturating_sub(body.len());
+            let some = if came.len() < left { came.len() } else { left };
+            body.extend_from_slice(came.as_slice().split_at_checked(some).map_or(&[], |(it, _)| it));
+            drop_first(came, spare, some);
+            if body.len() >= count {
+                return Ok(());
+            }
+            if read_some(stream, came, until).is_err() {
+                return Err(Cut::Gone);
+            }
+        },
+        Length::Chunked => {
+            let mut chunks = Chunks::new(most);
+            loop {
+                if !chunks.is_within() {
+                    return Err(Cut::Refused(bad(400)));
+                }
+                let (used, is_whole) = match chunks.add(came.as_slice()) {
+                    Ok(it) => it,
+                    Err(crate::base::http::body::BodyBad::TooLong) => return Err(Cut::Refused(bad(413))),
+                    Err(_) => return Err(Cut::Refused(bad(400))),
+                };
+                drop_first(came, spare, used);
+                // `chunks` holds only what came last, or it would grow beside `body`.
+                let some = chunks.take_body();
+                if body.len().saturating_add(some.len()) > most {
+                    return Err(Cut::Refused(bad(413)));
+                }
+                body.extend_from_slice(some.as_slice());
+                if is_whole {
+                    return Ok(());
+                }
+                if read_some(stream, came, until).is_err() {
+                    return Err(Cut::Gone);
+                }
+            }
+        }
+    }
+}
+
+/// Takes so many bytes from the beginning. Both keep the memory that they have.
+pub fn drop_first(came: &mut Vec<u8>, spare: &mut Vec<u8>, count: usize) {
+    spare.clear();
+    if let Some((_, rest)) = came.as_slice().split_at_checked(count) {
+        spare.extend_from_slice(rest);
+    }
+    std::mem::swap(came, spare);
+}
+
+/// What a body says. One of no bytes is `{}`, as there. Nothing but an object or a list is taken.
+///
+/// With it come the names of the members of the object whose text had half of a surrogate pair alone, and after `params.arguments.` those of the arguments of a tool (routes/mcp.rt). In what is given that is U+FFFD.
+pub fn read(body: &[u8]) -> Result<(Json, Vec<String>), Refusal> {
+    if body.len() == 0 {
+        return Ok((Json::Obj(Vec::new()), Vec::new()));
+    }
+    // The mark that some editors put before a text.
+    let body = body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(body);
+    if values(body) > MOST_VALUES {
+        return Err(bad(413));
+    }
+    let whole = whole_pairs(body);
+    // Only an escape that was replaced makes it shorter.
+    let has_halves = whole.len() != body.len();
+    match json::read(whole.as_slice()) {
+        Ok(Json::Obj(it)) => Ok((Json::Obj(it), if has_halves { halved(body) } else { Vec::new() })),
+        Ok(Json::Arr(it)) => Ok((Json::Arr(it), Vec::new())),
+        _ => Err(bad(400)),
+    }
+}
+
+/// The members whose last text has such a half. Each U+FFFD that stands in the body is made another letter first, so that those which are left stand for halves.
+fn halved(body: &[u8]) -> Vec<String> {
+    let mut other: Vec<u8> = Vec::new();
+    let mut rest = body;
+    while let Some((&byte, after)) = rest.split_first() {
+        if let Some(after) = rest.strip_prefix(b"\xef\xbf\xbd") {
+            other.push(b'x');
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix(b"\\\\") {
+            // A backslash that is escaped: what follows it is plain.
+            other.extend_from_slice(b"\\\\");
+            rest = after;
+        } else if let &[b'\\', b'u', a, b, c, d, ref after @ ..] = rest && [a, b, c, d].eq_ignore_ascii_case(b"fffd") {
+            other.push(b'x');
+            rest = after;
+        } else {
+            other.push(byte);
+            rest = after;
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    if let Ok(it @ Json::Obj(_)) = json::read(whole_pairs(other.as_slice()).as_slice()) {
+        note_halves(&mut out, "", Some(&it));
+        note_halves(&mut out, ARGUMENTS, json::get(&it, "params").and_then(|it| json::get(it, "arguments")));
+    }
+    out
+}
+
+/// What the name of an argument of a tool begins with there.
+pub const ARGUMENTS: &str = "params.arguments.";
+
+fn note_halves(out: &mut Vec<String>, before: &str, of: Option<&Json>) {
+    let Some(Json::Obj(members)) = of else { return; };
+    for (name, value) in members {
+        let mut whole = before.to_string();
+        whole.push_str(name.as_str());
+        out.retain(|it| *it != whole);
+        if matches!(value, Json::Str(it) if it.contains('\u{fffd}')) {
+            out.push(whole);
+        }
+    }
+}
+
+/// How many values are in it, or a few more: what begins or parts them is counted, outside of strings.
+pub fn values(body: &[u8]) -> usize {
+    let mut found: usize = 0;
+    let (mut is_text, mut is_escaped) = (false, false);
+    for &byte in body {
+        if is_escaped {
+            is_escaped = false;
+        } else if is_text {
+            is_escaped = byte == b'\\';
+            is_text = byte != b'"';
+        } else if byte == b'"' {
+            is_text = true;
+        } else if matches!(byte, b',' | b'[' | b'{') {
+            found = found.saturating_add(1);
+        }
+    }
+    found
+}

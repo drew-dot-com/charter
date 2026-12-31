@@ -2,6 +2,7 @@
 //! contract says that it is.
 
 use crate::base::json::Json;
+use crate::base::members::{add, text, texts};
 use crate::base::sha256::{hex, sha256};
 use crate::config::{Config, Home, Size};
 
@@ -89,24 +90,6 @@ fn home(it: &Home, free: Option<u64>) -> Json {
 fn add_size(out: &mut Vec<(String, Json)>, size: Size) {
     add(out, "cpu", number(size.cpu));
     add(out, "memoryMiB", number(size.memory_mib));
-}
-
-// ---- Writing JSON
-
-pub fn add(out: &mut Vec<(String, Json)>, name: &str, value: Json) {
-    out.push((name.to_string(), value));
-}
-
-pub fn text(it: &String) -> Json {
-    Json::Str(it.as_str().to_string())
-}
-
-pub fn texts(items: &[String]) -> Json {
-    let mut out: Vec<Json> = Vec::new();
-    for item in items {
-        out.push(text(item));
-    }
-    Json::Arr(out)
 }
 
 /// A number that is over 2^53 - 1 is written as that, which no setting is over, nor any time.

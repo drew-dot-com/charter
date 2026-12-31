@@ -1,0 +1,307 @@
+//! Pitches and grants: `POST /v1/grants`, `GET /v1/grants/:id` and `GET /v1/grants` of src/door/server.ts, with `validatePitch` of src/door/grants.ts. No contract speaks of any of this: src/rattle-door/grants.test.ts asks both doors.
+//!
+//! No pitch, name, key or token is written to the log.
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use crate::base::http::server::Answer;
+use crate::base::json::{Json, get};
+use crate::base::members::{Members, add, name, text};
+use crate::base::whole::Unsaved;
+use crate::door::Door;
+use crate::jobs::{home_of, keys_of, trimmed, units};
+use crate::keys::OptinKind;
+use crate::link::{self, Bad};
+use crate::offers::amount;
+use crate::reqlog::now;
+use crate::routes::allowances::{approve_url, image_of, price_of};
+use crate::routes::leases::social;
+use crate::routes::{Asked, not_found, unwritten, without};
+use crate::stores::allowances::{NewAllowance, State as Allowed};
+use crate::stores::codes::Subject;
+use crate::stores::grants::{GRANTS, Grant, NewGrant, State, state_name};
+use crate::stores::log::Entry;
+use crate::stores::papers::{Fund, fund_public};
+use crate::stores::{is_token, new_id, new_token};
+
+const MOST_NAME: usize = 80;
+const MOST_PITCH: usize = 2000;
+const MOST_LINK: usize = 200;
+const MOST_FOUND_VIA: usize = 200;
+/// How many pitches may wait.
+const QUEUE: usize = 50;
+/// How many grants the public list has.
+const LIST: usize = 200;
+/// From this hour on the owner gets a link to keep the home: 720 hours without the last 48.
+const KEEP_FROM: u64 = 672;
+
+/// For each grant whose owner was given a link to keep the home, its allowance and the token of that. In memory alone, since of a token only the hash is kept: after a restart the next read makes another one.
+#[derive(Drop)]
+pub struct Links(Mutex<BTreeMap<String, (String, String)>>);
+
+impl Links {
+    pub fn new() -> Links {
+        Links(Mutex::new(BTreeMap::new()))
+    }
+}
+
+// ---- A pitch
+
+/// `POST /v1/grants`.
+#[unconfined]
+pub fn pitch(door: &Door, asked: &Asked) -> Answer {
+    if !door.limits.pitches.allows(asked.client.as_str(), asked.now) {
+        return Answer::error(429, "rate_limited");
+    }
+    let now = now().unwrap_or(asked.now);
+    if !fund_public(door.config.data_dir.as_str(), now).is_some_and(|it| it.open) {
+        return Answer::error(503, "fund_closed");
+    }
+    let mut new = match read(asked) {
+        Ok(it) => it,
+        Err(why) => return Answer::error(400, why),
+    };
+    // Before the lock of the records.
+    let (Some(id), Some(token)) = (new_id(), new_token()) else { return Answer::error(500, "internal"); };
+    new.grant_id = id.clone();
+    let token = token.as_str();
+    let done = door.grants.change(|all| {
+        // Both are looked at under the lock that adds the pitch. Before it, two pitches at once could both pass.
+        if all.home_id_granted(new.home_id.as_str()) {
+            return Err(Answer::error(409, "already_granted"));
+        }
+        if all.queued().len() >= QUEUE || all.is_full() {
+            return Err(Answer::error(503, "full"));
+        }
+        all.add(new, token, now);
+        Ok(())
+    });
+    match done {
+        Ok(()) => {
+            let mut next = "/v1/grants/".to_string();
+            next.push_str(id.as_str());
+            let mut out: Members = Vec::new();
+            add(&mut out, "grantId", Json::Str(id));
+            add(&mut out, "grantToken", name(token));
+            add(&mut out, "state", name(state_name(State::Queued)));
+            add(&mut out, "next", Json::Str(next));
+            Answer::json(201, &Json::Obj(out))
+        }
+        Err(Unsaved::Declined(refusal)) => refusal,
+        Err(Unsaved::Unwritten(_)) => unwritten(GRANTS.file),
+    }
+}
+
+/// `validatePitch`: what a new grant begins with, still without an id, or what is wrong. Its order is that of the other door, as only the first thing is said.
+fn read(asked: &Asked) -> Result<NewGrant, &'static str> {
+    let Some(body @ Json::Obj(_)) = &asked.body else { return Err("body must be a JSON object"); };
+    for (member, why) in [
+        ("name", "name is not well-formed text (a lone UTF-16 surrogate)"),
+        ("pitch", "pitch is not well-formed text (a lone UTF-16 surrogate)"),
+        ("link", "link is not well-formed text (a lone UTF-16 surrogate)"),
+        ("foundVia", "foundVia is not well-formed text (a lone UTF-16 surrogate)"),
+    ] {
+        if asked.halved.iter().any(|it| it.as_str() == member) {
+            return Err(why);
+        }
+    }
+    let title = said(body, "name", MOST_NAME).filter(|it| trimmed(it).len() > 0).ok_or("name must be 1 to 80 characters")?;
+    let pitch = said(body, "pitch", MOST_PITCH).filter(|it| trimmed(it).len() > 0).ok_or("pitch must be 1 to 2000 characters")?;
+    let image = image_of(body)?;
+    let keys = get(body, "sshKeys").and_then(|it| keys_of(it)).ok_or(NO_KEYS)?;
+    let home_id = home_of(keys.as_str()).ok_or(NO_KEYS)?;
+    let link = match get(body, "link") {
+        None => None,
+        Some(_) => {
+            const LONG: &str = "link must be an https URL of at most 200 characters";
+            // It is published. So what is kept is the URL that was judged, and not the text, which may read as another.
+            let it = match link::href(said(body, "link", MOST_LINK).ok_or(LONG)?) {
+                Ok(it) => it,
+                Err(Bad::NotHttps) => return Err("link must be an https URL"),
+                Err(Bad::HasUser) => return Err("link must be an https URL with no username or password in it"),
+            };
+            if units(it.as_str()) > MOST_LINK {
+                return Err(LONG);
+            }
+            Some(it)
+        }
+    };
+    let found_via = match get(body, "foundVia") {
+        None => None,
+        Some(_) => {
+            let it = trimmed(said(body, "foundVia", MOST_FOUND_VIA).ok_or("foundVia must be text of at most 200 characters")?);
+            if it.len() > 0 { Some(it.to_string()) } else { None }
+        }
+    };
+    Ok(NewGrant { grant_id: String::new(), name: trimmed(title).to_string(), link, image: image.to_string(), ssh_keys: lines_of(keys.as_str()), home_id, pitch: pitch.to_string(), found_via })
+}
+
+pub const NO_KEYS: &str = "sshKeys must be 1 to 8 public key lines";
+
+/// A text of at most so many units of UTF-16.
+fn said<'a>(body: &'a Json, member: &str, most: usize) -> Option<&'a str> {
+    match get(body, member) {
+        Some(Json::Str(it)) if units(it.as_str()) <= most => Some(it.as_str()),
+        _ => None,
+    }
+}
+
+/// The keys that `keys_of` gives, one by one.
+pub fn lines_of(keys: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for key in keys.split('\n') {
+        out.push(key.to_string());
+    }
+    out
+}
+
+// ---- What is seen of one
+
+/// `publicView`: no pitch, no keys, no home, which links it to a set of keys, and of the lease only the start of its id. The last of its members is that.
+fn public_view(g: &Grant) -> Members {
+    view(g, g.lease_id.as_ref().map(|it| start_of(it.as_str())))
+}
+
+fn view(g: &Grant, lease_id: Option<&str>) -> Members {
+    let mut out = without(g.json(), &["pitch", "foundVia", "sshKeys", "homeId", "tokenHash", "leaseId"]);
+    if let Some(it) = lease_id {
+        add(&mut out, "leaseId", name(it));
+    }
+    out
+}
+
+/// The first 8 units of UTF-16. An id has only digits and letters, but this one is what the fund said.
+fn start_of(id: &str) -> &str {
+    let (mut end, mut count): (usize, usize) = (0, 0);
+    for c in id.chars() {
+        count = count.saturating_add(c.len_utf16());
+        if count > 8 {
+            break;
+        }
+        end = end.saturating_add(c.len_utf8());
+    }
+    id.get(..end).unwrap_or("")
+}
+
+/// `GET /v1/grants/:id`: what anybody may see, or with the owner's token more.
+#[unconfined]
+pub fn grant(door: &Door, asked: &Asked) -> Answer {
+    let id = asked.part(2);
+    let Ok(Some(g)) = door.grants.with(|all| all.get(id).cloned()) else { return not_found(); };
+    let Some(token) = asked.header("x-grant-token") else { return Answer::json(200, &Json::Obj(public_view(&g))); };
+    if !is_token(token, g.token_hash.as_str()) {
+        return Answer::error(403, "bad_token");
+    }
+    let mut out = view(&g, g.lease_id.as_ref().map(|it| it.as_str()));
+    if let Some(it) = social(door, OptinKind::Grant, Subject::Grant, id) {
+        add(&mut out, "social", it);
+    }
+    let price = match g.lease_id.as_ref().filter(|it| it.len() > 0) {
+        None => None,
+        Some(it) => match price_of(door, it.as_str()) {
+            Ok(it) => it,
+            // A lease from before the ledger kept offers. There is no price to say.
+            Err(()) => return Answer::error(500, "internal"),
+        },
+    };
+    if g.state == State::Active && g.paid_hours >= KEEP_FROM && door.allow_token.is_some() && door.config.allow_address.is_some() && let Some(price) = price {
+        match keep_home(door, &g, price, now().unwrap_or(asked.now)) {
+            Ok(Some((id, token))) => add(&mut out, "keepHome", keep_view(door, id, token)),
+            Ok(None) => {}
+            Err(it) => return it,
+        }
+    }
+    Answer::json(200, &Json::Obj(out))
+}
+
+/// The allowance by which this home stays paid after its grant, and its token. None if one of the home was approved already: one that only waits does not count, since anybody who knows the public keys can ask for it.
+///
+/// It is made here, so that its token goes with it. While it waits each read gives the same. The links are held all the while, so that two reads at once make one.
+#[unconfined]
+fn keep_home(door: &Door, g: &Grant, price: u64, now: u64) -> Result<Option<(String, String)>, Answer> {
+    let mut links = door.links.0.lock();
+    // Before the lock of the records. The system may have none to give, and then an old link is still good.
+    let made = new_id().zip(new_token());
+    let (home_id, last) = (g.home_id.as_str(), links.get(&g.grant_id).cloned());
+    let done = door.allowances.change(|all| {
+        // What expired by this stays so, whatever follows.
+        if all.claimed_for_home(home_id, now).is_some() {
+            return Ok::<Result<Option<(String, String)>, ()>, ()>(Ok(None));
+        }
+        if let Some((id, token)) = last && let Some(a) = all.get(id.as_str()) {
+            if a.state == Allowed::Waiting && a.home_id.as_str() == home_id && a.image == g.image && a.tick_micro == price.to_string() && all.token_ok(id.as_str(), token.as_str()) {
+                return Ok(Ok(Some((id, token))));
+            }
+        }
+        let keys = g.ssh_keys.join("\n");
+        let (Some((id, token)), Some(home_id)) = (made, home_of(keys.as_str())) else { return Ok(Err(())); };
+        // Also while the log is full: the fund has paid 672 hours of this grant, and its link is used again.
+        all.add(NewAllowance { allowance_id: id.clone(), home_id, ssh_keys: g.ssh_keys.clone(), image: g.image.clone(), tick_micro: price }, token.as_str(), now);
+        Ok(Ok(Some((id, token))))
+    });
+    match done {
+        Ok(Ok(it)) => {
+            if let Some(it) = &it {
+                let _ = links.insert(g.grant_id.clone(), it.clone());
+            }
+            Ok(it)
+        }
+        Ok(Err(())) => Err(Answer::error(500, "internal")),
+        Err(_) => Err(unwritten("allowances.jsonl")),
+    }
+}
+
+fn keep_view(door: &Door, id: String, token: String) -> Json {
+    let url = approve_url(door, id.as_str());
+    let mut message = "Your grant ends soon. To keep this home after it, send your person this message as it is:\n\nI would like your OK to keep my Charter home paid. If you approve, Charter keeps this home paid, up to the amount you choose per 30 days, and you can stop it at any time.\n\nWhat you will need: a Coinbase sign-up with an email address, a pop-up to allow in your browser, and one signature.\n\nApprove here: ".to_string();
+    message.push_str(url.as_str());
+    let mut out: Members = Vec::new();
+    add(&mut out, "allowanceId", Json::Str(id));
+    add(&mut out, "ownerToken", Json::Str(token));
+    add(&mut out, "approveUrl", Json::Str(url));
+    add(&mut out, "state", name("waiting"));
+    add(&mut out, "message", Json::Str(message));
+    Json::Obj(out)
+}
+
+// ---- And of the newest
+
+/// `GET /v1/grants`: the newest first, and of two of the same time the one that came first. With what the fund last said.
+#[unconfined]
+pub fn list(door: &Door, asked: &Asked) -> Answer {
+    let found = door.grants.with(|all| {
+        let mut order: Vec<(u64, usize)> = Vec::new();
+        let mut at: usize = 0;
+        for g in all.all() {
+            order.push((u64::MAX - g.created_at, at));
+            at = at.saturating_add(1);
+        }
+        order.sort();
+        order.truncate(LIST);
+        let mut rows: Vec<Json> = Vec::new();
+        for (_, at) in order {
+            if let Some(g) = all.all().get(at) {
+                rows.push(Json::Obj(public_view(g)));
+            }
+        }
+        rows
+    });
+    let Ok(rows) = found else { return Answer::error(500, "internal"); };
+    let mut out: Members = Vec::new();
+    add(&mut out, "grants", Json::Arr(rows));
+    add(&mut out, "fund", match fund_public(door.config.data_dir.as_str(), now().unwrap_or(asked.now)) {
+        Some(it) => Json::Obj(fund_view(&it)),
+        None => Json::Null,
+    });
+    Answer::json(200, &Json::Obj(out))
+}
+
+pub fn fund_view(it: &Fund) -> Members {
+    let mut out: Members = Vec::new();
+    add(&mut out, "address", text(&it.address));
+    add(&mut out, "balanceMicro", text(&it.balance_micro));
+    add(&mut out, "grantsLeft", amount(it.grants_left));
+    add(&mut out, "open", Json::Bool(it.open));
+    out
+}

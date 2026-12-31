@@ -1,0 +1,287 @@
+//! One lease that the door opened for a renter, as the ledger keeps it: `DoorLease` of src/door/ledger.ts, with its names. No contract speaks of any of this.
+
+use crate::base::json::Json;
+use crate::base::members::{Members, add, add_number, add_text, count, is_true, name, named, needed, number, object, string, take, text, with_other};
+use crate::config::digits;
+use crate::offer::{self, Form, Offer, flag};
+
+#[derive(Drop, Clone)]
+pub struct Lease {
+    pub lease_id: String,
+    /// `<hostId>:<id>`, as the renter named it.
+    pub offer_id: String,
+    /// In lower case.
+    pub payer: Option<String>,
+    /// The hours whose payment settled.
+    pub ticks_paid_by_renter: u64,
+    /// The hours that the host said yes to.
+    pub ticks_paid_to_host: u64,
+    /// In micro-USDC: what the door paid a host for hours that no renter paid.
+    pub losses: u64,
+    pub loss_kind: Option<LossKind>,
+    /// This and every other time is in milliseconds since 1970.
+    pub loss_at: Option<u64>,
+    /// When a `deposit_timeout` was credited back. `losses` keeps what was booked.
+    pub loss_reversed_at: Option<u64>,
+    /// The door pays no further hour of it.
+    pub is_stopped: bool,
+    pub created_at: u64,
+    /// The number of the next hour.
+    pub next_index: u64,
+    pub host_reads: u64,
+    pub offer: Terms,
+    /// What the door adds to the price of each hour, in micro-USDC. None: nothing.
+    pub fee: Option<u64>,
+    pub home_id: Option<String>,
+    pub image: Option<String>,
+    /// In lower case.
+    pub referral: Option<String>,
+    pub last_tick_at: Option<u64>,
+    pub paid_through: Option<u64>,
+    /// It was asked to sleep, once.
+    pub has_slept: bool,
+    pub sleeping: Option<Sleeping>,
+    pub outcome: Option<Outcome>,
+    /// Members this door does not know.
+    pub other: Members,
+}
+
+/// The offer as it was when the lease opened. Every price and every call of the lease goes by it.
+#[derive(Drop, Clone)]
+pub enum Terms {
+    Of(Offer),
+    /// From the time before hosts had an HTTPS address, or before the ledger kept offers. There is no host to call. It is written back as it was.
+    Before(Option<Json>),
+}
+
+impl Terms {
+    pub fn offer(&self) -> Option<&Offer> {
+        match self {
+            Terms::Of(offer) => Some(offer),
+            Terms::Before(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum LossKind {
+    /// The renter's payment failed for a reason that is the payer's.
+    SettleFailed,
+    /// It failed for any other.
+    SettleFailedTransient,
+    /// The host took the door's payment and refused, or did not answer.
+    HostRefused,
+    /// The first of a host's hours in a day that ran out of time with a deposit on its way: the door's own wait.
+    DepositTimeout,
+}
+
+const KINDS: [(&str, LossKind); 4] = [
+    ("settle_failed", LossKind::SettleFailed),
+    ("settle_failed_transient", LossKind::SettleFailedTransient),
+    ("host_refused", LossKind::HostRefused),
+    ("deposit_timeout", LossKind::DepositTimeout),
+];
+
+/// How the lease went for its host.
+#[derive(Clone, Copy)]
+pub enum Outcome {
+    Finished,
+    HostFailed,
+}
+
+const OUTCOMES: [(&str, Outcome); 2] = [("finished", Outcome::Finished), ("host_failed", Outcome::HostFailed)];
+
+/// When its home was surely asleep: `SleepRecord` of src/door/sleep-record.ts.
+#[derive(Drop, Clone)]
+pub struct Sleeping {
+    pub slept: u64,
+    pub since: Option<u64>,
+    pub wake: Option<u64>,
+    pub every: Option<u64>,
+    pub awake: Option<u64>,
+    pub unsure: Option<u64>,
+    pub other: Members,
+}
+
+/// The longest period of a file: the whole minutes in 2^53 - 1 ms.
+const LONGEST: u64 = 9007199254740000;
+
+impl Sleeping {
+    /// With no number that is over what a file holds. A period of 285,000 years is as good as any longer one: the time asleep comes out the same.
+    pub fn kept(mut self) -> Sleeping {
+        for it in [&mut self.since, &mut self.wake, &mut self.every, &mut self.awake, &mut self.unsure] {
+            *it = it.map(|n| if n > LONGEST { LONGEST } else { n });
+        }
+        if self.slept > LONGEST {
+            self.slept = LONGEST;
+        }
+        self
+    }
+}
+
+pub fn kind_of(word: &str) -> Option<LossKind> {
+    named(&KINDS, word)
+}
+
+pub fn outcome_of(word: &str) -> Option<Outcome> {
+    named(&OUTCOMES, word)
+}
+
+fn kind_name(kind: LossKind) -> &'static str {
+    match kind {
+        LossKind::SettleFailed => "settle_failed",
+        LossKind::SettleFailedTransient => "settle_failed_transient",
+        LossKind::HostRefused => "host_refused",
+        LossKind::DepositTimeout => "deposit_timeout",
+    }
+}
+
+fn outcome_name(it: Outcome) -> &'static str {
+    match it {
+        Outcome::Finished => "finished",
+        Outcome::HostFailed => "host_failed",
+    }
+}
+
+/// `Err` is the name of the member that is not what it has to be.
+pub fn read(v: Json) -> Result<Lease, String> {
+    let mut from = object(v, "form")?;
+    let ticks_paid_to_host = needed(count(&mut from, "ticksPaidToHost")?, "ticksPaidToHost")?;
+    let losses = needed(string(&mut from, "losses")?, "losses")?;
+    Ok(Lease {
+        lease_id: needed(string(&mut from, "leaseId")?, "leaseId")?,
+        offer_id: needed(string(&mut from, "offerId")?, "offerId")?,
+        payer: string(&mut from, "payer")?,
+        ticks_paid_by_renter: needed(count(&mut from, "ticksPaidByRenter")?, "ticksPaidByRenter")?,
+        ticks_paid_to_host,
+        losses: needed(digits(losses.as_str()), "losses")?,
+        loss_kind: match string(&mut from, "lossKind")? {
+            Some(word) => Some(needed(kind_of(word.as_str()), "lossKind")?),
+            None => None,
+        },
+        loss_at: count(&mut from, "lossAt")?,
+        loss_reversed_at: count(&mut from, "lossReversedAt")?,
+        is_stopped: flag(&mut from, "stopped")?,
+        created_at: needed(count(&mut from, "createdAt")?, "createdAt")?,
+        // The first ledgers had neither.
+        next_index: count(&mut from, "nextIndex")?.unwrap_or(ticks_paid_to_host),
+        host_reads: count(&mut from, "hostReads")?.unwrap_or(0),
+        offer: read_terms(take(&mut from, "offer"))?,
+        fee: match string(&mut from, "fee")? {
+            Some(it) => Some(needed(digits(it.as_str()), "fee")?),
+            None => None,
+        },
+        home_id: string(&mut from, "homeId")?,
+        image: string(&mut from, "image")?,
+        referral: string(&mut from, "referral")?,
+        last_tick_at: count(&mut from, "lastTickAt")?,
+        paid_through: count(&mut from, "paidThrough")?,
+        has_slept: is_true(&mut from, "slept")?,
+        sleeping: match take(&mut from, "sleeping") {
+            Some(v) => Some(read_sleeping(v)?),
+            None => None,
+        },
+        outcome: match string(&mut from, "outcome")? {
+            Some(word) => Some(needed(outcome_of(word.as_str()), "outcome")?),
+            None => None,
+        },
+        other: from,
+    })
+}
+
+fn read_terms(v: Option<Json>) -> Result<Terms, String> {
+    let Some(Json::Obj(members)) = v else {
+        return if v.is_none() { Ok(Terms::Before(None)) } else { Err("offer".to_string()) };
+    };
+    // What every offer of that time has, and none since.
+    for (name, _) in members.as_slice() {
+        if name.as_str() == "hostPubkey" {
+            return Ok(Terms::Before(Some(Json::Obj(members))));
+        }
+    }
+    Ok(Terms::Of(offer::read(Json::Obj(members), Form::Ledger)?))
+}
+
+pub fn read_sleeping(v: Json) -> Result<Sleeping, String> {
+    let mut from = object(v, "sleeping")?;
+    Ok(Sleeping {
+        slept: needed(count(&mut from, "slept")?, "sleeping.slept")?,
+        since: count(&mut from, "since")?,
+        wake: count(&mut from, "wake")?,
+        every: period(&mut from, "every")?,
+        awake: period(&mut from, "awake")?,
+        unsure: count(&mut from, "unsure")?,
+        other: from,
+    })
+}
+
+/// As `count`, but of a number over 2^53 - 1 the longest period: TypeScript makes it of the minutes that a renter or a host names, and writes it with all of its digits.
+fn period(from: &mut Members, name: &str) -> Result<Option<u64>, String> {
+    let is_long = |v: &Json| match v {
+        Json::Raw(it) => it.len() > 15 && it.as_bytes().iter().all(|byte| byte.is_ascii_digit()),
+        _ => false,
+    };
+    match take(from, name) {
+        Some(v) if is_long(&v) => Ok(Some(LONGEST)),
+        Some(v) => {
+            let mut one: Members = vec![(name.to_string(), v)];
+            count(&mut one, name)
+        }
+        None => Ok(None),
+    }
+}
+
+/// None if a number is over 2^53 - 1.
+pub fn sleeping_json(it: &Sleeping) -> Option<Json> {
+    let mut out: Members = Vec::new();
+    add(&mut out, "slept", number(it.slept)?);
+    add_number(&mut out, "since", it.since)?;
+    add_number(&mut out, "wake", it.wake)?;
+    add_number(&mut out, "every", it.every)?;
+    add_number(&mut out, "awake", it.awake)?;
+    add_number(&mut out, "unsure", it.unsure)?;
+    Some(with_other(out, &it.other))
+}
+
+/// None if a number is over 2^53 - 1.
+pub fn json(l: &Lease) -> Option<Json> {
+    let mut out: Members = Vec::new();
+    add(&mut out, "leaseId", text(&l.lease_id));
+    add(&mut out, "offerId", text(&l.offer_id));
+    add_text(&mut out, "payer", &l.payer);
+    add(&mut out, "ticksPaidByRenter", number(l.ticks_paid_by_renter)?);
+    add(&mut out, "ticksPaidToHost", number(l.ticks_paid_to_host)?);
+    add(&mut out, "losses", Json::Str(l.losses.to_string()));
+    if let Some(kind) = l.loss_kind {
+        add(&mut out, "lossKind", name(kind_name(kind)));
+    }
+    add_number(&mut out, "lossAt", l.loss_at)?;
+    add_number(&mut out, "lossReversedAt", l.loss_reversed_at)?;
+    add(&mut out, "stopped", Json::Bool(l.is_stopped));
+    add(&mut out, "createdAt", number(l.created_at)?);
+    add(&mut out, "nextIndex", number(l.next_index)?);
+    add(&mut out, "hostReads", number(l.host_reads)?);
+    match &l.offer {
+        Terms::Of(offer) => add(&mut out, "offer", offer::json(offer, Form::Ledger)?),
+        Terms::Before(Some(v)) => add(&mut out, "offer", v.clone()),
+        Terms::Before(None) => {}
+    }
+    if let Some(fee) = l.fee {
+        add(&mut out, "fee", Json::Str(fee.to_string()));
+    }
+    add_text(&mut out, "homeId", &l.home_id);
+    add_text(&mut out, "image", &l.image);
+    add_text(&mut out, "referral", &l.referral);
+    add_number(&mut out, "lastTickAt", l.last_tick_at)?;
+    add_number(&mut out, "paidThrough", l.paid_through)?;
+    if l.has_slept {
+        add(&mut out, "slept", Json::Bool(true));
+    }
+    if let Some(it) = &l.sleeping {
+        add(&mut out, "sleeping", sleeping_json(it)?);
+    }
+    if let Some(it) = l.outcome {
+        add(&mut out, "outcome", name(outcome_name(it)));
+    }
+    Some(with_other(out, &l.other))
+}

@@ -4,12 +4,13 @@
 use crate::ask::{count, home_flag, shape};
 use crate::base::base64::encode;
 use crate::base::json::{self, Json};
+use crate::base::members::add;
 use crate::boxes::{self, BoxBad, code_name};
 use crate::config::Config;
 use crate::docker::{self, Copied, DockerBad};
 use crate::kept::HomeRecord;
 use crate::lease::Lease;
-use crate::offer::{add, number};
+use crate::offer::number;
 use crate::shapes::{read_home, read_lease};
 
 #[unconfined]

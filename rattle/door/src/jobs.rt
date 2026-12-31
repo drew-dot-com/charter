@@ -1,0 +1,303 @@
+//! The job that a renter's body asks for, as src/jobs.ts and src/rattle-crate.ts make it: a fetch, a script, a crate of Rattle, or a home. The host judges it once more with the same rules.
+//!
+//! **The same keys give the same home**, in whatever order, as often and with whatever comment they come: its disk is found by `home_id`. No contract speaks of any of this: src/rattle-door/jobs.test.ts compares it with those two files.
+
+use std::collections::BTreeMap;
+
+use crate::base::base64;
+use crate::base::json::{self, Json, get};
+use crate::base::members::{Members, add};
+use crate::base::sha256::{hex, sha256};
+use crate::web_url::is_web_url;
+
+/// The names of the images in src/images.ts.
+const FETCH: &str = "charter-job-fetch";
+const PYTHON: &str = "charter-job-python";
+pub const RATTLE: &str = "charter-job-rattle";
+const HOME: &str = "charter-home";
+pub const RATTLE_HOME: &str = "charter-rattle-home";
+const HOMES: [&str; 3] = [HOME, "charter-hermes", RATTLE_HOME];
+
+const MOST_URLS: usize = 5;
+/// In units of UTF-16.
+const LONGEST_URL: usize = 2000;
+const MOST_SCRIPT: usize = 8192;
+const MOST_FILES: usize = 64;
+/// Of a crate as JSON.
+const MOST_CRATE: usize = 65536;
+/// How many folders deep a file of a crate may be, below the first.
+const DEEPEST: usize = 6;
+const MOST_KEYS: usize = 8;
+const LONGEST_KEY: usize = 1024;
+/// The least bits of the modulus of an RSA key, as sshd has it.
+const LEAST_BITS: usize = 1024;
+
+#[derive(Drop, Clone)]
+pub struct Job {
+    pub image: String,
+    /// Each with its text.
+    pub args: Members,
+}
+
+impl Job {
+    fn new(image: &str, args: &[(&str, String)]) -> Job {
+        let mut all: Members = Vec::new();
+        for (name, it) in args {
+            add(&mut all, name, Json::Str(it.clone()));
+        }
+        Job { image: image.to_string(), args: all }
+    }
+
+    pub fn is_home(&self) -> bool {
+        HOMES.contains(&self.image.as_str())
+    }
+
+    /// What a host is sent. `web` is what a home with no full web address carries more.
+    pub fn json(self, web: Option<&str>) -> Json {
+        let mut args = self.args;
+        if let Some(it) = web {
+            add(&mut args, "WEB", Json::Str(it.to_string()));
+        }
+        let mut out: Members = Vec::new();
+        add(&mut out, "image", Json::Str(self.image));
+        add(&mut out, "args", Json::Obj(args));
+        Json::Obj(out)
+    }
+}
+
+/// `jobFromBody`: exactly one of the four, and well formed. **The one place that says which jobs the door takes.**
+pub fn from_body(body: &Json) -> Option<Job> {
+    let asked = (get(body, "urls"), get(body, "python"), get(body, "rattle"), get(body, "home"));
+    match asked {
+        (Some(urls), None, None, None) => fetch(urls),
+        (None, Some(python), None, None) => script(python),
+        (None, None, Some(rattle), None) => of_rattle(rattle),
+        (None, None, None, Some(home)) => of_home(home),
+        _ => None,
+    }
+}
+
+/// `homeIdOf`: which home a job is for. None for a job that is no home.
+pub fn home_id(job: &Job) -> Option<String> {
+    if !job.is_home() {
+        return None;
+    }
+    match job.args.as_slice() {
+        [(_, Json::Str(keys)), ..] => home_of(keys.as_str()),
+        _ => None,
+    }
+}
+
+/// That of the keys that `keys_of` gives.
+pub fn home_of(keys: &str) -> Option<String> {
+    hex(&sha256(keys.as_bytes())).as_str().get(..16).map(|it| it.to_string())
+}
+
+// ---- A fetch and a script
+
+fn fetch(urls: &Json) -> Option<Job> {
+    let Json::Arr(urls) = urls else { return None; };
+    if urls.len() < 1 || urls.len() > MOST_URLS {
+        return None;
+    }
+    let mut out = String::new();
+    for url in urls {
+        let Json::Str(url) = url else { return None; };
+        let url = url.as_str();
+        if units(url) > LONGEST_URL || url.contains(',') || !is_web_url(url) {
+            return None;
+        }
+        if out.len() > 0 {
+            out.push(',');
+        }
+        out.push_str(url);
+    }
+    Some(Job::new(FETCH, &[("URLS", out)]))
+}
+
+fn script(python: &Json) -> Option<Job> {
+    let Some(Json::Str(it)) = get(python, "script") else { return None; };
+    if trimmed(it.as_str()).len() == 0 || it.contains('\0') || it.len() > MOST_SCRIPT {
+        return None;
+    }
+    Some(Job::new(PYTHON, &[("SCRIPT", it.clone())]))
+}
+
+/// `length` of JavaScript.
+pub fn units(text: &str) -> usize {
+    text.chars().fold(0usize, |n, c| n.saturating_add(c.len_utf16()))
+}
+
+/// As `trim` of JavaScript, which takes another set than Rattle's.
+pub fn trimmed(text: &str) -> &str {
+    text.trim_matches(|c: char| matches!(c, '\t'..='\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'))
+}
+
+// ---- A crate
+
+fn of_rattle(rattle: &Json) -> Option<Job> {
+    let Json::Obj(members) = rattle else { return None; };
+    if members.iter().any(|(name, _)| !matches!(name.as_str(), "files" | "prove")) {
+        return None;
+    }
+    let is_proved = match get(rattle, "prove") {
+        None => true,
+        Some(Json::Bool(it)) => *it,
+        Some(_) => return None,
+    };
+    let Some(Json::Obj(files)) = get(rattle, "files") else { return None; };
+    // By name, and of two with one name the last, as JSON.parse has it.
+    let mut sorted: BTreeMap<&str, &Json> = BTreeMap::new();
+    for (path, text) in files {
+        if !is_path(path.as_str()) {
+            return None;
+        }
+        let _ = sorted.insert(path.as_str(), text);
+    }
+    if sorted.len() > MOST_FILES || (sorted.contains_key("src/main.rt") == sorted.contains_key("src/main.rs")) {
+        return None;
+    }
+    // Two names that differ by capitals would be one file on some disks.
+    let mut low: BTreeMap<String, ()> = BTreeMap::new();
+    let mut out: Vec<u8> = Vec::new();
+    for (path, text) in &sorted {
+        if !matches!(text, Json::Str(it) if !it.contains('\0')) || low.insert(path.to_ascii_lowercase(), ()).is_some() {
+            return None;
+        }
+        out.push(if out.len() == 0 { b'{' } else { b',' });
+        json::write(&Json::Str(path.to_string()), &mut out);
+        out.push(b':');
+        json::write(text, &mut out);
+        if out.len() >= MOST_CRATE {
+            return None;
+        }
+    }
+    out.push(b'}');
+    let files = String::from_utf8(out).ok()?;
+    Some(Job::new(RATTLE, &[("FILES", files), ("PROVE", (if is_proved { "1" } else { "0" }).to_string())]))
+}
+
+/// Code under `src/`, and AnTT under the other three.
+fn is_path(path: &str) -> bool {
+    let Some((first, rest)) = path.split_once('/') else { return false; };
+    let (folders, file) = match rest.rsplit_once('/') {
+        Some((folders, file)) => (Some(folders), file),
+        None => (None, rest),
+    };
+    if let Some(folders) = folders && !(folders.split('/').count() <= DEEPEST && folders.split('/').all(|it| is_word(it))) {
+        return false;
+    }
+    let Some((name, end)) = file.split_once('.') else { return false; };
+    is_word(name) && match first {
+        "src" => matches!(end, "rt" | "rs"),
+        "specs" | "proofs" | "lemmas" => end == "antt",
+        _ => false,
+    }
+}
+
+fn is_word(it: &str) -> bool {
+    it.len() > 0 && it.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+// ---- A home
+
+fn of_home(home: &Json) -> Option<Job> {
+    let Json::Obj(_) = home else { return None; };
+    let image = match get(home, "image") {
+        None => HOME,
+        Some(Json::Str(it)) => it.as_str(),
+        Some(_) => return None,
+    };
+    if !HOMES.contains(&image) {
+        return None;
+    }
+    Some(Job::new(image, &[("SSH_KEYS", keys_of(get(home, "sshKeys")?)?)]))
+}
+
+/// `normalizeSshKeys`: each line without its comment, once, by name.
+pub fn keys_of(lines: &Json) -> Option<String> {
+    let Json::Arr(lines) = lines else { return None; };
+    if lines.len() < 1 || lines.len() > MOST_KEYS {
+        return None;
+    }
+    let mut keys: BTreeMap<String, ()> = BTreeMap::new();
+    for line in lines {
+        let Json::Str(line) = line else { return None; };
+        let line = trimmed(line.as_str());
+        if line.len() > LONGEST_KEY {
+            return None;
+        }
+        let (kind, rest) = line.split_once(' ')?;
+        let (blob, comment) = match rest.split_once(' ') {
+            Some(it) => it,
+            None => (rest, ""),
+        };
+        if !comment.bytes().all(|byte| byte >= b' ' && byte <= b'~') || !is_key(kind, base64::decode(blob)?.as_slice()) {
+            return None;
+        }
+        let mut key = kind.to_string();
+        key.push(' ');
+        key.push_str(blob);
+        let _ = keys.insert(key, ());
+    }
+    let mut out = String::new();
+    for (key, _) in &keys {
+        if out.len() > 0 {
+            out.push('\n');
+        }
+        out.push_str(key.as_str());
+    }
+    Some(out)
+}
+
+/// `isSshKeyBlob`: whether sshd takes it as a key of this kind.
+fn is_key(kind: &str, blob: &[u8]) -> bool {
+    let mut fields: Vec<&[u8]> = Vec::new();
+    let mut rest = blob;
+    while rest.len() > 0 {
+        let Some((&length, after)) = rest.split_first_chunk::<4>() else { return false; };
+        let Some((field, after)) = after.split_at_checked(u32::from_be_bytes(length) as usize) else { return false; };
+        // A key has three at the most.
+        if fields.len() == 3 {
+            return false;
+        }
+        fields.push(field);
+        rest = after;
+    }
+    let Some((name, fields)) = fields.as_slice().split_first() else { return false; };
+    if *name != kind.as_bytes() {
+        return false;
+    }
+    match (kind, fields) {
+        ("ssh-ed25519", [key]) => key.len() == 32,
+        ("ssh-rsa", [exponent, modulus]) => bits(exponent) >= 2 && is_odd(exponent) && bits(modulus) >= LEAST_BITS && is_odd(modulus),
+        ("ecdsa-sha2-nistp256", [curve, point]) => is_point(curve, b"nistp256", point, 65),
+        ("ecdsa-sha2-nistp384", [curve, point]) => is_point(curve, b"nistp384", point, 97),
+        ("ecdsa-sha2-nistp521", [curve, point]) => is_point(curve, b"nistp521", point, 133),
+        _ => false,
+    }
+}
+
+/// One that is not compressed.
+fn is_point(curve: &[u8], name: &[u8], point: &[u8], length: usize) -> bool {
+    curve == name && point.len() == length && point.first() == Some(&0x04)
+}
+
+/// The bits of a number as SSH writes it, or 0 for one that is none, zero or below.
+fn bits(number: &[u8]) -> usize {
+    if number.first().is_none_or(|&byte| byte >= 0x80) {
+        return 0;
+    }
+    let mut rest = number;
+    while let Some((0, after)) = rest.split_first() {
+        rest = after;
+    }
+    match rest.first() {
+        Some(first) => rest.len().saturating_mul(8).saturating_sub(first.leading_zeros() as usize),
+        None => 0,
+    }
+}
+
+fn is_odd(number: &[u8]) -> bool {
+    number.last().is_some_and(|&byte| byte % 2 == 1)
+}

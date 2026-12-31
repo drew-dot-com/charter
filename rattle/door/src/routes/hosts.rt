@@ -1,0 +1,92 @@
+//! `/v1/hosts`, where anybody registers a host and sees them all: src/door/hosts-routes.ts. No contract speaks of any of this: src/rattle-door/reads.test.ts asks both doors.
+
+use crate::base::http::server::Answer;
+use crate::base::json::{self, Json};
+use crate::base::members::{Members, add, name};
+use crate::base::whole::Unsaved;
+use crate::door::Door;
+use crate::offers::{Refused, check, max_tick, public_record};
+use crate::registry::{Full, state_name};
+use crate::reqlog::now;
+use crate::routes::Asked;
+use crate::way_out::{Caller, OutBad};
+
+/// The oldest first.
+#[unconfined]
+pub fn list(door: &Door, _: &Asked) -> Answer {
+    let waiting = door.keys.waiting();
+    let rows = door.books.registry.with(|hosts| {
+        let mut rows: Vec<(u64, &str, usize)> = Vec::new();
+        let mut at: usize = 0;
+        for host in hosts.hosts() {
+            if state_name(host.state) != "dropped" {
+                rows.push((host.registered_at, host.host_id.as_str(), at));
+            }
+            at = at.saturating_add(1);
+        }
+        rows.sort();
+        let mut out: Vec<Json> = Vec::new();
+        for (_, _, at) in rows {
+            let Some(host) = hosts.hosts().get(at) else { continue; };
+            let mut row: Members = Vec::new();
+            add(&mut row, "hostId", name(host.host_id.as_str()));
+            add(&mut row, "url", name(host.url.as_str()));
+            add(&mut row, "state", name(state_name(host.state)));
+            add(&mut row, "record", public_record(host, waiting.contains(&host.host_id)));
+            out.push(Json::Obj(row));
+        }
+        out
+    });
+    Answer::json(200, &Json::Arr(rows))
+}
+
+/// Asks the host for its offer, and takes the host in if the offer is one that the door would list. Nothing is held while it asks.
+#[unconfined]
+pub fn register(door: &Door, asked: &Asked) -> Answer {
+    // Before it is counted: a host may register once an hour.
+    let Some(_seat) = door.registering.take("") else { return Answer::error(503, "capacity"); };
+    if !door.limits.registers.allows(asked.client.as_str(), asked.now) {
+        return Answer::error(429, "rate_limited");
+    }
+    let url = match asked.body.as_ref().and_then(|body| json::get(body, "url")) {
+        Some(Json::Str(it)) => door.out.url(it.as_str()),
+        _ => None,
+    };
+    let Some(url) = url else { return Answer::error(400, "bad_url"); };
+    if !door.limits.registers_of_one.allows(url.text().as_str(), asked.now) {
+        return Answer::error(429, "rate_limited");
+    }
+    let offer = match check(&door.out, Caller::Free, &url) {
+        Ok(it) => it,
+        // One that leads inward, or on, is the fault of the URL. With any other the host did not answer.
+        Err(Refused::Call(OutBad::NotAllowed { .. } | OutBad::Redirect)) => return Answer::error(400, "bad_url"),
+        Err(Refused::Call(_)) => return bad_offer("unreachable"),
+        Err(Refused::For(word)) => return bad_offer(word.as_str()),
+    };
+    if offer.tick_price.micro() > max_tick(&door.config, offer.host_id.as_str()) {
+        return bad_offer("tick_price");
+    }
+    let now = now().unwrap_or(asked.now);
+    let taken = door.books.registry.change(|hosts| {
+        let (id, state) = hosts.register(&url, now)?;
+        // It is there now.
+        let _ = hosts.set_offer(id.as_str(), offer, now);
+        Ok::<(String, &'static str), Full>((id, state_name(state)))
+    });
+    let (id, state) = match taken {
+        Ok(it) => it,
+        Err(Unsaved::Declined(Full)) => return Answer::error(503, "capacity"),
+        Err(Unsaved::Unwritten(_)) => return Answer::error(500, "internal"),
+    };
+    let mut out: Members = Vec::new();
+    add(&mut out, "hostId", Json::Str(id));
+    add(&mut out, "state", name(state));
+    Answer::json(202, &Json::Obj(out))
+}
+
+fn bad_offer(reason: &str) -> Answer {
+    let mut out: Members = Vec::new();
+    add(&mut out, "error", name("bad_offer"));
+    add(&mut out, "reason", name(reason));
+    Answer::json(400, &Json::Obj(out))
+}

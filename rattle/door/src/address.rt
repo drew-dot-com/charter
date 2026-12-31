@@ -1,0 +1,401 @@
+//! Which addresses the door may call, and the URL of a host: the rules of `blockedAddress` and `blockAddresses` (src/door/safe-fetch.ts) and of `normalizeHostUrl` (src/door/hosts.ts).
+//! Anybody may register a host, and the door also reaches private networks.
+//!
+//! No contract speaks of any of this: src/rattle-door/way-out.test.ts compares it with those three. Where a URL is judged in another way is in rattle/README.md.
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+use crate::base::json::nibble;
+
+/// The longest URL of a host, as in src/door/hosts.ts.
+const LONGEST_URL: usize = 2048;
+
+/// Loopback, private, link-local, shared (RFC 6598), reserved and multicast.
+const INWARD_V4: [([u8; 4], u32); 14] = [
+    ([0, 0, 0, 0], 8),
+    ([10, 0, 0, 0], 8),
+    ([100, 64, 0, 0], 10),
+    ([127, 0, 0, 0], 8),
+    ([169, 254, 0, 0], 16),
+    ([172, 16, 0, 0], 12),
+    ([192, 0, 0, 0], 24),
+    ([192, 0, 2, 0], 24),
+    ([192, 168, 0, 0], 16),
+    ([198, 18, 0, 0], 15),
+    ([198, 51, 100, 0], 24),
+    ([203, 0, 113, 0], 24),
+    ([224, 0, 0, 0], 4),
+    ([240, 0, 0, 0], 4),
+];
+
+/// The first six are those that have an IPv4 address in them in another way than `::ffff:a.b.c.d`, which is judged as that address.
+const INWARD_V6: [([u16; 8], u32); 12] = [
+    ([0, 0, 0, 0, 0, 0, 0, 0], 96),
+    ([0, 0, 0, 0, 0xffff, 0, 0, 0], 96),
+    ([0x64, 0xff9b, 0, 0, 0, 0, 0, 0], 96),
+    ([0x64, 0xff9b, 1, 0, 0, 0, 0, 0], 48),
+    ([0x2001, 0, 0, 0, 0, 0, 0, 0], 32),
+    ([0x2002, 0, 0, 0, 0, 0, 0, 0], 16),
+    ([0x100, 0, 0, 0, 0, 0, 0, 0], 64),
+    ([0x2001, 0xdb8, 0, 0, 0, 0, 0, 0], 32),
+    ([0xfc00, 0, 0, 0, 0, 0, 0, 0], 7),
+    ([0xfe80, 0, 0, 0, 0, 0, 0, 0], 10),
+    ([0xfec0, 0, 0, 0, 0, 0, 0, 0], 10),
+    ([0xff00, 0, 0, 0, 0, 0, 0, 0], 8),
+];
+
+/// Addresses that start with the same bits. One of IPv4 is kept in the form `::ffff:a.b.c.d`.
+#[derive(Clone, Copy)]
+pub struct Net {
+    first: u128,
+    length: u32,
+}
+
+impl Net {
+    fn v4(ip: Ipv4Addr, length: u32) -> Net {
+        Net { first: ip.to_ipv6_mapped().to_bits(), length: length.saturating_add(96) }
+    }
+
+    /// An address, or one with the number of bits: `203.0.114.7`, `2a01:4f9::/48`. None for anything else.
+    pub fn read(text: &str) -> Option<Net> {
+        let text = text.trim();
+        let (ip, length) = match text.split_once('/') {
+            Some((ip, length)) => (ip, Some(length)),
+            None => (text, None),
+        };
+        let ip = ip.parse::<IpAddr>().ok()?;
+        let most: u32 = if ip.is_ipv4() { 32 } else { 128 };
+        let length = match length {
+            Some(digits) => {
+                if digits.len() == 0 || digits.len() > 3 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return None;
+                }
+                digits.parse::<u32>().ok()?
+            }
+            None => most,
+        };
+        if length > most {
+            return None;
+        }
+        Some(match ip {
+            IpAddr::V4(ip) => Net::v4(ip, length),
+            IpAddr::V6(ip) => Net { first: ip.to_bits(), length },
+        })
+    }
+
+    pub fn has(&self, ip: IpAddr) -> bool {
+        let bits = match ip {
+            IpAddr::V4(ip) => ip.to_ipv6_mapped().to_bits(),
+            IpAddr::V6(ip) => ip.to_bits(),
+        };
+        // To shift by all 128 is None, and then every address is in it.
+        match (bits ^ self.first).checked_shr(128u32.saturating_sub(self.length)) {
+            Some(differs) => differs == 0,
+            None => true,
+        }
+    }
+
+    /// Whether it has only addresses of this machine.
+    pub fn is_loopback(&self) -> bool {
+        let of_v4 = Net::v4(Ipv4Addr::LOCALHOST, 8);
+        (self.length >= of_v4.length && of_v4.has(IpAddr::V6(Ipv6Addr::from_bits(self.first)))) || (self.length == 128 && self.first == 1)
+    }
+}
+
+/// Whether the door may call it: it is public, and none of the operator's own.
+pub fn is_allowed(ip: IpAddr, own: &[Net]) -> bool {
+    for (first, length) in INWARD_V4 {
+        if Net::v4(Ipv4Addr::from_octets(first), length).has(ip) {
+            return false;
+        }
+    }
+    for (first, length) in INWARD_V6 {
+        if (Net { first: Ipv6Addr::from_segments(first).to_bits(), length }).has(ip) {
+            return false;
+        }
+    }
+    for net in own {
+        if net.has(ip) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Where a host is: its name or address, and its port.
+#[derive(Drop)]
+pub struct HostUrl {
+    /// In lower case and without a dot at its end. An address of IPv6 is in brackets.
+    pub host: String,
+    /// The address, if it is named by one.
+    pub ip: Option<IpAddr>,
+    /// None for 443.
+    pub port: Option<u16>,
+}
+
+impl HostUrl {
+    /// `host` or `host:port`, as in the header `Host`.
+    pub fn authority(&self) -> String {
+        let mut out = self.host.clone();
+        if let Some(port) = self.port {
+            out.push(':');
+            out.push_str(port.to_string().as_str());
+        }
+        out
+    }
+
+    /// The form that the records have.
+    pub fn text(&self) -> String {
+        let mut out = "https://".to_string();
+        out.push_str(self.authority().as_str());
+        out
+    }
+}
+
+/// The URL of a host, or None if the door does not take it: `https:` only, with no user, query, fragment or path, and a name with a dot that is not `localhost`, or an address that is allowed.
+pub fn host_url(text: &str, own: &[Net]) -> Option<HostUrl> {
+    let url = read_url(text)?;
+    match url.ip {
+        Some(ip) if !is_allowed(ip, own) => None,
+        _ => Some(url),
+    }
+}
+
+/// The same, but an address is not judged. For `WayOut::url`.
+pub fn read_url(text: &str) -> Option<HostUrl> {
+    if text.len() > LONGEST_URL || !text.is_ascii() || text.contains('?') || text.contains('#') {
+        return None;
+    }
+    // What `new URL` passes over: controls and spaces around it, and these three anywhere.
+    let mut whole = String::new();
+    for c in text.trim_matches(|c: char| c <= ' ').chars() {
+        if !matches!(c, '\t' | '\n' | '\r') {
+            whole.push(c);
+        }
+    }
+    let (scheme, rest) = whole.as_str().split_once(':')?;
+    if !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    // As many as there are, or none.
+    let rest = rest.trim_start_matches(is_slash);
+    let (authority, path) = match rest.find(is_slash) {
+        Some(at) => rest.split_at_checked(at)?,
+        None => (rest, ""),
+    };
+    if !is_no_path(path) {
+        return None;
+    }
+    let place = match authority.rsplit_once('@') {
+        // A user and a password that are both empty are none.
+        Some(("" | ":", place)) => place,
+        Some(_) => return None,
+        None => authority,
+    };
+    if let Some(inside) = place.strip_prefix('[') {
+        let (address, after) = inside.split_once(']')?;
+        let ip = address.parse::<Ipv6Addr>().ok()?;
+        let port = if after.len() == 0 { None } else { port_of(after.strip_prefix(':')?)? };
+        return Some(HostUrl { host: in_brackets(ip), ip: Some(IpAddr::V6(ip)), port });
+    }
+    let (name, port) = match place.split_once(':') {
+        Some((name, port)) => (name, port_of(port)?),
+        None => (place, None),
+    };
+    let name = decoded(name)?;
+    let name = name.as_str();
+    if ends_in_a_number(name) {
+        let ip = v4_of(name)?;
+        return Some(HostUrl { host: ip.to_string(), ip: Some(IpAddr::V4(ip)), port });
+    }
+    let name = match name.strip_suffix('.') {
+        Some(it) => it,
+        None => name,
+    };
+    if !name.contains('.') || name.starts_with('.') || name.ends_with('.') || name.contains("..") || name.ends_with(".localhost") {
+        return None;
+    }
+    Some(HostUrl { host: name.to_string(), ip: None, port })
+}
+
+fn is_slash(c: char) -> bool {
+    c == '/' || c == '\\'
+}
+
+/// Whether nothing but slashes is left of a path, once `.` and `..` were followed.
+fn is_no_path(path: &str) -> bool {
+    // For each part whether it has something in it. The slash at the start begins the first.
+    let mut parts: Vec<bool> = Vec::new();
+    for part in path.split(is_slash).skip(1) {
+        if is_dots(part, 2) {
+            let _ = parts.pop();
+        } else if !is_dots(part, 1) {
+            parts.push(part.len() > 0);
+        }
+    }
+    !parts.contains(&true)
+}
+
+/// Whether it is so many dots, each as it is or as `%2e`.
+pub fn is_dots(part: &str, count: usize) -> bool {
+    let mut rest = part.as_bytes();
+    let mut left = count;
+    while left > 0 {
+        rest = match rest {
+            [b'.', after @ ..] => after,
+            [b'%', b'2', b'e' | b'E', after @ ..] => after,
+            _ => return false,
+        };
+        left -= 1;
+    }
+    rest.len() == 0
+}
+
+/// The port, or None for 443 and for one that is not said. The outer None is for what is no port.
+fn port_of(text: &str) -> Option<Option<u16>> {
+    if text.len() == 0 {
+        return Some(None);
+    }
+    let port = u16::try_from(number(text, 10)?).ok()?;
+    Some(if port == 443 { None } else { Some(port) })
+}
+
+/// Whether a byte is outside ASCII, or one that no name in a URL may have.
+pub fn is_of_no_name(byte: u8) -> bool {
+    byte <= b' ' || byte >= 0x7f || matches!(byte, b'#' | b'%' | b'/' | b':' | b'<' | b'>' | b'?' | b'@' | b'[' | b'\\' | b']' | b'^' | b'|')
+}
+
+/// A name with its escapes decoded and in lower case. None if it is empty or has what no name in a URL may have. A name in `xn--` is taken as it is.
+fn decoded(text: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = text.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        rest = after;
+        let byte = if byte == b'%' {
+            let (&[high, low], after) = rest.split_first_chunk::<2>()?;
+            rest = after;
+            let [_, _, _, byte] = ((nibble(high)? << 4) | nibble(low)?).to_be_bytes();
+            byte
+        } else {
+            byte
+        };
+        if is_of_no_name(byte) {
+            return None;
+        }
+        out.push(byte.to_ascii_lowercase() as char);
+    }
+    if out.len() == 0 { None } else { Some(out) }
+}
+
+// ---- IPv4 as a URL may have it: with one to four parts, each a decimal, octal or hex number
+
+/// Whether a name is read as an address, and refused if it is none: its last part is all digits, or `0x` and hex digits or nothing. A dot at the end is passed over.
+pub fn ends_in_a_number(name: &str) -> bool {
+    let bare = match name.strip_suffix('.') {
+        Some(it) => it,
+        None => name,
+    };
+    let last = match bare.rsplit_once('.') {
+        Some((_, last)) => last,
+        None => bare,
+    };
+    last.len() > 0 && (last.bytes().all(|byte| byte.is_ascii_digit()) || part_of(last).is_some())
+}
+
+pub fn v4_of(name: &str) -> Option<Ipv4Addr> {
+    let bare = match name.strip_suffix('.') {
+        Some(it) => it,
+        None => name,
+    };
+    // The last part stands for all the bytes that the others leave.
+    let mut bits: u64 = 0;
+    let mut room: u64 = 0x1_0000_0000;
+    let mut last: Option<u64> = None;
+    for part in bare.split('.') {
+        if let Some(before) = last {
+            if before > 255 || room <= 256 {
+                return None;
+            }
+            room >>= 8;
+            bits = bits.checked_add(before.checked_mul(room)?)?;
+        }
+        last = Some(part_of(part)?);
+    }
+    let last = last?;
+    if last >= room {
+        return None;
+    }
+    Some(Ipv4Addr::from_bits(u32::try_from(bits.checked_add(last)?).ok()?))
+}
+
+fn part_of(part: &str) -> Option<u64> {
+    if part.len() == 0 {
+        return None;
+    }
+    if let Some(digits) = part.strip_prefix("0x") {
+        return if digits.len() == 0 { Some(0) } else { number(digits, 16) };
+    }
+    match part.strip_prefix('0') {
+        Some(digits) if digits.len() > 0 => number(digits, 8),
+        _ => number(part, 10),
+    }
+}
+
+/// None if a digit is none of this base. One that is too large stays too large.
+fn number(digits: &str, base: u32) -> Option<u64> {
+    let mut out: u64 = 0;
+    for byte in digits.bytes() {
+        let digit = nibble(byte)?;
+        if digit >= base {
+            return None;
+        }
+        out = out.saturating_mul(base as u64).saturating_add(digit as u64);
+    }
+    Some(out)
+}
+
+// ---- IPv6
+
+/// `[..]` as a URL has it: hex only, and the first of the longest runs of zeros as `::`, if it has two or more.
+pub fn in_brackets(ip: Ipv6Addr) -> String {
+    let words = ip.segments();
+    let (mut start, mut length): (usize, usize) = (8, 1);
+    let (mut from, mut at): (usize, usize) = (0, 0);
+    for word in words {
+        at = at.saturating_add(1);
+        if word != 0 {
+            from = at;
+        } else if at.saturating_sub(from) > length {
+            start = from;
+            length = at.saturating_sub(from);
+        }
+    }
+    let mut out = "[".to_string();
+    let mut at: usize = 0;
+    for word in words {
+        if at == start {
+            out.push_str("::");
+        } else if at < start || at >= start.saturating_add(length) {
+            if at > 0 && (start == 8 || at != start.saturating_add(length)) {
+                out.push(':');
+            }
+            push_hex(&mut out, word);
+        }
+        at = at.saturating_add(1);
+    }
+    out.push(']');
+    out
+}
+
+fn push_hex(out: &mut String, word: u16) {
+    let mut has_begun = false;
+    for shift in [12u32, 8, 4, 0] {
+        let digit = (word as u32).checked_shr(shift).unwrap_or(0) % 16;
+        if digit != 0 || has_begun || shift == 0 {
+            has_begun = true;
+            if let Some(c) = char::from_digit(digit, 16) {
+                out.push(c);
+            }
+        }
+    }
+}

@@ -1,0 +1,375 @@
+//! The records that the key program's events are booked in, and the booking. The key program writes what it has to tell the door as lines of `key-events.jsonl` (src/door/keys/events.ts). The door books them in their order, and `key-events.at` has the
+//! number of the last that it booked. It alone writes that one.
+//!
+//! **One event, booked and on the disk; then its number in `key-events.at`, on the disk; then the next.** So a door that ends in between, of either kind, books at most one event again, and that one changes nothing: a claim has its number in the sums of its
+//! day, a payout its id with the referrer, and the others are the same said twice. The number `event` in `referrals.json` is no place to start from: the TypeScript door does not write it.
+//!
+//! **A line of the log is not an event yet.** The key program writes it, then has it put on the disk, and only then moves its number. If the disk fails in between, the next event takes the same place and the same number. So nothing is booked here beyond the
+//! number that the key program itself says (`/v1/events`, asked by keys.rt), and the log is read after that was asked: up to that number it does not change any more.
+//!
+//! No contract speaks of any of this: src/rattle-door/keys.test.ts tests it.
+
+use std::fs::File;
+use std::io::ErrorKind;
+use std::os::unix::fs::FileExt;
+use std::sync::Mutex;
+
+use crate::base::json::{self, Json};
+use crate::base::members::{Members, count, string, take, whole_pairs};
+use crate::base::store;
+use crate::base::whole::Unsaved;
+use crate::config::digits;
+use crate::day::may_lose;
+use crate::ledger::{Ledger, path_of};
+use crate::registry::Registry;
+use crate::stores::referrals::{Booking, Referrals};
+
+pub const EVENTS: &str = "key-events.jsonl";
+pub const EVENTS_AT: &str = "key-events.at";
+
+/// As `MAX_LOG_BYTES` in src/door/keys/events.ts.
+const LONGEST: u64 = 268435456;
+/// An event has a few hundred bytes.
+const LONGEST_LINE: usize = 65536;
+const PART: usize = 65536;
+
+/// The three records that events go into. Each has a lock of its own.
+#[derive(Drop)]
+pub struct Books {
+    pub ledger: Ledger,
+    pub registry: Registry,
+    pub referrals: Referrals,
+    data_dir: String,
+    /// `CHARTER_HOST_DAILY_LOSS`: a host that cost the door as much in a day is hidden.
+    host_daily_loss: u64,
+    /// Held while events are booked, so two threads never do that at once. Nobody is called meanwhile.
+    held: Mutex<Held>,
+}
+
+#[derive(Drop)]
+struct Held {
+    /// The whole log was read once, and read.
+    is_checked: bool,
+    /// None before the first booking.
+    place: Option<Place>,
+}
+
+/// Why nothing was booked, or not all.
+#[derive(Drop)]
+pub enum NotBooked {
+    /// A file does not read, or can't be written though there is room. The TypeScript door does not start with it either.
+    Broken(String),
+    /// It is not known how far the key program is, or that does not fit the files, or the disk is full. It may be another time.
+    Unclear(String),
+}
+
+impl NotBooked {
+    fn why(self) -> String {
+        match self {
+            NotBooked::Broken(why) | NotBooked::Unclear(why) => why,
+        }
+    }
+}
+
+/// How far this door is.
+#[derive(Clone, Copy)]
+struct Place {
+    /// The number in `key-events.at`. The key program had said that it was that far.
+    booked: u64,
+    /// The bytes of the log that were read, all of whole lines, and the number of the last of these.
+    end: u64,
+    last: Option<u64>,
+}
+
+#[derive(Drop)]
+struct Event {
+    n: u64,
+    at: u64,
+    what: What,
+}
+
+#[derive(Drop)]
+enum What {
+    DepositSigned(String),
+    DepositLapsed(String),
+    Claimed { host: String, amount: u64 },
+    Referral(Booking),
+}
+
+impl Books {
+    pub fn new(data_dir: &str, ledger: Ledger, registry: Registry, referrals: Referrals, host_daily_loss: u64) -> Books {
+        Books { ledger, registry, referrals, data_dir: data_dir.to_string(), host_daily_loss, held: Mutex::new(Held { is_checked: false, place: None }) }
+    }
+
+    /// Reads the whole log once, and `key-events.at`, and books nothing. An error if one of them does not read, as at the start of the TypeScript door. Once they did it does nothing.
+    #[unconfined]
+    pub fn check(&self) -> Result<(), String> {
+        let mut held = self.held.lock();
+        if held.is_checked {
+            return Ok(());
+        }
+        let booked = booked_up_to(self.data_dir.as_str())?;
+        if let Some(log) = self.log()? {
+            let mut whole = Place { booked, end: 0, last: None };
+            each_event(&log, &mut whole, u64::MAX, |_, _| Ok(())).map_err(|it| it.why())?;
+        }
+        held.is_checked = true;
+        Ok(())
+    }
+
+    /// Whether the log has more, or less, than what was booked. If not, there is nothing to ask the key program for.
+    #[unconfined]
+    pub fn has_more(&self) -> bool {
+        let Some(place) = self.held.lock().place else { return true; };
+        match std::fs::metadata(path_of(self.data_dir.as_str(), EVENTS).as_str()) {
+            Ok(it) => it.len() != place.end,
+            Err(error) => error.kind() != ErrorKind::NotFound || place.end != 0,
+        }
+    }
+
+    /// Books the events up to number `last` that no door has booked yet, and gives how many that were. **The key program has to have said `last` before this is called**, and whatever it wrote after that is neither booked nor passed over.
+    ///
+    /// It stops at the first that can't be booked, or whose line does not read or has a number that does not follow, and says which. What came before is booked then, and the next call begins there.
+    #[unconfined]
+    pub fn book_up_to(&self, last: u64, now: u64) -> Result<u64, NotBooked> {
+        let mut held = self.held.lock();
+        let mut place = match held.place {
+            // Another thread asked later and was here first.
+            Some(it) if last < it.booked => return Ok(0),
+            Some(it) => it,
+            None => {
+                let booked = booked_up_to(self.data_dir.as_str()).map_err(|it| NotBooked::Broken(it))?;
+                if booked > last {
+                    // It would give that number to its next event, and no door would book that one.
+                    let mut why = said(EVENTS_AT, " has event ");
+                    why.push_str(booked.to_string().as_str());
+                    why.push_str(", and the key program only ");
+                    why.push_str(last.to_string().as_str());
+                    return Err(NotBooked::Unclear(why));
+                }
+                Place { booked, end: 0, last: None }
+            }
+        };
+        let log = self.log().map_err(|it| NotBooked::Broken(it))?;
+        let mut booked: u64 = 0;
+        let done = match &log {
+            None => Ok(()),
+            Some(log) => each_event(log, &mut place, last, |place, event| {
+                if event.n > place.booked {
+                    let n = event.n;
+                    self.book(event, now)?;
+                    store::replace(path_of(self.data_dir.as_str(), EVENTS_AT).as_str(), n.to_string().as_bytes()).map_err(|error| unwritten(said(EVENTS_AT, " can't be written"), store::is_full(&error)))?;
+                    place.booked = n;
+                    booked = booked.saturating_add(1);
+                }
+                Ok(())
+            }),
+        };
+        held.place = Some(place);
+        done?;
+        if place.booked < last {
+            let mut why = said(EVENTS, " ends before event ");
+            why.push_str(last.to_string().as_str());
+            return Err(NotBooked::Unclear(why));
+        }
+        Ok(booked)
+    }
+
+    /// None if there is no log yet.
+    #[unconfined]
+    fn log(&self) -> Result<Option<File>, String> {
+        match File::open(path_of(self.data_dir.as_str(), EVENTS).as_str()) {
+            Ok(it) => Ok(Some(it)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(said(EVENTS, " can't be read")),
+        }
+    }
+
+    /// What `events` of src/door/main.ts does with each.
+    #[unconfined]
+    fn book(&self, event: Event, now: u64) -> Result<(), NotBooked> {
+        let Event { n, at, what } = event;
+        let done = match what {
+            What::DepositSigned(host) => is_saved(self.ledger.change(|c| {
+                c.deposit_signed(host.as_str());
+                Ok::<(), ()>(())
+            })),
+            What::DepositLapsed(host) => is_saved(self.ledger.change(|c| {
+                c.deposit_lapsed(host.as_str(), now);
+                Ok::<(), ()>(())
+            })),
+            What::Claimed { host, amount } => {
+                let id = host.as_str();
+                is_saved(self.ledger.change(|c| {
+                    c.host_claimed(id, amount, at, Some(n), now);
+                    Ok::<(), ()>(())
+                })).and_then(|_| self.hide_if_costly(id, now))
+            }
+            What::Referral(booking) => is_saved(self.referrals.change(|c| c.book(n, booking))),
+        };
+        let Err(is_full) = done else { return Ok(()); };
+        let mut why = "event ".to_string();
+        why.push_str(n.to_string().as_str());
+        why.push_str(" of the key program can't be booked");
+        Err(unwritten(why, is_full))
+    }
+
+    /// Takes a host off the list that cost the door too much today. Nothing is wrong if there is no such host, or it is not so. The error is as that of `is_saved`.
+    #[unconfined]
+    pub fn hide_if_costly(&self, host: &str, now: u64) -> Result<(), bool> {
+        if may_lose(&[self.ledger.with(|c| c.host_loss_today(host, now))], 1, self.host_daily_loss) || !self.registry.with(|c| c.host(host).is_some()) {
+            return Ok(());
+        }
+        match self.registry.change(|c| c.hide(host)) {
+            Err(Unsaved::Unwritten(error)) => Err(store::is_full(&error)),
+            // It may be gone by now.
+            _ => Ok(()),
+        }
+    }
+}
+
+/// The error says whether the disk is full.
+fn is_saved<T: Drop, E: Drop>(it: Result<T, Unsaved<E>>) -> Result<(), bool> {
+    match it {
+        Ok(_) => Ok(()),
+        Err(Unsaved::Unwritten(error)) => Err(store::is_full(&error)),
+        Err(Unsaved::Declined(_)) => Err(false),
+    }
+}
+
+/// With a full disk the door starts all the same, and books it once there is room.
+fn unwritten(why: String, is_full: bool) -> NotBooked {
+    if is_full { NotBooked::Unclear(why) } else { NotBooked::Broken(why) }
+}
+
+fn said(file: &str, what: &str) -> String {
+    let mut out = file.to_string();
+    out.push_str(what);
+    out
+}
+
+#[unconfined]
+fn booked_up_to(data_dir: &str) -> Result<u64, String> {
+    match store::load_bytes(path_of(data_dir, EVENTS_AT).as_str()) {
+        Ok(None) => Ok(0),
+        Ok(Some(bytes)) => {
+            let text = str::from_utf8(bytes.as_slice()).unwrap_or("").trim_ascii();
+            match digits(text) {
+                Some(n) if text.len() > 0 && text.len() <= 15 => Ok(n),
+                _ => Err(said(EVENTS_AT, " is no number")),
+            }
+        }
+        Err(_) => Err(said(EVENTS_AT, " can't be read")),
+    }
+}
+
+/// Gives the function each event after `place` up to number `up_to`, in order, and moves `place` past it once the function took it. What comes after that number is not looked at. A last line without an end does not count: it was cut short by a crash, and nothing that rests on it went out.
+#[unconfined]
+fn each_event<F: FnMut(&mut Place, Event) -> Result<(), NotBooked> + Unconditional + Drop>(log: &File, place: &mut Place, up_to: u64, mut f: F) -> Result<(), NotBooked> {
+    let cannot = || NotBooked::Broken(said(EVENTS, " can't be read"));
+    let size = log.metadata().map_err(|_| cannot())?.len();
+    if size > LONGEST {
+        return Err(NotBooked::Broken(said(EVENTS, " is too large to read")));
+    }
+    if size < place.end {
+        // It is another log. Its numbers go on from `key-events.at` all the same.
+        place.end = 0;
+        place.last = None;
+    }
+    let mut part: Vec<u8> = Vec::new();
+    part.resize(PART, 0);
+    let mut line: Vec<u8> = Vec::new();
+    let mut at = place.end;
+    if place.last.unwrap_or(0) >= up_to {
+        return Ok(());
+    }
+    while at < size {
+        let count = match log.read_at(part.as_mut_slice(), at) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return Err(cannot()),
+        };
+        at = at.saturating_add(count as u64);
+        let Some(bytes) = part.as_slice().get(..count) else { return Err(cannot()); };
+        let mut is_next = false;
+        for piece in bytes.split(|&byte| byte == b'\n') {
+            if is_next {
+                let event = event_of(line.as_slice()).filter(|it| place.last.is_none_or(|last| it.n == last.saturating_add(1)));
+                let Some(event) = event else { return Err(unread(place.last)); };
+                let n = event.n;
+                if n > up_to {
+                    // The first of a log.
+                    return Ok(());
+                }
+                f(place, event)?;
+                place.last = Some(n);
+                place.end = place.end.saturating_add(line.len() as u64).saturating_add(1);
+                line.clear();
+                if n >= up_to {
+                    return Ok(());
+                }
+            }
+            is_next = true;
+            if line.len().saturating_add(piece.len()) > LONGEST_LINE {
+                return Err(unread(place.last));
+            }
+            line.extend_from_slice(piece);
+        }
+    }
+    Ok(())
+}
+
+fn unread(last: Option<u64>) -> NotBooked {
+    let mut out = said(EVENTS, " does not read after event ");
+    out.push_str(last.unwrap_or(0).to_string().as_str());
+    NotBooked::Broken(out)
+}
+
+/// None if a line is no event that this door knows.
+fn event_of(line: &[u8]) -> Option<Event> {
+    let Ok(Json::Obj(mut it)) = json::read(whole_pairs(line).as_slice()) else { return None; };
+    let n = count(&mut it, "n").ok()??;
+    let at = count(&mut it, "at").ok()??;
+    let kind = string(&mut it, "kind").ok()??;
+    let what = match kind.as_str() {
+        "deposit_signed" | "deposit_lapsed" => {
+            let host = needed(&mut it, "host")?;
+            let _ = needed(&mut it, "channel")?;
+            let _ = amount(&mut it, "amount")?;
+            if kind.as_str() == "deposit_signed" { What::DepositSigned(host) } else { What::DepositLapsed(host) }
+        }
+        "claimed_unbooked" => {
+            let host = needed(&mut it, "host")?;
+            let _ = needed(&mut it, "channel")?;
+            let _ = amount(&mut it, "upTo")?;
+            What::Claimed { host, amount: amount(&mut it, "amount")? }
+        }
+        "payout_sent" => What::Referral(Booking::Paid { address: needed(&mut it, "address")?, amount: amount(&mut it, "amount")?, payout_id: needed(&mut it, "payout")? }),
+        "payout_held" => What::Referral(Booking::Held { address: needed(&mut it, "address")?, reason: needed(&mut it, "reason")? }),
+        "payout_released" => {
+            let _ = needed(&mut it, "reason")?;
+            What::Referral(Booking::Released { address: needed(&mut it, "address")? })
+        }
+        "home_bound" => {
+            let address = match take(&mut it, "address") {
+                None => None,
+                Some(Json::Str(it)) => Some(it),
+                Some(_) => return None,
+            };
+            What::Referral(Booking::HomeBound { home_id: needed(&mut it, "home")?, address })
+        }
+        _ => return None,
+    };
+    Some(Event { n, at, what })
+}
+
+fn needed(from: &mut Members, name: &str) -> Option<String> {
+    string(from, name).ok()?
+}
+
+/// In micro-USDC. One over 64 bits is no amount here.
+fn amount(from: &mut Members, name: &str) -> Option<u64> {
+    let text = needed(from, name)?;
+    if text.len() == 0 { None } else { digits(text.as_str()) }
+}

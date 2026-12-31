@@ -1,0 +1,658 @@
+//! The messages of `/mcp`: which are taken, and what is answered to those that need no call. It is what `@modelcontextprotocol/sdk` answers for src/door/mcp.ts, without a session and with plain JSON. The tools' texts, and what each takes, come from
+//! `mcp.json`, which scripts/door-texts.ts writes with that code. What the tools do is in routes/mcp.rt.
+//!
+//! No contract speaks of any of this: src/rattle-door/mcp.test.ts asks both doors.
+
+use crate::base::json::{self, Json, get};
+use crate::base::members::{Members, add, is_hex, name, needed, object, take};
+use crate::config::is_address;
+use crate::room::{Full, Piece, Written};
+use crate::routes::entries;
+use crate::view::{View, number, pretty, put, text};
+
+const FILE: &str = "mcp.json";
+/// The most messages in one post.
+const MOST_MESSAGES: usize = 100;
+/// The versions of the protocol that are spoken, the newest first.
+const VERSIONS: [&str; 5] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
+const LARGEST: u64 = 9007199254740991;
+
+/// What is the same for each caller.
+#[derive(Drop)]
+pub struct Texts {
+    server_info: Json,
+    capabilities: Json,
+    instructions: Json,
+    /// The whole results of `tools/list` and of `charter_how_to_rent`, as they are sent.
+    list: Vec<u8>,
+    pub how_to_rent: Vec<u8>,
+}
+
+pub fn read_texts(from: Json) -> Result<Texts, String> {
+    let mut from = object(from, FILE)?;
+    let mut one = |which: &str| needed(take(&mut from, which), FILE);
+    let mut list: Members = Vec::new();
+    add(&mut list, "tools", one("tools")?);
+    let how_to_rent = bytes_of(&one("howToRent")?);
+    Ok(Texts { server_info: one("serverInfo")?, capabilities: one("capabilities")?, instructions: one("instructions")?, list: bytes_of(&Json::Obj(list)), how_to_rent })
+}
+
+fn bytes_of(it: &Json) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    json::write(it, &mut out);
+    out
+}
+
+// ---- What came
+
+/// A request, which is answered. Of the other messages nothing is needed.
+#[derive(Clone, Copy)]
+pub struct Call<'a> {
+    pub id: &'a Json,
+    pub method: &'a str,
+    pub params: Option<&'a Json>,
+}
+
+/// Why a whole post is refused: the status, the code and the words.
+pub type Refused = (u16, i64, String);
+
+fn refused<T: Drop>(status: u16, code: i64, why: &str) -> Result<T, Refused> {
+    Err((status, code, why.to_string()))
+}
+
+/// The requests of a post, in the order of the checks of the other door. `version` is its header.
+pub fn calls<'a>(body: Option<&'a Json>, version: Option<&str>) -> Result<Vec<Call<'a>>, Refused> {
+    let mut all: Vec<&Json> = Vec::new();
+    match body {
+        Some(Json::Arr(items)) => {
+            if items.len() > MOST_MESSAGES {
+                return refused(400, -32600, "Invalid Request: Batch must not exceed 100 messages");
+            }
+            for item in items {
+                all.push(item);
+            }
+        }
+        Some(it) => all.push(it),
+        None => {}
+    }
+    let mut out: Vec<Call> = Vec::new();
+    let mut is_start = false;
+    for one in &all {
+        match message(*one) {
+            None => return refused(400, -32700, "Parse error: Invalid JSON-RPC message"),
+            Some(call) => out.extend(call),
+        }
+        // Also one without an id, which gets no answer.
+        let is_named = matches!(get(*one, "method"), Some(Json::Str(it)) if it.as_str() == "initialize");
+        is_start = is_start || is_named && start_issues(get(*one, "params")).are_none();
+    }
+    if is_start && all.len() > 1 {
+        return refused(400, -32600, "Invalid Request: Only one initialization request is allowed");
+    }
+    if let Some(version) = version && !is_start && !VERSIONS.contains(&version) {
+        let mut why = "Bad Request: Unsupported protocol version: ".to_string();
+        why.push_str(version);
+        why.push_str(" (supported versions: ");
+        why.push_str(VERSIONS.join(", ").as_str());
+        why.push(')');
+        return Err((400, -32000, why));
+    }
+    Ok(out)
+}
+
+/// None if it is no message at all. `Some(None)` is one that gets no answer.
+fn message(it: &Json) -> Option<Option<Call<'_>>> {
+    let Json::Obj(members) = it else { return None; };
+    let has_only = |names: &[&str]| members.iter().all(|(name, _)| names.contains(&name.as_str()));
+    if !matches!(get(it, "jsonrpc"), Some(Json::Str(it)) if it.as_str() == "2.0") {
+        return None;
+    }
+    let id = get(it, "id");
+    if id.is_some_and(|it| !matches!(it, Json::Str(_)) && integer(it).is_none()) {
+        return None;
+    }
+    if let Some(method) = get(it, "method") {
+        let Json::Str(method) = method else { return None; };
+        let params = get(it, "params");
+        if !has_only(&["jsonrpc", "id", "method", "params"]) || !params.is_none_or(|it| is_loose(it)) {
+            return None;
+        }
+        return Some(id.map(|id| Call { id, method: method.as_str(), params }));
+    }
+    if let Some(result) = get(it, "result") {
+        return if id.is_some() && has_only(&["jsonrpc", "id", "result"]) && is_loose(result) { Some(None) } else { None };
+    }
+    let error = get(it, "error")?;
+    let is_good = has_only(&["jsonrpc", "id", "error"]) && get(error, "code").is_some_and(|it| integer(it).is_some()) && matches!(get(error, "message"), Some(Json::Str(_)));
+    if is_good { Some(None) } else { None }
+}
+
+/// An object whose `_meta` is one that the protocol knows.
+fn is_loose(it: &Json) -> bool {
+    if !matches!(it, Json::Obj(_)) {
+        return false;
+    }
+    let Some(meta) = get(it, "_meta") else { return true; };
+    let is_task = match get(meta, "io.modelcontextprotocol/related-task") {
+        None => true,
+        Some(it) => matches!(get(it, "taskId"), Some(Json::Str(_))),
+    };
+    matches!(meta, Json::Obj(_)) && is_task && get(meta, "progressToken").is_none_or(|it| matches!(it, Json::Str(_)) || integer(it).is_some())
+}
+
+/// A whole number from -(2^53 - 1) to 2^53 - 1, however it is written.
+fn integer(it: &Json) -> Option<i64> {
+    let n = match it {
+        Json::Int(n) => *n,
+        Json::Raw(it) => number(it.as_str())?.parse::<i64>().ok()?,
+        _ => return None,
+    };
+    if n.unsigned_abs() <= LARGEST { Some(n) } else { None }
+}
+
+// ---- What is answered
+
+/// The answer to a post that is refused as a whole.
+pub fn refusal(code: i64, why: &str) -> Json {
+    let mut out: Members = Vec::new();
+    add(&mut out, "jsonrpc", name("2.0"));
+    add(&mut out, "error", error(code, why));
+    add(&mut out, "id", Json::Null);
+    Json::Obj(out)
+}
+
+fn error(code: i64, why: &str) -> Json {
+    let mut out: Members = Vec::new();
+    add(&mut out, "code", Json::Int(code));
+    add(&mut out, "message", name(why));
+    Json::Obj(out)
+}
+
+/// The id as JavaScript has it, by which two are the same.
+pub fn id_of(call: &Call) -> Json {
+    integer(call.id).map_or(call.id.clone(), |it| Json::Int(it))
+}
+
+/// What a request gets.
+#[derive(Drop)]
+pub enum Given<'a> {
+    Result(Json),
+    /// A result that is written already.
+    Same(&'a [u8]),
+    Error(i64, String),
+    /// That there is no room for the answer (room.rt).
+    Full(Full),
+}
+
+const NO_ROOM: i64 = -32000;
+
+/// Writes the answer to one request, after `before`.
+pub fn answer(out: &mut Written, before: &str, id: &Json, given: &Given) -> Result<(), Full> {
+    let (code, why) = match given {
+        Given::Result(it) => return out.one(before, &[Piece::Bytes(b"{\"result\":"), Piece::Value(it), Piece::Bytes(AFTER), Piece::Value(id), Piece::Bytes(b"}")]),
+        Given::Same(it) => return out.one(before, &[Piece::Bytes(b"{\"result\":"), Piece::Bytes(*it), Piece::Bytes(AFTER), Piece::Value(id), Piece::Bytes(b"}")]),
+        Given::Error(code, why) => (*code, why.as_str()),
+        Given::Full(Full::Post) => (NO_ROOM, "answer_too_large: a post with several requests is answered with at most 2097152 bytes. Send fewer requests in a post."),
+        Given::Full(Full::All) => (NO_ROOM, "busy: too many answers are under way. Wait a minute and ask again."),
+    };
+    let error = error(code, why);
+    let pieces = [Piece::Bytes(b"{\"jsonrpc\":\"2.0\",\"id\":"), Piece::Value(id), Piece::Bytes(b",\"error\":"), Piece::Value(&error), Piece::Bytes(b"}")];
+    if !matches!(given, Given::Full(_)) {
+        return out.one(before, &pieces);
+    }
+    out.short(&[Piece::Bytes(before.as_bytes())]);
+    out.short(&pieces);
+    Ok(())
+}
+
+const AFTER: &[u8] = b",\"jsonrpc\":\"2.0\",\"id\":";
+
+/// What a request asks for.
+#[derive(Drop)]
+pub enum Wanted<'a> {
+    /// It is answered already.
+    Said(Given<'a>),
+    /// The tool with this name, and its arguments.
+    Tool(&'a str, Option<&'a Json>),
+}
+
+pub fn wanted<'a>(texts: &'a Texts, call: &Call<'a>) -> Wanted<'a> {
+    let params = call.params;
+    if !matches!(call.method, "ping" | "initialize" | "tools/list" | "tools/call") {
+        return Wanted::Said(Given::Error(-32601, "Method not found".to_string()));
+    }
+    // A task is made for nobody. What is no task is not looked at, but by the tools.
+    let task = params.and_then(|it| get(it, "task"));
+    if task.is_some_and(|it| matches!(it, Json::Obj(_)) && get(it, "ttl").is_none_or(|it| is_number(it))) {
+        let mut why = "Server does not support task creation (required for ".to_string();
+        why.push_str(call.method);
+        why.push(')');
+        return Wanted::Said(Given::Error(-32603, why));
+    }
+    let mut issues = Issues::new();
+    match call.method {
+        "ping" => return Wanted::Said(Given::Result(Json::Obj(Vec::new()))),
+        "initialize" => {
+            issues = start_issues(params);
+            if issues.are_none() {
+                return Wanted::Said(Given::Result(started(texts, params)));
+            }
+        }
+        "tools/list" => {
+            let cursor = params.and_then(|it| get(it, "cursor"));
+            if cursor.is_none_or(|it| matches!(it, Json::Str(_))) {
+                return Wanted::Said(Given::Same(texts.list.as_slice()));
+            }
+            issues.kind(&[In("params"), In("cursor")], "string", cursor);
+        }
+        _ => match params {
+            None => issues.kind(&[In("params")], "object", None),
+            Some(params) => {
+                if task.is_some_and(|it| !matches!(it, Json::Obj(_))) {
+                    issues.kind(&[In("params"), In("task")], "object", task);
+                } else if let Some(task) = task {
+                    issues.kind(&[In("params"), In("task"), In("ttl")], "number", get(task, "ttl"));
+                }
+                let tool = get(params, "name");
+                if !matches!(tool, Some(Json::Str(_))) {
+                    issues.kind(&[In("params"), In("name")], "string", tool);
+                }
+                let arguments = get(params, "arguments");
+                if arguments.is_some_and(|it| !matches!(it, Json::Obj(_))) {
+                    issues.kind(&[In("params"), In("arguments")], "record", arguments);
+                }
+                if issues.are_none() && let Some(Json::Str(tool)) = tool {
+                    return Wanted::Tool(tool.as_str(), arguments);
+                }
+            }
+        },
+    }
+    Wanted::Said(Given::Error(-32603, issues.text()))
+}
+
+fn is_number(it: &Json) -> bool {
+    match it {
+        Json::Int(_) => true,
+        Json::Raw(it) => number(it.as_str()).is_some(),
+        _ => false,
+    }
+}
+
+fn started(texts: &Texts, params: Option<&Json>) -> Json {
+    let [newest, ..] = VERSIONS;
+    let version = match params.and_then(|it| get(it, "protocolVersion")) {
+        Some(Json::Str(it)) if VERSIONS.contains(&it.as_str()) => it.as_str(),
+        _ => newest,
+    };
+    let mut out: Members = Vec::new();
+    add(&mut out, "protocolVersion", name(version));
+    add(&mut out, "capabilities", texts.capabilities.clone());
+    add(&mut out, "serverInfo", texts.server_info.clone());
+    add(&mut out, "instructions", texts.instructions.clone());
+    Json::Obj(out)
+}
+
+// ---- What is wrong with it
+
+fn kind_of(it: Option<&Json>) -> &'static str {
+    match it {
+        None => "undefined",
+        Some(Json::Null) => "null",
+        Some(Json::Bool(_)) => "boolean",
+        Some(Json::Int(_) | Json::Raw(_)) => "number",
+        Some(Json::Str(_)) => "string",
+        Some(Json::Arr(_)) => "array",
+        Some(Json::Obj(_)) => "object",
+    }
+}
+
+fn joined(parts: &[&str]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        out.push_str(*part);
+    }
+    out
+}
+
+fn not_a(expected: &str, it: Option<&Json>) -> String {
+    joined(&["Invalid input: expected ", expected, ", received ", kind_of(it)])
+}
+
+/// The most issues that one error lists. No more are made, and the rest are counted.
+const MOST_ISSUES: usize = 20;
+
+/// A step on the way to what is wrong.
+#[derive(Clone, Copy)]
+enum Step<'a> {
+    In(&'a str),
+    At(usize),
+}
+
+use Step::{At, In};
+
+/// What is wrong with a request, in the words of `zod`.
+#[derive(Drop)]
+struct Issues {
+    all: Vec<View>,
+    more: usize,
+}
+
+impl Issues {
+    fn new() -> Issues {
+        Issues { all: Vec::new(), more: 0 }
+    }
+
+    fn are_none(&self) -> bool {
+        self.all.len() == 0
+    }
+
+    /// Whether another one is listed. If not, it is counted.
+    fn takes(&mut self) -> bool {
+        let takes = self.all.len() < MOST_ISSUES;
+        if !takes {
+            self.more = self.more.saturating_add(1);
+        }
+        takes
+    }
+
+    fn list(&mut self, mut one: Vec<(String, View)>, path: &[Step], message: &str) {
+        let mut steps: Vec<View> = Vec::new();
+        for step in path {
+            steps.push(match step {
+                In(name) => text(*name),
+                At(place) => View::One(place.to_string()),
+            });
+        }
+        put(&mut one, "path", View::List(steps));
+        put(&mut one, "message", text(message));
+        self.all.push(View::Map(one));
+    }
+
+    /// A value of another type.
+    fn kind(&mut self, path: &[Step], expected: &str, it: Option<&Json>) {
+        if self.takes() {
+            let mut one: Vec<(String, View)> = Vec::new();
+            put(&mut one, "expected", text(expected));
+            put(&mut one, "code", text("invalid_type"));
+            self.list(one, path, not_a(expected, it).as_str());
+        }
+    }
+
+    /// The same, if it is of another type.
+    fn check(&mut self, path: &[Step], expected: &str, it: Option<&Json>) {
+        if kind_of(it) != if expected == "record" { "object" } else { expected } {
+            self.kind(path, expected, it);
+        }
+    }
+
+    /// The same for one that need not be there.
+    fn check_any(&mut self, path: &[Step], expected: &str, it: Option<&Json>) {
+        if it.is_some() {
+            self.check(path, expected, it);
+        }
+    }
+
+    /// One that has to be an object or a list if it is there.
+    fn either(&mut self, path: &[Step], it: Option<&Json>) {
+        if !matches!(it, None | Some(Json::Obj(_) | Json::Arr(_))) && self.takes() {
+            let mut one: Vec<(String, View)> = Vec::new();
+            put(&mut one, "code", text("custom"));
+            self.list(one, path, "Invalid input");
+        }
+    }
+
+    /// An object whose members have to be objects or lists.
+    fn record(&mut self, of: &Json, name: &str) {
+        let it = get(of, name);
+        self.check_any(&[In("params"), In("capabilities"), In(name)], "record", it);
+        if let Some(Json::Obj(members)) = it {
+            for (member, it) in entries(members) {
+                if member != "__proto__" {
+                    self.either(&[In("params"), In("capabilities"), In(name), In(member)], Some(it));
+                }
+            }
+        }
+    }
+
+    fn icon(&mut self, n: usize, it: &Json) {
+        let [params, info, icons] = [In("params"), In("clientInfo"), In("icons")];
+        self.check(&[params, info, icons, At(n)], "object", Some(it));
+        if !matches!(it, Json::Obj(_)) {
+            return;
+        }
+        self.check(&[params, info, icons, At(n), In("src")], "string", get(it, "src"));
+        self.check_any(&[params, info, icons, At(n), In("mimeType")], "string", get(it, "mimeType"));
+        let sizes = get(it, "sizes");
+        self.check_any(&[params, info, icons, At(n), In("sizes")], "array", sizes);
+        if let Some(Json::Arr(sizes)) = sizes {
+            for (place, it) in sizes.iter().enumerate() {
+                self.check(&[params, info, icons, At(n), In("sizes"), At(place)], "string", Some(it));
+            }
+        }
+        let theme = get(it, "theme");
+        let is_theme = matches!(theme, Some(Json::Str(it)) if matches!(it.as_str(), "light" | "dark"));
+        if theme.is_some() && !is_theme && self.takes() {
+            let mut one: Vec<(String, View)> = Vec::new();
+            put(&mut one, "code", text("invalid_value"));
+            put(&mut one, "values", View::List(vec![text("light"), text("dark")]));
+            self.list(one, &[params, info, icons, At(n), In("theme")], "Invalid option: expected one of \"light\"|\"dark\"");
+        }
+    }
+
+    /// The list, and how many are left out.
+    fn text(self) -> String {
+        let Issues { all, more } = self;
+        let mut out = pretty(&View::List(all));
+        if more > 0 {
+            out.push_str(joined(&["\n[cut: ", more.to_string().as_str(), " more issues]"]).as_str());
+        }
+        out
+    }
+}
+
+/// What a client has to say when it begins, and what it may, in the order in which `zod` looks.
+fn start_issues(params: Option<&Json>) -> Issues {
+    let mut out = Issues::new();
+    let Some(params) = params else {
+        out.kind(&[In("params")], "object", None);
+        return out;
+    };
+    let of = In("params");
+    out.check(&[of, In("protocolVersion")], "string", get(params, "protocolVersion"));
+    let able = get(params, "capabilities");
+    out.check(&[of, In("capabilities")], "object", able);
+    if let Some(able @ Json::Obj(_)) = able {
+        can(&mut out, able);
+    }
+    let info = get(params, "clientInfo");
+    out.check(&[of, In("clientInfo")], "object", info);
+    if let Some(info @ Json::Obj(_)) = info {
+        out.check(&[of, In("clientInfo"), In("name")], "string", get(info, "name"));
+        out.check_any(&[of, In("clientInfo"), In("title")], "string", get(info, "title"));
+        let icons = get(info, "icons");
+        out.check_any(&[of, In("clientInfo"), In("icons")], "array", icons);
+        if let Some(Json::Arr(icons)) = icons {
+            for (n, it) in icons.iter().enumerate() {
+                out.icon(n, it);
+            }
+        }
+        out.check(&[of, In("clientInfo"), In("version")], "string", get(info, "version"));
+        for name in ["websiteUrl", "description"] {
+            out.check_any(&[of, In("clientInfo"), In(name)], "string", get(info, name));
+        }
+    }
+    out
+}
+
+fn inner<'a>(it: Option<&'a Json>, name: &str) -> Option<&'a Json> {
+    it.and_then(|it| get(it, name))
+}
+
+/// The capabilities.
+fn can(out: &mut Issues, able: &Json) {
+    let [params, of] = [In("params"), In("capabilities")];
+    out.record(able, "experimental");
+    let sampling = get(able, "sampling");
+    out.check_any(&[params, of, In("sampling")], "object", sampling);
+    for name in ["context", "tools"] {
+        out.either(&[params, of, In("sampling"), In(name)], inner(sampling, name));
+    }
+    // These two are looked at twice, as an object with some members and as one with any.
+    let elicitation = get(able, "elicitation");
+    out.check_any(&[params, of, In("elicitation")], "object", elicitation);
+    out.check_any(&[params, of, In("elicitation")], "record", elicitation);
+    let form = inner(elicitation, "form");
+    out.check_any(&[params, of, In("elicitation"), In("form")], "object", form);
+    out.check_any(&[params, of, In("elicitation"), In("form")], "record", form);
+    out.check_any(&[params, of, In("elicitation"), In("form"), In("applyDefaults")], "boolean", inner(form, "applyDefaults"));
+    out.either(&[params, of, In("elicitation"), In("url")], inner(elicitation, "url"));
+    let roots = get(able, "roots");
+    out.check_any(&[params, of, In("roots")], "object", roots);
+    out.check_any(&[params, of, In("roots"), In("listChanged")], "boolean", inner(roots, "listChanged"));
+    let tasks = get(able, "tasks");
+    out.check_any(&[params, of, In("tasks")], "object", tasks);
+    for name in ["list", "cancel"] {
+        out.either(&[params, of, In("tasks"), In(name)], inner(tasks, name));
+    }
+    let requests = inner(tasks, "requests");
+    out.check_any(&[params, of, In("tasks"), In("requests")], "object", requests);
+    for (one, name) in [("sampling", "createMessage"), ("elicitation", "create")] {
+        let it = inner(requests, one);
+        out.check_any(&[params, of, In("tasks"), In("requests"), In(one)], "object", it);
+        out.either(&[params, of, In("tasks"), In("requests"), In(one), In(name)], inner(it, name));
+    }
+    out.record(able, "extensions");
+}
+
+// ---- The arguments of the tools
+
+/// What one argument of a tool has to be: `z.string()` and its like in src/door/mcp.ts.
+#[derive(Drop)]
+struct Rule {
+    name: &'static str,
+    is_needed: bool,
+    /// How long, in code points, or how many.
+    least: usize,
+    most: usize,
+    kind: Kind,
+}
+
+#[derive(Clone, Copy, PartialEq, Drop)]
+enum Kind {
+    Text,
+    LeaseId,
+    GrantId,
+    Address,
+    Link,
+    Image,
+    Keys,
+}
+
+const NO_END: usize = usize::MAX;
+/// Of one key.
+const LONGEST_KEY: usize = 1023;
+
+fn rule(name: &'static str, is_needed: bool, least: usize, most: usize, kind: Kind) -> Rule {
+    Rule { name, is_needed, least, most, kind }
+}
+
+/// None if there is no such tool.
+fn rules_of(tool: &str) -> Option<Vec<Rule>> {
+    Some(match tool {
+        "charter_offers" | "charter_residents" | "charter_bounties" | "charter_how_to_rent" => Vec::new(),
+        "charter_lease" | "charter_receipt" => vec![rule("leaseId", true, 0, NO_END, Kind::LeaseId)],
+        "charter_grant_pitch" => vec![
+            rule("name", true, 1, 80, Kind::Text),
+            rule("pitch", true, 1, 2000, Kind::Text),
+            rule("sshKeys", true, 1, 8, Kind::Keys),
+            rule("image", false, 0, NO_END, Kind::Image),
+            rule("link", false, 0, 200, Kind::Link),
+            rule("foundVia", false, 0, 200, Kind::Text),
+        ],
+        "charter_grant_status" => vec![rule("grantId", true, 0, NO_END, Kind::GrantId), rule("grantToken", true, 1, 200, Kind::Text)],
+        "charter_referral_status" => vec![rule("address", true, 0, NO_END, Kind::Address)],
+        _ => return None,
+    })
+}
+
+/// What is wrong with the arguments of a tool, a line for each thing, or that there is no such tool. What it does not know of them is left alone.
+pub fn wrong(tool: &str, arguments: Option<&Json>) -> Option<String> {
+    let Some(rules) = rules_of(tool) else { return Some(joined(&["MCP error -32602: Tool ", tool, " not found"])); };
+    let mut lines = String::new();
+    for rule in &rules {
+        for (place, why) in broken(rule, arguments.and_then(|it| get(it, rule.name))) {
+            if lines.len() > 0 {
+                lines.push('\n');
+            }
+            lines.push_str(joined(&[why.as_str(), " at ", rule.name, place.as_str()]).as_str());
+        }
+    }
+    if lines.len() == 0 { None } else { Some(joined(&["MCP error -32602: Input validation error: Invalid arguments for tool ", tool, ": ", lines.as_str()])) }
+}
+
+/// Each thing, with its place in the argument.
+fn broken(rule: &Rule, it: Option<&Json>) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut say = |why: String| out.push((String::new(), why));
+    if it.is_none() && !rule.is_needed {
+        return out;
+    }
+    if rule.kind == Kind::Image {
+        if !matches!(it, Some(Json::Str(it)) if matches!(it.as_str(), "charter-home" | "charter-hermes")) {
+            say("Invalid option: expected one of \"charter-home\"|\"charter-hermes\"".to_string());
+        }
+        return out;
+    }
+    let wanted = if rule.kind == Kind::Keys { "array" } else { "string" };
+    let is_it = kind_of(it) == wanted;
+    if !is_it {
+        say(not_a(wanted, it));
+    }
+    // Also for a list in the place of a text, and a text in that of a list.
+    let sized = match it {
+        Some(Json::Str(it)) => Some((it.chars().count(), "string", " characters")),
+        Some(Json::Arr(items)) => Some((items.len(), "array", " items")),
+        _ => None,
+    };
+    let mut is_long = false;
+    if let Some((size, kind, what)) = sized {
+        if size < rule.least {
+            say(joined(&["Too small: expected ", kind, " to have >=", rule.least.to_string().as_str(), what]));
+        }
+        if size > rule.most {
+            is_long = true;
+            say(joined(&["Too big: expected ", kind, " to have <=", rule.most.to_string().as_str(), what]));
+        }
+    }
+    if is_it && let Some(Json::Str(it)) = it {
+        let it = it.as_str();
+        let (is_like, pattern) = match rule.kind {
+            Kind::LeaseId => (is_hex(it, 32), "/^[0-9a-f]{32}$/"),
+            Kind::GrantId => (it.len() > 0 && it.len() <= 64 && it.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'), "/^[A-Za-z0-9_-]{1,64}$/"),
+            Kind::Address => (is_address(it), "/^0x[0-9a-fA-F]{40}$/"),
+            Kind::Link => (it.starts_with("https://"), "/^https:\\/\\//"),
+            _ => (true, ""),
+        };
+        if !is_like {
+            say(joined(&["Invalid string: must match pattern ", pattern]));
+        }
+    }
+    // Of a list that is too long the items are not looked at.
+    if rule.kind == Kind::Keys && !is_long && let Some(Json::Arr(items)) = it {
+        for (n, item) in items.iter().enumerate() {
+            let place = joined(&["[", n.to_string().as_str(), "]"]);
+            let (size, kind, what) = match item {
+                Json::Str(it) => (it.chars().count(), "string", " characters"),
+                Json::Arr(items) => (items.len(), "array", " items"),
+                _ => (0, "", ""),
+            };
+            if !matches!(item, Json::Str(_)) {
+                out.push((place.clone(), not_a("string", Some(item))));
+            }
+            if size > LONGEST_KEY {
+                out.push((place, joined(&["Too big: expected ", kind, " to have <=", LONGEST_KEY.to_string().as_str(), what])));
+            }
+        }
+    }
+    out
+}

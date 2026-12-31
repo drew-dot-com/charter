@@ -3,3 +3,13 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 pub mod Base
 pub from Base use *
+
+from Rattle.job.crate.given use day-added-given
+from Rattle.job.specs.Day use total
+from RattleGenerated.Prelude use length, ◌+◌, ◌≡◌
+
+abbrev pub day-added {𝓁} : day-added-given {𝓁, _}
+day-added = record {
+  loop-rest = λ now. now.sum + total now.rest.now ≡ now.args.more + total now.args.amounts.now;
+  loop-rest-measure = λ now. length now.rest;
+}

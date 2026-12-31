@@ -1,0 +1,173 @@
+//! What a receipt is, and what one may say: src/door/receipts.ts. It is a short statement about a lease, and the key program signs it (`Keys::receipt`). Each member is hex, a whole number, a CID in base16 or one of two words, so nobody's own text is signed.
+//!
+//! **What the key program gives is looked at before it is kept or shown** (`is_it`). No contract speaks of any of this: src/rattle-door/receipts.test.ts asks both doors.
+
+use crate::base::json::{self, Json, get};
+use crate::base::members::{Members, add, is_hex, name, text};
+use crate::base::sha256::{hex, sha256};
+use crate::base::signer::{of_message, parse_address};
+use crate::lease::Lease;
+use crate::offer::safe;
+use crate::offers::amount;
+
+/// So a signature under a receipt can never be one under a payment.
+const PREFIX: &str = "Charter receipt v1\n";
+/// The door's own name. The other door has a setting for another in its tests alone.
+const DOOR: &str = "https://charterhome.dev";
+
+const BASE58: &[u8] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const BASE32: &[u8] = b"abcdefghijklmnopqrstuvwxyz234567";
+
+/// What a receipt says beside the lease.
+#[derive(Drop)]
+pub enum About {
+    /// The whole output of a job.
+    Job { sha256: String, bytes: u64 },
+    /// What the holder of a home says.
+    Declared { sha256: String, bytes: Option<u64>, cid: Option<String> },
+}
+
+/// The receipt, with its members in the order in which they are signed. `not_renters` are the wallets of the fund and of the biller, which are Charter's own. None for a lease with no host.
+pub fn receipt(lease: &Lease, about: &About, not_renters: &[&Option<String>], now: u64) -> Option<Json> {
+    let offer = lease.offer.offer()?;
+    let (kind, digest, bytes, cid) = match about {
+        About::Job { sha256, bytes } => ("job", sha256, Some(*bytes), None),
+        About::Declared { sha256, bytes, cid } => ("declared", sha256, *bytes, cid.as_ref()),
+    };
+    let mut out: Members = Vec::new();
+    add(&mut out, "v", amount(1));
+    add(&mut out, "kind", name(kind));
+    add(&mut out, "door", name(DOOR));
+    add(&mut out, "leaseRef", Json::Str(reference(lease.lease_id.as_str())));
+    add(&mut out, "hostId", text(&offer.host_id));
+    if let Some(image) = &lease.image {
+        add(&mut out, "image", text(image));
+    }
+    add(&mut out, "ticksPaid", amount(lease.ticks_paid_by_renter));
+    add(&mut out, "intervalSeconds", amount(offer.interval_seconds));
+    if let Some(payer) = &lease.payer {
+        let payer = payer.to_ascii_lowercase();
+        if !not_renters.iter().any(|it| it.as_ref().is_some_and(|it| it.to_ascii_lowercase() == payer)) {
+            add(&mut out, "payer", Json::Str(payer));
+        }
+    }
+    add(&mut out, "sha256", text(digest));
+    if let Some(bytes) = bytes {
+        add(&mut out, "bytes", amount(bytes));
+    }
+    if let Some(cid) = cid {
+        add(&mut out, "cid", text(cid));
+    }
+    add(&mut out, "at", amount(now));
+    Some(Json::Obj(out))
+}
+
+/// What a receipt names a lease by. The id itself reads the lease, so it is never in one.
+fn reference(id: &str) -> String {
+    let mut it = "charter-lease:".to_string();
+    it.push_str(id);
+    hex(&sha256(it.as_bytes()))
+}
+
+/// What the key program gave, as it is stored and shown, if it is this receipt with the signature of `payer`. None if anything else is in it.
+pub fn is_it(given: &Json, receipt: &Json, payer: &str) -> Option<Vec<u8>> {
+    let mut said: Vec<u8> = Vec::new();
+    json::write(receipt, &mut said);
+    let mut message = PREFIX.to_string();
+    message.push_str(str::from_utf8(said.as_slice()).ok()?);
+    let (Json::Str(signer), Json::Str(signature)) = (get(given, "signer")?, get(given, "signature")?) else { return None; };
+    let address = parse_address(payer)?;
+    if parse_address(signer.as_str())? != address || of_message(message.as_str(), signature.as_str())? != address {
+        return None;
+    }
+    let mut wanted: Members = Vec::new();
+    add(&mut wanted, "receipt", receipt.clone());
+    add(&mut wanted, "message", Json::Str(message));
+    add(&mut wanted, "signer", text(signer));
+    add(&mut wanted, "signature", text(signature));
+    let (mut wanted_text, mut given_text): (Vec<u8>, Vec<u8>) = (Vec::new(), Vec::new());
+    json::write(&Json::Obj(wanted), &mut wanted_text);
+    json::write(given, &mut given_text);
+    if wanted_text == given_text { Some(given_text) } else { None }
+}
+
+/// The body of a declared receipt: a SHA-256, and with it, if they are named, how many bytes it is of and a CID. No other member.
+pub fn declared(body: Option<&Json>) -> Option<About> {
+    let body = body?;
+    let Json::Obj(members) = body else { return None; };
+    if members.iter().any(|(name, _)| !matches!(name.as_str(), "sha256" | "cid" | "bytes")) {
+        return None;
+    }
+    let sha256 = match get(body, "sha256") {
+        Some(Json::Str(it)) if is_hex(it.as_str(), 64) => it.clone(),
+        _ => return None,
+    };
+    let cid = match get(body, "cid") {
+        Some(Json::Str(it)) => Some(canonical_cid(it.as_str())?),
+        Some(_) => return None,
+        None => None,
+    };
+    let bytes = match get(body, "bytes") {
+        Some(it) => Some(safe(it)?),
+        None => None,
+    };
+    Some(About::Declared { sha256, bytes, cid })
+}
+
+/// The CID in the one form that is signed: version 1 in base16, for a raw or a dag-pb block with a SHA-256. It takes that form, version 0 (`Qm..`), and version 1 in base32 (`bafk..`, `bafy..`). Base32 can spell words and hex can't.
+pub fn canonical_cid(cid: &str) -> Option<String> {
+    let bytes = cid.as_bytes();
+    let out = match bytes {
+        [b'f', ..] => cid.to_string(),
+        [b'Q', b'm', ..] if bytes.len() == 46 => {
+            let mut out = "f0170".to_string();
+            out.push_str(hex(&from_base58(bytes)?).as_str());
+            out
+        }
+        [b'b', digits @ ..] if digits.len() == 58 => {
+            let mut out = "f".to_string();
+            out.push_str(hex(from_base32(digits)?.as_slice()).as_str());
+            out
+        }
+        _ => return None,
+    };
+    let digits = out.as_str().strip_prefix("f01")?;
+    let (kind, digest) = digits.split_at_checked(2)?;
+    let digest = digest.strip_prefix("1220")?;
+    if (kind == "55" || kind == "70") && is_hex(digest, 64) { Some(out) } else { None }
+}
+
+/// The 34 bytes of the number that the digits write, or None if it has more.
+fn from_base58(digits: &[u8]) -> Option<[u8; 34]> {
+    let mut out: [u8; 34] = [0; 34];
+    for digit in digits {
+        let mut carry = BASE58.iter().position(|it| it == digit)? as u32;
+        for byte in out.iter_mut().rev() {
+            let [_, high, middle, low] = (*byte as u32).saturating_mul(58).saturating_add(carry).to_be_bytes();
+            *byte = low;
+            carry = u32::from_be_bytes([0, 0, high, middle]);
+        }
+        if carry > 0 {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+/// The bytes of the digits, or None if the bits that are left over are not all 0.
+fn from_base32(digits: &[u8]) -> Option<Vec<u8>> {
+    let mut out: Vec<u8> = Vec::new();
+    // What is not in a byte yet, and how many bits that is.
+    let (mut left, mut bits): (u32, u32) = (0, 0);
+    for digit in digits {
+        left = (left << 5) | BASE32.iter().position(|it| it == digit)? as u32;
+        bits = bits.saturating_add(5);
+        if bits >= 8 {
+            bits = bits.saturating_sub(8);
+            let [_, _, _, byte] = left.unbounded_shr(bits).to_be_bytes();
+            out.push(byte);
+            left &= 1u32.unbounded_shl(bits).saturating_sub(1);
+        }
+    }
+    if left == 0 { Some(out) } else { None }
+}
