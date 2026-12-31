@@ -951,16 +951,20 @@ export function doorApp(deps: DoorDeps): express.Express {
     waiting,
   }));
 
-  /** What the door's ledger says about a host: leases with a renter-paid interval, and the newest one. */
-  const hostStats = (hostId: string): { leases: number; lastLeaseAt?: number } => {
-    let leases = 0;
-    let lastLeaseAt: number | undefined;
+  /** What the door's ledger says about each host, in one scan: leases with a renter-paid interval, and the newest one. */
+  const hostStatsAll = (): Map<string, { leases: number; lastLeaseAt?: number }> => {
+    const out = new Map<string, { leases: number; lastLeaseAt?: number }>();
     for (const l of ledger.all()) {
-      if (l.ticksPaidByRenter === 0 || !l.offerId.startsWith(`${hostId}:`)) continue;
-      leases++;
-      if (lastLeaseAt === undefined || l.createdAt > lastLeaseAt) lastLeaseAt = l.createdAt;
+      if (l.ticksPaidByRenter === 0) continue;
+      const colon = l.offerId.indexOf(':');
+      if (colon < 0) continue;
+      const hostId = l.offerId.slice(0, colon);
+      const s = out.get(hostId) ?? { leases: 0 };
+      s.leases++;
+      if (s.lastLeaseAt === undefined || l.createdAt > s.lastLeaseAt) s.lastLeaseAt = l.createdAt;
+      out.set(hostId, s);
     }
-    return { leases, ...(lastLeaseAt === undefined ? {} : { lastLeaseAt }) };
+    return out;
   };
 
   /**
@@ -986,9 +990,12 @@ export function doorApp(deps: DoorDeps): express.Express {
     } catch {
       return void res.status(502).json({ error: 'offers_unavailable' });
     }
+    // One ledger scan for the whole response, not one copy-and-scan of every lease ever per offer:
+    // /v1/offers is unauthenticated, so its cost must not grow as offers x all leases.
+    const stats = hostStatsAll();
     res.json(
       doorOrder(list.filter((o) => trusted(o) && o.images.some((i) => JOB_IMAGES.includes(i)) && o.expiresAt > now() && listed(o.hostId)))
-        .map((o) => ({ ...publicOffer(o, registry.get(o.hostId), fee, waiting(o.hostId), shareFor(o, fee), deps.sleep), ...hostStats(o.hostId) })),
+        .map((o) => ({ ...publicOffer(o, registry.get(o.hostId), fee, waiting(o.hostId), shareFor(o, fee), deps.sleep), ...(stats.get(o.hostId) ?? { leases: 0 }) })),
     );
   });
 
