@@ -387,6 +387,30 @@ test('a mentionTick at the spend cap reads nothing and alerts once', async () =>
   assert.equal(t.tg.sent.filter((m) => m.startsWith('spend cap reached')).length, 1);
 });
 
+test('a mentionTick reserves a full 100-mention read against the spend cap', async () => {
+  const full = Array.from({ length: 100 }, (_, i) => mention(String(200 + i)));
+  const near = setup({});
+  near.state.update((s) => {
+    s.mentionSinceId = '100';
+    s.spendUsdToday = 1.79;
+  });
+  near.x.setMentions({ mentions: full, newestId: '299' });
+  await mentionTick(near.deps);
+  assert.deepEqual(near.x.reads, [], 'a full read would land past the $2 cap, so nothing is read');
+  assert.equal(near.state.get().mentionSinceId, '100');
+  assert.equal(near.state.get().capAlerted, false, 'a dearest post still fits, so the post cap is not latched');
+
+  const exact = setup({});
+  exact.state.update((s) => {
+    s.mentionSinceId = '100';
+    s.spendUsdToday = 1.5;
+  });
+  exact.x.setMentions({ mentions: full, newestId: '299' });
+  await mentionTick(exact.deps);
+  assert.deepEqual(exact.x.reads, ['100']);
+  assert.equal(exact.state.get().spendUsdToday, 2, 'the full read lands exactly on the cap');
+});
+
 // weeklyTick
 
 test('isoWeekKey follows ISO 8601', () => {

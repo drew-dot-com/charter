@@ -7,7 +7,7 @@ import { handleMention, liveBounties, type LoopDeps } from './replies.js';
 import type { Sources } from './sources.js';
 import type { LogRow, SocialState } from './state.js';
 import { HEARTBEAT_MAX_AGE_MS } from './telegram.js';
-import { costOf, type Mention } from './x.js';
+import { costOf, MENTIONS_MAX_RESULTS, type Mention } from './x.js';
 
 export const EVENT_TICK_MS = 5 * 60_000;
 export const MENTION_TICK_MS = 10 * 60_000;
@@ -85,16 +85,21 @@ type Block = 'paused' | 'kill_switch_offline' | 'spend_cap' | 'gemini_cap';
 
 /** The dearest X write: a post with a link. The pre-check assumes it, so a refused publish never repeats. */
 const WORST_POST_COST = costOf('post', { hasUrl: true });
+/** The dearest mention read: a full page, charged per returned mention after the fact. */
+const WORST_MENTION_READ_COST = costOf('read', { count: MENTIONS_MAX_RESULTS });
+const MENTION_READ_CAP_ALERT = 'mention_read_cap';
 const GEMINI_CAP_ALERT = 'gemini_cap';
 const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 
 /**
  * The cheap check before any Gemini call or X read: paused, a heartbeat older than the limit (or that far in the
- * future), the spend cap (already alerted today, or a day's spend that cannot cover the dearest post), or the day's
- * Gemini calls used up. Both caps hold until the UTC day ends. Alerts: the kill switch once an hour (as `publish`
- * does), each cap once a day. `publish` re-checks its part before any X write.
+ * future), the spend cap (already alerted today, or a day's spend that cannot cover `reserve`, the dearest post by
+ * default), or the day's Gemini calls used up. Both caps hold until the UTC day ends. Alerts: the kill switch once
+ * an hour (as `publish` does), each cap once a day. `publish` re-checks its part before any X write. A reserve
+ * dearer than a post (a full mention read) that alone does not fit stops only that read: it alerts once a day
+ * without latching the post cap, since a post may still fit under the cap.
  */
-export async function blocked(deps: LoopDeps, now: number): Promise<Block | undefined> {
+export async function blocked(deps: LoopDeps, now: number, reserve = WORST_POST_COST): Promise<Block | undefined> {
   let block: Block | undefined;
   let alert: string | undefined;
   const cap = deps.cfg.spendCapUsdDay;
@@ -109,9 +114,15 @@ export async function blocked(deps: LoopDeps, now: number): Promise<Block | unde
       }
       return;
     }
-    if (s.capAlerted || !(s.spendUsdToday + WORST_POST_COST <= cap)) {
+    if (s.capAlerted || !(s.spendUsdToday + reserve <= cap)) {
       block = 'spend_cap';
-      if (!s.capAlerted) {
+      if (!s.capAlerted && reserve > WORST_POST_COST && s.spendUsdToday + WORST_POST_COST <= cap) {
+        const last = s.alertedAt[MENTION_READ_CAP_ALERT];
+        if (last === undefined || utcDay(last) !== s.day) {
+          s.alertedAt[MENTION_READ_CAP_ALERT] = now;
+          alert = `spend cap reached for mention reads: ${s.spendUsdToday.toFixed(3)} of ${cap} USD spent today, and a full mention read can cost ${reserve}. Mention reads stop until the UTC day ends; posts and replies continue.`;
+        }
+      } else if (!s.capAlerted) {
         s.capAlerted = true;
         alert = `spend cap reached: ${s.spendUsdToday.toFixed(3)} of ${cap} USD spent today, and a post can cost ${WORST_POST_COST}. Posts and replies stop until the UTC day ends.`;
       }
@@ -281,7 +292,7 @@ function refusedForNow(deps: LoopDeps, mentionId: string): boolean {
  */
 export async function mentionTick(deps: LoopDeps): Promise<void> {
   const now = deps.now();
-  if (await blocked(deps, now)) return;
+  if (await blocked(deps, now, WORST_MENTION_READ_COST)) return;
 
   const st = deps.state.get();
   const r = await deps.x.mentions(st.mentionSinceId);
