@@ -315,8 +315,15 @@ async function main(): Promise<void> {
       if (waiting) await waiting;
       stopProbes();
       // In charge, a tick under way may still need its yes: charter-core ends with the last request, or with the door.
-      server.close(() => void core?.stop());
-      if (!core?.inCharge) void core?.stop();
+      // Wait for in-flight requests to finish before resolving: main() exits the process right after,
+      // and cutting a tick between its payment being recorded spent and the host tick being booked
+      // makes the renter's retry read as a duplicate and stops a paid lease. Idle keep-alive
+      // connections are closed at once so they cannot hold the drain open.
+      await new Promise<void>((done) => {
+        server.close(() => done());
+        server.closeIdleConnections();
+      });
+      void core?.stop();
       resolve();
     };
     process.once('SIGINT', () => void stop());
