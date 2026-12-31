@@ -139,11 +139,13 @@ export function httpHostApi(
   /** The tick whose voucher is being checked. A call that timed out may still end after the next one began: it speaks for its own tick only. */
   let checking: TickId | undefined;
   let current: TickId = { lease: '', index: 0 };
-  const paid = d.payer.paidFetch(o, price, () => {
+  const paid = d.payer.paidFetch(o, price, (tick) => {
+    // A call that timed out may end after the next tick began: its deposit is not this tick's.
+    if (tick !== current) return;
     depositing = true;
     clock?.extend();
-  }, () => {
-    unanswered = true;
+  }, (tick) => {
+    if (tick === current) unanswered = true;
   }, { tick: () => current, onSent: (tick) => {
     if (tick === current) sent = true;
   }, onChecking: (tick, on, yes) => {
