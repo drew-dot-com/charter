@@ -192,6 +192,15 @@ test('a command typed wrong is refused with exit 2 before any action runs', asyn
   assert.deepEqual(t.calls, []);
 });
 
+test('fetch with more than five URLs exits 2 before any action runs', async () => {
+  const t = io();
+  const urls = ['a', 'b', 'c', 'd', 'e', 'f'].map((h) => `https://${h}.example`);
+  const r = await cli(['fetch', ...urls], t.i);
+  assert.equal(r.code, 2, r.out);
+  assert.equal(t.made(), 0);
+  assert.deepEqual(t.calls, []);
+});
+
 test('a failure in an action is one JSON error and exit 1', async () => {
   const t = io();
   (t.i.actions() as unknown as Record<string, unknown>).lease = async () => {
