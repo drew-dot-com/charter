@@ -38,16 +38,19 @@ function world({ forks = [{ did: FORK, owner: account.did }], state = 'open', pu
     if (method === refuse) return Response.json({ error: 'Forbidden' }, { status: 403 });
     return Response.json(answers[method](url));
   };
-  const git = (command) =>
-    ({
+  const gitCalls = [];
+  const git = (command, ...args) => {
+    gitCalls.push([command, ...args]);
+    return {
       branch,
       'rev-parse': HEAD,
       'ls-remote': pushed ? `${pushed}\trefs/heads/${branch}` : '',
       fetch: '',
       'merge-base': BASE,
       diff: files,
-    })[command];
-  return { api: tangled({ fetcher, git, account }), writes, sentPasswordTo };
+    }[command];
+  };
+  return { api: tangled({ fetcher, git, account }), writes, sentPasswordTo, gitCalls };
 }
 
 const refusal = (pattern) => (error) => error instanceof Refused && pattern.test(error.message);
@@ -62,6 +65,17 @@ test('open files the ticket, then the round from the fork, each with its own tok
   assert.equal(writes[0].body.record.targetBranch, 'main');
   assert.deepEqual(writes[1].body.patch, { ticket: '7', sourceRepo: FORK, sourceBranch: 'fix/a', base: { oid: BASE }, head: { oid: HEAD } });
   assert.deepEqual(sentPasswordTo, ['https://pds.example']);
+});
+
+test('the round lists both sides of a rename, so moving a workflow out of .github/ is refused', async () => {
+  // With --no-renames git lists the deleted .github/ path beside its destination;
+  // plain --name-only lists only the destination, hiding the deletion.
+  const { api, gitCalls } = world({ files: '.github/workflows/ci.yml\0docs/ci.yml\0' });
+  await assert.rejects(api.open('fix: a', body), refusal(/\.github\/workflows\/ci\.yml/));
+  assert.deepEqual(
+    gitCalls.filter(([command]) => command === 'diff'),
+    [['diff', '--name-only', '-z', '--no-renames', BASE, HEAD]],
+  );
 });
 
 for (const [name, setup, title, text, pattern] of [
