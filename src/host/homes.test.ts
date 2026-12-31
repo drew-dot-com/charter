@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, open, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, open, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Exec } from '../exec.js';
@@ -89,6 +89,22 @@ test('createDisk refuses an existing file and labels a truncate failure', async 
     createDisk({ truncate: bad.exec, mkfs: ok.exec }, join(dir, 'new.img'), 2),
     (e: unknown) => e instanceof HomeError && e.code === 'mkfs_failed' && e.message === 'truncate: eperm',
   );
+});
+
+test('createDisk removes a partial image when truncate or mkfs fails, so a retry can proceed', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'charter-disk-'));
+  const file = join(dir, 'disk.img');
+  const making = (code: number): Exec => async (args) => {
+    await writeFile(args[args.length - 1]!, 'partial');
+    return { code, stdout: '', stderr: code ? 'boom' : '' };
+  };
+  const ok = fake();
+  await assert.rejects(createDisk({ truncate: making(0), mkfs: making(1) }, file, 2), /boom/);
+  await assert.rejects(access(file));
+  await assert.rejects(createDisk({ truncate: making(1), mkfs: ok.exec }, file, 2), /truncate: boom/);
+  await assert.rejects(access(file));
+  await createDisk({ truncate: making(0), mkfs: ok.exec }, file, 2);
+  await access(file);
 });
 
 test('ensureVolume throws volume_failed when create fails', async () => {

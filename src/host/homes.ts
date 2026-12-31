@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { access, readdir, stat, statfs } from 'node:fs/promises';
+import { access, readdir, stat, statfs, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Exec } from '../exec.js';
 
@@ -147,11 +147,18 @@ export async function createDisk(
   // Never touch an existing image: mkfs would wipe a paid home.
   const exists = await access(file).then(() => true, () => false);
   if (exists) throw new HomeError('disk_exists', file);
-  const t = await tools.truncate(['-s', `${gib}G`, file], {});
-  if (t.code !== 0) throw new HomeError('mkfs_failed', `truncate: ${t.stderr}`);
-  // In the first layout nothing in the box can chown, so the tenant uid must own the disk's root from format time.
-  const m = await tools.mkfs(['-F', '-q', '-m', '0', '-E', `root_owner=${owner}`, file], {});
-  if (m.code !== 0) throw new HomeError('mkfs_failed', m.stderr);
+  try {
+    const t = await tools.truncate(['-s', `${gib}G`, file], {});
+    if (t.code !== 0) throw new HomeError('mkfs_failed', `truncate: ${t.stderr}`);
+    // In the first layout nothing in the box can chown, so the tenant uid must own the disk's root from format time.
+    const m = await tools.mkfs(['-F', '-q', '-m', '0', '-E', `root_owner=${owner}`, file], {});
+    if (m.code !== 0) throw new HomeError('mkfs_failed', m.stderr);
+  } catch (e) {
+    // The file did not exist before the guard above, so a partial image is ours to remove;
+    // leaving it would make every retry fail with disk_exists.
+    await unlink(file).catch(() => {});
+    throw e;
+  }
 }
 
 /** The loop device a disk image is attached to, from `losetup -j` output, or undefined. */
