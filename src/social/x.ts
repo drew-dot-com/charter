@@ -76,7 +76,7 @@ const BASE = 'https://api.x.com';
 interface MentionsBody {
   data?: { id: string; text: string; author_id: string; conversation_id: string; created_at: string }[];
   includes?: { users?: { id: string; username: string }[] };
-  meta?: { newest_id?: string };
+  meta?: { newest_id?: string; next_token?: string };
 }
 
 export class XClient {
@@ -123,17 +123,30 @@ export class XClient {
       max_results: '100',
     };
     if (sinceId) q.since_id = sinceId;
-    const r = (await this.call('GET', `/2/users/${encodeURIComponent(this.keys.userId)}/mentions`, q)) as MentionsBody;
-    const handles = new Map((r.includes?.users ?? []).map((u) => [u.id, u.username]));
-    const mentions = (r.data ?? []).map((t) => ({
-      id: t.id,
-      text: t.text,
-      authorId: t.author_id,
-      authorHandle: handles.get(t.author_id) ?? '',
-      conversationId: t.conversation_id,
-      createdAt: Date.parse(t.created_at),
-    }));
-    return { mentions, newestId: r.meta?.newest_id };
+    // Follow pagination to the stored since_id: one newest-first page alone drops every mention
+    // past the first hundred, and the caller's cursor then jumps past them for good. The page cap
+    // only guards a runaway token; hitting it throws, so the cursor stays and nothing is dropped.
+    const mentions: Mention[] = [];
+    let newestId: string | undefined;
+    for (let page = 0; ; page++) {
+      if (page >= 20) throw new XError('X mentions pagination did not end within 20 pages', 502);
+      const r = (await this.call('GET', `/2/users/${encodeURIComponent(this.keys.userId)}/mentions`, q)) as MentionsBody;
+      if (page === 0) newestId = r.meta?.newest_id;
+      const handles = new Map((r.includes?.users ?? []).map((u) => [u.id, u.username]));
+      for (const t of r.data ?? []) {
+        mentions.push({
+          id: t.id,
+          text: t.text,
+          authorId: t.author_id,
+          authorHandle: handles.get(t.author_id) ?? '',
+          conversationId: t.conversation_id,
+          createdAt: Date.parse(t.created_at),
+        });
+      }
+      if (!r.meta?.next_token) break;
+      q.pagination_token = r.meta.next_token;
+    }
+    return { mentions, newestId };
   }
 
   /**
