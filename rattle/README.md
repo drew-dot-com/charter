@@ -712,6 +712,7 @@ that these steps are done, or in this order. It differs from the TypeScript host
 | A yes of `/verify` that does not name the door as the payer, or a settlement that names another payer or network | Taken | A failure | `/verify fails`, `after each failure the tick is taken back` |
 | A settlement with numbers that are not all there, not in form, or of another channel | Taken as they are | Charged, with none of them used: the balance is the one before and the deposit, and the facilitator is asked about the next tick | `a settlement is a yes by its status` |
 | A settlement with a transaction of over 120 characters | Passed on | Charged, and the door is told of none | The same |
+| A yes of `/verify` or `/settle` whose `extensions` is not a record, as a list | 502, and the tick is not paid | Charged; no extensions are read | `a yes whose extensions is a list` |
 | Both `payment-signature` and `x-payment` | The facilitator may be asked, and the channel is reserved, before the 403 | 403 at once | `a payment header that comes twice` |
 | A refund | Sent to the facilitator (`/verify` and `/settle`), and no tick | 402, as for no payment, and nobody is asked | `a refund on the tick route changes nothing` |
 | A voucher over the balance on record, while the channel is reserved | 402 `..exceeds_balance` | 402 `..channel_busy`, since what is reserved may be a deposit that the balance does not have yet | `a deposit that is settled, and whose reservation can't be ended` |
