@@ -7,14 +7,16 @@
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/backups" "$T/bin" "$T/good/data" "$T/bare/data" "$T/stale/data"
+mkdir -p "$T/backups" "$T/bin" "$T/good/data" "$T/good/charter-fund/data" "$T/good/charter-allow/data" "$T/bare/data" "$T/stale/data"
 fails=0
 
 # Synthetic tarballs: good has the ledger the door writes; bare has neither
 # file; stale has only the TOON-era channels.json.
 echo '{"leases":[]}' > "$T/good/data/door-ledger.json"
 echo '{"hosts":[]}' > "$T/good/data/hosts.json"
-(cd "$T/good" && tar -czf "$T/good.tgz" data)
+echo '{"grants":[]}' > "$T/good/charter-fund/data/state.json"
+echo '{"allowances":[]}' > "$T/good/charter-allow/data/state.json"
+(cd "$T/good" && tar -czf "$T/good.tgz" data charter-fund charter-allow)
 echo '{"hosts":[]}' > "$T/bare/data/hosts.json"
 (cd "$T/bare" && tar -czf "$T/bare.tgz" data)
 echo '{"chan1":{"signedCeiling":1}}' > "$T/stale/data/channels.json"
@@ -48,6 +50,16 @@ grep -q 'FAIL: tarball unreadable or missing data/door-ledger.json' "$T/backups/
 out=$(run "$T/stale.tgz"); rc=$?
 [ "$rc" = 1 ] && echo "PASS exit 1 on channels.json-only tarball" || { echo "FAIL exit $rc on channels.json-only tarball"; echo "$out"; fails=1; }
 [ "$(kept)" = "$before" ] && echo "PASS channels.json-only tarball not kept" || { echo "FAIL channels.json-only tarball kept"; fails=1; }
+
+# 4. --restore by whole name: door, fund and biller files all come out of the
+# nightly-shaped tarball (the biller's used to be looked up under data/).
+restore() { CHARTER_BACKUP_DIR="$T/backups" "$here/charter-backup-pull.sh" --restore "$T/good.tgz" "$1" "$T/restore-$2" >/dev/null 2>&1; }
+for spec in "door-ledger.json door data/door-ledger.json" \
+            "charter-fund/data/state.json fund charter-fund/data/state.json" \
+            "charter-allow/data/state.json allow charter-allow/data/state.json"; do
+  set -- $spec
+  if restore "$1" "$2" && [ -f "$T/restore-$2/$3" ]; then echo "PASS restore $1"; else echo "FAIL restore $1"; fails=1; fi
+done
 
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED"; exit 1; fi
