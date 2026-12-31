@@ -29,6 +29,8 @@ export const OUTSIDE_FROM_HOUR = 13;
 export const OUTSIDE_MAX_AGE_MS = 24 * 3_600_000;
 /** Posts judged by a model in one pass. */
 export const OUTSIDE_JUDGED = 8;
+/** Full posts fetched in one pass, judged or not: a post that fails the second gate still cost a fetch. */
+export const OUTSIDE_FETCHED = 24;
 export const OUTSIDE_SUBMOLTS: readonly string[] = ['agents', 'infrastructure', 'builds', 'agentops', 'general'];
 export const MAX_OUTSIDE_CHARS = 450;
 /** Gemini calls left for answering comments: unasked work stops before it uses them. */
@@ -416,8 +418,13 @@ export async function outsidePass(deps: ProactiveDeps, log: Log, onDraft?: (p: M
     }
   }
   let judged = 0;
+  let fetched = 0;
   for (const listed of near.values()) {
-    if (judged >= OUTSIDE_JUDGED || (!onDraft && stopped(deps))) return;
+    // Cap fetches as well as judged posts: feed text can pass the first gate while the full post
+    // fails the second, and such posts never raise `judged` -- uncapped, one pass fetches every
+    // near post from every submolt (5 x 50) sequentially before the reply loop runs again.
+    if (judged >= OUTSIDE_JUDGED || fetched >= OUTSIDE_FETCHED || (!onDraft && stopped(deps))) return;
+    fetched++;
     let p: MbPost;
     try {
       p = await mb.post(listed.id);
