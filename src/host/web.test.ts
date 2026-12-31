@@ -331,6 +331,35 @@ test('headers named in Connection are stripped as hop-by-hop in both directions'
   }
 });
 
+test('Connection cannot strip Host or framing headers, only custom hop-by-hop ones', async () => {
+  let seenHeaders: Record<string, string | string[] | undefined> = {};
+  const up = createServer((req, res) => {
+    seenHeaders = req.headers;
+    res.writeHead(200, { connection: 'content-type, x-up-secret', 'content-type': 'text/plain', 'x-up-secret': 'drop' });
+    res.end('ok');
+  });
+  await new Promise<void>((resolve) => up.listen(0, '127.0.0.1', resolve));
+  const upPort = (up.address() as AddressInfo).port;
+  const r = await router(() => ({ port: upPort }));
+  try {
+    const res = await call(r.port, NAME, {
+      method: 'POST',
+      body: 'hello',
+      headers: { connection: 'host, content-length, content-type, x-req-secret', 'content-type': 'text/plain', 'x-req-secret': 'drop' },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(seenHeaders.host, NAME, 'the home sees the public Host, not the loopback address');
+    assert.equal(seenHeaders['content-length'], '5');
+    assert.equal(seenHeaders['content-type'], 'text/plain');
+    assert.equal(seenHeaders['x-req-secret'], undefined, 'custom hop-by-hop headers are still stripped');
+    assert.equal(res.headers['content-type'], 'text/plain');
+    assert.equal(res.headers['x-up-secret'], undefined);
+  } finally {
+    await r.close();
+    await new Promise<void>((resolve) => up.close(() => resolve()));
+  }
+});
+
 /** A home's own web server that counts what reaches it: in static mode nothing may. */
 async function tenantServer() {
   const seen: string[] = [];
