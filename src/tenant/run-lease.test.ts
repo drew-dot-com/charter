@@ -603,3 +603,23 @@ test('a mid-run duplicate: true tick response resyncs ticksSent and paidUntil, a
     h.close();
   }
 });
+
+test('a done lease whose output read fails transiently is retried, not thrown away', async () => {
+  const t0 = 5_000_000;
+  let reads = 0;
+  const api: HostApi = {
+    open: async () => ({ leaseId: 'a'.repeat(32), state: 'awaiting_first_tick' }),
+    tick: async () => { throw new Error('no tick is due'); },
+    status: async (id) => ({ id, offerId: OFFER.id, job: JOB, state: 'done', createdAt: t0, paidIntervals: 2, outputParts: 1 }),
+    output: async () => {
+      if (++reads < 3) throw new HostError(502, 'host_unreachable');
+      return RESULT;
+    },
+    outputPart: async () => { throw new Error('no part'); },
+    spent: () => 0n,
+  };
+  const r = await continueLease(api, OFFER, 'a'.repeat(32), { maxIntervals: 1, now: () => t0, sleep: async () => undefined });
+  assert.equal(r.lease.state, 'done');
+  assert.deepEqual(r.output, RESULT);
+  assert.equal(reads, 3);
+});

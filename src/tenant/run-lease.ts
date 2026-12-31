@@ -124,7 +124,26 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
     if ((lease.sleep || slept) && lease.paidThrough !== undefined) slept = { through: lease.paidThrough, resting: asleep(lease) };
     emit({ kind: 'status', state: lease.state, paidIntervals: lease.paidIntervals, ...(lease.access !== undefined ? { access: lease.access } : {}) });
     if (lease.state === 'done') {
-      const output = lease.outputParts ? await api.output(leaseId) : Buffer.alloc(0);
+      // The job is paid for and finished: a transient failure reading its output (a 429/502 from the
+      // door or host) must not throw away the result the caller already bought. Retry briefly; a
+      // failure that outlasts the retries still throws, naming the lease so its output can be read later.
+      let output = Buffer.alloc(0);
+      if (lease.outputParts) {
+        for (let attempt = 1; ; attempt++) {
+          try {
+            output = await api.output(leaseId);
+            break;
+          } catch (e) {
+            if (attempt >= 3) {
+              throw new Error(
+                `lease ${leaseId} is done and paid for, but reading its output failed (${e instanceof Error ? e.message : String(e)}); ` +
+                  `read it later with charter renew --lease ${leaseId} --max-intervals 1`,
+              );
+            }
+            await sleep(attempt * 1000);
+          }
+        }
+      }
       emit({ kind: 'output', bytes: output.length });
       emit({ kind: 'stopped', reason: 'done' });
       return { lease, output, finished: true };
