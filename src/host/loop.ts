@@ -229,7 +229,7 @@ async function tendSleep(deps: LoopDeps, l: Lease): Promise<boolean> {
   return true;
 }
 
-/** Removes the box of a lease that closed while it was waking, once this process is not starting it, and only then frees the home. */
+/** Removes the box of a lease that closed while it was waking or stopping, once this process is not starting it, and only then frees the home. */
 async function clearLeftBox(deps: LoopDeps, l: Lease): Promise<void> {
   if (deps.waking?.has(l.id) || (l.sleep!.retryAt !== undefined && deps.now() < l.sleep!.retryAt)) return;
   await stop(deps, l.id);

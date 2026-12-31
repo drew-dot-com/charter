@@ -235,9 +235,11 @@ pub fn ticks_needed(l: &Lease, now: u64, interval: u64) -> u64 {
     if rest > 0 { whole.saturating_add(1) } else { whole }
 }
 
-/// A lease that closed while its box was being started: the box may still come up, so its home takes no other lease yet.
+/// A lease that closed while its box was being started or removed: no one has seen the box gone, so it may
+/// still be there, and its home takes no other lease yet.
 pub fn box_left(l: &Lease) -> bool {
-    matches!(l.state, State::Closed) && matches!(&l.sleep, Some(Sleep { phase: Phase::Waking, .. }))
+    matches!(l.state, State::Closed)
+        && matches!(&l.sleep, Some(Sleep { phase: Phase::Waking | Phase::Stopping, .. }))
 }
 
 /// Whether it has a box, or one is being made or removed.

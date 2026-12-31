@@ -709,7 +709,7 @@ fn tend_sleep(host: &Arc<Host>, l: &Lease, now: u64) -> bool {
     true
 }
 
-/// Removes the box of a lease that closed while its home was waking.
+/// Removes the box of a lease that closed while its home was waking or stopping.
 #[unconfined]
 fn clear_after_wake(host: &Host, id: &str) {
     let is_gone = host.stop(id);

@@ -133,11 +133,12 @@ export function ticksNeeded(l: Lease, now: number, intervalMs: number): number {
 }
 
 /**
- * A closed lease whose wake was under way when it closed: its box may still come up. Its home takes no other
- * lease until the window tick has seen the box gone.
+ * A closed lease whose box was coming up (`waking`) or going away (`stopping`) when it closed: in both, no
+ * one has seen the box gone, so it may still be there (a failed stop, or a host crash between the close and
+ * the stop). Its home takes no other lease until the window tick has seen the box gone.
  */
 export function boxLeft(l: Pick<Lease, 'state' | 'sleep'>): boolean {
-  return l.state === 'closed' && l.sleep?.phase === 'waking';
+  return l.state === 'closed' && (l.sleep?.phase === 'waking' || l.sleep?.phase === 'stopping');
 }
 
 /** The lease's box exists, is being made or is being removed: it holds one of the host's slots. */

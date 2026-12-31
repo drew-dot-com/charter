@@ -437,6 +437,33 @@ test('a lease that closes mid-wake holds its keys until its box is gone, across 
   }
 });
 
+test('a lease that closes while its box is being removed holds its keys until the box is gone', async () => {
+  const h = await rig();
+  try {
+    const id = h.home(1, 1);
+    const stop = h.loop().runner.stop;
+    // Docker will not remove the box: the home stays `stopping`, its box still up.
+    h.loop().runner.stop = async () => undefined;
+    await h.sleep(id);
+    await h.pass();
+    assert.equal(h.get(id).sleep!.phase, 'stopping');
+    // The paid time runs out while the box is still being removed, and the close cannot remove it either.
+    h.clock.t = T0 + 12 * HOUR + GRACE_MS + 1;
+    await h.pass();
+    assert.equal(h.get(id).state, 'closed');
+    assert.equal(h.boxes.has(id), true, 'the box outlived its lease');
+    const open = () => h.call('POST', '/v1/leases', { job: homeJob(keysOf(1)) });
+    assert.equal((await open()).body.closedReason, 'home_in_use', 'a second box on the same disk');
+    // Docker answers again: the window tick removes the left box, and only then may the home open.
+    h.loop().runner.stop = stop;
+    await h.pass();
+    assert.equal(h.boxes.has(id), false, 'no box outlives its lease');
+    assert.equal((await open()).body.state, 'awaiting_first_tick');
+  } finally {
+    h.close();
+  }
+});
+
 test('a repeating schedule wakes, sleeps after its window, and wakes again; an early sleep keeps it', async () => {
   const h = await rig();
   try {
