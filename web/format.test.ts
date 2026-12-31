@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ago, clock, decodeOutput, duration, formatUsdc, homeKeptDays, landingLink, offerFreshness, parseOffer, perHourNote, pricePerHour, recordLabel, shortHex, sizeLabel, tickOutcome } from './format.js';
+import { ago, clock, decodeOutput, duration, formatUsdc, homeKeptDays, landingLink, offerFreshness, offerPriceProblem, parseOffer, perHourNote, pricePerHour, recordLabel, shortHex, sizeLabel, tickOutcome } from './format.js';
 
 const b64 = (s: string | Uint8Array) => Buffer.from(s).toString('base64');
 
@@ -282,4 +282,13 @@ test('a tick error named like an Object.prototype member halts with the unknown-
       assert.equal(out.retry, true, code);
     }
   }
+});
+
+test('offerPriceProblem stops a rent at a price the card no longer shows', () => {
+  const shown = parseOffer({ offerId: 'h:o', cpu: 8, memoryMiB: 16384, intervalSeconds: 3600, tickPrice: '300000', hiddenHost: false, images: [] })!;
+  assert.equal(offerPriceProblem(shown, [shown]), undefined);
+  assert.match(offerPriceProblem(shown, [{ ...shown, tickPrice: '600000' }])!, /price changed.*\$0\.60.*\$0\.30/);
+  assert.match(offerPriceProblem(shown, [{ ...shown, intervalSeconds: 1800 }])!, /price changed/);
+  assert.match(offerPriceProblem(shown, [])!, /no longer listed/);
+  assert.equal(offerPriceProblem(shown, [{ ...shown, offerId: 'h:other', tickPrice: '600000' }, shown]), undefined);
 });

@@ -2,7 +2,7 @@ import { mayPay, payFrom } from './own-leases.js';
 import { crateProblem, runLine, verdictOf, type RattleResult } from '../src/rattle-crate.js';
 import { asleep } from '../src/sleep.js';
 import type { Lease } from '../src/types.js';
-import { ago, clock, decodeOutput, duration, formatUsdc, homeKeptDays, landingLink, offerFreshness, parseOffer, perHourNote, recordLabel, shortHex, sizeLabel, type JobOutput, type PublicOffer, type PythonOutput } from './format.js';
+import { ago, clock, decodeOutput, duration, formatUsdc, homeKeptDays, landingLink, offerFreshness, offerPriceProblem, parseOffer, perHourNote, recordLabel, shortHex, sizeLabel, type JobOutput, type PublicOffer, type PythonOutput } from './format.js';
 import { call, makePost, type Answer, type DoorInfo } from './pay.js';
 import { leaseSettled, nextTickAt, pollMs } from './schedule.js';
 import { applyStatus, clearHalt, newTickState, runTick, shouldTick, type TickState } from './ticker.js';
@@ -614,6 +614,19 @@ function rentForm(o: PublicOffer, close: () => void): HTMLElement {
       }
       start.disabled = true;
       try {
+        // The card was priced when the page loaded and the list is never refreshed, but the door
+        // opens the lease at the offer listed now, and an offerId survives a host price change.
+        // Re-read the offers and stop before any wallet or payment step if the price moved.
+        status.textContent = 'Checking the price';
+        const listed = await call(fetch, '/v1/offers');
+        const problem = listed.status === 200
+          ? offerPriceProblem(o, parseOffers(listed.body))
+          : 'Could not confirm the current price. Try again in a moment.';
+        if (problem) {
+          status.textContent = problem;
+          start.disabled = false;
+          return;
+        }
         if (!dev) {
           if (!picker && wallets.length > 1) {
             // A wallet announced itself after the form opened.

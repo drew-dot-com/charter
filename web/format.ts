@@ -378,6 +378,16 @@ export function offerFreshness(expiresAt: number, now: number): { publishedMs: n
   return { publishedMs: Math.max(0, now - (expiresAt - OFFER_LIFETIME_MS)), expiresInMs: Math.max(0, expiresAt - now) };
 }
 
+/** Why the price on the card a renter agreed to is no longer the price a lease would open at, or nothing when it still is. The rent page loads its offers once and never refreshes a non-empty list, while an offerId survives a host price change, so the form re-reads the listed offers at submit and compares against the card. */
+export function offerPriceProblem(shown: PublicOffer, listed: PublicOffer[]): string | undefined {
+  const now = listed.find((o) => o.offerId === shown.offerId);
+  if (!now) return 'This machine is no longer listed. Reload the page to see what is available now.';
+  if (now.tickPrice !== shown.tickPrice || now.intervalSeconds !== shown.intervalSeconds) {
+    return `The price changed since this page loaded: it is now ${formatUsdc(BigInt(now.tickPrice))} per ${duration(now.intervalSeconds)}, not ${formatUsdc(BigInt(shown.tickPrice))} per ${duration(shown.intervalSeconds)}. Reload the page and rent at the new price if you still want it.`;
+  }
+  return undefined;
+}
+
 export function esc(v: unknown): string {
   return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string);
 }
