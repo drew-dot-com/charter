@@ -686,3 +686,36 @@ test('what is there for tests can\'t be had by a host that a door can reach', { 
   }
   assert.equal((await startProgram(['run', '--test-lease', dataDir], env).ended).status, 2);
 });
+
+test('an unpaid tick asked for as a browser asks: the TypeScript host answers a paywall page, and Rattle answers {} as JSON', { skip }, async (t) => {
+  const hosts = await both(t);
+  const browser = { accept: 'text/html', 'user-agent': 'Mozilla/5.0' };
+  for (const [n, it] of hosts.entries()) {
+    const isTheirs = n === 0;
+    // Plainly, with either header alone, or with both in lower case, both hosts answer the same 402 with {}.
+    for (const headers of [{}, { accept: 'text/html' }, { 'user-agent': 'Mozilla/5.0' }, { accept: 'TEXT/HTML', 'user-agent': 'mozilla' }]) {
+      const said = await it.post(TICKS, body(0), headers);
+      assert.equal(said.status, 402, JSON.stringify(headers));
+      assert.match(said.headers['content-type'] ?? '', /^application\/json/, JSON.stringify(headers));
+      assert.equal(said.body, '{}', JSON.stringify(headers));
+      assert.ok(said.headers['payment-required'], JSON.stringify(headers));
+    }
+    // With both, the library on the TypeScript host takes the asker for a browser and answers its paywall page;
+    // Rattle never reads either header and answers {} as JSON. The PAYMENT-REQUIRED header is there either way.
+    const said = await it.post(TICKS, body(0), browser);
+    assert.equal(said.status, 402);
+    assert.ok(said.headers['payment-required']);
+    if (isTheirs) {
+      assert.match(said.headers['content-type'] ?? '', /^text\/html/);
+      assert.match(said.body, /<title>Payment Required<\/title>/);
+    } else {
+      assert.match(said.headers['content-type'] ?? '', /^application\/json/);
+      assert.equal(said.body, '{}');
+    }
+    // A payment header that is no payment is answered as JSON by both, browser headers or not.
+    const bad = await it.post(TICKS, body(0), { ...browser, 'payment-signature': 'e30=' });
+    assert.equal(bad.status, 402);
+    assert.match(bad.headers['content-type'] ?? '', /^application\/json/);
+    assert.equal(bad.body, '{}');
+  }
+});

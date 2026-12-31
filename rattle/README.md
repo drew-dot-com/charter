@@ -716,6 +716,7 @@ that these steps are done, or in this order. It differs from the TypeScript host
 | A refund | Sent to the facilitator (`/verify` and `/settle`), and no tick | 402, as for no payment, and nobody is asked | `a refund on the tick route changes nothing` |
 | A voucher over the balance on record, while the channel is reserved | 402 `..exceeds_balance` | 402 `..channel_busy`, since what is reserved may be a deposit that the balance does not have yet | `a deposit that is settled, and whose reservation can't be ended` |
 | A reservation that can't be ended | Waits for the lock without end | Tries for 5 minutes | `a reservation that can't be cleared` |
+| An unpaid tick with `Accept: text/html` and a `User-Agent` with `Mozilla` in it | 402 with a paywall page, `text/html` | 402 with `{}`, `application/json`, as for any unpaid tick | `an unpaid tick asked for as a browser asks` |
 
 ### The collector
 
