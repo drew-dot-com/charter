@@ -125,6 +125,8 @@ function sleepAskOf(flags: Record<string, string>): SleepAsk {
   const wakeInMinutes = minutesOf(flags['wake-in'], '--wake-in');
   const everyMinutes = minutesOf(flags.every, '--every');
   const awakeMinutes = minutesOf(flags.awake, '--awake');
+  if ((everyMinutes === undefined) !== (awakeMinutes === undefined)) throw new UsageError('sleep takes --every and --awake together, with a first wake time');
+  if (everyMinutes !== undefined && wakeInMinutes === undefined && flags['wake-at'] === undefined) throw new UsageError('sleep with --every and --awake takes a first wake time too, --wake-in or --wake-at');
   return {
     ...(wakeInMinutes !== undefined ? { wakeInMinutes } : {}),
     ...(flags['wake-at'] !== undefined ? { wakeAt: flags['wake-at'] } : {}),
