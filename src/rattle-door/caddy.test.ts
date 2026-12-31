@@ -462,7 +462,7 @@ test('the headers that Caddy adds are on pages and API as before', { skip }, asy
   };
   await look(false);
   // The limit of a body is still before both.
-  assert.equal((await ask(port, 'POST', '/v1/rent', { body: 'x'.repeat(64_001) })).status, 413);
+  assert.equal((await ask(port, 'POST', '/v1/rent', { body: 'x'.repeat(163_841) })).status, 413);
   await pages.stop();
   await look(true);
 });

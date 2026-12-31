@@ -70,8 +70,11 @@
 	@allow path /allow /allow.html /allow.js
 	@residents path /residents /residents.html /residents.js
 	import charter_answers
+	# 160KiB, the door's own limit on the two crate routes (/v1/leases, /v1/rent):
+	# a Rattle crate is up to 64 KiB of files and JSON escaping can grow it, so a
+	# smaller cap here refused lawful crates before the door ever saw them.
 	request_body {
-		max_size 64KB
+		max_size 160KiB
 	}
 	# Pages come from the program in Rattle. The API, the MCP server, the campaign link, what is no GET or HEAD, and what has a body stay with the TypeScript door.
 	@pages {
