@@ -348,6 +348,31 @@ test('a settlement that names no network is no yes to either host', { skip }, as
   }));
 });
 
+test('a yes whose message is a number, not a text, is a difference', { skip }, async (t) => {
+  // The library reads each answer of the facilitator through a schema in
+  // which `invalidMessage` of `/verify` and `errorMessage` of `/settle`, if
+  // either is there, is a text. A number beside a yes is no answer it can
+  // use, of either, and the tick is not paid. Here no message beside a yes
+  // is read, so the yes counts as it stands.
+  for (const path of ['/verify', '/settle']) {
+    const field = path === '/verify' ? 'invalidMessage' : 'errorMessage';
+    const hosts = await both(t);
+    for (const [n, it] of hosts.entries()) {
+      it.facilitator.reply = async (asked, _, usual) => ({ body: asked === path ? { ...(await usual()), [field]: 7 } : await usual() });
+      if (n === 0) {
+        assert.match((await tick(it, 0)) ?? 'paid', /^HostError/, path);
+        assert.equal(it.said.at(-1)!.status, 502, path);
+        assert.deepEqual([paths(it), it.counted()], [path === '/verify' ? ['/verify'] : ['/verify', '/settle'], 0], path);
+        continue;
+      }
+      assert.equal(await tick(it, 0), null, path);
+      const receipt = JSON.parse(Buffer.from(String(it.said.at(-1)!.headers['payment-response']), 'base64').toString()) as Record<string, unknown>;
+      assert.equal(receipt.success, true, path);
+      assert.deepEqual([paths(it), it.record()!.chargedCumulativeAmount, it.record()!.balance, it.counted()], [['/verify', '/settle'], PRICE.toString(), '100000', 1], path);
+    }
+  }
+});
+
 test('settlement_pending: the facilitator is asked once more with the same words, at once, as by the library', { skip }, async (t) => {
   await Promise.all([200, 402].map(async (status) => {
     for (const it of await both(t)) {
