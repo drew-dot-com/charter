@@ -181,6 +181,8 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'fetch': {
         const { rest, flags } = parse(args, ['wait', 'referral']);
         if (rest.length < 1) throw new UsageError('fetch takes one to five URLs');
+        const hostOf = (u: string) => { try { const p = new URL(u); return p.protocol + '//' + p.hostname.replace(/\.$/, '') + (p.port ? ':' + p.port : '') + p.pathname + p.search; } catch { return u; } };
+        if (new Set(rest.map(hostOf)).size !== rest.length) throw new UsageError('fetch takes each page once; two of the URLs are the same page');
         const wait = waitOf(flags);
         const referral = referralOf(flags);
         return ok(await io.actions().fetchPages(rest, wait, referral));
