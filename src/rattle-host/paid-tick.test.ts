@@ -483,6 +483,29 @@ test('a refund on the tick route changes nothing, and /settle is never called', 
   }
 });
 
+test('a payment whose type is not one the hosts know: the TypeScript host asks the facilitator, and Rattle asks nobody', { skip }, async (t) => {
+  const hosts = await both(t);
+  for (const [n, it] of hosts.entries()) {
+    assert.equal(await tick(it, 0), null);
+    const right = await vouchers(it, 2n * PRICE);
+    const before = it.record();
+    it.facilitator.calls.length = 0;
+    // The same voucher, with its type in capitals, and with no type at all.
+    for (const payload of [{ ...right.payload, type: 'Voucher' }, { ...right.payload, type: undefined }]) {
+      const said = await it.post(TICKS, body(1), { 'payment-signature': headerOf({ ...right, payload }) });
+      assert.equal(said.status, 402);
+      // The library does not judge the type itself: the facilitator is asked, and says no.
+      // Rattle reads no payment in it, as for no payment, and nobody is asked.
+      assert.equal(required(said).error, n === 0 ? 'invalid_batch_settlement_evm_payload_type' : 'Payment required');
+    }
+    assert.deepEqual(paths(it), n === 0 ? ['/verify', '/verify'] : []);
+    assert.deepEqual([it.record(), it.counted()], [before, 1]);
+    // With its type as the door writes it, the same voucher pays on both hosts.
+    assert.equal((await it.post(TICKS, body(1), { 'payment-signature': headerOf(right) })).status, 200);
+    assert.equal(it.counted(), 2);
+  }
+});
+
 test('the door hangs up: what was credited is charged all the same, once, and the next tick pays', { skip }, async (t) => {
   const it = await ourTill(t);
   // During /settle of the first deposit, and then while a lease takes its time over a voucher.
