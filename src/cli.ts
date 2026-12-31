@@ -239,7 +239,9 @@ function printResult(d: CliDeps, r: RunLeaseResult, json: boolean | undefined): 
     if (r.error) d.out(`boot error ${r.error}`);
     const rattle = parseRattle(output);
     if (rattle) for (const line of rattleLines(rattle, r.lease.id)) d.out(line);
-    else if (output !== undefined) d.out(`output\n${typeof output === 'string' ? output : JSON.stringify(output, null, 2)}`);
+    // Job output is text a stranger's page or program chose: plain() it like host text, so escape
+    // sequences in it cannot clear the terminal or forge a line after `spent ...`.
+    else if (output !== undefined) d.out(`output\n${typeof output === 'string' ? plain(output) : JSON.stringify(output, null, 2)}`);
   }
   return r.lease.state === 'closed' ? 1 : 0;
 }
