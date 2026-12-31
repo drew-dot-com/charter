@@ -433,6 +433,36 @@ test('no numbers come from a no', { skip }, async (t) => {
   assert.deepEqual([it.record(), it.counted()], [before, 1]);
 });
 
+test('a yes of /verify whose balance has a zero before it: the TypeScript host pays and keeps it as it came, and Rattle answers 500', { skip }, async (t) => {
+  const hosts = await both(t);
+  for (const [n, it] of hosts.entries()) {
+    assert.equal(await tick(it, 0), null);
+    // The numbers on record are stale, so the facilitator is asked about this voucher.
+    change(it, ({ onchainSyncedAt: _, ...record }) => record);
+    it.facilitator.calls.length = 0;
+    it.facilitator.reply = async (path, _, usual) => {
+      const said = await usual();
+      const extra = said.extra as { balance: string };
+      return { body: path === '/verify' ? { ...said, extra: { ...extra, balance: `0${extra.balance}` } } : said };
+    };
+    const said = await it.post(TICKS, body(1), { 'payment-signature': headerOf(await vouchers(it, 2n * PRICE)) });
+    assert.deepEqual(paths(it), ['/verify']);
+    if (n === 0) {
+      // The library reads the balance as a number and writes it on the record as it came.
+      assert.equal(said.status, 200);
+      assert.deepEqual([it.counted(), it.record()!.balance, it.record()!.chargedCumulativeAmount], [2, '0100000', (2n * PRICE).toString()]);
+    } else {
+      assert.equal(said.status, 500);
+      assert.deepEqual([it.counted(), it.record()!.balance, it.record()!.chargedCumulativeAmount], [1, '100000', PRICE.toString()]);
+    }
+    // With the balance in form the next tick pays on both hosts.
+    it.facilitator.reply = undefined;
+    const next = n === 0 ? 2 : 1;
+    assert.equal((await it.post(TICKS, body(next), { 'payment-signature': headerOf(await vouchers(it, BigInt(next + 1) * PRICE)) })).status, 200);
+    assert.equal(it.counted(), next + 1);
+  }
+});
+
 test('a tick that is answered with 409 or 500 charges nothing, for a voucher and for a deposit', { skip }, async (t) => {
   const hosts = await both(t);
   // A lease that is done, and a folder in which `leases.json` can't be replaced.

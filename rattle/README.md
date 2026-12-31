@@ -708,6 +708,7 @@ that these steps are done, or in this order. It differs from the TypeScript host
 | | The TypeScript host | Here | Test in `paid-tick.test.ts` |
 |---|---|---|---|
 | `/verify` fails, can't be read, or says no with another status than 2xx | 402 with the reason, or 502 | 500 | `/verify fails` |
+| A yes of `/verify` whose balance is not plain digits, such as `0100000` | Pays, and the balance is kept on the record as it came | 500, and nothing is counted | `a yes of /verify whose balance has a zero before it` |
 | `/settle` fails or says no, or the charge fails | 402 with a `PAYMENT-RESPONSE` that says no, or 502 | 500 with none | `after each failure the tick is taken back` |
 | A yes of `/verify` that does not name the door as the payer, or a settlement that names another payer or network | Taken | A failure | `/verify fails`, `after each failure the tick is taken back` |
 | A settlement with numbers that are not all there, not in form, or of another channel | Taken as they are | Charged, with none of them used: the balance is the one before and the deposit, and the facilitator is asked about the next tick | `a settlement is a yes by its status` |
