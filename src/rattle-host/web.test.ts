@@ -554,6 +554,35 @@ test('an answer that could be read in two ways, or that is none, is not passed o
   }
 });
 
+test('a refused answer head is 502, not the published files (#3171)', { skip, timeout: 60_000 }, async (t) => {
+  const { w, port } = await webHost(t, 'ours');
+  const a = await up(w, 0);
+  w.town.published.set(`charter-${a.id}`, archive(FILES));
+  let answer = '';
+  await rawHome(t, a.port, (socket) => socket.end(answer, 'latin1'));
+  // The home was there and answered in a way the rules refuse (rattle/README.md: 502 for an
+  // answer), so a GET or HEAD must not fall back to the published files as if nothing answered.
+  for (const [about, bytes] of Object.entries({
+    'a connection that names the host': 'HTTP/1.1 200 OK\r\nConnection: host\r\nContent-Length: 2\r\n\r\nab',
+    'a connection that names the coding': 'HTTP/1.1 200 OK\r\nConnection: transfer-encoding\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n',
+    'the coding twice': 'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n',
+    'a length with a leading zero': 'HTTP/1.1 200 OK\r\nContent-Length: 02\r\n\r\nab',
+    'a byte over 0x7e after the status': 'HTTP/1.1 200 \xe9\r\nContent-Length: 2\r\n\r\nab',
+    'chunks from an old home': 'HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n',
+  })) {
+    answer = bytes;
+    for (const method of ['GET', 'HEAD', 'POST']) {
+      const { text } = await raw(port, `${method} / HTTP/1.1\r\nHost: ${a.name}\r\nConnection: close\r\n\r\n`);
+      assert.match(text, /^HTTP\/1\.1 502 /, `${about} ${method}: ${text}`);
+      assert.ok(!text.includes('<h1>home</h1>'), `${about} ${method}`);
+    }
+  }
+  // An answer that can be passed on still is, files published or not.
+  answer = 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok';
+  const good = await raw(port, `GET / HTTP/1.1\r\nHost: ${a.name}\r\nConnection: close\r\n\r\n`);
+  assert.match(good.text, /^HTTP\/1\.1 200 [^]*ok$/);
+});
+
 test('an answer that comes before the request has ended, and one while it goes on', { skip, timeout: 60_000 }, async (t) => {
   const { w, port } = await webHost(t, 'ours');
   const a = await up(w, 0);

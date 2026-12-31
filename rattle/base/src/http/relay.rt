@@ -508,7 +508,10 @@ impl<'a> Relay<'a> {
                 match read(self.home.stream, room.as_mut_slice(), &mut self.from_home) {
                     Moved::Some => {
                         if !self.take_answer() {
-                            return self.broken();
+                            // The home was there and its answer was refused: that is no answer
+                            // to pass on, not nothing answering, so the caller answers 502
+                            // rather than the published files.
+                            return if self.answer.is_some() { Relayed::Cut } else { Relayed::NoAnswer { is_late: true } };
                         }
                     }
                     Moved::End => {
