@@ -107,12 +107,13 @@ test('the folders saved are the home of tenant, and of root too when root runs i
 });
 
 test('the wallet keys, the settings, and what Charter writes for each home are left out', () => {
-  const ex = excludesFor(['/home/tenant', '/root'], { CHARTER_X402_KEY_FILE: '/home/tenant/keys/a[1].key' });
-  for (const f of ['.charter/x402.key', '.charter/payer.key', '.charter/payer.address', '.charter/backup.env', '.charter/backup', '.ssh/authorized_keys', '.ssh/environment', '.ssh/host', '.cache', 'lost+found']) {
+  const ex = excludesFor(['/home/tenant', '/root'], { CHARTER_X402_KEY_FILE: '/home/tenant/keys/a[1].key', CHARTER_MCP_KEY_FILE: '/home/tenant/keys/mcp.key' });
+  for (const f of ['.charter/x402.key', '.charter/payer.key', '.charter/mcp.key', '.charter/mcp-spend.json', '.charter/payer.address', '.charter/backup.env', '.charter/backup', '.ssh/authorized_keys', '.ssh/environment', '.ssh/host', '.cache', 'lost+found']) {
     assert.ok(ex.includes(`/home/tenant/${f}`), f);
     assert.ok(ex.includes(`/root/${f}`), f);
   }
   assert.ok(ex.includes('/home/tenant/keys/a\\[1\\].key'));
+  assert.ok(ex.includes('/home/tenant/keys/mcp.key'));
 });
 
 // --- putting files in place

@@ -119,8 +119,8 @@ export function homeFolders(uid, env) {
  * the SSH files home-user.sh writes for this home alone, caches, and ext4's own lost+found, which tenant cannot read.
  */
 export function excludesFor(folders, env) {
-  const own = ['.charter/x402.key', '.charter/payer.key', '.charter/payer.address', '.charter/backup.env', '.charter/backup', '.ssh/authorized_keys', '.ssh/environment', '.ssh/host', '.cache', '.npm/_cacache', 'lost+found'];
-  const keys = [env.CHARTER_X402_KEY_FILE, env.CHARTER_KEY_FILE].map((f) => f?.trim()).filter((f) => f?.startsWith('/'));
+  const own = ['.charter/x402.key', '.charter/payer.key', '.charter/mcp.key', '.charter/mcp-spend.json', '.charter/payer.address', '.charter/backup.env', '.charter/backup', '.ssh/authorized_keys', '.ssh/environment', '.ssh/host', '.cache', '.npm/_cacache', 'lost+found'];
+  const keys = [env.CHARTER_X402_KEY_FILE, env.CHARTER_KEY_FILE, env.CHARTER_MCP_KEY_FILE, env.CHARTER_MCP_SPEND_FILE].map((f) => f?.trim()).filter((f) => f?.startsWith('/'));
   return [
     ...folders.flatMap((d) => [...own.map((f) => join(d, f)), join(d, `${STAGING}*`)]),
     ...keys.map((f) => f.replace(/[\\*?[\]]/g, '\\$&')),
