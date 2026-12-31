@@ -182,6 +182,7 @@ test('the pin policy signs only exact USDC on Base to the quoted payee, at or un
 function pinata({ price = '1200', paid = () => json(200, { url: 'https://uploads.example/signed' }), upload = () => json(200, { data: { cid: CID } }) } = {}) {
   const w = { calls: [], policy: null, form: null };
   w.deps = {
+    sleep: async () => {},
     address: '0x' + 'a'.repeat(40),
     fetch: async (url, init) => {
       w.calls.push(`${init?.method ?? 'GET'} ${url}`);
@@ -232,6 +233,20 @@ test('pin names the wallet to fund when the payment is refused, and fails loudly
   await assert.rejects(pinFile({ bytes: BYTES, name: 'a.txt', base: PINATA_402, max: 10_000n }, oddCid.deps), /no CID/);
   const failed = pinata({ upload: () => json(500, { error: 'boom' }) });
   await assert.rejects(pinFile({ bytes: BYTES, name: 'a.txt', base: PINATA_402, max: 10_000n }, failed.deps), /upload answered 500/);
+});
+
+test('pin retries a transient upload failure against the paid-for address, and pays only once', async () => {
+  let uploads = 0;
+  const w = pinata({ upload: () => (++uploads === 1 ? json(500, { error: 'boom' }) : json(200, { data: { cid: CID } })) });
+  const r = await pinFile({ bytes: BYTES, name: 'a.txt', base: PINATA_402, max: 10_000n }, w.deps);
+  assert.equal(r.cid, CID);
+  assert.equal(uploads, 2);
+  assert.equal(w.calls.filter((c) => c.startsWith('PAID')).length, 1, 'the retry does not pay again');
+  // A 4xx upload answer is not retried.
+  let refusedUploads = 0;
+  const refused = pinata({ upload: () => { refusedUploads++; return json(403, { error: 'no' }); } });
+  await assert.rejects(pinFile({ bytes: BYTES, name: 'a.txt', base: PINATA_402, max: 10_000n }, refused.deps), /upload answered 403/);
+  assert.equal(refusedUploads, 1);
 });
 
 test('declareReceipt posts the hash to the door for the lease and saves the signed answer', async () => {

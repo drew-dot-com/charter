@@ -119,11 +119,28 @@ export async function pinFile({ bytes, name, base = PINATA_402, max }, deps) {
   if (!paid.ok) throw new Error(`Pinata's door answered ${paid.status}: ${JSON.stringify(await body(paid)).slice(0, 200)}`);
   const signed = await body(paid);
   if (typeof signed.url !== 'string' || !/^https:\/\//.test(signed.url)) throw new Error('Pinata was paid but answered no upload address');
-  const form = new FormData();
-  form.append('file', new Blob([bytes], { type: 'application/octet-stream' }), name);
-  form.append('network', 'public');
-  form.append('name', name);
-  const up = await deps.fetch(signed.url, { method: 'POST', body: form });
+  // The payment is already settled, and the signed address is the only way to
+  // spend it: a transient upload failure (a 5xx, a 429, a dropped connection)
+  // is retried against that same address, never by paying again. A 4xx answer
+  // or a 200 without a CID is not retried: the address or the upload itself
+  // is the problem, and re-posting could pin twice.
+  const sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  let up;
+  for (let attempt = 1; ; attempt++) {
+    const form = new FormData();
+    form.append('file', new Blob([bytes], { type: 'application/octet-stream' }), name);
+    form.append('network', 'public');
+    form.append('name', name);
+    try {
+      up = await deps.fetch(signed.url, { method: 'POST', body: form });
+    } catch (e) {
+      if (attempt >= 3) throw new Error(`Pinata was paid but the upload did not answer: ${String(e?.message ?? e).slice(0, 200)}`);
+      await sleep(attempt * 1000);
+      continue;
+    }
+    if (up.ok || (up.status < 500 && up.status !== 429) || attempt >= 3) break;
+    await sleep(attempt * 1000);
+  }
   if (!up.ok) throw new Error(`Pinata was paid but the upload answered ${up.status}: ${JSON.stringify(await body(up)).slice(0, 200)}`);
   const cid = (await body(up)).data?.cid;
   if (typeof cid !== 'string' || !CID.test(cid)) throw new Error('Pinata was paid and took the upload but answered no CID');
