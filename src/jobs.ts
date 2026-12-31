@@ -104,7 +104,8 @@ export function homeIdOf(normalized: string[]): string {
   return createHash('sha256').update(normalized.join('\n')).digest('hex').slice(0, 16);
 }
 
-function isUrl(v: unknown): v is string {
+/** A fetch URL the door will take: http(s), at most 2000 characters, no comma (the list separator). */
+export function isUrl(v: unknown): v is string {
   if (typeof v !== 'string' || v.length > 2000 || v.includes(',')) return false;
   try {
     const u = new URL(v);

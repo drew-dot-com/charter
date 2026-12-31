@@ -8,7 +8,7 @@ import { isAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { parseReferral } from './door/referrals.js';
 import { doorClient, type DoorClient } from './fund/door-client.js';
-import { MAX_SCRIPT_BYTES, fetchJob, homeJob, HOME_IMAGES, isHomeImage, isScript, normalizeSshKeys, pythonJob, RATTLE_IMAGE, rattleJob } from './jobs.js';
+import { MAX_SCRIPT_BYTES, MAX_URLS, fetchJob, homeJob, HOME_IMAGES, isHomeImage, isScript, isUrl, normalizeSshKeys, pythonJob, RATTLE_IMAGE, rattleJob } from './jobs.js';
 import { parseRattle, runLine, verdictOf, type RattleResult } from './rattle-crate.js';
 import { readCrate, type Crate } from './rattle-dir.js';
 import type { HomeAccess, JobSpec, Lease, Micro } from './types.js';
@@ -338,7 +338,9 @@ function jobOf(values: { urls?: string; python?: string; rattle?: string; unprov
     if (skipped.length > 0) d.err(`left out of the crate: ${skipped.join(', ')}`);
     return rattleJob({ files, prove: !values.unproved });
   }
-  return fetchJob(required(values.urls, '--urls').split(','));
+  const urls = required(values.urls, '--urls').split(',');
+  if (urls.length > MAX_URLS || !urls.every(isUrl)) throw new UsageError(`--urls must be 1 to ${MAX_URLS} http(s) URLs, comma-separated`);
+  return fetchJob(urls);
 }
 
 /** Whether an offer runs the job: it lists the image and, for a Rattle job, its host also says it proves. A build with no proof is the same job. */
