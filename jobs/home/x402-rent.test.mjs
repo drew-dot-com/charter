@@ -384,6 +384,27 @@ async function runMain(argv, status, json) {
   return { code, out, err, calls, address: privateKeyToAccount(key).address };
 }
 
+test('main list with no key file refuses and makes no wallet', async () => {
+  const { existsSync, mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'x402-list-nokey-'));
+  const keyFile = join(dir, 'x.key');
+  const calls = [];
+  const saved = globalThis.fetch;
+  globalThis.fetch = stubFetch(201, { listed: true }, calls);
+  try {
+    await assert.rejects(
+      main(['list', '--category', 'data', '--lease', LEASE], { CHARTER_X402_KEY_FILE: keyFile, CHARTER_DOOR_URL: 'https://door.example' }),
+      /no key at .* run `charter-x402 address`/,
+    );
+  } finally {
+    globalThis.fetch = saved;
+  }
+  assert.equal(existsSync(keyFile), false);
+  assert.deepEqual(calls, []);
+});
+
 test('main list: 201 prints the listing and exits 0, sending the home wallet', async () => {
   const r = await runMain(['list', '--category', 'data', '--lease', LEASE], 201, { listed: true, web: 'https://w.example', card: 'https://w.example/.well-known/charter-card.json' });
   assert.equal(r.code, 0);
