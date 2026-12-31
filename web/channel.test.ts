@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { channelStorage, channelSummary, depositFor, MIN_DEPOSIT, readChannels, sessionSigner } from './channel.js';
+import { channelStorage, channelSummary, depositFor, forgetChannels, MIN_DEPOSIT, readChannels, sessionSigner } from './channel.js';
 
 /** The part of localStorage the page uses. */
 function memoryStore(): Storage {
@@ -66,4 +66,24 @@ test('readChannels and channelSummary: deposited, owed (charged minus claimed) a
   assert.equal(channelSummary(readChannels(B, store))?.balance, 999n);
   assert.equal(channelSummary([]), undefined);
   assert.deepEqual(channelSummary([{ chargedCumulativeAmount: '50', balance: '10' }]), { channels: 1, balance: 10n, owed: 50n, back: 0n }, 'never negative');
+});
+
+test('a store that denies writes: the session key and channel record live as long as the page', async () => {
+  const denied = {
+    ...memoryStore(),
+    getItem: () => null,
+    setItem: () => { throw new Error('denied'); },
+    removeItem: () => { throw new Error('denied'); },
+  } as Storage;
+  const first = sessionSigner(A, denied);
+  assert.equal(sessionSigner(A, denied).address, first.address, 'the next tick reuses the session key, not a fresh deposit');
+  assert.notEqual(sessionSigner(B, denied).address, first.address, 'wallets still do not share a key');
+  const id = '0x' + 'd1'.repeat(32);
+  await channelStorage(A, denied).set(id, { balance: '100000', chargedCumulativeAmount: '5000' });
+  assert.deepEqual(await channelStorage(A, denied).get(id), { balance: '100000', chargedCumulativeAmount: '5000' }, 'the record survives to the next tick');
+  assert.equal(readChannels(A, denied).length, 1, 'the summary sees the page-lifetime record');
+  forgetChannels(A, denied);
+  assert.equal(await channelStorage(A, denied).get(id), undefined, 'forgetting drops the fallback record too');
+  assert.equal(readChannels(A, denied).length, 0);
+  assert.equal(sessionSigner(A, denied).address, first.address, 'forgetting channels keeps the session key');
 });

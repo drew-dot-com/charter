@@ -25,11 +25,25 @@ export function depositFor(tickPrice: bigint, minimum: bigint): bigint {
 
 const prefix = (address: string) => `charter.x402.${address.toLowerCase()}`;
 
+/**
+ * Page-lifetime fallback for a store that denies writes (private mode, quota): without it every tick
+ * would mint a fresh session key and lose the channel record, so each tick would need a new deposit
+ * instead of reusing the channel for as long as the page lives. Keyed by the store itself, so a fresh
+ * store is still a fresh channel.
+ */
+const pageFallback = new WeakMap<Storage, Map<string, string>>();
+
+function fallbackOf(store: Storage): Map<string, string> {
+  let m = pageFallback.get(store);
+  if (!m) pageFallback.set(store, (m = new Map()));
+  return m;
+}
+
 function read(store: Storage, key: string): string | undefined {
   try {
-    return store.getItem(key) ?? undefined;
+    return store.getItem(key) ?? pageFallback.get(store)?.get(key);
   } catch {
-    return undefined;
+    return pageFallback.get(store)?.get(key);
   }
 }
 
@@ -37,8 +51,11 @@ function write(store: Storage, key: string, value: string | undefined): void {
   try {
     if (value === undefined) store.removeItem(key);
     else store.setItem(key, value);
+    pageFallback.get(store)?.delete(key);
   } catch {
-    // Storage denied (private mode): the channel then lives as long as the page.
+    // Storage denied (private mode): keep it for the page instead.
+    if (value === undefined) pageFallback.get(store)?.delete(key);
+    else fallbackOf(store).set(key, value);
   }
 }
 
@@ -93,8 +110,9 @@ export function forgetChannels(address: `0x${string}`, store: Storage): void {
       if (k && k.startsWith(head)) keys.push(k);
     }
   } catch {
-    return;
+    // Denied store: the page fallback below is all there is to forget.
   }
+  for (const k of pageFallback.get(store)?.keys() ?? []) if (k.startsWith(head) && !keys.includes(k)) keys.push(k);
   for (const k of keys) write(store, k, undefined);
 }
 
@@ -116,7 +134,16 @@ export function readChannels(address: `0x${string}`, store: Storage): BatchSettl
       }
     }
   } catch {
-    return out;
+    // Denied store: fall through to the page fallback.
+  }
+  for (const [k, raw] of pageFallback.get(store) ?? []) {
+    if (!k.startsWith(head)) continue;
+    try {
+      const c = JSON.parse(raw) as BatchSettlementClientContext;
+      if (c && typeof c === 'object' && !out.some((o) => JSON.stringify(o) === raw)) out.push(c);
+    } catch {
+      // Not a record.
+    }
   }
   return out;
 }
