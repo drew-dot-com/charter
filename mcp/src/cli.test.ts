@@ -214,6 +214,13 @@ test('the usage text marks every paid command and has no em dash', () => {
   assert.ok(!USAGE.includes(String.fromCharCode(0x2014)));
 });
 
+test('a grant --token-file over 200 characters exits 2 before any action runs', async () => {
+  const t = io({ 'tok.txt': 'a'.repeat(201) });
+  const r = await cli(['grant', '--id', 'g1', '--token-file', 'tok.txt'], t.i);
+  assert.equal(r.code, 2, r.out);
+  assert.deepEqual(t.calls, []);
+});
+
 test('cli pitch reads keys and pitch from files', async () => {
   const t = io({ 'keys.pub': '# mine\nssh-ed25519 AAAA one\n', 'pitch.txt': 'I run a bot.\nIt needs a home.\n', 'tok.txt': 'secret\n' });
   const run = async (...argv: string[]) => {
