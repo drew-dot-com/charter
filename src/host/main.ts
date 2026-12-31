@@ -12,7 +12,7 @@ import { BASE_USDC, buildSchemes, facilitatorOffersBatch, parseClaimKey, type X4
 import { loadConfig } from './config.js';
 import { doorWatch, hostRegistrar } from './door-link.js';
 import { HOME_SWEEP_MS, homesFree, OFFER_LIFETIME_MS, homeSweep, reconcile, windowTick } from './loop.js';
-import { freeBytes, homeDisksFit, HomeStore, pendingGrowthBytes } from './homes.js';
+import { freeBytes, freeHomePorts, homeDisksFit, HomeStore, pendingGrowthBytes } from './homes.js';
 import { hostHttpApp } from './http.js';
 import { dockerRunner } from './runner.js';
 import { fixTickPrices, LeaseStore, leasePrices } from './store.js';
@@ -167,8 +167,10 @@ async function main(argv: string[]): Promise<number> {
   };
   await readDisks();
 
+  // Ports no home record holds, read with the offer: a kept home holds its port though it holds no slot.
+  const portsFree = (): number => (homes ? freeHomePorts(homes.all().map((r) => r.port)) : Infinity);
   const offerNow = (): Offer => {
-    const free = cfg.offer.home ? homesFree(store, cfg.maxHomes, cfg.maxLeases, disksFit) : undefined;
+    const free = cfg.offer.home ? homesFree(store, cfg.maxHomes, cfg.maxLeases, disksFit, now(), portsFree()) : undefined;
     const base = { ...cfg.offer, expiresAt: now() + OFFER_LIFETIME_MS };
     return cfg.offer.home && free !== undefined ? { ...base, home: { ...cfg.offer.home, free } } : base;
   };
@@ -204,12 +206,12 @@ async function main(argv: string[]): Promise<number> {
   startClaims(claims, { log: (m) => console.log(m), idleMs: () => idleMsFor([cfg.offer.intervalSeconds]), refundIdleMs: () => REFUND_IDLE_HOST_MS, collectAtLeastMs: COLLECT_AT_LEAST_MS });
 
   const registrar = hostRegistrar({ doorUrl: cfg.doorUrl, hostUrl: cfg.hostUrl, log });
-  let lastFree = cfg.offer.home ? homesFree(store, cfg.maxHomes, cfg.maxLeases, disksFit) : undefined;
+  let lastFree = cfg.offer.home ? homesFree(store, cfg.maxHomes, cfg.maxLeases, disksFit, now(), portsFree()) : undefined;
   // Free home slots change when a home opens or closes, or a kept disk is removed: the door is told at once, not at its next refresh.
   const registerIfFreeChanged = async () => {
     if (!cfg.offer.home) return;
     await readDisks();
-    const free = homesFree(store, cfg.maxHomes, cfg.maxLeases, disksFit);
+    const free = homesFree(store, cfg.maxHomes, cfg.maxLeases, disksFit, now(), portsFree());
     if (free === lastFree) return;
     lastFree = free;
     await registrar.register();

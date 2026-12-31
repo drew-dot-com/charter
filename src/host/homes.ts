@@ -104,6 +104,15 @@ export function allocatePort(taken: Iterable<number>): number {
   return p;
 }
 
+/**
+ * Ports in the home range that no home record holds: the most new homes this host can still take, whatever its
+ * slots say. A kept home holds its port until it is swept, so retained homes count here though they hold no slot.
+ */
+export function freeHomePorts(taken: Iterable<number>): number {
+  const used = new Set([...taken].filter((p) => p >= HOME_PORT_BASE && p <= HOME_PORT_LAST));
+  return HOME_PORT_LAST - HOME_PORT_BASE + 1 - used.size;
+}
+
 /** The port in a home that its public web name reaches. */
 export const HOME_WEB_PORT = 8080;
 /** A home's web server is published on the host's loopback at its SSH port plus this: 23000 to 23099. */

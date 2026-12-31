@@ -60,12 +60,14 @@ export interface LoopDeps {
 }
 
 /**
- * Home slots a new renter can have: no more than the lease slots left (`maxLeases`), which jobs take too, and no
- * more than the new disks that fit (`disksFit`); never below 0. A sleeping home holds none, until it is due to wake.
+ * Home slots a new renter can have: no more than the lease slots left (`maxLeases`), which jobs take too, no
+ * more than the new disks that fit (`disksFit`), and no more than the home ports no record holds (`portsFree`,
+ * `freeHomePorts`): a kept home holds its port though it holds no slot, so a host whose range is full of kept
+ * homes can take no new one. Never below 0. A sleeping home holds no slot, until it is due to wake.
  */
-export function homesFree(store: LeaseStore, maxHomes: number, maxLeases: number, disksFit = Infinity, now = Date.now()): number {
+export function homesFree(store: LeaseStore, maxHomes: number, maxLeases: number, disksFit = Infinity, now = Date.now(), portsFree = Infinity): number {
   const held = store.all().filter((l) => isLive(l) && (holdsBox(l) || wakeDue(l, now)));
-  return Math.max(0, Math.min(disksFit, maxHomes - held.filter(isHome).length, maxLeases - held.length));
+  return Math.max(0, Math.min(disksFit, portsFree, maxHomes - held.filter(isHome).length, maxLeases - held.length));
 }
 
 function liveHomeIds(deps: LoopDeps): Set<string> {

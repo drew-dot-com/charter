@@ -17,6 +17,7 @@ import {
   diskPath,
   ensureVolume,
   freeBytes,
+  freeHomePorts,
   homeDisksFit,
   homeIdOfWebName,
   pendingGrowthBytes,
@@ -50,6 +51,14 @@ test('allocatePort refuses past 22099', () => {
   const all = Array.from({ length: 100 }, (_, i) => 22000 + i);
   assert.equal(allocatePort(all.slice(0, 99)), 22099);
   assert.throws(() => allocatePort(all), (e: unknown) => e instanceof HomeError && e.code === 'no_port');
+});
+
+test('freeHomePorts counts the ports no home record holds', () => {
+  const all = Array.from({ length: 100 }, (_, i) => 22000 + i);
+  assert.equal(freeHomePorts([]), 100);
+  assert.equal(freeHomePorts(all.slice(0, 99)), 1);
+  assert.equal(freeHomePorts(all), 0, 'a range full of kept homes takes no new one');
+  assert.equal(freeHomePorts([22000, 22000, 21999, 22100]), 99, 'a port held twice, or outside the range, counts once or not at all');
 });
 
 test('names and paths follow the pinned shapes', () => {

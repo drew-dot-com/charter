@@ -791,6 +791,8 @@ test('homesFree counts only live home leases', () => {
   assert.equal(homesFree(store, 4, 9, 1), 1, 'no more than the disks that fit');
   assert.equal(homesFree(store, 4, 9, 0), 0);
   assert.equal(homesFree(store, 2, 9, 9), 1, 'and no more than the slots');
+  assert.equal(homesFree(store, 4, 9, 9, T0, 0), 0, 'no port a kept home does not hold, no new home');
+  assert.equal(homesFree(store, 4, 9, 9, T0, 2), 2, 'and no more than the ports left');
 });
 
 test('homesFree counts no home that a job has taken the lease slot of', () => {
