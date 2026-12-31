@@ -208,6 +208,29 @@ test('a payment header that comes twice, or beside the old one, is refused, and 
   assert.equal(await raw([`payment-signature: ${header}`]), 200);
 });
 
+test('a byte order mark before the payment JSON: the TypeScript host pays, and Rattle asks for payment', { skip }, async (t) => {
+  const hosts = await both(t);
+  for (const [n, it] of hosts.entries()) {
+    assert.equal(await tick(it, 0), null);
+    it.facilitator.calls.length = 0;
+    const send = async (mark: boolean): Promise<{ status: number; error?: string }> => {
+      const sent = await vouchers(it, BigInt(it.counted() + 1) * PRICE);
+      const header = mark ? Buffer.from(`\uFEFF${JSON.stringify(sent)}`, 'utf8').toString('base64') : headerOf(sent);
+      const said = await it.post(TICKS, body(it.counted()), { 'payment-signature': header });
+      return { status: said.status, error: said.status === 402 ? required(said).error : undefined };
+    };
+    // The payment as the door sends it pays on both hosts.
+    assert.deepEqual(await send(false), { status: 200, error: undefined });
+    // A byte order mark before the same JSON is passed over by the library, and Rattle does
+    // not read the payment at all, so it asks for payment as if none was sent.
+    if (n === 0) assert.deepEqual(await send(true), { status: 200, error: undefined });
+    else assert.deepEqual(await send(true), { status: 402, error: 'Payment required' });
+    assert.deepEqual(await send(false), { status: 200, error: undefined });
+    assert.equal(it.counted(), n === 0 ? 4 : 3);
+    assert.deepEqual(it.facilitator.calls, []);
+  }
+});
+
 const PENDING = { success: false, errorReason: 'settlement_pending', transaction: `0x${'7'.repeat(64)}`, network: NETWORK, payer: DOOR.address };
 
 /** What may go wrong with a deposit after its `/verify`: `lands` says whether it is on the chain all the same, `asked` how often `/settle` is, if not once. */
