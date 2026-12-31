@@ -363,7 +363,7 @@ test('a request that could be read in two ways reaches no home', { skip, timeout
     'a byte over 0x7f in a method': head([], 'G\u00c9T / HTTP/1.1'),
     'a byte over 0x7f in a target': head([], 'GET /\u00e9 HTTP/1.1'),
     'a byte over 0x7f in a length': head(['Content-Length: 5\u00a0'], undefined, 'hello'),
-    'a byte over 0x7f in a coding': head(['Transfer-Encoding: chunked\u0085'], undefined, '0\r\n\r\n'),
+    'a byte over 0x7f in a coding': head(['Transfer-Encoding: chunked^E'], undefined, '0\r\n\r\n'),
     'two hosts': head([`Host: ${NOBODY}`]),
     'one host twice': head([`Host: ${a.name}`]),
     'no host': 'GET / HTTP/1.1\r\n\r\n',
@@ -422,6 +422,31 @@ test('what the two hosts do in two ways: a header that comes twice, another Expe
   }
   assert.deepEqual(got.theirs, { home: ['x-a: 1, 2', 'cookie: a=1; b=2', 'user-agent: a'], client: ['x-a: 1, 2', 'server: a', 'set-cookie: a', 'set-cookie: b'], expects: ['417', 0], half: '' });
   assert.deepEqual(got.ours, { home: ['x-a: 1', 'cookie: a=1', 'x-a: 2', 'cookie: b=2', 'user-agent: a', 'user-agent: b'], client: ['x-a: 1', 'x-a: 2', 'server: a', 'server: b', 'set-cookie: a', 'set-cookie: b'], expects: ['200', 1], half: '' });
+});
+
+test('a Connection that names a header with a byte 0xa0 beside its name is a difference', { skip, timeout: 60_000 }, async (t) => {
+  // passed() in src/host/web.ts trims each name that Connection lists as
+  // JavaScript trims, and U+00A0 is space to it, so a header named with
+  // that byte before its name is dropped before the home. Here only a
+  // space and a tab are trimmed (lists in http/server.rt, and the byte is
+  // a '?' by then, wide.rt), so the name is another one and the header
+  // goes on. The plain name is dropped by both.
+  const got: Record<string, unknown> = {};
+  for (const kind of KINDS) {
+    const { w, port } = await webHost(t, kind);
+    const a = await up(w, 0);
+    const home = await rawHome(t, a.port, (socket) => socket.end('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok'));
+    const lines = (text: string): string[] => text.split('\r\n\r\n')[0]!.split('\r\n').slice(1).map((line) => line.toLowerCase()).filter((line) => line.startsWith('x-'));
+    const send = (named: string): Promise<{ text: string }> => raw(port, Buffer.from(`GET / HTTP/1.1\r\nHost: ${a.name}\r\nConnection: ${named}\r\nX-Req-Secret: drop\r\nX-Pass: ok\r\nConnection: close\r\n\r\n`, 'latin1'));
+    assert.match((await send('\xa0x-req-secret')).text, /^HTTP\/1\.1 200 /, kind);
+    const wide = lines(home.got[0]!);
+    assert.match((await send('x-req-secret')).text, /^HTTP\/1\.1 200 /, kind);
+    got[kind] = { wide, plain: lines(home.got[1]!) };
+    await w.kill();
+    await home.stop();
+  }
+  assert.deepEqual(got.theirs, { wide: ['x-pass: ok'], plain: ['x-pass: ok'] });
+  assert.deepEqual(got.ours, { wide: ['x-req-secret: drop', 'x-pass: ok'], plain: ['x-pass: ok'] });
 });
 
 test('a request is cut when another lease begins in the same home', { skip, timeout: 60_000 }, async (t) => {

@@ -932,6 +932,7 @@ The TypeScript host takes these, and this one does not:
 |---|---|---|
 | A request, or a home's answer, that the rules of "HTTP heads and bodies" refuse: among them a control character in a header, a byte over 0x7e in a target or in the words after a status, two lengths that are the same, a target that does not start with `/`, `CONNECT` | Passed on, some of it | 400, or 502 for an answer |
 | `Connection` that names `Host`, `Content-Length` or `Transfer-Encoding` | That header is dropped, and the rest goes on | 400, or 502 for an answer |
+| `Connection` that names a header with a byte 0xa0 before or after its name | The name is trimmed as JavaScript trims, so that header is dropped | The byte is no space here, so the header goes on |
 | An answer with 101 that nobody asked for | The request hangs or fails | 502 |
 | Trailers, and extensions of chunks | Trailers are dropped | Both are dropped |
 | `/ask` written in another way, such as `/./ask`, or with an escape in the name | Read as `URL` does | 404 |
