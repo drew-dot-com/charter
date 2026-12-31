@@ -483,6 +483,38 @@ test('a refund on the tick route changes nothing, and /settle is never called', 
   }
 });
 
+test('a deposit whose authorization times are numbers, not texts: the TypeScript host asks the facilitator and keeps the signature, and Rattle asks nobody', { skip }, async (t) => {
+  const hosts = await both(t);
+  for (const [n, it] of hosts.entries()) {
+    assert.equal(await tick(it, 0), null);
+    const { accepts } = required(await it.post(TICKS, body(0)));
+    const accepted = { ...accepts[0], extra: Object.fromEntries(Object.entries(accepts[0]!.extra).filter(([name]) => !name.endsWith('State'))) } as never;
+    const before = it.record();
+    it.facilitator.calls.length = 0;
+    // The door's own deposit, signed by it, but for the times of its authorization written
+    // as JSON numbers where the door writes texts of plain digits.
+    for (const name of ['validBefore', 'validAfter'] as const) {
+      const deposit = await payment(accepted, 2n * PRICE, 50_000n, CHANNEL);
+      const authorization = deposit.payload.deposit!.authorization.erc3009Authorization;
+      authorization[name] = Number(authorization[name]) as never;
+      const said = await it.post(TICKS, body(1), { 'payment-signature': headerOf(deposit) });
+      assert.equal(said.status, n === 0 ? 403 : 402);
+      if (n === 0) assert.equal(JSON.parse(said.body).error, 'not_door');
+      else assert.equal(required(said).error, 'Payment required');
+    }
+    // The library asks the facilitator about each one, and keeps the new voucher's
+    // signature on record all the same; Rattle does not read the deposit and asks nobody.
+    assert.deepEqual(paths(it), n === 0 ? ['/verify', '/verify'] : []);
+    assert.equal(it.counted(), 1);
+    assert.equal(it.record()!.signedMaxClaimable, n === 0 ? (2n * PRICE).toString() : before!.signedMaxClaimable);
+    assert.equal(it.record()!.chargedCumulativeAmount, before!.chargedCumulativeAmount);
+    // With the times as texts, the same deposit pays on both hosts.
+    const right = await payment(accepted, 2n * PRICE, 50_000n, CHANNEL);
+    assert.equal((await it.post(TICKS, body(1), { 'payment-signature': headerOf(right) })).status, 200);
+    assert.equal(it.counted(), 2);
+  }
+});
+
 test('the door hangs up: what was credited is charged all the same, once, and the next tick pays', { skip }, async (t) => {
   const it = await ourTill(t);
   // During /settle of the first deposit, and then while a lease takes its time over a voucher.
