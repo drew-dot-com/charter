@@ -939,6 +939,7 @@ The TypeScript host takes these, and this one does not:
 | A request while another lease has begun in the same home | Goes on | Cut |
 | A header that comes twice, on either side | Node joins the two with a comma (`Cookie` with `;`), and of some, such as `User-Agent` and `Server`, it drops the second. `Set-Cookie` stays as it is | Both go on, in their order, as they came: what they mean is for the home and the client to say |
 | `Expect` with anything but `100-continue` | 417, and the home is not asked | The home gets it, and answers. `Expect: 100-continue` goes to the home from both hosts, which have answered it by then |
+| A header named `__proto__`, on either side | Lost in Node's headers object, so neither the home nor the visitor sees it | It goes on as it came |
 | How long a copy of the files is fresh | 10 seconds from the start of the read | From its end. A read may take 20 seconds |
 | A home that is down while it waits for its disk or for Docker | Asked, and 502 | 503 |
 | A size in an archive with space around it that is not ASCII, a length of a pax record in another form than digits, or a name over 4096 bytes | Read | The files can't be read: 503 |

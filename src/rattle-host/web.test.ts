@@ -363,7 +363,7 @@ test('a request that could be read in two ways reaches no home', { skip, timeout
     'a byte over 0x7f in a method': head([], 'G\u00c9T / HTTP/1.1'),
     'a byte over 0x7f in a target': head([], 'GET /\u00e9 HTTP/1.1'),
     'a byte over 0x7f in a length': head(['Content-Length: 5\u00a0'], undefined, 'hello'),
-    'a byte over 0x7f in a coding': head(['Transfer-Encoding: chunked\u0085'], undefined, '0\r\n\r\n'),
+    'a byte over 0x7f in a coding': head(['Transfer-Encoding: chunked^E'], undefined, '0\r\n\r\n'),
     'two hosts': head([`Host: ${NOBODY}`]),
     'one host twice': head([`Host: ${a.name}`]),
     'no host': 'GET / HTTP/1.1\r\n\r\n',
@@ -442,6 +442,28 @@ test('a request is cut when another lease begins in the same home', { skip, time
   await w.until('they are cut', () => all.every((it) => it.isClosed()), 5_000);
   t.diagnostic(`${open.length} were cut within ${Date.now() - at} ms`);
   assert.ok((await new Promise<boolean>((resolve) => { const it = follow(port, a.name); setTimeout(() => { resolve(it.parts.length > 0 && !it.isClosed()); it.leave(); }, 300); })), 'the new one is served');
+});
+
+test('a header named __proto__ is a difference', { skip, timeout: 60_000 }, async (t) => {
+  // __proto__ is a token, so a header may be named it. Here it goes on
+  // both ways as it came. In the TypeScript host it is lost in
+  // node:http's headers object, which passed() in src/host/web.ts
+  // reads, so neither the home nor the visitor sees it. A header
+  // named constructor, say, goes on from both hosts.
+  const got: Record<string, unknown> = {};
+  for (const kind of KINDS) {
+    const { w, port } = await webHost(t, kind);
+    const a = await up(w, 0);
+    const home = await rawHome(t, a.port, (socket) => socket.end('HTTP/1.1 200 OK\r\n__proto__: from-home\r\nConstructor: c\r\nX-Pass: ok\r\nContent-Length: 2\r\n\r\nok'));
+    const lines = (text: string): string[] => text.split('\r\n\r\n')[0]!.split('\r\n').slice(1).map((line) => line.toLowerCase()).filter((line) => /^(__proto__|constructor|x-pass)/.test(line));
+    const answered = await raw(port, `GET / HTTP/1.1\r\nHost: ${a.name}\r\n__proto__: from-visitor\r\nConstructor: c\r\nX-Pass: ok\r\nConnection: close\r\n\r\n`);
+    assert.match(answered.text, /^HTTP\/1\.1 200 /, kind);
+    got[kind] = { home: lines(home.got[0]!), client: lines(answered.text) };
+    await w.kill();
+    await home.stop();
+  }
+  assert.deepEqual(got.theirs, { home: ['constructor: c', 'x-pass: ok'], client: ['constructor: c', 'x-pass: ok'] });
+  assert.deepEqual(got.ours, { home: ['__proto__: from-visitor', 'constructor: c', 'x-pass: ok'], client: ['__proto__: from-home', 'constructor: c', 'x-pass: ok'] });
 });
 
 test('a body in chunks is written anew for the home, and one that is wrong is cut off', { skip, timeout: 60_000 }, async (t) => {
