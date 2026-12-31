@@ -225,27 +225,32 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'lease': {
         const { rest } = parse(args, []);
         if (rest.length !== 1) throw new UsageError('lease takes one leaseId');
+        if (!/^[0-9a-f]{32}$/.test(rest[0]!)) throw new UsageError('a leaseId is 32 lowercase hex characters');
         return ok(await io.actions().lease(rest[0]!));
       }
       case 'receipt': {
         const { rest } = parse(args, []);
         if (rest.length !== 1) throw new UsageError('receipt takes one leaseId');
+        if (!/^[0-9a-f]{32}$/.test(rest[0]!)) throw new UsageError('a leaseId is 32 lowercase hex characters');
         return ok(await io.actions().receipt(rest[0]!));
       }
       case 'extend': {
         const { rest } = parse(args, []);
         if (rest.length !== 2) throw new UsageError('extend takes a leaseId and a number of intervals, 1 to 24');
+        if (!/^[0-9a-f]{32}$/.test(rest[0]!)) throw new UsageError('a leaseId is 32 lowercase hex characters');
         const hours = extendHoursOf(rest[1]!);
         return ok(await io.actions().extend(rest[0]!, hours));
       }
       case 'sleep': {
         const { rest, flags } = parse(args, ['wake-in', 'wake-at', 'every', 'awake']);
         if (rest.length !== 1) throw new UsageError('sleep takes one leaseId');
+        if (!/^[0-9a-f]{32}$/.test(rest[0]!)) throw new UsageError('a leaseId is 32 lowercase hex characters');
         return ok(await io.actions().sleep(rest[0]!, sleepAskOf(flags)));
       }
       case 'wake': {
         const { rest } = parse(args, []);
         if (rest.length !== 1) throw new UsageError('wake takes one leaseId');
+        if (!/^[0-9a-f]{32}$/.test(rest[0]!)) throw new UsageError('a leaseId is 32 lowercase hex characters');
         return ok(await io.actions().wake(rest[0]!));
       }
       // A command and not an MCP tool: it makes a local folder public, so it is typed with the folder's name.
