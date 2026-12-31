@@ -68,4 +68,5 @@ test('leaseSettled: a done home has no output to load; a done job settles once i
   assert.equal(leaseSettled(lease({ state: 'done', paidIntervals: 3 }), 'done'), false, 'no landing yet');
   assert.equal(leaseSettled(lease({ state: 'running', paidIntervals: 3, landing }), 'done'), false);
   assert.equal(leaseSettled(undefined, 'idle'), false);
+  assert.equal(leaseSettled(undefined, 'idle', true), true, 'a 404 lease never appears: stop polling');
 });

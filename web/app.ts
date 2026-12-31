@@ -659,6 +659,8 @@ interface LeasePage {
   t: TickState;
   /** The lease's offer as its status carries it (the door's record from open time). */
   offer: PublicOffer | undefined;
+  /** The door answered 404 for this id: polling stops (schedule.ts leaseSettled). */
+  unknown: boolean;
   lastPoll: number;
   /** The status read in flight, if any. */
   polling: Promise<void> | undefined;
@@ -725,7 +727,7 @@ async function showLease(id: string, token: number): Promise<void> {
   ui.interval.hidden = true;
   ui.stateChip.hidden = true;
   const page: LeasePage = {
-    id, alive: true, mayPay: mayPay(id, store()), timer: undefined, t: newTickState(), offer: undefined, lastPoll: 0, polling: undefined,
+    id, alive: true, mayPay: mayPay(id, store()), timer: undefined, t: newTickState(), offer: undefined, unknown: false, lastPoll: 0, polling: undefined,
     notice: undefined, output: { state: 'idle' }, story: newTimeline(), ui,
   };
   current = page;
@@ -778,6 +780,7 @@ async function readStatus(p: LeasePage): Promise<void> {
     if (!p.alive) return;
     const lease = (a.body as { lease?: Lease } | undefined)?.lease;
     if (a.status === 200 && lease) {
+      p.unknown = false;
       applyStatus(p.t, lease);
       p.notice = undefined;
       const offer = parseOffer((a.body as { offer?: unknown }).offer);
@@ -789,6 +792,7 @@ async function readStatus(p: LeasePage): Promise<void> {
       // A home has no output to fetch; the access region says what a finished home means.
       if (lease.state === 'done' && p.output.state === 'idle' && !isHomeImage(lease.job.image)) void loadOutput(p);
     } else if (a.status === 404) {
+      p.unknown = true;
       p.t.halt = { message: 'The door does not know this lease.', retry: false };
     } else if (a.status === 429) {
       p.notice = 'The door asked this page to slow down. Waiting a little.';
@@ -805,7 +809,7 @@ function step(p: LeasePage): void {
   if (!p.alive) return;
   const now = Date.now();
   const final = isFinal(p.t.lease);
-  const settled = leaseSettled(p.t.lease, p.output.state);
+  const settled = leaseSettled(p.t.lease, p.output.state, p.unknown);
   if (!p.polling && !settled && now - p.lastPoll >= (final ? POLL_FINAL_MS : pollMs(p.offer?.intervalSeconds))) void poll(p);
   if (p.mayPay && (dev || wallet) && shouldTick(p.t, now)) void payTick(p);
   render(p);

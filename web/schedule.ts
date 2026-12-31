@@ -42,7 +42,9 @@ export function nextTickAt(lease: Lease, now: number, intervalSeconds?: number):
  * lease and a done home settle with their output still idle; requiring a loaded output of them
  * would poll the door for as long as the tab stays open.
  */
-export function leaseSettled(lease: Lease | undefined, outputState: 'idle' | 'loading' | 'done' | 'error'): boolean {
+export function leaseSettled(lease: Lease | undefined, outputState: 'idle' | 'loading' | 'done' | 'error', unknown = false): boolean {
+  // The door answered 404: this lease does not exist and never will, so there is nothing to poll for.
+  if (unknown) return true;
   if (!lease || (lease.state !== 'done' && lease.state !== 'closed') || !lease.landing) return false;
   if (outputState === 'done' || outputState === 'error') return true;
   return outputState === 'idle' && (lease.state === 'closed' || HOME_IMAGES.includes(lease.job.image));
