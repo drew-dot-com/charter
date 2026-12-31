@@ -113,6 +113,8 @@ const lineBytes = (r: Grant): number => Buffer.byteLength(JSON.stringify(r)) + 1
 export class GrantStore {
   private readonly grants = new Map<string, Grant>();
   private bytes = 0;
+  /** Pitches or key lines were dropped here and the file still has them: true until a rewrite succeeds. */
+  private rewriteDue = false;
 
   constructor(private readonly file: string, private readonly now: () => number, private readonly maxBytes = GRANTS_MAX_BYTES) {
     if (!existsSync(file)) return;
@@ -242,20 +244,20 @@ export class GrantStore {
    */
   dropOldPitches(): void {
     const cutoff = this.now() - PITCH_KEEP_MS;
-    let changed = false;
     for (const g of this.grants.values()) {
       if (g.createdAt >= cutoff) continue;
       const dropKeys = g.state === 'declined' && g.sshKeys?.length > 0;
       if (g.pitch === undefined && !dropKeys) continue;
       const { pitch: _p, ...rest } = g;
       this.keep(dropKeys ? { ...rest, sshKeys: [] } : rest);
-      changed = true;
+      this.rewriteDue = true;
     }
-    if (!changed) return;
+    if (!this.rewriteDue) return;
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
     const tmp = `${this.file}.tmp`;
     writeFileSync(tmp, [...this.grants.values()].map((g) => JSON.stringify(g)).join('\n') + '\n', { mode: 0o600 });
     renameSync(tmp, this.file);
+    this.rewriteDue = false;
   }
 }
 

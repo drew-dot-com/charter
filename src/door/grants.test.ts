@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BadMove, GRANTS_MAX_BYTES, GrantStore, ownerView, publicView, validatePitch } from './grants.js';
@@ -304,6 +304,25 @@ test('dropOldPitches also drops the key lines of a declined pitch, and of no oth
     assert.deepEqual(x.get(active.grantId)!.sshKeys, active.sshKeys);
     assert.deepEqual(x.get(queued.grantId)!.sshKeys, queued.sshKeys);
   }
+});
+
+test('dropOldPitches: a rewrite that failed is made at the next call, and then no more', () => {
+  const { s, file, now } = store();
+  const g = s.add(pitch(good()), 'a');
+  s.update(g.grantId, { state: 'declined', reason: 'why' });
+  now.t += 31 * 86_400_000;
+  const before = readFileSync(file, 'utf8');
+  mkdirSync(`${file}.tmp`); // a folder in the way of the new file: the write fails
+  assert.throws(() => s.dropOldPitches());
+  assert.equal(readFileSync(file, 'utf8'), before, 'the old file is whole');
+  assert.throws(() => s.dropOldPitches(), 'still due, so tried again');
+  rmdirSync(`${file}.tmp`);
+  s.dropOldPitches();
+  const { pitch: _p, ...kept } = s.get(g.grantId)!;
+  assert.equal(readFileSync(file, 'utf8'), JSON.stringify({ ...kept, sshKeys: [] }) + '\n');
+  const { ino } = statSync(file);
+  s.dropOldPitches();
+  assert.equal(statSync(file).ino, ino, 'nothing is due: the file is left alone');
 });
 
 test('homeIdOnGrant: true only while the fund has approved or is paying a grant on that home', () => {

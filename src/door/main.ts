@@ -103,8 +103,9 @@ async function main(): Promise<void> {
     if (!/^0x[0-9a-f]{40}$/.test(a)) throw new Error(`CHARTER_FIRST_PARTY_PAYERS must be comma separated 0x addresses (40 hex characters): ${JSON.stringify(a)}`);
   }
   const fetchCard = doorFetchCard();
-  grants.dropOldPitches();
-  setInterval(() => grants.dropOldPitches(), 3_600_000).unref();
+  const dropOldPitches = (): void => { try { grants.dropOldPitches(); } catch (e) { console.error(`charter-door: grants.jsonl not rewritten: ${(e as Error).message}`); } };
+  dropOldPitches();
+  setInterval(dropOldPitches, 3_600_000).unref();
   // Intake is open only while the fund says so and its last report is under 10 minutes old; a fund that
   // has not reported (no file) or has stopped reporting means closed.
   const fundOpen = (): boolean => readFundPublic(join(dataDir, 'fund-public.json'), Date.now())?.open === true;
