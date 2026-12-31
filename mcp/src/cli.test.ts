@@ -331,6 +331,13 @@ test('exec, put and get pass what was typed, and exec exits 1 when the command f
   for (const argv of [['exec', ID], ['exec', ID, 'ls', '-la'], ['exec', ID, 'ls', 'b'], ['exec', ID, 'x', '--job', 'j'], ['exec', ID, 'x', '--timeout', '1s'], ['put', ID, 'a'], ['get', ID]]) assert.equal((await run(...argv)).code, 2, argv.join(' '));
 });
 
+test('a rent-home --image that is not offered exits 2 before any action runs', async () => {
+  const t = io({ 'keys.pub': 'ssh-ed25519 AAAA one\n' });
+  const r = await cli(['rent-home', 'keys.pub', '--image', 'charter-ubuntu'], t.i);
+  assert.equal(r.code, 2, r.out);
+  assert.deepEqual(t.calls, []);
+});
+
 test('rent-home --charter-key rents with the key kept on this machine', async () => {
   const t = io();
   assert.equal((await cli(['rent-home', '--charter-key'], t.i)).code, 0);
