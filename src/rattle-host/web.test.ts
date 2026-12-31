@@ -1,6 +1,6 @@
 // Homes' web names on the host in Rattle (rattle/host/src/web.rt, rattle/base/src/http/relay.rt), against src/host/web.ts in src/host/main.ts, and what only
 // the first refuses. All of it is in one file, since each home has a port of this machine and files run side by side. The cases are those of src/host/web.test.ts, to a whole host of each kind.
-import { test, type TestContext } from 'node:test';
+import { before, test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -16,11 +16,14 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { coreRunsHere } from '../door/test-core.js';
 import { homeJob } from '../jobs.js';
 import { SITE_MAX_BYTES } from '../publish.js';
-import { caddy, freePort } from '../rattle-base/serve.js';
+import { aloneWithHomes, caddy, freePort } from '../rattle-base/serve.js';
 import { DOMAIN, archive, call, keyOf, memory, raw, rawHome, serveAt, times, up, webHost, type Told, type Up, type WebHost } from './webs.js';
 import { KINDS, type Kind } from './world.js';
 
 const skip = coreRunsHere();
+
+// The homes of every host are at the same ports, so runs with web servers in them take turns.
+before(async () => { if (!skip) await aloneWithHomes(); }, { timeout: 3_100_000 });
 const NOBODY = `h${'f'.repeat(16)}.${DOMAIN}`;
 const FILES = { 'index.html': '<h1>home</h1>', 'docs/index.html': 'docs', 'app.js': '1', 'a b.txt': 'space', '.well-known/card.json': '{}', 'x.CONSTRUCTOR': 'odd', '\u00e9t\u00e9.html': 'e' };
 /** Headers that belong to a connection, and the time. */

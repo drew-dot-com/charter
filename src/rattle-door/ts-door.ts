@@ -1,5 +1,6 @@
 // The door in TypeScript as a process of its own, for town.ts. It runs the real src/door/main.ts, with the real payment code. A module hook changes three things in it:
 // where a name ending in .example leads, where Coinbase's facilitator stands, and which folder has the website.
+import { Resolver } from 'node:dns/promises';
 import { registerHooks } from 'node:module';
 import { createFacilitatorConfig as realConfig } from '@coinbase/x402';
 import { blockedAddress, safeFetch as realFetch } from '../door/safe-fetch.js';
@@ -7,7 +8,7 @@ import { blockedAddress, safeFetch as realFetch } from '../door/safe-fetch.js';
 export * from '../door/safe-fetch.js';
 
 const LOOPBACK = '127.0.0.1';
-const { TOWN_PORT = '', TOWN_COINBASE = '', TOWN_WEBSITE = '' } = process.env;
+const { TOWN_PORT = '', TOWN_COINBASE = '', TOWN_WEBSITE = '', TOWN_NAMES = '' } = process.env;
 
 /** The door's own `safeFetch`, which finds the names of the town on this machine and no others. */
 export const safeFetch: typeof realFetch = (input, init) => {
@@ -23,7 +24,11 @@ export const safeFetch: typeof realFetch = (input, init) => {
   return realFetch(to, init, {
     resolve: async (name) => {
       if (!name.endsWith('.example')) throw new Error('only names of the town resolve');
-      return [LOOPBACK];
+      if (TOWN_NAMES === '') return [LOOPBACK];
+      // Longer than any call, so that a service that is silent is waited for as the system's own would be.
+      const names = new Resolver({ timeout: 100_000, tries: 1 });
+      names.setServers([TOWN_NAMES]);
+      return names.resolve4(name);
     },
     blocked: (address) => address !== LOOPBACK && blockedAddress(address),
   });

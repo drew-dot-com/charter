@@ -42,7 +42,7 @@ export interface Running {
 }
 
 /** Lives as long as a test, or as a test file: `node:test` has `after` for that. */
-type Until = Pick<TestContext, 'after'>;
+export type Until = Pick<TestContext, 'after'>;
 
 /** What each has to end. The programs go before the folders: one that still runs would write its log to a folder while that is removed. */
 const endings = new WeakMap<Until, { stops: (() => Promise<void>)[]; folders: string[] }>();
@@ -76,6 +76,15 @@ export async function website(t: Until): Promise<string> {
   await promisify(execFile)(process.execPath, [fileURLToPath(new URL('../../scripts/build-web.mjs', import.meta.url)), dir]);
   return dir;
 }
+
+let written: Promise<string> | undefined;
+/** The folder with the texts of the API, as scripts/door-texts.ts writes them: one for all tests of a file, which goes when they end. */
+export const texts = (): Promise<string> => (written ??= (async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'charter-texts-'));
+  process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
+  await promisify(execFile)(process.execPath, ['--import', 'tsx', fileURLToPath(new URL('../../scripts/door-texts.ts', import.meta.url)), dir]);
+  return dir;
+})());
 
 /** What `charter-door` with these arguments and no other variables than these writes, and its status. It is stopped after 10 seconds. */
 export async function ran(args: string[], env: Record<string, string>): Promise<{ status: number | null; output: string; error: string }> {

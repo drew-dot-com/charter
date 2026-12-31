@@ -262,7 +262,8 @@ test('a full disk: the error is reported and the old file is whole, and what an 
   assert.ok(half.startsWith('[1]\n["yyy') && !half.endsWith('\n') && half.length < 65_536, `${half.length} bytes`);
   // Full: nothing more goes in, and nothing that is there is lost.
   assert.equal(await answer(dir, 'a', 'lines', '[2]'), '!StorageFull');
-  assert.equal(await answer(dir, 'd', 'lines'), '!StorageFull');
+  // They read, and the torn line is ended once there is room.
+  assert.equal(await answer(dir, 'd', 'lines'), '[[[1]],1]');
   assert.equal(readFileSync(file, 'utf8'), half);
   // Room again.
   rmSync(join(dir, 'f'));

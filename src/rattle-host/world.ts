@@ -88,6 +88,8 @@ export class World {
 
   /** Starts a host and waits until it listens. `args` are for the one in Rattle. */
   async start(kind: Kind, args: string[] = []): Promise<void> {
+    // The one in TypeScript says that it listens before it does. If another program answered in its place here, a request to its other port would meet a host that is about to end.
+    if (await new Promise<boolean>((resolve) => { const socket = connect(this.port, '127.0.0.1', () => { socket.destroy(); resolve(true); }).on('error', () => resolve(false)); })) throw new Error(`another program has the port of the host: ${this.port}`);
     await this.launch(kind, args);
     const { child } = this;
     let said = '';
@@ -100,7 +102,11 @@ export class World {
     void this.ended!.then(() => { isOver = true; });
     await this.until('it answers', () => {
       if (isOver) throw new Error(`the host (${kind}) ended: ${this.errors}`);
-      return fetch(`http://127.0.0.1:${this.port}/v1/health`, { signal: AbortSignal.timeout(5_000) }).then((r) => r.ok, () => false);
+      return fetch(`http://127.0.0.1:${this.port}/v1/health`, { signal: AbortSignal.timeout(5_000) }).then((r) => r.ok, () => false).then((isUp) => {
+        // It may have ended meanwhile, and then somebody else answered.
+        if (isOver) throw new Error(`the host (${kind}) ended: ${this.errors}`);
+        return isUp;
+      });
     }, 60_000);
   }
   /** The same, and does not wait. */

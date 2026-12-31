@@ -1,5 +1,5 @@
-// Two doors in one test: the town (town.ts), the comparing (both.ts) and the list of what is asked of both (cases.ts). The door in Rattle comes later: until then
-// the door in TypeScript stands on both sides.
+// Two doors in one test: the town (town.ts), the comparing (both.ts) and the list of what is asked of both (cases.ts). Until the door in Rattle has its routes, the
+// door in TypeScript stands on both sides of most of these.
 import { after, test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -15,8 +15,14 @@ import { promisify } from 'node:util';
 import { CARD_PATH } from '../door/residents.js';
 import { LEDGER_FILE } from '../door/ledger.js';
 import { buildReceipt, leaseRefOf, signReceipt } from '../door/receipts.js';
-import { DoorsDiffer, sameAnswers, type Difference, type Sent } from './both.js';
+import { ask as askKeys } from '../door/keys/test-door.js';
+import { coreRunsHere } from '../door/test-core.js';
+import { caddy } from '../rattle-base/serve.js';
+import { askJson } from './ask.js';
+import { DoorsDiffer, fromHere, sameAnswers, type Difference, type Sent } from './both.js';
 import { CASES } from './cases.js';
+import { ask } from './compare.js';
+import { both } from './made.js';
 import { REAL_REQUESTS } from './real-requests.js';
 import { BILLER_ADDRESS, BILLER_TOKEN, DOOR, FUND_ADDRESS, FUND_TOKEN, POOR, RENTER, town, type Call, type Town } from './town.js';
 
@@ -154,9 +160,16 @@ const routesOf = (): string[] => ['server.ts', 'hosts-routes.ts', 'sleep-routes.
 /** The door's log of requests. */
 const logOf = (t: Town, door: number): { m: string; p: string; s: number }[] => readFileSync(join(t.doors[door]!.dataDir, 'requests.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as { m: string; p: string; s: number });
 
-test('the TypeScript door against itself differs in nothing', async (t) => {
-  const it = await start(t, { doors: ['ts', 'ts'], hosts: 2 });
-  await sameAnswers(it, [...FUND_OPENS, ...REAL_REQUESTS]);
+/** What answers no question of `/mcp` has a length here, and none there (rattle/README.md). */
+const QUIET: Difference[] = [{ where: 'header transfer-encoding', a: 'chunked', b: 'none' }, { where: 'header content-length', a: 'none', b: '0' }, { where: 'body', a: '0\r\n\r\n', b: '' }];
+
+/** Asks both doors for each route of the TypeScript door, well and badly. */
+async function everyRoute(t: TestContext, doors: ['ts', 'ts' | 'rattle']): Promise<void> {
+  // The Rattle door makes no file for others to read, so these are there before (rattle/README.md).
+  const it = doors[1] === 'ts' ? await start(t, { doors, hosts: 2 }) : await both({ hosts: 2, files: () => ({ 'tick-txs.jsonl': '', 'optin-codes.jsonl': '' }) });
+  // What a door asks of others at its start is no part of an answer.
+  await fromHere(it);
+  await sameAnswers(it, [...FUND_OPENS, ...REAL_REQUESTS], doors[1] === 'rattle' ? QUIET : []);
   // They are answered as in the logs. An id that is made up has no lease or claim, and the fund and the biller have no token here.
   const answered = logOf(it, 0).slice(FUND_OPENS.length);
   const isMadeUp = (path: string): boolean => /^\/v1\/(fund|biller)\//.test(path) || (path.startsWith('/v1/') && /(ab12){8}/.test(path));
@@ -173,20 +186,23 @@ test('the TypeScript door against itself differs in nothing', async (t) => {
   for (const { dataDir } of it.doors) {
     const file = join(dataDir, LEDGER_FILE);
     const text = readFileSync(file, 'utf8');
-    assert.match(text, /"ticksPaidByRenter": 2\b/);
-    writeFileSync(file, text.replace(/"ticksPaidByRenter": 2\b/g, '"ticksPaidByRenter": 24'));
+    assert.match(text, /"ticksPaidByRenter": ?2\b/);
+    writeFileSync(file, text.replace(/"ticksPaidByRenter": ?2\b/g, '"ticksPaidByRenter": 24'));
   }
   await Promise.all(it.doors.map((door) => door.start()));
+  await fromHere(it);
   await sameAnswers(it, LATER);
 
-  // The door's own log says whether each route was asked well and badly.
-  const asked = logOf(it, 0);
-  for (const route of routesOf()) {
-    const [method, path] = route.split(' ') as [string, string];
-    const shape = new RegExp(`^${path.replace(/[.]/g, '\\.').replace(/:\w+/g, '[^/]+')}$`);
-    const here = asked.filter(({ p }) => shape.test(p));
-    assert.ok(here.some(({ m, s }) => m === method && s < 400), `no good request for ${route}`);
-    assert.ok(here.some(({ s }) => s >= 400), `no bad request for ${route}`);
+  // The doors' own logs say whether each route was asked well and badly.
+  for (const door of [0, 1]) {
+    const asked = logOf(it, door);
+    for (const route of routesOf()) {
+      const [method, path] = route.split(' ') as [string, string];
+      const shape = new RegExp(`^${path.replace(/[.]/g, '\\.').replace(/:\w+/g, '[^/]+')}$`);
+      const here = asked.filter(({ p }) => shape.test(p));
+      assert.ok(here.some(({ m, s }) => m === method && s < 400), `door ${door}: no good request for ${route}`);
+      assert.ok(here.some(({ s }) => s >= 400), `door ${door}: no bad request for ${route}`);
+    }
   }
   // A comparison of nothing with nothing would pass too.
   assert.ok(it.hosts[0]!.calls.length > 0 && it.hosts[1]!.calls.length > 0, 'both hosts were called');
@@ -196,7 +212,9 @@ test('the TypeScript door against itself differs in nothing', async (t) => {
   assert.deepEqual(payments(it.payai.calls), ['/verify', '/settle', '/verify']);
   assert.ok(it.payai.calls.some(({ path }) => path === '/supported'), 'what a facilitator is asked for free is seen too');
   assert.ok(it.base.calls.length > 0, 'Base was read');
-});
+}
+test('the TypeScript door against itself differs in nothing', (t) => everyRoute(t, ['ts', 'ts']));
+test('the Rattle door answers each route of the TypeScript door, asked well and badly, as that one does', { skip: coreRunsHere() || (caddy() ? false : 'there is no caddy in PATH or CADDY'), timeout: 600_000 }, (t) => everyRoute(t, ['ts', 'rattle']));
 
 /** The differences that `sameAnswers` finds. */
 async function foundIn(t: Town, requests: Sent[], may?: Difference[], waits?: Parameters<typeof sameAnswers>[3]): Promise<string[]> {
@@ -292,12 +310,12 @@ async function stubs(t: TestContext): Promise<{ it: Town; says: [Says, Says]; bo
     }).listen(0, '127.0.0.1');
     await once(server, 'listening');
     t.after(() => void server.close());
-    return { kind: 'ts' as const, url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, dataDir: mkdtempSync(join(root, 'data-')), start: async () => undefined, stop: async () => undefined };
+    return { kind: 'ts' as const, url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, dataDir: mkdtempSync(join(root, 'data-')), start: async () => undefined, stop: async () => undefined, pid: () => undefined };
   }));
   const facilitator = (): Town['payai'] => ({ answer: 'yes', slowMs: 0, calls: [] });
   const it: Town = {
     doors, payai: facilitator(), coinbase: facilitator(), base: { chains: [], calls: [] }, homes: [], close: async () => undefined,
-    hosts: [{ id: hex('host'), url: 'https://host0.example', offer: undefined as never, calls: [], next: () => undefined }],
+    hosts: [{ id: hex('host'), url: 'https://host0.example', offer: undefined as never, calls: [], leases: [], next: () => undefined, dropped: () => undefined }],
   };
   let n = 0;
   const places: Record<string, [Call[], string, string]> = {
@@ -386,6 +404,20 @@ test('a difference that is allowed in a file hides no other one in it', async (t
   }
 });
 
+test('the spaces of a file of JSON differ in nothing, and in the ledger alone the order of the members', async (t) => {
+  for (const [name, wanted] of [['door-ledger.json', []], ['hosts.json', ['file hosts.json']]] as const) {
+    const { it } = await stubs(t);
+    const write = (n: number, text: string): void => writeFileSync(join(it.doors[n]!.dataDir, name), text);
+    write(0, JSON.stringify([{ a: 1, b: { c: 2, d: 3 } }], null, 2));
+    write(1, '[{"a":1,"b":{"c":2,"d":3}}]');
+    assert.deepEqual(await stubsDiffer(it), [], name);
+    write(1, '[{"b":{"d":3,"c":2},"a":1}]');
+    assert.deepEqual([...new Set(await stubsDiffer(it))], wanted, name);
+    write(1, '[{"a":1,"b":{"c":3,"d":2}}]');
+    assert.notDeepEqual(await stubsDiffer(it), [], name);
+  }
+});
+
 test('an allowed difference in the calls does not hide their order', async (t) => {
   for (const [more, whom] of [['read', 'Base'], ['verify', 'PayAI'], ['home', 'homes']] as const) {
     const { it, calls } = await stubs(t);
@@ -467,6 +499,54 @@ test('beside a body that may differ, an ETag has to be there and in form', async
     both({ body: 'a', headers: { etag: tag('a') } }, { body: 'b', headers });
     assert.deepEqual(await stubsDiffer(it, may), ['header etag'], JSON.stringify(headers));
   }
+});
+
+test('where no body comes, an ETag has to be one that the same door gave with a page there', async (t) => {
+  const tag = (body: string): string => `W/"1-${createHash('sha1').update(body).digest('base64').slice(0, 27)}"`;
+  const bare = { method: 'HEAD', path: '/' };
+  for (const [what, sent, status] of [['HEAD', bare, 200], ['a 304', { ...ASKED, headers: { 'if-none-match': 'x' } }, 304]] as const) {
+    const { it, both } = await stubs(t);
+    const none = (a: string, b: string): void => both({ status, body: '', headers: { etag: tag(a), 'content-length': '1' } }, { status, body: '', headers: { etag: tag(b), 'content-length': '1' } });
+    const page = (a: string, b: string): void => both({ body: a, headers: { etag: tag(a) } }, { body: b, headers: { etag: tag(b) } });
+    const differ = (asked: Sent = sent): Promise<string[]> => foundIn(it, [asked], [], AT_ONCE);
+    none('5', '6');
+    assert.deepEqual(await differ(), ['header etag'], `${what} before any page`);
+    // The page of each door has another id.
+    page(hex('5'), hex('5'));
+    assert.deepEqual(await differ(ASKED), []);
+    none(hex('5'), hex('5'));
+    assert.deepEqual(await differ(), []);
+    none(hex('5'), hex('6'));
+    assert.deepEqual(await differ(), ['header etag'], what);
+    none(hex('6'), hex('7'));
+    assert.deepEqual(await differ(), ['header etag'], `${what}, wrong at both`);
+    const time = (n: number): string => `{"at":${1_790_000_000_000 + n}}`;
+    page(time(0), time(1));
+    assert.deepEqual(await differ(ASKED), []);
+    none(time(0), time(1));
+    assert.deepEqual(await differ(), []);
+    none(time(0), time(2));
+    assert.deepEqual(await differ(), ['header etag'], what);
+    none(time(0), time(1));
+    assert.deepEqual(await differ({ ...sent, path: '/other' }), ['header etag'], `${what} of another page`);
+  }
+});
+
+test('one difference that is allowed by its exact text covers one', async (t) => {
+  const { it, both } = await stubs(t);
+  const book = (...prices: number[]): Said => ({ body: prices.map((price) => `a line${' '.repeat(80)}${price}`).join('\n') });
+  const one = { where: 'body', a: `${' '.repeat(60)}5`, b: `${' '.repeat(60)}6` };
+  both(book(5, 1), book(6, 1));
+  const e = await sameAnswers(it, [ASKED], [], AT_ONCE).catch((e: unknown) => e);
+  assert.ok(e instanceof DoorsDiffer);
+  const { a, b } = e.found[0]!;
+  Object.assign(one, { a, b });
+  assert.deepEqual(await stubsDiffer(it, [one]), []);
+  assert.deepEqual(await foundIn(it, [ASKED, ASKED], [one], AT_ONCE), [], 'one in each answer');
+  both(book(5, 5), book(6, 6));
+  assert.deepEqual(await stubsDiffer(it, [one]), ['body']);
+  assert.deepEqual(await stubsDiffer(it, [one, one]), []);
+  assert.deepEqual(await stubsDiffer(it, [{ where: 'body' }]), []);
 });
 
 test('a receipt that its signer did not sign is found, also when both doors are wrong', async (t) => {
@@ -559,14 +639,46 @@ test('a door that is killed starts again on the same address and folder, and a t
   assert.equal(existsSync(dirname(dirname(dataDir))), false);
 });
 
-test('a door may call this machine only when it listens on it alone, and there is no Rattle door yet', async () => {
+test('a door may call this machine only when it listens on it alone', async () => {
   await assert.rejects(town({ doors: ['ts'], settings: { CHARTER_DOOR_HOST: '0.0.0.0' } }), /listens on 127\.0\.0\.1 only, not on 0\.0\.0\.0/);
-  await assert.rejects(town({ doors: ['ts', 'rattle'] }), /not built yet/);
+});
+
+test('a Rattle door stands in a town with the real key program, and its way out leads to the same hosts, facilitators and Base', { skip: coreRunsHere() || (caddy() ? false : 'there is no caddy in PATH or CADDY') }, async (t) => {
+  await assert.rejects(town({ doors: ['rattle'], settings: { CHARTER_DOOR_HOST: '0.0.0.0' } }), /listens on 127\.0\.0\.1 only, not on 0\.0\.0\.0/);
+  const it = await start(t, { doors: ['ts', 'rattle'] });
+  const door = it.doors[1]!;
+  // Not by `sameAnswers`, until this door calls at its start what the other one does.
+  for (const asked of [{ method: 'GET', target: '/agents' }, { method: 'GET', target: '/v1/nothing' }]) {
+    const [a, b] = await Promise.all(it.doors.map(({ url }) => ask(url.slice('http://'.length), asked)));
+    assert.deepEqual(b, a);
+  }
+
+  assert.equal((await askKeys(door.keys!.socket, 'GET', '/v1/who')).body.payer, DOOR.address);
+  const calls = await Promise.all([
+    askJson('o', ['https://host0.example', 'GET', '/v1/offer', [], '', 10_000, 65_536], door.way),
+    askJson('s', ['payai', 'GET', '/supported', [], '', 10_000, 65_536], door.way),
+    askJson('s', ['coinbase', 'GET', '/platform/v2/x402/supported', [], '', 10_000, 65_536], door.way),
+    askJson('s', ['rpc', 'POST', '/', [['Content-Type', 'application/json']], Buffer.from('{"jsonrpc":"2.0","id":1,"method":"eth_chainId"}').toString('base64'), 10_000, 65_536], door.way),
+  ]) as [number, unknown, string][];
+  const [offer, payai, coinbase, base] = calls.map(([status, , body]) => [status, JSON.parse(Buffer.from(body, 'base64').toString())] as [number, any]);
+  assert.deepEqual([offer![0], offer![1].hostId], [200, it.hosts[0]!.id]);
+  assert.deepEqual([payai, coinbase].map((one) => one![1].kinds.length), [2, 1]);
+  assert.equal(base![1].result, '0x2105');
+  // Each came as one of this door.
+  assert.ok(it.hosts[0]!.calls.some((call) => call.door === 1 && call.path === '/v1/offer'));
+  assert.ok(it.coinbase.calls.some((call) => call.door === 1 && call.path === '/supported'));
+
+  await door.keys!.stop('SIGKILL');
+  assert.equal((await fetch(`${door.url}/agents`)).status, 200, 'it serves without the key program');
+  await door.stop('SIGKILL');
+  await assert.rejects(fetch(`${door.url}/agents`), 'nothing answers');
+  await door.start();
+  assert.equal((await fetch(`${door.url}/agents`)).status, 200);
 });
 
 after(async () => {
   // No door outlives its town.
   const { stdout } = await promisify(execFile)('ps', ['-Ao', 'ppid,command']);
-  const mine = stdout.split('\n').filter((line) => line.includes('rattle-door/ts-door.ts') && line.trim().startsWith(`${process.pid} `));
+  const mine = stdout.split('\n').filter((line) => /rattle-door\/ts-door\.ts|charter-door door|Caddyfile\.out/.test(line) && line.trim().startsWith(`${process.pid} `));
   assert.deepEqual(mine, []);
 });

@@ -75,10 +75,12 @@ test('the same 300 requests give the same lines in both logs', { skip }, async (
   const agent = (length: number): string => Array.from({ length }, () => String.fromCharCode(pick([() => 0x21 + below(0x5e), () => 0x20, () => 0x09, () => 0x80 + below(0x80)])())).join('');
   const paths = [
     () => pick(['/', '/robots.txt', '/agents', '/agents.html', '/llms.txt', '/fonts', '/nothing', '//a//b', '/v1/rattle-checks', '/%zz', '/%ff', '/a%2fb', '/"quoted"', '/back\\slash']),
-    () => `/v1/leases/${pick([ID, encoded(ID), hex(31), hex(32), hex(48), `${hex(32)}g`, encoded(hex(40)), `${ID}%2f`])}${pick(['', '/', '/ticks', '/output/2'])}`,
-    // The API answers 400 where a segment of its own can't be decoded. An id that is spelled in another way still is not here: Caddy sends nothing of the API to this
-    // program (caddy.test.ts), and what the door hides of those is the door's own rule.
-    () => `/x/${pick([`${hex(31)}%zz`, `%zz${hex(31)}`, `${hex(31)}%ff`])}`,
+    () => `/v1/leases/${pick([ID, encoded(ID), hex(31), hex(32), hex(48), `${hex(32)}g`, ID.toUpperCase(), encoded(hex(40)), `${ID}%2f`])}${pick(['', '/', '/ticks', '/output/2'])}`,
+    // Decoded again and again, up to 25 rounds and past them, an id and not one.
+    () => `/v1/leases/%${'25'.repeat(pick([1, 8, 22, 23, 24, 25, 60]))}61${pick([hex(31), hex(30), 'zz', hex(31).toUpperCase()])}${pick(['', '/ticks'])}`,
+    () => `/v1/leases/${pick(['%25%36%31', '%C3%A9'])}${hex(31)}`,
+    // With an escape that can't be decoded, the others are, and what is left of it does not hide an id beside it. The API answers 400 where a segment of its own can't be decoded.
+    () => `/x/${pick([`${ID}%zz`, `%zz${ID}`, `${ID}%ff`, `%2%35${ID}`, `%%36%31${hex(31)}`, `%61${hex(31)}%zz`, `%61${hex(30)}%zz`, `%zz${hex(31)}`, `%ff${hex(31)}`, `%2561${hex(31).toUpperCase()}%`, `g%zz${ID}g`, `g${ID}%67`, `%e9%zz${ID}`])}`,
     // Cut after an id was taken out, and not before.
     () => `/${'x'.repeat(150 + below(60))}/${pick([ID, encoded(ID), hex(300)])}/${'y'.repeat(below(60))}`,
   ];
