@@ -1239,11 +1239,15 @@ export function doorApp(deps: DoorDeps): express.Express {
    * Run first by every paid handler: the payment has verified, so from now on it is spent, whatever happens
    * next, and the payer is known. One that cost the door before does not cost it again. False when answered.
    */
-  const verified = (res: express.Response): boolean => {
-    if (res.locals.paymentKey) ledger.addPayment(res.locals.paymentKey as string);
+  const payerBlocked = (res: express.Response): boolean => {
     const payer = res.locals.payer as string | undefined;
     // The fund's own wallet and the allowance biller's are exempt: its losses are booked, but it is never turned away.
-    if (payer && payer.toLowerCase() !== deps.fundAddress && payer.toLowerCase() !== deps.allowAddress && ledger.payerHasLoss(payer, now())) return void res.status(403).json({ error: 'payer_blocked' }), false;
+    return payer !== undefined && payer.toLowerCase() !== deps.fundAddress && payer.toLowerCase() !== deps.allowAddress && ledger.payerHasLoss(payer, now());
+  };
+
+  const verified = (res: express.Response): boolean => {
+    if (res.locals.paymentKey) ledger.addPayment(res.locals.paymentKey as string);
+    if (payerBlocked(res)) return void res.status(403).json({ error: 'payer_blocked' }), false;
     return true;
   };
 
@@ -1448,12 +1452,8 @@ export function doorApp(deps: DoorDeps): express.Express {
       release();
       return void res.status(409).json({ error: 'channel_withdrawing' });
     }
-    // Door-wide: an open costs the door and no renter pays for it unless the tick settles.
-    // Checked only after local payment/payer rejections so refused requests cannot burn global capacity.
-    if (!allowDoorOpen('door')) {
-      release();
-      return void res.status(503).json({ error: 'capacity' });
-    }
+    // The door-wide open quota is spent in the rent handler, after the gate has verified the
+    // payment: a payment the gate refuses opens nothing and must not burn global capacity.
     rentPicks.set(body as object, offer);
     res.locals.offer = offer;
     res.locals.job = job;
@@ -1469,8 +1469,17 @@ export function doorApp(deps: DoorDeps): express.Express {
   const rent: express.RequestHandler = async (req, res) => {
     const offer = res.locals.offer as Offer;
     const job = res.locals.job as JobSpec;
-    if (!verified(res)) return;
+    // The gate has verified the payment by the time this handler runs. A blocked payer and a
+    // withdrawing channel are refused before the door-wide open quota is spent, and the quota
+    // is spent before `verified` marks the payment used, so a rent refused for capacity can
+    // retry the same authorization once the window slides.
+    if (payerBlocked(res)) {
+      verified(res);
+      return;
+    }
     if (await batchWithdrawing(req)) return void res.status(409).json({ error: 'channel_withdrawing' });
+    if (!allowDoorOpen('door')) return void res.status(503).json({ error: 'capacity' });
+    if (!verified(res)) return;
     const api = deps.api(offer);
     let r: OpenResult;
     try {

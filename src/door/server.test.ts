@@ -2340,6 +2340,21 @@ test('F-I1: rejected rent payments do not spend the door-wide open quota, and 50
   }
 });
 
+test('F-I1: rent payments the gate refuses do not spend the door-wide open quota', async () => {
+  // The facilitator in withRealDoor answers verify with {}, so every one of these
+  // decodable authorizations is refused by the gate and opens nothing.
+  await withRealDoor(async (d) => {
+    for (let i = 0; i < 30; i++) {
+      const r = await d.post('/v1/rent', { urls: URLS }, { 'x-forwarded-for': `10.0.${i % 3}.1`, 'payment-signature': pay('0xd1', `0x${(i + 1).toString(16)}`) });
+      assert.notEqual(r.status, 200, `gate-refused rent ${i}`);
+      await r.text();
+    }
+    assert.equal(d.ledger.all().length, 0, 'nothing opened');
+    const open = await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS }, { 'x-forwarded-for': '10.9.9.9' });
+    assert.equal(open.status, 200, 'the door-wide open quota is still there for a legitimate open');
+  }, { trustProxy: true });
+});
+
 test('F-I1: door spend no renter paid for (opens, reads) is counted per UTC day and kept across a restart; a host_refused loss is the host\'s', async () => {
   const host = fakeHost({}, new HostError(500, 'internal'), { open: 1000n, status: 100n });
   const d = await start(host);
