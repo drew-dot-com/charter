@@ -142,7 +142,7 @@ export interface DoorPayer {
    * fetch that pays one host's 402 for one tick at most `tickPrice`, from that host's channel, and nothing else.
    * `onDeposit` is called when a payment it signs carries a deposit.
    */
-  paidFetch(offer: Offer, tickPrice: Micro, onDeposit?: () => void, onUnanswered?: () => void, call?: TickCall): typeof fetch;
+  paidFetch(offer: Offer, tickPrice: Micro, onDeposit?: (tick: TickId) => void, onUnanswered?: (tick: TickId) => void, call?: TickCall): typeof fetch;
   /** What the door's channel records say this host has charged so far, summed over its channels. */
   charged(hostId: string): Promise<bigint>;
   /** `charged`, read synchronously: for the capital allocator, which answers at once. */
@@ -1190,7 +1190,7 @@ export function doorPayer(o: {
             o.onDeposit?.(offer.hostId, channelId, amount);
             // Booked: the next deposit may be sized.
             freeTurn?.();
-            onDepositSigned?.();
+            onDepositSigned?.(tick);
           });
         // The 402 itself is read first: when it asks for nothing the door pays, the client never sees it.
         const watched: typeof fetch = async (req, reqInit) => {
@@ -1215,7 +1215,7 @@ export function doorPayer(o: {
           const lost = unanswered as { channelId: string; max: bigint } | undefined;
           if (lost && !Object.values(refused).includes(true)) {
             noteUnanswered(dir, lost.channelId, lost.max);
-            onUnanswered?.();
+            onUnanswered?.(tick);
           }
           const out = sent as { channelId: string; max: bigint } | undefined;
           if (refused.notChecked) {
