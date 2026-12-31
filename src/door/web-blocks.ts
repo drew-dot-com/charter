@@ -110,12 +110,14 @@ export async function enforceWeb(d: {
   log?: (m: string) => void;
 }): Promise<void> {
   const blocks = new Map(d.blocks.all().map((b) => [b.homeId, b.blocked]));
+  const live = new Set<string>();
   for (const l of d.leases()) {
     if (l.stopped || !l.http || !l.homeId) continue;
     const blocked = blocks.get(l.homeId);
     const grant = d.grantWeb(l.homeId);
     // A home neither blocked nor on a grant is left as it opened.
     if (blocked === undefined && grant === undefined) continue;
+    live.add(l.leaseId);
     const on: WebState = blocked === true ? false : grant !== 'static' ? true : l.staticWeb === true ? 'static' : false;
     const word = on === 'static' ? 'static' : on ? 'on' : 'off';
     // Never told anything: the host's state is unknown — a lease opened on a blocked home starts
@@ -136,4 +138,8 @@ export async function enforceWeb(d: {
       d.log?.(`web ${word} for lease ${l.leaseId} failed, will try again: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
+  // Forget leases this pass no longer evaluates (stopped, or gone from the ledger), so a
+  // long-running door does not remember every lease it ever told. A lease that comes back
+  // under a block or a grant is simply told again; the host handler is idempotent.
+  for (const leaseId of d.applied.keys()) if (!live.has(leaseId)) d.applied.delete(leaseId);
 }

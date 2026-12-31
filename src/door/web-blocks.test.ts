@@ -151,3 +151,19 @@ test('enforceWeb: on a host that cannot serve static files a grant home stays of
   await pass();
   assert.deepEqual(h.calls.at(-1), ['g1', 'static']);
 });
+
+test('enforceWeb: applied forgets a lease once it stops or leaves the ledger, and keeps a live one', async () => {
+  const blocks = new WebBlocks();
+  blocks.set(A, true, T0);
+  const h = hosts();
+  const applied = new Map<string, WebState>();
+  let leases = [lease('l1', A), lease('l2', A), lease('l3', A)];
+  const pass = () => enforceWeb({ blocks, leases: () => leases, web: h.web, applied, grantWeb: () => undefined });
+  await pass();
+  assert.deepEqual([...applied.keys()].sort(), ['l1', 'l2', 'l3']);
+  leases = [lease('l1', A), lease('l2', A, { stopped: true })];
+  await pass();
+  assert.deepEqual([...applied.keys()], ['l1'], 'stopped and removed leases are pruned');
+  await pass();
+  assert.deepEqual(h.calls, [['l1', false], ['l2', false], ['l3', false]], 'the live lease is not told again');
+});
