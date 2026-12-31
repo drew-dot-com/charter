@@ -116,3 +116,23 @@ test('losing the stale-lock takeover race throws LockHeld instead of raw EEXIST'
   const onDisk = JSON.parse(readFileSync(file, 'utf8')) as { pid: number; host: string; nonce: string; at: number };
   assert.deepEqual(onDisk, { pid: 300, host: 'winner', nonce: 'live', at: T0 + 1000 });
 });
+
+test('beat does not overwrite a takeover that lands while the beat is being written', () => {
+  const d = dir();
+  const file = join(d, LOCK_FILE);
+  let swap = false;
+  const first = takeLock(d, who({
+    pid: 100,
+    now: () => {
+      if (swap) {
+        swap = false;
+        writeFileSync(file, JSON.stringify({ pid: 200, host: 'other', nonce: 'takeover', at: T0 + 1000 }));
+      }
+      return T0 + 1000;
+    },
+  }));
+  swap = true;
+  assert.equal(first.beat(), false);
+  const onDisk = JSON.parse(readFileSync(file, 'utf8')) as { pid: number; nonce: string };
+  assert.deepEqual([onDisk.pid, onDisk.nonce], [200, 'takeover']);
+});
