@@ -92,6 +92,13 @@ answers "$H" "$H"; out=$(RELOAD_CMD="$T/reload-fails" run --act); echo "$out"
 want "$out" '^blocked anon-exit: .* run 2; reload failed: kill: no such process$' "failed reload said"
 [ "$(cat "$T/state/exit-guard.reload.at")" = 0 ] && echo "  pass: a failed reload keeps no time" || { echo "  FAIL: reload time written"; fails=$((fails + 1)); }
 
+echo "== part 1: an unknown run breaks the blocked run count"
+answers '000 -'; out=$(run --act); echo "$out"
+want "$out" '^unknown anon-exit: ' "unknown between blocked runs"
+[ -e "$T/state/exit-guard.runs" ] && { echo "  FAIL: runs left after unknown"; fails=$((fails + 1)); } || echo "  pass: unknown clears runs"
+answers "$H" "$H"; out=$(run --act); echo "$out"
+want "$out" "^blocked anon-exit: .* run 1;" "blocked after unknown is run 1, not run 3"
+lacks "$out" 'in 3 runs in a row' "no in-a-row fail after unknown"
 echo "== part 1: without --act"
 rm -rf "$T/state" "$T/alerts" "$T/reloads"
 answers "$H" "$H"; out=$(run); echo "$out"
