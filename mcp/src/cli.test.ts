@@ -192,6 +192,14 @@ test('a command typed wrong is refused with exit 2 before any action runs', asyn
   assert.deepEqual(t.calls, []);
 });
 
+test('an exec command starting with a byte order mark reaches the action without it', async () => {
+  const asked: unknown[][] = [];
+  const i = { ...io().i, actions: () => ({ homeExec: async (...a: unknown[]) => (asked.push(a), { exitCode: 0 }) }) as unknown as Actions };
+  const r = await cli(['exec', ID, '\uFEFFls -la'], i);
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(asked, [[ID, { command: 'ls -la', person: true }]]);
+});
+
 test('a failure in an action is one JSON error and exit 1', async () => {
   const t = io();
   (t.i.actions() as unknown as Record<string, unknown>).lease = async () => {
