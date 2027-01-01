@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express refuses repeated Content-Encodings beside repeated types with charset=utf-16le first with 415', 400, [
+    ['a utf-16le body, charset=utf-16le first, then application/json, Content-Encoding: identity twice', 415, (now) => post(now, wide, { type: ['Content-Type: application/json; charset=utf-16le', JSON_TYPE, 'Content-Encoding: identity', 'Content-Encoding: identity'] })],
+    ['a gzipped utf-16le body, charset=utf-16le first, then application/json twice, Content-Encoding: gzip twice', 415, async (now) => ({ ...await post(now, wide, { type: ['Content-Type: application/json; charset=utf-16le', JSON_TYPE, JSON_TYPE, 'Content-Encoding: gzip', 'Content-Encoding: gzip'] }), body: gzipSync(wide) })],
+    ['a utf-16le body, charset=utf-16le twice, Content-Encoding: identity twice', 415, (now) => post(now, wide, { type: ['Content-Type: application/json; charset=utf-16le', 'Content-Type: application/json; charset=utf-16le', 'Content-Encoding: identity', 'Content-Encoding: identity'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
