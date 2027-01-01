@@ -490,3 +490,16 @@ test("caps must be plain decimals, and only charter-mcp env names are forwarded"
     delete process.env.CHARTER_DOOR_URL;
   }
 });
+
+test("a non-string CHARTER_MCP_KEY_FILE refuses paid actions instead of using the default wallet", async () => {
+  const { runner, calls } = fakeRunner();
+  const settings = { ...CAPS, CHARTER_MCP_KEY_FILE: true };
+  const rent = await action("CHARTER_RENT_HOME", runner).handler(fakeRuntime(settings), message);
+  assert.equal(rent.success, false);
+  assert.match(rent.text ?? "", /CHARTER_MCP_KEY_FILE/);
+  const extend = await action("CHARTER_EXTEND_HOME", runner).handler(
+    fakeRuntime(settings), message, undefined, { parameters: { leaseId: LEASE_ID } },
+  );
+  assert.equal(extend.success, false);
+  assert.deepEqual(calls, []);
+});

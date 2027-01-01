@@ -29,9 +29,11 @@ function capsOf(runtime: IAgentRuntime): SpendCaps | null {
   return { perActionUsdc, perDayUsdc };
 }
 
-function keyFileEnv(runtime: IAgentRuntime): Record<string, string> {
+/** Null when the setting is present but unusable: a paid action must refuse rather than pay from the default wallet. */
+function keyFileEnv(runtime: IAgentRuntime): Record<string, string> | null {
   const keyFile = runtime.getSetting("CHARTER_MCP_KEY_FILE");
-  return typeof keyFile === "string" && keyFile ? { CHARTER_MCP_KEY_FILE: keyFile } : {};
+  if (keyFile === undefined || keyFile === null) return {};
+  return typeof keyFile === "string" && keyFile ? { CHARTER_MCP_KEY_FILE: keyFile } : null;
 }
 
 async function refuse(
@@ -170,7 +172,7 @@ export function createCharterPlugin(runner: CharterRunner = cliRunner): Plugin {
     validate: async () => true,
     handler: async (runtime, _message, _state, _options, callback) => {
       try {
-        const view = (await runner.run(["offers"], keyFileEnv(runtime))) as unknown as OffersView;
+        const view = (await runner.run(["offers"], keyFileEnv(runtime) ?? {})) as unknown as OffersView;
         const cheapest = cheapestHomeOffer(view);
         const text = cheapest
           ? `${view.offers.length} offer(s) on sale; cheapest home ${cheapest.usdcPerInterval} USDC per ${cheapest.intervalSeconds / 3600} hour interval, ${cheapest.home?.free} slot(s) free. Spent today: ${view.spentTodayUsdc} USDC.`
@@ -218,8 +220,12 @@ export function createCharterPlugin(runner: CharterRunner = cliRunner): Plugin {
         );
       }
       return serializePaid(async () => {
+        const keyEnv = keyFileEnv(runtime);
+        if (keyEnv === null) {
+          return refuse(callback, "CHARTER_RENT_HOME", "CHARTER_MCP_KEY_FILE must name a key file; nothing was paid");
+        }
         try {
-          const env = { ...keyFileEnv(runtime), ...capEnv(caps) };
+          const env = { ...keyEnv, ...capEnv(caps) };
           const view = (await runner.run(["offers"], env)) as unknown as OffersView;
           const cheapest = cheapestHomeOffer(view, true);
           if (cheapest === null) {
@@ -294,8 +300,12 @@ export function createCharterPlugin(runner: CharterRunner = cliRunner): Plugin {
       if (typeof leaseId !== "string" || !LEASE_ID_RE.test(leaseId)) {
         return refuse(callback, "CHARTER_EXTEND_HOME", "give the 32 hex character leaseId; nothing was paid");
       }
+      const keyEnv = keyFileEnv(runtime);
+      if (keyEnv === null) {
+        return refuse(callback, "CHARTER_EXTEND_HOME", "CHARTER_MCP_KEY_FILE must name a key file; nothing was paid");
+      }
       return serializePaid(async () => {
-        const env = { ...keyFileEnv(runtime), ...capEnv(caps) };
+        const env = { ...keyEnv, ...capEnv(caps) };
         // charter-mcp checks both caps against the lease's open-time price
         // and its spend book before signing. Current offers only price new rentals.
         let extended: Record<string, unknown>;
