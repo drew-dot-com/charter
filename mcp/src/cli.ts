@@ -123,6 +123,7 @@ function minutesOf(value: string | undefined, flag: string): number | undefined 
 
 function sleepAskOf(flags: Record<string, string>): SleepAsk {
   const wakeInMinutes = minutesOf(flags['wake-in'], '--wake-in');
+  if (/^\d{4}-\d{2}-\d{2} /.test(flags['wake-at'] ?? '')) throw new UsageError('--wake-at takes an ISO time with its zone, such as 2027-01-31T08:00:00Z');
   const everyMinutes = minutesOf(flags.every, '--every');
   const awakeMinutes = minutesOf(flags.awake, '--awake');
   return {
