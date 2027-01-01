@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over a backslash in the charset name and refuses one in the value', 400, [
+    ['char\\set=utf-8, a backslash inside the name', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; char\\set=utf-8`] })],
+    ['\\charset=latin1, a backslash before the name, still read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; \\charset=latin1`] })],
+    ['charset\\=utf-8, a backslash before the equals', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset\\=utf-8`] })],
+    ['charset=utf\\-8, a backslash inside the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf\\-8`] })],
+    ['charset=latin\\1, a backslash inside latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin\\1`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
