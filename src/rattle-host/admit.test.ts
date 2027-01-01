@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express takes the first of text/plain and application/json sent twice each, beside the Content-Encoding three times', 400, [
+    ['text/plain twice, then application/json twice, Content-Encoding: identity three times, signed as empty', 'yes', (now) => post(now, A, { type: ['Content-Type: text/plain','Content-Type: text/plain',JSON_TYPE,JSON_TYPE,'Content-Encoding: identity','Content-Encoding: identity','Content-Encoding: identity'], signed: { body: '' } })],
+    ['a gzipped body, application/json twice, then text/plain twice, Content-Encoding: GZIP three times', 415, async (now) => ({ ...await post(now, A, { type: [JSON_TYPE,JSON_TYPE,'Content-Type: text/plain','Content-Type: text/plain','Content-Encoding: GZIP','Content-Encoding: GZIP','Content-Encoding: GZIP'] }), body: gzipSync(A) })],
+    ['a HEAD with text/plain, application/json, text/plain and application/json, and an unknown Content-Encoding three times, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Type: text/plain',JSON_TYPE,'Content-Type: text/plain',JSON_TYPE,'Content-Encoding: X','Content-Encoding: X','Content-Encoding: X'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
