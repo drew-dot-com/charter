@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over a c with cedilla in the charset name and refuses one in the value', 400, [
+    ['charsetç=utf-8, a c with cedilla after the name', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charsetç=utf-8`] })],
+    ['çcharset=latin1, a c with cedilla before the name, still read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; çcharset=latin1`] })],
+    ['charset=utfç8, a c with cedilla inside the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utfç8`] })],
+    ['charset=çutf-8, a c with cedilla before the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=çutf-8`] })],
+    ['charset=utf-8ç, a c with cedilla after the value, read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8ç`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
