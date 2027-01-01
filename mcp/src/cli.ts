@@ -268,6 +268,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'pitch': {
         const { rest, flags } = parse(args, ['name', 'keys', 'pitch-file', 'image', 'link', 'found-via']);
         if (rest.length !== 0 || !flags.name || !flags.keys || !flags['pitch-file']) throw new UsageError('pitch takes --name, --keys <file> and --pitch-file <file>');
+        if (/[\u202a-\u202e\u2066-\u2069]/.test(flags.name) || (flags['found-via'] !== undefined && /[\u202a-\u202e\u2066-\u2069]/.test(flags['found-via']))) throw new UsageError('pitch --name and --found-via take plain text, with no bidi override characters in it');
         const sshKeys = io
           .readFile(flags.keys)
           .split('\n')
