@@ -187,6 +187,12 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express reads a Content-Type whose parameter holds an escaped or quoted semicolon', 400, [
+    ['charset=utf-8\\;a=b, the semicolon escaped', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8\\;a=b`] })],
+    ['charset=utf-8\\;, escaped at the end', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8\\;`] })],
+    ['charset=latin1\\;a=b, refused as an unsupported charset', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1\\;a=b`] })],
+    ['a=";charset=latin1", the semicolon quoted', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=";charset=latin1"`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
