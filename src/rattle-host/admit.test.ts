@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express takes the first Content-Type and takes half of a surrogate pair', 400, [
+    ['half of a surrogate pair, application/json twice', 'yes', (now) => post(now, '{"a":"\\ud800"}', { type: [JSON_TYPE, JSON_TYPE] })],
+    ['half of a surrogate pair, charset=latin1 first, then application/json', 415, (now) => post(now, '{"a":"\\ud800"}', { type: ['Content-Type: application/json; charset=latin1', JSON_TYPE] })],
+    ['half of a surrogate pair, text/plain twice, signed as empty', 'yes', (now) => post(now, '{"a":"\\ud800"}', { type: ['Content-Type: text/plain', 'Content-Type: text/plain'], signed: { body: '' } })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
