@@ -4,7 +4,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { connect, type AddressInfo, type Socket } from 'node:net';
-import { gzipSync } from 'node:zlib';
+import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import express from 'express';
 import type { LocalAccount } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -186,6 +186,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=utf-16le', 'yes', (now) => post(now, wide, { type: [`${JSON_TYPE}; charset=utf-16le`] })],
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
+  ]],
+  ['Express answers an empty body under three different Content-Encodings beside JSON repeated 415, and passes over them beside text/plain', 400, [
+    ['an empty gzipped body, application/json twice, Content-Encoding: gzip, deflate and br', 415, async (now) => ({ ...await post(now, '', { type: [JSON_TYPE,JSON_TYPE,'Content-Encoding: gzip','Content-Encoding: deflate','Content-Encoding: br'] }), body: gzipSync('') })],
+    ['an empty brotli body, text/plain twice, Content-Encoding: br, zstd and gzip, signed as empty', 'yes', async (now) => ({ ...await post(now, '', { type: ['Content-Type: text/plain','Content-Type: text/plain','Content-Encoding: br','Content-Encoding: zstd','Content-Encoding: gzip'], signed: { body: '' } }), body: brotliCompressSync('') })],
+    ['a HEAD with charset=latin1 twice and Content-Encoding: deflate, br and zstd, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Type: application/json; charset=latin1','Content-Type: application/json; charset=latin1','Content-Encoding: deflate','Content-Encoding: br','Content-Encoding: zstd'] })],
   ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
