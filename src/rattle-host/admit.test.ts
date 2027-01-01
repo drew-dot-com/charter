@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express takes the first of three Content-Types over a GET body and judges the encodings beside them', 400, [
+    ['a GET with a body, application/json three times, Content-Encoding: identity three times', 415, (now) => get(now, { headers: [JSON_TYPE, JSON_TYPE, JSON_TYPE, 'Content-Encoding: identity', 'Content-Encoding: identity', 'Content-Encoding: identity'], body: A, signed: { body: A } })],
+    ['a GET with a gzipped body, application/json three times', 'yes', async (now) => ({ ...await get(now, { headers: [JSON_TYPE, JSON_TYPE, JSON_TYPE, 'Content-Encoding: gzip'], body: A, signed: { body: A } }), body: gzipSync(A) })],
+    ['a GET with a gzipped body, charset=latin1 first, then application/json twice', 415, async (now) => ({ ...await get(now, { headers: ['Content-Type: application/json; charset=latin1', JSON_TYPE, JSON_TYPE, 'Content-Encoding: gzip'], body: A, signed: { body: A } }), body: gzipSync(A) })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
