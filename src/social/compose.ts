@@ -216,7 +216,9 @@ export async function compose(deps: ComposeDeps, input: ComposeInput): Promise<{
     }
     const raw = (written as { candidates?: unknown } | null)?.candidates;
     if (!Array.isArray(raw)) return { dropped: ['writer: no candidates array'] };
-    const candidates = raw.filter((c): c is string => typeof c === 'string').map((c) => c.trim()).filter(Boolean).slice(0, CANDIDATES);
+    // One copy of each draft: a writer that repeats itself must not spend a checker call (and the day's
+    // Gemini budget) on the same words again, and a fourth distinct draft may take a repeat's place.
+    const candidates = [...new Set(raw.filter((c): c is string => typeof c === 'string').map((c) => c.trim()).filter(Boolean))].slice(0, CANDIDATES);
     if (candidates.length === 0) return { dropped: ['writer: no candidates'] };
 
     const ctx = { facts: input.facts, rules: deps.files.rules, siteHost: deps.siteHost, replyToHandle: replyTo || undefined, selfHandle: deps.selfHandle, maxChars: channel.maxChars };

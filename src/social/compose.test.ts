@@ -334,3 +334,12 @@ test('classify names the stranger it is given in the untrusted block', async () 
   await classify(d, 'gemini-check', mention, facts);
   assert.ok(d.calls[0]!.prompt.includes('a stranger on X'));
 });
+
+test('compose checks a repeated draft once, not once per copy', async () => {
+  const draft = 'Leases running now: 2.';
+  const m = fake({ write: { candidates: [draft, draft, ` ${draft} `] }, check: { claims: [{ claim: 'two leases run', factId: null }] } });
+  const r = await compose(deps(m), post);
+  assert.ok('dropped' in r);
+  assert.equal(checks(m).length, 1, 'the same words are not checked three times');
+  assert.equal(r.dropped.length, 1);
+});
