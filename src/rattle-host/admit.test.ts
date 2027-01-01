@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express answers an unknown Content-Encoding sent with a known one 415 beside repeated JSON, and passes over them beside text/plain', 400, [
+    ['application/json twice, Content-Encoding: x then gzip', 415, (now) => post(now, A, { type: [JSON_TYPE,JSON_TYPE,'Content-Encoding: x','Content-Encoding: gzip'] })],
+    ['a gzipped body, text/plain twice, Content-Encoding: gzip then x, signed as empty', 'yes', async (now) => ({ ...await post(now, A, { type: ['Content-Type: text/plain','Content-Type: text/plain','Content-Encoding: gzip','Content-Encoding: x'], signed: { body: '' } }), body: gzipSync(A) })],
+    ['a HEAD with charset=latin1 twice and Content-Encoding: X then identity, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Type: application/json; charset=latin1','Content-Type: application/json; charset=latin1','Content-Encoding: X','Content-Encoding: identity'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
