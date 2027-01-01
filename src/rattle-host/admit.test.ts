@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express takes the first of repeated Content-Types under a twice-sent encoding on a GET and in chunks, text/plain or charset=utf-16le', 400, [
+    ['a GET with a body, text/plain first, then charset=utf-16le, Content-Encoding: identity twice, signed as empty', 'yes', (now) => get(now, { headers: ['Content-Type: text/plain', 'Content-Type: application/json; charset=utf-16le', 'Content-Encoding: identity', 'Content-Encoding: identity'], body: wide.toString('latin1') })],
+    ['a chunked gzipped body, charset=utf-16le first, then text/plain, Content-Encoding: gzip twice', 415, async (now) => ({ ...await post(now, wide, { type: ['Content-Type: application/json; charset=utf-16le', 'Content-Type: text/plain', 'Content-Encoding: gzip', 'Content-Encoding: gzip'] }), body: gzipSync(wide), isChunked: true })],
+    ['a GET with a body, charset=utf-16le first, then text/plain, Content-Encoding: identity twice', 415, (now) => get(now, { headers: ['Content-Type: application/json; charset=utf-16le', 'Content-Type: text/plain', 'Content-Encoding: identity', 'Content-Encoding: identity'], body: wide.toString('latin1'), signed: { body: A } })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
