@@ -17,6 +17,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { verifyMessage } from 'viem';
 import { rattleView } from './rattle-crate.js';
+import { isSshKeyBlob } from './ssh-key.js';
 
 export const BASE = 'eip155:8453';
 export const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
@@ -645,63 +646,6 @@ export async function extend(d: Deps, leaseId: string, hours: number): Promise<E
 // The comment, when present, is printable ASCII only: the same rule as the door's normalizeSshKeys
 // (src/jobs.ts) and the browser copy (web/keys.ts), so a key this client passes is not refused there.
 const SSH_KEY = /^(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) ([A-Za-z0-9+/]+={0,2})(?: [\x20-\x7e]*)?$/;
-
-/**
- * Whether `b64` is a real SSH public key blob of `type` — the same rules as the door's src/jobs.ts
- * isSshKeyBlob: canonical base64 that decodes to length-prefixed wire-format fields which exactly
- * consume the blob, the first naming the declared type, and the fields that key type requires:
- * an RSA key is the two positive mpints (e, n) with an odd exponent of at least 3 and an odd
- * modulus of at least 1024 bits.
- */
-function sshMpintBits(mpint: Buffer): number {
-  if (mpint.length === 0 || (mpint[0]! & 0x80) !== 0) return 0; // empty or negative
-  let i = 0;
-  while (i < mpint.length && mpint[i] === 0) i++;
-  if (i === mpint.length) return 0;
-  let bits = (mpint.length - i - 1) * 8;
-  for (let v = mpint[i]!; v > 0; v >>= 1) bits++;
-  return bits;
-}
-
-function sshMpintOdd(mpint: Buffer): boolean {
-  return mpint.length > 0 && (mpint[mpint.length - 1]! & 1) === 1;
-}
-
-function isSshKeyBlob(type: string, b64: string): boolean {
-  const raw = Buffer.from(b64, 'base64');
-  if (raw.toString('base64') !== b64) return false; // non-canonical base64
-  const fields: Buffer[] = [];
-  let off = 0;
-  while (off < raw.length) {
-    if (off + 4 > raw.length) return false;
-    const n = raw.readUInt32BE(off);
-    off += 4;
-    if (off + n > raw.length) return false;
-    fields.push(raw.subarray(off, off + n));
-    off += n;
-  }
-  if (fields.length < 2 || fields[0]?.toString('utf8') !== type) return false;
-  if (type === 'ssh-ed25519') return fields.length === 2 && fields[1]?.length === 32;
-  if (type === 'ssh-rsa') {
-    const exp = fields[1];
-    const mod = fields[2];
-    // e = 1 is the identity, an even e is not a usable RSA exponent, and an even modulus is not a product of two primes.
-    return fields.length === 3 && exp !== undefined && mod !== undefined
-      && sshMpintBits(exp) >= 2 && sshMpintOdd(exp) && sshMpintBits(mod) >= 1024 && sshMpintOdd(mod);
-  }
-  const ECDSA: Record<string, { curve: string; point: number }> = {
-    'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65 },
-    'ecdsa-sha2-nistp384': { curve: 'nistp384', point: 97 },
-    'ecdsa-sha2-nistp521': { curve: 'nistp521', point: 133 },
-  };
-  const ecdsa = ECDSA[type];
-  if (!ecdsa) return false;
-  const curveField = fields[1];
-  const pointField = fields[2];
-  if (curveField === undefined || pointField === undefined) return false;
-  return fields.length === 3 && curveField.toString('utf8') === ecdsa.curve
-    && pointField.length === ecdsa.point && pointField[0] === 0x04;
-}
 
 /** Whether a line is one real SSH public key: the right shape and a real key blob behind it. */
 export function isSshKeyLine(k: string): boolean {
