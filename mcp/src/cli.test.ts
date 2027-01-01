@@ -272,6 +272,9 @@ test('publish: reads the lease, sends the folder to its home and prints the addr
   assert.equal(asked.length, 1, 'nothing was sent');
   assert.equal((await run(['publish', './site'], HOME)).code, 2);
   assert.equal((await run(['publish', '--lease', ID], HOME)).code, 2);
+  // An empty --identity names no key; it is refused, not dropped for the default key.
+  assert.equal((await run(['publish', './site', '--lease', ID, '--identity', ''], HOME)).code, 2);
+  assert.equal(asked.length, 1, 'nothing was sent');
 });
 
 test('publish says why when the address was not seen serving the files', async () => {
