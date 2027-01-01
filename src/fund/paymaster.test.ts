@@ -406,6 +406,28 @@ test('approved grants expire after 45 days', async () => {
   assert.equal(r.door.g(fresh).state, 'approved_waiting');
 });
 
+test('a waiting grant with an unanswered open does not expire before the retry proves it', async () => {
+  const r = rig();
+  let lose = true;
+  r.door.onPay = (path) => {
+    if (path === '/v1/rent' && lose) throw new Error('The operation was aborted due to timeout');
+    return undefined;
+  };
+  // Approved 45 days ago less 5 minutes: the open goes out just inside the wait, its answer is lost.
+  const id = r.door.grant({ decidedAt: T0 - 45 * DAY + 5 * 60_000 });
+  await r.run();
+  assert.equal(r.door.g(id).state, 'approved_waiting');
+  assert.deepEqual(r.state.grants[id]!.opening, { offerId: 'hostpub:offer1', at: T0 });
+  // Past the 45-day wait and the backoff: the retry on the pinned offer must run, not expiry.
+  lose = false;
+  r.clock.t += 11 * 60_000;
+  await r.run();
+  assert.equal(r.door.g(id).state, 'active');
+  assert.equal(r.state.grants[id]!.opening, undefined);
+  assert.equal(r.state.grants[id]!.endedAt, undefined);
+  assert.equal(r.state.grants[id]!.fundTicks, 1);
+});
+
 test('no usable tick price on any offer: nothing is spent', async () => {
   for (const tickPrice of ['', 'abc', '0', '20001', '-5', '7000.5']) {
     const r = rig();

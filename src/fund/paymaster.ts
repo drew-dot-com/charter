@@ -568,7 +568,9 @@ class Pass {
   private async expire(waiting: DoorGrant[]): Promise<void> {
     for (const w of waiting) {
       const rec = this.s.grants[w.grantId];
-      if (rec && (rec.leaseId !== undefined || rec.endedAt !== undefined || rec.watchUntil !== undefined || rec.openUnknown !== undefined)) continue;
+      // An `opening` marker is an open whose answer was lost: the retry on its pinned offer must
+      // prove whether a home is open (and paid for) before the wait can expire the grant.
+      if (rec && (rec.leaseId !== undefined || rec.endedAt !== undefined || rec.watchUntil !== undefined || rec.openUnknown !== undefined || rec.opening !== undefined)) continue;
       if (this.t - approvedAt(w) > WAIT_MS) await this.end(rec ?? this.record(w.grantId), 'expired');
     }
   }
