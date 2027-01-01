@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express answers identity sent four times 415 beside repeated JSON, and passes over it beside text/plain', 400, [
+    ['application/json twice, Content-Encoding: identity four times', 415, (now) => post(now, A, { type: [JSON_TYPE,JSON_TYPE,'Content-Encoding: identity','Content-Encoding: identity','Content-Encoding: identity','Content-Encoding: identity'] })],
+    ['text/plain twice, Content-Encoding: Identity four times, signed as empty', 'yes', (now) => post(now, A, { type: ['Content-Type: text/plain','Content-Type: text/plain','Content-Encoding: Identity','Content-Encoding: Identity','Content-Encoding: Identity','Content-Encoding: Identity'], signed: { body: '' } })],
+    ['a HEAD with charset=utf-16le twice and Content-Encoding: IDENTITY four times, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Type: application/json; charset=utf-16le','Content-Type: application/json; charset=utf-16le','Content-Encoding: IDENTITY','Content-Encoding: IDENTITY','Content-Encoding: IDENTITY','Content-Encoding: IDENTITY'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
