@@ -351,8 +351,13 @@ test('the hourly look at residents asks whether the lease is live, and the one a
 });
 
 test('old pitches go before the door listens and at each round', { skip, timeout: 120_000 }, async () => {
-  const old = Date.now() - PITCH_KEEP_MS;
-  const it = await rounds({ pitches: 700 }, () => ({ 'fund-public.json': openFund(), [GRANTS]: lines([grantOf(0, {}, old - 1), grantOf(1, {}, old + 15_000), grantOf(2)]) }));
+  const began = Date.now();
+  const it = await rounds({ pitches: 700 }, () => {
+    // The second gets old only once the door runs: what came before this, which was a start of the same door and more, took longer than its next start will.
+    const now = Date.now();
+    const old = now - PITCH_KEEP_MS;
+    return { 'fund-public.json': openFund(), [GRANTS]: lines([grantOf(0, {}, old - 1), grantOf(1, {}, old + Math.max(5_000, now - began)), grantOf(2)]) };
+  });
   const door = it.doors[0]!;
   await door.start();
   const text = (): string => readFileSync(join(door.dataDir, GRANTS), 'utf8');
