@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, statSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ALLOWANCES_MAX_BYTES, AllowanceStore, BadMove, EXPIRE_MS, billerView, ownerView, pageView, permissionKey, validatePermission, validateRequest } from './allowances.js';
@@ -314,6 +314,52 @@ test('dropExpiredKeys drops the key lines of expired allowances, writes the file
     assert.deepEqual([x.get(waiting.allowanceId), x.get(ended.allowanceId)], others);
     assert.equal(x.permissionHolder(ACCOUNT, perm().permission.salt), ended.allowanceId);
   }
+});
+
+test('dropExpiredKeys deletes an expired record older than EXPIRE_MS outright, so its stub cannot hold the store full', () => {
+  const { s, file, now } = store();
+  const old = s.add(req(), 'a');
+  s.update(old.allowanceId, { state: 'expired' });
+  // Exactly EXPIRE_MS past its last update is not older than EXPIRE_MS: the record stays, keys dropped.
+  now.t += EXPIRE_MS;
+  const recent = s.add(req(), 'b');
+  s.update(recent.allowanceId, { state: 'expired' });
+  s.dropExpiredKeys();
+  assert.ok(s.get(old.allowanceId), 'at the bound the record stays');
+  assert.deepEqual(s.get(old.allowanceId)!.sshKeys, []);
+  // One tick past the bound the stub goes, and its bytes are given back: a store bound at exactly
+  // the surviving record's size is full before the drop and not full after it.
+  now.t += 1;
+  const bound = Buffer.byteLength(JSON.stringify(s.get(recent.allowanceId))) + 1;
+  const tight = new AllowanceStore(file, () => now.t, bound);
+  assert.equal(tight.isFull(), true);
+  tight.dropExpiredKeys();
+  assert.equal(tight.isFull(), false, 'the stub bytes are given back');
+  assert.equal(tight.get(old.allowanceId), undefined);
+  assert.ok(tight.get(recent.allowanceId), 'the younger expired record stays');
+  assert.equal(readFileSync(file, 'utf8').trimEnd().split('\n').length, 1, 'the file holds no stub');
+  const reloaded = new AllowanceStore(file, () => now.t);
+  assert.equal(reloaded.get(old.allowanceId), undefined, 'a reload does not bring it back');
+  assert.ok(reloaded.get(recent.allowanceId));
+});
+
+test('dropExpiredKeys never deletes an expired record that carries a signed permission', () => {
+  const { s, file, now } = store();
+  const a = s.add(req(), 'a');
+  s.update(a.allowanceId, { state: 'expired' });
+  // No live path puts a signed permission on an expired record (signing approves it), but if one is
+  // on file the permissionHolder lookup must keep finding it however old the record gets.
+  const line = JSON.parse(readFileSync(file, 'utf8').trimEnd().split('\n').at(-1)!);
+  line.signed = perm();
+  line.account = ACCOUNT;
+  writeFileSync(file, JSON.stringify(line) + '\n');
+  now.t += EXPIRE_MS + 1;
+  const s2 = new AllowanceStore(file, () => now.t);
+  s2.dropExpiredKeys();
+  assert.ok(s2.get(a.allowanceId), 'the signed record stays');
+  assert.deepEqual(s2.get(a.allowanceId)!.sshKeys, [], 'its key lines are still dropped');
+  assert.equal(s2.permissionHolder(ACCOUNT, perm().permission.salt), a.allowanceId);
+  assert.equal(new AllowanceStore(file, () => now.t).permissionHolder(ACCOUNT, perm().permission.salt), a.allowanceId);
 });
 
 test('dropExpiredKeys: a rewrite that failed is made at the next call, and then no more', () => {

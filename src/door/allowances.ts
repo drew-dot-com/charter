@@ -300,10 +300,26 @@ export class AllowanceStore {
     return x.length === y.length && timingSafeEqual(x, y);
   }
 
-  /** Remove the key lines of expired allowances (nobody approved them; homeId stays), and rewrite the file with one line for each record. */
+  /**
+   * Remove the key lines of expired allowances (nobody approved them; homeId stays), delete outright an
+   * expired record last touched more than EXPIRE_MS ago, and rewrite the file with one line for each
+   * record left. The deletion is what bounds the store: a waiting allowance can be asked for again and
+   * again by anyone who knows a paid home's public keys, so a stub kept forever would one day hold the
+   * records over ALLOWANCES_MAX_BYTES for good and every new allowance would be refused as full. An
+   * expired record carrying a signed permission is never deleted, so `permissionHolder` keeps finding
+   * it; no live path makes one (signing approves the allowance in the same update), but the lookup
+   * must not depend on that.
+   */
   dropExpiredKeys(): void {
-    for (const a of this.items.values()) {
-      if (a.state !== 'expired' || !(a.sshKeys?.length > 0)) continue;
+    for (const a of [...this.items.values()]) {
+      if (a.state !== 'expired') continue;
+      if (!a.signed && this.now() - a.updatedAt > EXPIRE_MS) {
+        this.bytes -= lineBytes(a);
+        this.items.delete(a.allowanceId);
+        this.rewriteDue = true;
+        continue;
+      }
+      if (!(a.sshKeys?.length > 0)) continue;
       this.keep({ ...a, sshKeys: [] });
       this.rewriteDue = true;
     }
