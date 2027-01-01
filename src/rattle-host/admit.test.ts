@@ -4,7 +4,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { connect, type AddressInfo, type Socket } from 'node:net';
-import { gzipSync } from 'node:zlib';
+import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import express from 'express';
 import type { LocalAccount } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -186,6 +186,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=utf-16le', 'yes', (now) => post(now, wide, { type: [`${JSON_TYPE}; charset=utf-16le`] })],
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
+  ]],
+  ['Express answers charset=latin1 under a capitals-named encoding 415 beside two or three Content-Types and in chunks', 400, [
+    ['charset=latin1 first, then application/json, gzipped, Content-Encoding: GZIP', 415, async (now) => ({ ...await post(now, A, { type: ['Content-Type: application/json; charset=latin1', JSON_TYPE, 'Content-Encoding: GZIP'] }), body: gzipSync(A) })],
+    ['charset=latin1 first, then application/json twice, brotli, Content-Encoding: BR', 415, async (now) => ({ ...await post(now, A, { type: ['Content-Type: application/json; charset=latin1', JSON_TYPE, JSON_TYPE, 'Content-Encoding: BR'] }), body: brotliCompressSync(A) })],
+    ['a chunked gzipped body, charset=latin1, Content-Encoding: GZIP', 415, async (now) => ({ ...await post(now, A, { type: ['Content-Type: application/json; charset=latin1', 'Content-Encoding: GZIP'] }), body: gzipSync(A), isChunked: true })],
   ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
