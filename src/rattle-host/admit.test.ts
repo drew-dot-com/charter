@@ -187,6 +187,12 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express unpacks a Content-Encoding whatever case its header name is in', 400, [
+    ['content-encoding in lower case, gzipped', 'yes', async (now) => ({ ...await post(now, A, { type: [JSON_TYPE, 'content-encoding: gzip'] }), body: gzipSync(A) })],
+    ['CONTENT-ENCODING in capitals, gzipped', 'yes', async (now) => ({ ...await post(now, A, { type: [JSON_TYPE, 'CONTENT-ENCODING: gzip'] }), body: gzipSync(A) })],
+    ['Content-ENCODING in mixed case, gzipped', 'yes', async (now) => ({ ...await post(now, A, { type: [JSON_TYPE, 'Content-ENCODING: gzip'] }), body: gzipSync(A) })],
+    ['a GET with content-encoding in lower case that nobody knows', 'yes', (now) => get(now, { headers: ['content-encoding: x'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
