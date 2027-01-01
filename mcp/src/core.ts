@@ -464,7 +464,8 @@ async function sleepCall(d: Pick<Deps, 'post' | 'now'>, leaseId: string, what: '
     throw new Error(`the hours paid so far do not reach that wake time (not_enough_paid). Pay ${n === undefined ? 'more' : n} more hour${n === 1 ? '' : 's'} first with extend, then ask again. The home was not put to sleep.`);
   }
   // An answer that never came from the host may still have been acted on, so it is not called a refusal.
-  if (r.status === 502) throw new Error(`the host gave no usable answer (${code}), so the home may or may not have changed. Read the lease before asking again.`);
+  // Any 5xx is that answer, not only the host's 502: a 500/503/504 can land after the host acted.
+  if (r.status >= 500) throw new Error(`the host gave no usable answer (${code}), so the home may or may not have changed. Read the lease before asking again.`);
   throw new Error(`${SLEEP_REFUSALS[code] ?? `the door refused the ${what} call`} (${code}). Nothing was changed.`);
 }
 

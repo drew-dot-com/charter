@@ -851,6 +851,8 @@ test('sleep and wake refusals are said in words, and a lost answer is not called
   await says(409, { error: 'grant_home' }, /paid by a grant cannot sleep.*Nothing was changed/);
   await says(409, { error: 'sleep_full' }, /sleep place/);
   await says(502, { error: 'host_unreachable' }, /may or may not have changed/);
+  // Other 5xx answers can also land after the host acted; none of them may claim nothing changed.
+  for (const status of [500, 503, 504]) await says(status, {}, /may or may not have changed/);
   d.postAnswer = { status: 200, body: { lease: { id: ID, state: 'running', paidIntervals: 3, paidThrough: d.now() } } };
   const v = await wakeHome(d, ID);
   assert.equal(v.asleep, undefined);
