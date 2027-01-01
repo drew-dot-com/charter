@@ -200,6 +200,8 @@ export class BountyStore {
   private readonly claims = new Map<string, BountyClaim>();
   /** Bytes of the file read so far. The `bounties` command writes from another process; a longer file is read again. */
   private readBytes = 0;
+  /** The last load saw a final line with no newline (a crash mid-write): the next append ends it first. */
+  private tornTail = false;
 
   constructor(private readonly file: string, private readonly now: () => number, private readonly lookup: (id: string) => Bounty | undefined = bountyById) {
     this.load();
@@ -209,7 +211,8 @@ export class BountyStore {
     if (!existsSync(this.file)) return;
     const size = statSync(this.file).size;
     if (size === this.readBytes) return;
-    const text = readFileSync(this.file, 'utf8');
+    const buf = readFileSync(this.file);
+    const text = buf.toString('utf8');
     this.claims.clear();
     for (const line of text.split('\n')) {
       if (!line.trim()) continue;
@@ -221,15 +224,32 @@ export class BountyStore {
         // a torn line: skip it
       }
     }
-    // A crash mid-write leaves a last line with no newline: end it, so the next record gets a line of its own.
-    if (text.length > 0 && !text.endsWith('\n')) appendFileSync(this.file, '\n');
-    this.readBytes = statSync(this.file).size;
+    // A crash mid-write leaves a last line with no newline. load() stays read-only:
+    // ending that line here would race a record the other process appends between the
+    // read above and the repair write, gluing the two records onto one line where both
+    // fail to parse. Remember the torn tail instead; append() ends it in the same
+    // single write as its own record.
+    this.tornTail = text.length > 0 && !text.endsWith('\n');
+    // Count only the bytes actually read, never a fresh stat: a record the other
+    // process appended while this load ran stays uncounted, so the next load sees the
+    // size differ and reads it instead of skipping it forever.
+    this.readBytes = buf.length;
   }
 
   private append(c: BountyClaim): void {
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
-    appendFileSync(this.file, JSON.stringify(c) + '\n', { mode: 0o600 });
-    this.readBytes = statSync(this.file).size;
+    // End a torn last line in the same write as this record, so the repair and the
+    // record cannot be split by the other process appending in between. If the other
+    // process already ended the line after our load, the extra newline is a blank
+    // line, which load() skips.
+    const line = (this.tornTail ? '\n' : '') + JSON.stringify(c) + '\n';
+    appendFileSync(this.file, line, { mode: 0o600 });
+    this.tornTail = false;
+    // Advance only by the bytes written here, for the same reason: a record the other process
+    // appended after the load that preceded this append stays uncounted and is read next time.
+    // Every caller loads before it appends; reached without a load this would undercount and
+    // the next load would re-read (the safe direction), never skip.
+    this.readBytes += Buffer.byteLength(line);
   }
 
   add(bountyId: BountyId, c: NewClaim, token: string, terms?: ClaimTerms): BountyClaim {
