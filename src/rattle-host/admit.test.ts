@@ -4,7 +4,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { connect, type AddressInfo, type Socket } from 'node:net';
-import { gzipSync } from 'node:zlib';
+import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import express from 'express';
 import type { LocalAccount } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -186,6 +186,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=utf-16le', 'yes', (now) => post(now, wide, { type: [`${JSON_TYPE}; charset=utf-16le`] })],
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
+  ]],
+  ['Express answers three different Content-Encodings 415 on a GET beside JSON repeated, and passes over them in chunks beside text/plain', 400, [
+    ['a GET with a gzipped body, application/json twice, Content-Encoding: gzip, deflate and br', 415, async (now) => ({ ...await get(now, { headers: [JSON_TYPE,JSON_TYPE,'Content-Encoding: gzip','Content-Encoding: deflate','Content-Encoding: br'], body: A, signed: { body: A } }), body: gzipSync(A) })],
+    ['a chunked brotli body, text/plain twice, Content-Encoding: br, gzip and zstd, signed as empty', 'yes', async (now) => ({ ...await post(now, A, { type: ['Content-Type: text/plain','Content-Type: text/plain','Content-Encoding: br','Content-Encoding: gzip','Content-Encoding: zstd'], signed: { body: '' } }), body: brotliCompressSync(A), isChunked: true })],
+    ['a HEAD with charset=latin1 twice and Content-Encoding: deflate, gzip and zstd, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Type: application/json; charset=latin1','Content-Type: application/json; charset=latin1','Content-Encoding: deflate','Content-Encoding: gzip','Content-Encoding: zstd'] })],
   ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
