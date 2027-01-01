@@ -187,6 +187,14 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express does not read a media type with a tab in it, and trims tabs around a charset', 400, [
+    ['a tab before the slash in the media type', 401, (now) => post(now, A, { type: ['Content-Type: application\t/json'] })],
+    ['a tab after the slash in the media type', 401, (now) => post(now, A, { type: ['Content-Type: application/\tjson'] })],
+    ['a tab before the semicolon, charset=latin1', 415, (now) => post(now, A, { type: ['Content-Type: application/json\t; charset=latin1'] })],
+    ['a tab after the semicolon, charset=latin1', 415, (now) => post(now, A, { type: ['Content-Type: application/json;\tcharset=latin1'] })],
+    ['a tab before the = of charset=latin1', 415, (now) => post(now, A, { type: ['Content-Type: application/json; charset\t=latin1'] })],
+    ['a tab after the = of charset=latin1', 415, (now) => post(now, A, { type: ['Content-Type: application/json; charset=\tlatin1'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
