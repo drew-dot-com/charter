@@ -14,7 +14,9 @@ mkdir -p "$R"
 
 # The renewal loop. The lock and the process check each keep a second loop from starting.
 if ! pgrep -f 'charter-x402 renew' >/dev/null 2>&1; then
-  nohup flock -n -E 0 "$R/renew.lock" charter-x402 renew >> "$HOME/.charter/renew.log" 2>&1 &
+  # A resident home runs for months: the default 720-interval cap would stop renew after
+  # 30 days of hourly ticks and nothing would restart it, so pass a cap that never binds.
+  nohup flock -n -E 0 "$R/renew.lock" charter-x402 renew --max-intervals 87600 >> "$HOME/.charter/renew.log" 2>&1 &
 fi
 
 # Port 8080, for Charter's resident directory: the fit service when its bundle is there, else the plain card
