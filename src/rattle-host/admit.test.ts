@@ -187,6 +187,12 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express unpacks a capitals-named encoding and reads the utf-16le body in chunks and on a GET, and passes it over empty and on a HEAD', 400, [
+    ['a chunked gzipped utf-16le body, Content-Encoding: GZIP', 'yes', async (now) => ({ ...await post(now, wide, { type: ['Content-Type: application/json; charset=utf-16le', 'Content-Encoding: GZIP'] }), body: gzipSync(wide), isChunked: true })],
+    ['a GET with a gzipped utf-16le body, Content-Encoding: GZIP', 'yes', async (now) => ({ ...await get(now, { headers: ['Content-Type: application/json; charset=utf-16le', 'Content-Encoding: GZIP'], body: A, signed: { body: wide.toString('utf8') } }), body: gzipSync(wide) })],
+    ['an empty gzipped body, charset=utf-16le, Content-Encoding: GZIP', 'yes', async (now) => ({ ...await post(now, '', { type: ['Content-Type: application/json; charset=utf-16le', 'Content-Encoding: GZIP'] }), body: gzipSync('') })],
+    ['a HEAD with charset=utf-16le and Content-Encoding: GZIP, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Type: application/json; charset=utf-16le', 'Content-Encoding: GZIP'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
