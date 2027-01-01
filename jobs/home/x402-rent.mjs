@@ -78,7 +78,10 @@ export function pinPrice(header) {
   } catch {
     throw new Error('Pinata answered no price (no readable payment-required header): nothing signed');
   }
-  const offer = Array.isArray(accepts) ? accepts.find((r) => isBaseUsdcExact(r) && /^0x[0-9a-fA-F]{40}$/.test(String(r.payTo))) : undefined;
+  // The cheapest exact offer, not the first: a 402 may name several, and every one of them is a
+  // price the server itself offered to accept.
+  const offers = Array.isArray(accepts) ? accepts.filter((r) => isBaseUsdcExact(r) && /^0x[0-9a-fA-F]{40}$/.test(String(r.payTo))) : [];
+  const offer = offers.reduce((best, r) => (best === undefined || BigInt(r.amount) < BigInt(best.amount) ? r : best), undefined);
   if (!offer) throw new Error('Pinata offered no exact USDC price on Base: nothing signed');
   return { amount: BigInt(offer.amount), payTo: offer.payTo };
 }

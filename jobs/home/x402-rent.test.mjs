@@ -165,6 +165,9 @@ test('fileToPin hashes a regular file, and refuses a directory, a missing path a
 test('pinPrice reads the exact USDC-on-Base price, and refuses any other offer', () => {
   assert.deepEqual(pinPrice(header([offer()])), { amount: 1200n, payTo: PINATA_PAYEE });
   assert.deepEqual(pinPrice(header([offer({ network: 'eip155:1' }), offer({ amount: '5' })])), { amount: 5n, payTo: PINATA_PAYEE });
+  // Several exact offers: the cheapest is the price, wherever it sits in the list.
+  const other = '0x' + '9'.repeat(40);
+  assert.deepEqual(pinPrice(header([offer({ amount: '9000', payTo: other }), offer({ amount: '1000' })])), { amount: 1000n, payTo: PINATA_PAYEE });
   for (const bad of [offer({ asset: '0x' + '1'.repeat(40) }), offer({ network: 'eip155:1' }), offer({ scheme: 'upto' }), offer({ amount: '1.5' }), offer({ payTo: 'pinata' })]) {
     assert.throws(() => pinPrice(header([bad])), /no exact USDC price on Base/, JSON.stringify(bad));
   }
