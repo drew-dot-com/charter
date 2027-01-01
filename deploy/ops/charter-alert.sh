@@ -52,6 +52,11 @@ send() { # send <text>; returns 0 when a channel delivered it, or when no channe
   # is configured (log-only mode: nothing to retry); 1 when every configured
   # channel failed, so the caller can leave its stamp unset and retry next check.
   local text="$1" sent=0 configured=0
+  # Telegram refuses a message over 4096 characters, and a detail can pass that (the allow and
+  # fund checks join every problem the biller reports). An over-long alert would fail every
+  # send and retry forever, so the operator hears nothing exactly when the most is wrong.
+  # The full detail stays in alerts.log's DOWN line; the sent copy is cut to fit.
+  if [ "${#text}" -gt 4000 ]; then text="${text:0:4000}… (cut; full detail in alerts.log)"; fi
   if [ -n "${TELEGRAM_BOT_TOKEN_FILE:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ] && [ -r "$TELEGRAM_BOT_TOKEN_FILE" ]; then
     configured=1
     local token

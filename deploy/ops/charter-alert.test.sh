@@ -86,5 +86,12 @@ NTFY_URL="$url" a m ok T fine; check_state "failed recovery send keeps state fai
 NTFY_URL="$url" a m ok T fine; check_state "retry after the channel recovers flips state to ok" m ok
 [ "$(grep -c ' RECOVERED ' "$T/alerts.log")" = 2 ] && echo "  pass: recovery logged once it is delivered" || { echo "  FAIL: RECOVERED count $(grep -c ' RECOVERED ' "$T/alerts.log")"; fails=$((fails + 1)); }
 
+# --- Over-long detail: the sent copy is cut to fit Telegram's 4096-character limit. ---
+# No channel is set, so the would-be message lands in alerts.log as "no channel delivered:".
+long=$(printf 'x%.0s' $(seq 1 5000))
+a long fail T "$long"
+line=$(grep 'no channel delivered:' "$T/alerts.log" | tail -1)
+if [ "${#line}" -lt 4100 ]; then echo "  pass: over-long alert is cut before sending (${#line} chars)"; else echo "  FAIL: over-long alert not cut (${#line} chars)"; fails=$((fails + 1)); fi
+
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED: $fails"; exit 1; fi
