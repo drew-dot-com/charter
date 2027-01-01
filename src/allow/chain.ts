@@ -107,7 +107,9 @@ export function judgeRevert(data: Hex): CanPull {
   } catch {
     // no data, or an error this list does not hold
   }
-  if (name === 'Error' && /exceeds balance|insufficient balance|transfer amount/i.test(text)) return { ok: false, why: 'short', detail: `the USDC transfer reverted: ${text.slice(0, 120)}` };
+  // Only a balance revert is `short`: USDC's allowance revert ("transfer amount exceeds allowance")
+  // is not fixed by adding USDC, so it stays `unknown` and is retried, not parked as short.
+  if (name === 'Error' && /exceeds balance|insufficient balance/i.test(text)) return { ok: false, why: 'short', detail: `the USDC transfer reverted: ${text.slice(0, 120)}` };
   if (BAD_PERMISSION.includes(name)) return { ok: false, why: 'invalid', detail: `the contract refused the permission: ${name}` };
   return { ok: false, why: 'unknown', detail: `the contract refused the pull for a reason the biller does not know (${text ? text.slice(0, 120) : data.length > 2 ? data.slice(0, 74) : 'no revert data'}); kept and tried again next cycle` };
 }

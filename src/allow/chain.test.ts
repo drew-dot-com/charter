@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { describe, it } from 'node:test';
+import { encodeErrorResult, parseAbi } from 'viem';
 import { generatePrivateKey } from 'viem/accounts';
-import { baseChain, NotSent } from './chain.js';
+import { baseChain, judgeRevert, NotSent } from './chain.js';
 
 const TEST_KEY = generatePrivateKey();
 const RECIPIENT = '0x000000000000000000000000000000000000dead';
@@ -265,3 +266,16 @@ for (const [label, status] of [
     );
   });
 }
+
+describe('judgeRevert', () => {
+  const err = (message: string) => encodeErrorResult({ abi: parseAbi(['error Error(string message)']), errorName: 'Error', args: [message] });
+  it('reads a USDC balance revert as short', () => {
+    assert.equal(judgeRevert(err('ERC20: transfer amount exceeds balance')).ok, false);
+    assert.equal((judgeRevert(err('ERC20: transfer amount exceeds balance')) as { why: string }).why, 'short');
+  });
+  it('does not read a USDC allowance revert as short: adding USDC cannot fix it', () => {
+    const r = judgeRevert(err('ERC20: transfer amount exceeds allowance'));
+    assert.equal(r.ok, false);
+    assert.equal((r as { why: string }).why, 'unknown');
+  });
+});
