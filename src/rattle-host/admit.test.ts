@@ -187,6 +187,12 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express refuses the Content-Encoding three times with 415', 400, [
+    ['Content-Encoding: identity three times', 415, (now) => post(now, A, { type: [JSON_TYPE, 'Content-Encoding: identity', 'Content-Encoding: identity', 'Content-Encoding: identity'] })],
+    ['a gzipped body, Content-Encoding: gzip three times', 415, async (now) => ({ ...await post(now, A, { type: [JSON_TYPE, 'Content-Encoding: gzip', 'Content-Encoding: gzip', 'Content-Encoding: gzip'] }), body: gzipSync(A) })],
+    ['an unknown Content-Encoding three times', 415, (now) => post(now, A, { type: [JSON_TYPE, 'Content-Encoding: x', 'Content-Encoding: x', 'Content-Encoding: x'] })],
+    ['Content-Encoding: gzip, then identity, then br, gzipped', 415, async (now) => ({ ...await post(now, A, { type: [JSON_TYPE, 'Content-Encoding: gzip', 'Content-Encoding: identity', 'Content-Encoding: br'] }), body: gzipSync(A) })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
