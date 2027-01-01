@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express refuses two Content-Encodings beside two Content-Types over a chunked body with 415', 400, [
+    ['a chunked body, application/json twice, Content-Encoding: identity twice', 415, async (now) => ({ ...await post(now, A, { type: [JSON_TYPE, JSON_TYPE, 'Content-Encoding: identity', 'Content-Encoding: identity'] }), isChunked: true })],
+    ['a chunked gzipped body, application/json twice, Content-Encoding: gzip twice', 415, async (now) => ({ ...await post(now, A, { type: [JSON_TYPE, JSON_TYPE, 'Content-Encoding: gzip', 'Content-Encoding: gzip'] }), body: gzipSync(A), isChunked: true })],
+    ['a chunked body, application/json twice, an unknown Content-Encoding twice', 415, async (now) => ({ ...await post(now, A, { type: [JSON_TYPE, JSON_TYPE, 'Content-Encoding: x', 'Content-Encoding: x'] }), isChunked: true })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
