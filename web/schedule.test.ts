@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Lease } from '../src/types.js';
-import { leaseSettled, nextTickAt, pollMs } from './schedule.js';
+import { leaseSettled, nextTickAt, paidByOf, pollMs } from './schedule.js';
 
 function lease(over: Partial<Lease>): Lease {
   return {
@@ -68,4 +68,13 @@ test('leaseSettled: a done home has no output to load; a done job settles once i
   assert.equal(leaseSettled(lease({ state: 'done', paidIntervals: 3 }), 'done'), false, 'no landing yet');
   assert.equal(leaseSettled(lease({ state: 'running', paidIntervals: 3, landing }), 'done'), false);
   assert.equal(leaseSettled(undefined, 'idle'), false);
+});
+
+test('paidByOf: only the two billers the door names count as paying the lease', () => {
+  assert.equal(paidByOf({ paidBy: 'grant' }), 'grant');
+  assert.equal(paidByOf({ paidBy: 'allowance' }), 'allowance');
+  assert.equal(paidByOf({}), undefined);
+  assert.equal(paidByOf({ paidBy: 'someone-else' }), undefined);
+  assert.equal(paidByOf(undefined), undefined);
+  assert.equal(paidByOf(null), undefined);
 });

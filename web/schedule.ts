@@ -47,3 +47,12 @@ export function leaseSettled(lease: Lease | undefined, outputState: 'idle' | 'lo
   if (outputState === 'done' || outputState === 'error') return true;
   return outputState === 'idle' && (lease.state === 'closed' || HOME_IMAGES.includes(lease.job.image));
 }
+
+/** Who else is paying this lease, as the door's status names it: a grant or an allowance biller.
+ * While one of them pays, this page pays nothing (the CLI's renew does the same): a second payer
+ * would only race the biller for the door's per-lease lock, and the renter's wallet would pay
+ * intervals the grant or allowance was meant to cover. */
+export function paidByOf(body: unknown): 'grant' | 'allowance' | undefined {
+  const v = (body as { paidBy?: unknown } | null | undefined)?.paidBy;
+  return v === 'grant' || v === 'allowance' ? v : undefined;
+}

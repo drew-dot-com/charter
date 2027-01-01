@@ -4,7 +4,7 @@ import { asleep } from '../src/sleep.js';
 import type { Lease } from '../src/types.js';
 import { ago, clock, decodeOutput, duration, formatUsdc, homeKeptDays, landingLink, offerFreshness, parseOffer, perHourNote, recordLabel, shortHex, sizeLabel, type JobOutput, type PublicOffer, type PythonOutput } from './format.js';
 import { call, makePost, type Answer, type DoorInfo } from './pay.js';
-import { leaseSettled, nextTickAt, pollMs } from './schedule.js';
+import { leaseSettled, nextTickAt, paidByOf, pollMs } from './schedule.js';
 import { applyStatus, clearHalt, newTickState, runTick, shouldTick, type TickState } from './ticker.js';
 import { CHOOSE_WALLET, NO_WALLET, announcedWalletsKey, chooseWallet, discoverWallets, onWalletChange, requestAccounts } from './providers.js';
 import { BASE_CHAIN_ID_HEX, type Eip1193 } from './wallet.js';
@@ -654,6 +654,8 @@ interface LeasePage {
   alive: boolean;
   /** This browser opened the lease, or its user said to pay for it: until then nothing is paid (own-leases.ts). */
   mayPay: boolean;
+  /** A grant or allowance biller is paying this lease (the status's paidBy): this page pays nothing meanwhile. */
+  paidBy: 'grant' | 'allowance' | undefined;
   timer: number | undefined;
   /** What the lease page knows of the lease and its ticks (see ticker.ts). */
   t: TickState;
@@ -725,7 +727,7 @@ async function showLease(id: string, token: number): Promise<void> {
   ui.interval.hidden = true;
   ui.stateChip.hidden = true;
   const page: LeasePage = {
-    id, alive: true, mayPay: mayPay(id, store()), timer: undefined, t: newTickState(), offer: undefined, lastPoll: 0, polling: undefined,
+    id, alive: true, mayPay: mayPay(id, store()), paidBy: undefined, timer: undefined, t: newTickState(), offer: undefined, lastPoll: 0, polling: undefined,
     notice: undefined, output: { state: 'idle' }, story: newTimeline(), ui,
   };
   current = page;
@@ -778,6 +780,7 @@ async function readStatus(p: LeasePage): Promise<void> {
     if (!p.alive) return;
     const lease = (a.body as { lease?: Lease } | undefined)?.lease;
     if (a.status === 200 && lease) {
+      p.paidBy = paidByOf(a.body);
       applyStatus(p.t, lease);
       p.notice = undefined;
       const offer = parseOffer((a.body as { offer?: unknown }).offer);
@@ -807,7 +810,7 @@ function step(p: LeasePage): void {
   const final = isFinal(p.t.lease);
   const settled = leaseSettled(p.t.lease, p.output.state);
   if (!p.polling && !settled && now - p.lastPoll >= (final ? POLL_FINAL_MS : pollMs(p.offer?.intervalSeconds))) void poll(p);
-  if (p.mayPay && (dev || wallet) && shouldTick(p.t, now)) void payTick(p);
+  if (p.mayPay && !p.paidBy && (dev || wallet) && shouldTick(p.t, now)) void payTick(p);
   render(p);
   p.timer = window.setTimeout(() => step(p), STEP_MS);
 }
@@ -925,7 +928,8 @@ function render(p: LeasePage): void {
   let next = '';
   if (lease && !isFinal(lease)) {
     const due = nextTickAt(lease, now, interval);
-    if (!p.mayPay) next = 'This page is not paying for it';
+    if (p.paidBy) next = `Paid by ${p.paidBy === 'grant' ? 'a grant' : 'an allowance'}`;
+    else if (!p.mayPay) next = 'This page is not paying for it';
     else if (p.t.ticking) next = 'Paying the next interval now';
     else if (p.t.halt) next = 'Payments are paused';
     else if (!dev && !wallet) next = 'Waiting for your wallet';
@@ -935,12 +939,12 @@ function render(p: LeasePage): void {
   ui.throughSub.textContent = lease && lease.state === 'awaiting_first_tick' && next ? next : ui.throughSub.textContent;
 
   const closed = lease?.state === 'closed' ? (lease.closedReason && Object.hasOwn(CLOSE_REASON, lease.closedReason) ? CLOSE_REASON[lease.closedReason] : undefined) ?? 'The lease closed.' : '';
-  const asksToPay = !p.mayPay && !!lease && !isFinal(lease);
-  const needsWallet = !asksToPay && !dev && !wallet && !!lease && !isFinal(lease);
+  const asksToPay = !p.mayPay && !p.paidBy && !!lease && !isFinal(lease);
+  const needsWallet = !asksToPay && !p.paidBy && !dev && !wallet && !!lease && !isFinal(lease);
   const each = p.offer ? `${formatUsdc(BigInt(p.offer.tickPrice))} per ${duration(p.offer.intervalSeconds)}` : undefined;
   // The announced wallets are in the key: a second wallet announcing late must rebuild the connect box
   // with its picker, or Connect throws CHOOSE_WALLET with no picker ever appearing to choose from.
-  setRegion(ui.msg, `${p.t.halt?.message}|${p.t.halt?.retry}|${p.notice}|${closed}|${asksToPay && each}|${needsWallet}|${lease?.state}|${announcedWalletsKey(wallets)}`, () => {
+  setRegion(ui.msg, `${p.t.halt?.message}|${p.t.halt?.retry}|${p.notice}|${closed}|${asksToPay && each}|${needsWallet}|${p.paidBy}|${lease?.state}|${announcedWalletsKey(wallets)}`, () => {
     const out: Child[] = [];
     if (lease?.state === 'booting') out.push(el('p', 'muted', 'Starting the machine. The host is a hidden service, so the first answer can take 15 to 30 seconds.'));
     if (closed) out.push(el('div', 'msg warn', closed));
