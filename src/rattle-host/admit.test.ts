@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express answers refused text beside repeated latin1 types 415, and passes over it on a HEAD', 400, [
+    ['a body with a byte order mark, charset=latin1 twice', 415, (now) => post(now, `\ufeff${A}`, { type: ['Content-Type: application/json; charset=latin1', 'Content-Type: application/json; charset=latin1'] })],
+    ['a gzipped body that is not UTF-8, charset=latin1 first, then application/json twice', 415, async (now) => ({ ...await post(now, torn, { type: ['Content-Type: application/json; charset=latin1', JSON_TYPE, JSON_TYPE, 'Content-Encoding: gzip'] }), body: gzipSync(torn) })],
+    ['a HEAD with charset=latin1 twice and Content-Encoding: GZIP, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Type: application/json; charset=latin1', 'Content-Type: application/json; charset=latin1', 'Content-Encoding: GZIP'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
