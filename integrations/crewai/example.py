@@ -77,6 +77,28 @@ def is_tool_error(result_text: str) -> bool:
     return str(result_text).lstrip().startswith("Error:")
 
 
+def all_pages_failed(result_text: str) -> bool:
+    """True when the job finished but every fetched page carries an error.
+
+    The lease was paid and the job ran, yet no page text came back, so the
+    run fetched nothing: exit 0 ("fetched and summarized") would tell any
+    caller trusting the exit code that it succeeded. A partial failure,
+    where at least one page has text, is not this.
+    """
+    try:
+        data = json.loads(result_text)
+    except (ValueError, TypeError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    pages = (data.get("output") or {}).get("pages")
+    return (
+        isinstance(pages, list)
+        and bool(pages)
+        and all(isinstance(page, dict) and page.get("error") for page in pages)
+    )
+
+
 def summarize(result_text: str) -> str:
     """Summarize a `charter_fetch_pages` result by excerpting its text.
 
@@ -343,6 +365,10 @@ def main(argv: list[str] | None = None, tool_provider=None) -> int:
         return 1
     if is_tool_error(result):
         print(result.strip(), file=sys.stderr)
+        return 1
+    if all_pages_failed(result):
+        print(summarize(result), file=sys.stderr)
+        print("error: every page failed to fetch; nothing was summarized", file=sys.stderr)
         return 1
     print(summarize(result))
     return 0

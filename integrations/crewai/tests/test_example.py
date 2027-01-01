@@ -96,6 +96,53 @@ def test_tool_refusal_exits_1(capsys):
     assert "over this server's cap" in capsys.readouterr().err
 
 
+def pages_tools(pages):
+    """A fake provider whose tool finishes with the given `output.pages`."""
+    from crewai.tools import BaseTool
+    from pydantic import BaseModel, Field
+
+    class FetchArgs(BaseModel):
+        urls: list[str] = Field(..., description="one to five http or https URLs")
+        waitSeconds: int | None = Field(default=None)
+
+    class PagesTool(BaseTool):
+        name: str = example.FETCH_TOOL
+        description: str = "PAID (fake). Returns canned pages."
+        args_schema: type[BaseModel] = FetchArgs
+
+        def _run(self, urls, waitSeconds=None):
+            return json.dumps({"lease": {"leaseId": "0" * 32}, "output": {"pages": pages}})
+
+    def provider(record):
+        return [PagesTool()], (lambda: None)
+
+    return provider
+
+
+def test_every_page_failed_exits_1(capsys):
+    pages = [
+        {"url": "https://a.example", "error": "DNS lookup failed"},
+        {"url": "https://b.example", "error": "timed out"},
+    ]
+    code = example.main(
+        ["https://a.example", "https://b.example"], tool_provider=pages_tools(pages)
+    )
+    assert code == 1
+    assert "every page failed" in capsys.readouterr().err
+
+
+def test_one_page_failed_of_two_still_exits_0(capsys):
+    pages = [
+        {"url": "https://a.example", "text": "Hello from a."},
+        {"url": "https://b.example", "error": "timed out"},
+    ]
+    code = example.main(
+        ["https://a.example", "https://b.example"], tool_provider=pages_tools(pages)
+    )
+    assert code == 0
+    assert "Hello from a." in capsys.readouterr().out
+
+
 def test_validate_urls_accepts_one_to_five_http_urls():
     assert example.validate_urls(["http://a.example", "HTTPS://b.example/x"]) == [
         "http://a.example",
