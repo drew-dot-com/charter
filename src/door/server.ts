@@ -289,16 +289,19 @@ function asPart(v: unknown, part: number): OutputPart | undefined {
  * where spreading it after the door's fields once let a host call a paid, running lease a different, closed one.
  * An answer that does not say the tick was counted (an empty body, a page, a count without it) is a host that failed
  * the tick: HostError(502, 'bad_host_answer'), and the renter does not pay for it. A `paidThrough` that is no time is
- * only left out: the door knows what the tick bought.
+ * only left out: the door knows what the tick bought. `paidThrough` past `maxPaidThrough` and `paidIntervals` past
+ * `maxPaidIntervals` are left out the same way: one tick buys one interval, so paid time far past the intervals
+ * paid for is the host's word for time nobody bought, and a renter shown a million paid intervals on a lease one
+ * tick bought would stop ticking and let it lapse.
  */
-function tickAnswer(t: TickResult, index: number): { paidIntervals?: number; paidThrough?: number; duplicate: boolean } {
+function tickAnswer(t: TickResult, index: number, maxPaidThrough: number, maxPaidIntervals: number): { paidIntervals?: number; paidThrough?: number; duplicate: boolean } {
   const raw = (typeof t === 'object' && t !== null ? t : {}) as { paidIntervals?: unknown; paidThrough?: unknown; duplicate?: unknown };
   const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
   const duplicate = raw.duplicate === true;
   if (!duplicate && (raw.duplicate !== false || !count(raw.paidIntervals) || raw.paidIntervals <= index)) throw new HostError(502, 'bad_host_answer');
   return {
-    ...(count(raw.paidIntervals) ? { paidIntervals: raw.paidIntervals } : {}),
-    ...(count(raw.paidThrough) ? { paidThrough: raw.paidThrough } : {}),
+    ...(count(raw.paidIntervals) && raw.paidIntervals <= maxPaidIntervals ? { paidIntervals: raw.paidIntervals } : {}),
+    ...(count(raw.paidThrough) && raw.paidThrough <= maxPaidThrough ? { paidThrough: raw.paidThrough } : {}),
     duplicate,
   };
 }
@@ -1292,7 +1295,14 @@ export function doorApp(deps: DoorDeps): express.Express {
     const before = api.spent();
     try {
       // Shaped before anything reads it: the duplicate check and both answers see only the validated fields.
-      const t = tickAnswer(await api.tick(id, index, deadline === undefined ? {} : { deadline }), index);
+      // The paid time this tick can have bought: one interval per tick the door paid this host for, this one
+      // included, from when the lease opened or from now, whichever runs later, and one interval more for a
+      // host clock ahead of the door's.
+      const rec0 = ledger.get(id);
+      const intervalMs = offer.intervalSeconds * 1000;
+      const maxPaidIntervals = (rec0?.ticksPaidToHost ?? 0) + 1;
+      const maxPaidThrough = Math.max(now(), (rec0?.createdAt ?? now()) + maxPaidIntervals * intervalMs) + intervalMs;
+      const t = tickAnswer(await api.tick(id, index, deadline === undefined ? {} : { deadline }), index, maxPaidThrough, maxPaidIntervals);
       if (t.duplicate) {
         // The host already counted this index: it was paid for nothing, and the renter is not charged.
         const lost = api.spent() - before;
