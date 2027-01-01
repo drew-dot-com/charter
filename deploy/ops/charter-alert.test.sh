@@ -25,11 +25,13 @@ a j fail T now;               check "FAIL_AFTER unset: the first fail alerts" 2 
 # The script's own curl is used, so this exercises the real send path.
 echo 0 > "$T/ntfy.count"; echo 0 > "$T/ntfy.fail_n"
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
-NTFY_COUNT="$T/ntfy.count" NTFY_FAIL_N="$T/ntfy.fail_n" python3 - "$port" <<'PY' &
+NTFY_COUNT="$T/ntfy.count" NTFY_FAIL_N="$T/ntfy.fail_n" NTFY_LAST_LEN="$T/ntfy.last_len" python3 - "$port" <<'PY' &
 import http.server, os, sys
 count_file = os.environ["NTFY_COUNT"]; fail_file = os.environ["NTFY_FAIL_N"]
 class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        open(os.environ["NTFY_LAST_LEN"], "w").write(str(len(body.decode("utf-8", "ignore"))))
         n = int(open(count_file).read().strip() or 0) + 1
         open(count_file, "w").write(str(n))
         fail_n = int(open(fail_file).read().strip() or 0)
@@ -85,6 +87,14 @@ NTFY_URL="$url" a m ok T fine; check_state "failed recovery send keeps state fai
 [ "$(grep -c ' RECOVERED ' "$T/alerts.log")" = 1 ] && echo "  pass: no RECOVERED logged for the failed recovery" || { echo "  FAIL: RECOVERED logged without delivery"; fails=$((fails + 1)); }
 NTFY_URL="$url" a m ok T fine; check_state "retry after the channel recovers flips state to ok" m ok
 [ "$(grep -c ' RECOVERED ' "$T/alerts.log")" = 2 ] && echo "  pass: recovery logged once it is delivered" || { echo "  FAIL: RECOVERED count $(grep -c ' RECOVERED ' "$T/alerts.log")"; fails=$((fails + 1)); }
+
+# Over-long detail: cut to what Telegram accepts (4096 characters), not refused
+# and retried unchanged forever. The canary naming every host gets there.
+long=$(printf 'x%.0s' $(seq 1 5000))
+NTFY_URL="$url" a long fail T "$long"
+if [ "$(cat "$T/ntfy.last_len")" -le 4096 ]; then echo "  pass: over-long alert is cut to 4096 characters or fewer";
+else echo "  FAIL: over-long alert sent $(cat "$T/ntfy.last_len") characters"; fails=$((fails + 1)); fi
+check_stamp "over-long alert still stamps .alerted" long present
 
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED: $fails"; exit 1; fi

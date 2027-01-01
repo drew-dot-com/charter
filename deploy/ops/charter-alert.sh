@@ -52,6 +52,11 @@ send() { # send <text>; returns 0 when a channel delivered it, or when no channe
   # is configured (log-only mode: nothing to retry); 1 when every configured
   # channel failed, so the caller can leave its stamp unset and retry next check.
   local text="$1" sent=0 configured=0
+  # Telegram refuses a message over 4096 characters, and a refused send is retried
+  # unchanged at every check: an over-long detail (the canary naming every host
+  # when no offer is listed) would never arrive. Cut it here, for every caller;
+  # the full text is already in alerts.log.
+  if [ "${#text}" -gt 4000 ]; then text="${text:0:3997}..."; fi
   if [ -n "${TELEGRAM_BOT_TOKEN_FILE:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ] && [ -r "$TELEGRAM_BOT_TOKEN_FILE" ]; then
     configured=1
     local token
