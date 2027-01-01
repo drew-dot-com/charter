@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express takes the first of eight Content-Types beside three different Content-Encodings, text/plain or application/json', 400, [
+    ['text/plain first of eight, Content-Encoding: identity, gzip and deflate, signed as empty', 'yes', (now) => post(now, A, { type: ['Content-Type: text/plain',JSON_TYPE,'Content-Type: application/json; charset=latin1','Content-Type: application/json; charset=utf-16le','Content-Type: text/plain',JSON_TYPE,'Content-Type: application/json; charset=latin1','Content-Type: application/json; charset=utf-16le','Content-Encoding: identity','Content-Encoding: gzip','Content-Encoding: deflate'], signed: { body: '' } })],
+    ['a gzipped body, application/json first of eight, Content-Encoding: gzip, br and zstd', 415, async (now) => ({ ...await post(now, A, { type: [JSON_TYPE,'Content-Type: text/plain','Content-Type: application/json; charset=latin1','Content-Type: application/json; charset=utf-16le',JSON_TYPE,'Content-Type: text/plain','Content-Type: application/json; charset=latin1','Content-Type: application/json; charset=utf-16le','Content-Encoding: gzip','Content-Encoding: br','Content-Encoding: zstd'] }), body: gzipSync(A) })],
+    ['a HEAD with charset=latin1 first of eight and Content-Encoding: X, Y and ZSTD, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Type: application/json; charset=latin1','Content-Type: application/json; charset=utf-16le','Content-Type: text/plain',JSON_TYPE,'Content-Type: application/json; charset=latin1','Content-Type: application/json; charset=utf-16le','Content-Type: text/plain',JSON_TYPE,'Content-Encoding: X','Content-Encoding: Y','Content-Encoding: ZSTD'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
