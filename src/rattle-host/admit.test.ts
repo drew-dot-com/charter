@@ -4,7 +4,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { connect, type AddressInfo, type Socket } from 'node:net';
-import { gzipSync } from 'node:zlib';
+import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import express from 'express';
 import type { LocalAccount } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -186,6 +186,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=utf-16le', 'yes', (now) => post(now, wide, { type: [`${JSON_TYPE}; charset=utf-16le`] })],
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
+  ]],
+  ['Express unpacks capitals-named encodings and reads the refused text in chunks and on a GET', 400, [
+    ['a chunked gzipped body with a byte order mark in it, Content-Encoding: GZIP', 'yes', async (now) => ({ ...await post(now, `\ufeff${A}`, { type: [JSON_TYPE, 'Content-Encoding: GZIP'] }), body: gzipSync(`\ufeff${A}`), isChunked: true })],
+    ['a GET with a body with a byte order mark in it, Content-Encoding: IDENTITY', 'yes', async (now) => ({ ...await get(now, { headers: [JSON_TYPE, 'Content-Encoding: IDENTITY'], body: A, signed: { body: `\ufeff${A}` } }), body: Buffer.from(`\ufeff${A}`) })],
+    ['a GET with a chunked brotli body of 65 arrays, Content-Encoding: BR', 'yes', async (now) => ({ ...await get(now, { headers: [JSON_TYPE, 'Content-Encoding: BR'], body: A, signed: { body: '['.repeat(65) + ']'.repeat(65) } }), body: brotliCompressSync('['.repeat(65) + ']'.repeat(65)), isChunked: true })],
   ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
