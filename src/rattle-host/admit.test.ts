@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express reads a second parameter joined to the first by a comma, an ampersand, a pipe or a space', 400, [
+    ['a=b, charset=latin1, joined by a comma', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b, charset=latin1`] })],
+    ['a=b,charset=utf-8, joined by a comma with no space', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b,charset=utf-8`] })],
+    ['a=b&charset=latin1, joined by an ampersand', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b&charset=latin1`] })],
+    ['a=b|charset=latin1, joined by a pipe', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b|charset=latin1`] })],
+    ['a=b charset=latin1, joined by a space', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b charset=latin1`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
