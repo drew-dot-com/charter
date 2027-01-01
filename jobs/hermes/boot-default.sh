@@ -38,10 +38,21 @@ stop_pid() {
   fi
   return 0
 }
+# Stop the renew loop subshell before its child: killing the child first wakes the loop, and when
+# that child is the between-runs sleep the loop starts a fresh `charter renew` at once, which the
+# TERM to the subshell then orphans — a renew left paying rent after the boot stopped, racing the
+# next boot's renew. Capture the child first (once the subshell is gone it is reparented and
+# pkill -P no longer finds it), stop the subshell, then stop the captured child.
+stop_renew() {
+  alive_as "$1" "$boot_re" || return 0
+  kids=$(pgrep -P "$1" 2>/dev/null || true)
+  stop_pid "$1" "$boot_re"
+  for kid in $kids; do kill "$kid" 2>/dev/null; done
+  return 0
+}
 # What a boot that died without its trap left running: the renew loop and its renew, the gateway.
 stop_leftovers() {
-  pid=$(pid_in "$1/renew.pid")
-  if alive_as "$pid" "$boot_re"; then pkill -P "$pid" 2>/dev/null; kill "$pid" 2>/dev/null; fi
+  stop_renew "$(pid_in "$1/renew.pid")"
   stop_pid "$(pid_in "$1/gateway.pid")" "$gateway_re"
 }
 take_lock() {
@@ -91,7 +102,7 @@ stop() {
   # Wait for what was started to actually be gone before the lock goes: a gateway that is still
   # shutting down when the next boot starts would poll the same bot token as the new one.
   if [ -n "$gateway_pid" ]; then stop_pid "$gateway_pid" "$gateway_re"; fi
-  if [ -n "$renew_pid" ]; then pkill -P "$renew_pid" 2>/dev/null; stop_pid "$renew_pid" "$boot_re"; fi
+  if [ -n "$renew_pid" ]; then stop_renew "$renew_pid"; fi
   if [ "$(pid_in "$c/boot.pid")" = "$$" ]; then rm -f "$c/boot.pid"; fi
   rm -rf "$lock"
 }

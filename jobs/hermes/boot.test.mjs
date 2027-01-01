@@ -319,4 +319,19 @@ describe('boot-default', { concurrency: true }, () => {
     assert.ok(loops.every((pid) => !alive(pid)), 'the renew loop went with the boot');
     assert.equal(statSync(lock, { throwIfNoEntry: false }), undefined, 'the lock is released');
   });
+  test('boot-default: stopping during the between-runs sleep does not start another renew', async (t) => {
+    // The renew stub fails at once, so after its first run the loop sits in the 30 s sleep.
+    // Killing that sleep before the loop subshell wakes the loop into a fresh `charter renew`,
+    // which stopping the subshell then orphans: rent keeps being paid after the boot stopped.
+    const { lock, boot, log } = await setup(t, { CHARTER_BOOT_RENEW_SLEEP_S: '30' });
+    const first = boot();
+    await sleep(2500);
+    assert.equal(log().match(/charter renew/g).length, 1, 'one renew run, then the sleep');
+    const loop = Number(readFileSync(join(lock, 'renew.pid'), 'utf8').trim());
+    process.kill(first.pid, 'SIGTERM');
+    await first.exited;
+    await sleep(1500);
+    assert.equal(log().match(/charter renew/g).length, 1, 'no renew started by the stop itself');
+    assert.ok(!alive(loop), 'the renew loop went with the boot');
+  });
 });
