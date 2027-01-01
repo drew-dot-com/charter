@@ -540,7 +540,13 @@ test('R5/R8: a pending deposit the chain never shows is cleared once its authori
     clock.t = validBefore * 1000 - 1000;
     await assert.rejects(api.tick(leaseId, 0), (e: unknown) => e instanceof DepositPendingError, 'still able to land');
     assert.equal(book.locked(HOST_ID), 500_000n);
+    // Just past validBefore a chain reader may not show a deposit that landed in time yet (LANDED_GRACE_MS):
+    // it is still pending, and its capital is not released for a second deposit.
     clock.t = validBefore * 1000 + PENDING_CHECK_MS;
+    await assert.rejects(api.tick(leaseId, 0), (e: unknown) => e instanceof DepositPendingError, 'a reader behind the chain does not release it');
+    assert.equal(deposits.length, 1);
+    assert.equal(book.locked(HOST_ID), 500_000n);
+    clock.t = validBefore * 1000 + 61_000;
     await assert.rejects(api.tick(leaseId, 0), (e: unknown) => e instanceof HostError && e.status === 500);
     assert.equal(deposits.length, 2, 'the lapsed deposit was released, so the next one fits the cap and is signed');
     assert.equal(book.locked(HOST_ID), 500_000n, 'only the live deposit is counted');

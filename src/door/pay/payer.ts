@@ -680,8 +680,10 @@ export function doorPayer(o: {
       pending.delete(hostId);
       return false;
     }
-    // Read after the chain: a deposit past its validBefore that the chain does not show can never land.
-    if (p.validBefore !== undefined && now() / 1000 > p.validBefore) {
+    // Read after the chain: a deposit past its validBefore that the chain does not show can never land. Only
+    // LANDED_GRACE_MS past it, though: until then a reader behind the chain may not show one that landed in
+    // time, and releasing it would let a second deposit be signed against the same capital (depositMayLand).
+    if (p.validBefore !== undefined && now() > p.validBefore * 1000 + LANDED_GRACE_MS) {
       pending.delete(hostId);
       o.onDepositLapsed?.(hostId, p.channelId, p.amount);
       return false;
