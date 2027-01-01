@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express answers three Content-Types beside three Content-Encodings 415 when charset=latin1 is among them first, and passes over them on a HEAD', 400, [
+    ['charset=latin1 twice, then application/json, Content-Encoding: identity three times', 415, (now) => post(now, A, { type: ['Content-Type: application/json; charset=latin1', 'Content-Type: application/json; charset=latin1', JSON_TYPE, 'Content-Encoding: identity', 'Content-Encoding: identity', 'Content-Encoding: identity'] })],
+    ['a HEAD with charset=latin1 twice, then application/json, and Content-Encoding: GZIP three times, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Type: application/json; charset=latin1', 'Content-Type: application/json; charset=latin1', JSON_TYPE, 'Content-Encoding: GZIP', 'Content-Encoding: GZIP', 'Content-Encoding: GZIP'] })],
+    ['a chunked gzipped body, charset=latin1, application/json, charset=latin1, Content-Encoding: gzip three times', 415, async (now) => ({ ...await post(now, A, { type: ['Content-Type: application/json; charset=latin1', JSON_TYPE, 'Content-Type: application/json; charset=latin1', 'Content-Encoding: gzip', 'Content-Encoding: gzip', 'Content-Encoding: gzip'] }), body: gzipSync(A), isChunked: true })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
