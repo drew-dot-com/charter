@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over the Content-Encoding of a GET with no body, however often it came', 400, [
+    ['a GET with Content-Encoding: gzip twice', 'yes', (now) => get(now, { headers: ['Content-Encoding: gzip', 'Content-Encoding: gzip'] })],
+    ['a GET with Content-Encoding: identity twice', 'yes', (now) => get(now, { headers: ['Content-Encoding: identity', 'Content-Encoding: identity'] })],
+    ['a GET with an unknown Content-Encoding twice', 'yes', (now) => get(now, { headers: ['Content-Encoding: x', 'Content-Encoding: x'] })],
+    ['a HEAD with Content-Encoding: gzip, then identity', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Encoding: gzip', 'Content-Encoding: identity'] })],
+    ['a GET with three Content-Encodings', 'yes', (now) => get(now, { headers: ['Content-Encoding: gzip', 'Content-Encoding: identity', 'Content-Encoding: br'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
