@@ -442,6 +442,27 @@ test('the spend book reserves within the cap as one step and survives a restart'
   assert.equal(existsSync(`${o.spendFile}.lock`), false);
 });
 
+test('a stale spend-book lock is taken over only when its holder is dead', () => {
+  const o = options();
+  const book = fileSpendBook(o.spendFile, 20_000n);
+  const lock = `${o.spendFile}.lock`;
+  const old = new Date(Date.now() - 60_000);
+  // A holder that died holding the lock must not block the book for good.
+  mkdirSync(lock, { recursive: true });
+  writeFileSync(join(lock, 'owner'), '999999999.deadbeef');
+  utimesSync(lock, old, old);
+  assert.equal(book.reserve('2026-11-18', 7000n), true);
+  assert.equal(existsSync(lock), false);
+  // A holder that is merely paused past the stale limit (the machine slept, the
+  // clock stepped) is still inside its read-modify-write: its lock is not stolen,
+  // so two servers can never both hold the book and lose a reservation.
+  mkdirSync(lock, { recursive: true });
+  writeFileSync(join(lock, 'owner'), `${process.pid}.paused`);
+  utimesSync(lock, old, old);
+  assert.throws(() => book.reserve('2026-11-18', 7000n), /locked by another server/);
+  assert.equal(book.spent('2026-11-18'), 7000n);
+});
+
 test('releasing a reservation from a day no longer in the book leaves the new day untouched', () => {
   const o = options();
   const book = fileSpendBook(o.spendFile, 20_000n);

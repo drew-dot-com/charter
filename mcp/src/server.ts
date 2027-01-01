@@ -152,20 +152,82 @@ export function loadKey(file: string, make: boolean): `0x${string}` | undefined 
 const LOCK_WAIT_MS = 3_000;
 const LOCK_STALE_MS = 10_000;
 
-/** Runs `fn` holding `<file>.lock` (a directory, so making it is atomic), since two MCP clients may run two servers on one book. */
+/**
+ * Runs `fn` holding `<file>.lock` (a directory, so making it is atomic), since two MCP clients may run two
+ * servers on one book. The holder names itself in `<lock>/owner` (`<pid>.<random>`). A lock is taken over
+ * only when it is stale AND its holder is dead: age alone proves nothing, since a holder paused past the
+ * stale limit (the machine slept, the clock stepped) is still inside `fn`, and stealing its lock would let
+ * two servers read-modify-write the book at once and lose one reservation against the day cap. The takeover
+ * renames the lock aside first, so exactly one stealer gets the directory that was there, and puts it back
+ * if what it got is not the stale, dead-held lock it meant to take.
+ */
 function locked<T>(file: string, fn: () => T): T {
   const lock = `${file}.lock`;
+  const ownerFile = join(lock, 'owner');
+  const token = `${process.pid}.${randomBytes(6).toString('hex')}`;
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const ownerOf = (dir: string): string | undefined => {
+    try {
+      return readFileSync(join(dir, 'owner'), 'utf8').trim();
+    } catch {
+      return undefined;
+    }
+  };
+  const holderDead = (owner: string | undefined): boolean => {
+    // No owner named: a lock left by an older server, or one whose holder died before naming itself.
+    if (owner === undefined) return true;
+    const pid = Number(owner.split('.')[0]);
+    if (!Number.isSafeInteger(pid) || pid < 1 || pid === process.pid) return false;
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      return code === 'ESRCH' || code === 'EINVAL';
+    }
+  };
+  const drop = (dir: string): void => {
+    try {
+      unlinkSync(join(dir, 'owner'));
+    } catch {
+      // No owner file: nothing to undo.
+    }
+    rmdirSync(dir);
+  };
   const until = Date.now() + LOCK_WAIT_MS;
   for (;;) {
     try {
       mkdirSync(lock);
+      try {
+        writeFileSync(ownerFile, token, { mode: 0o600, flag: 'wx' });
+      } catch (e) {
+        try {
+          rmdirSync(lock);
+        } catch {
+          // Another server took it over meanwhile: nothing to undo.
+        }
+        throw e;
+      }
       break;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
       try {
-        // A server killed while holding it must not block the book for good.
-        if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) rmdirSync(lock);
+        const owner = ownerOf(lock);
+        if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS && holderDead(owner)) {
+          // A server killed while holding it must not block the book for good.
+          const aside = `${lock}.stale-${token}`;
+          renameSync(lock, aside);
+          if (ownerOf(aside) === owner && Date.now() - statSync(aside).mtimeMs > LOCK_STALE_MS) drop(aside);
+          else {
+            // Not the lock that was judged stale (a new holder got in first): put it back.
+            try {
+              renameSync(aside, lock);
+            } catch {
+              drop(aside);
+            }
+          }
+          continue;
+        }
       } catch {
         // Gone already: try again.
       }
@@ -177,9 +239,10 @@ function locked<T>(file: string, fn: () => T): T {
     return fn();
   } finally {
     try {
-      rmdirSync(lock);
+      // Only the holder removes the lock: if it was taken over, the directory there is another server's.
+      if (ownerOf(lock) === token) drop(lock);
     } catch {
-      // Removed as stale by another server: nothing to undo.
+      // Gone already: nothing to undo.
     }
   }
 }
