@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over an i with diaeresis in the charset name and refuses one in the value', 400, [
+    ['charsetï=utf-8, an i with diaeresis after the name', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charsetï=utf-8`] })],
+    ['ïcharset=latin1, an i with diaeresis before the name, still read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; ïcharset=latin1`] })],
+    ['charset=utfï8, an i with diaeresis inside the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utfï8`] })],
+    ['charset=ïutf-8, an i with diaeresis before the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=ïutf-8`] })],
+    ['charset=utf-8ï, an i with diaeresis after the value, read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8ï`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
