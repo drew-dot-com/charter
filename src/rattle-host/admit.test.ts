@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over a single shift two (U+008E) in the charset name and refuses one in the value', 400, [
+    ['charset\u008e=utf-8, a single shift two (U+008E) after the name', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset\u008e=utf-8`] })],
+    ['\u008echarset=latin1, a single shift two (U+008E) before the name, still read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; \u008echarset=latin1`] })],
+    ['charset=utf\u008e8, a single shift two (U+008E) inside the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf\u008e8`] })],
+    ['charset=\u008eutf-8, a single shift two (U+008E) before the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=\u008eutf-8`] })],
+    ['charset=utf-8\u008e, a single shift two (U+008E) after the value, read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8\u008e`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
