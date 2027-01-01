@@ -58,7 +58,11 @@ function expect(answer, what) {
 
 const query = (base, method, params) => `${base}/xrpc/${method}?${new URLSearchParams(params)}`;
 
-export async function accountOf(fetcher, handle) {
+export async function accountOf(fetcher, given) {
+  // A handle is a DNS name, so its case carries no meaning: the DID document
+  // claims the lowercase form, and `Alice.Example` must not be refused for
+  // not matching it letter for letter.
+  const handle = given.toLowerCase();
   const { did } = expect(
     await call(fetcher, query('https://public.api.bsky.app', 'com.atproto.identity.resolveHandle', { handle })),
     `the handle ${handle} could not be found`,

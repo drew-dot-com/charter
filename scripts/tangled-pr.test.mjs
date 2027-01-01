@@ -130,6 +130,12 @@ test('a password is offered only to an https server of an account that claims th
     did: 'did:plc:alice',
     pds: 'https://pds.example',
   });
+  // A handle typed with capitals is the same DNS name the document claims.
+  assert.deepEqual(await accountOf(answering({ alsoKnownAs: ['at://alice.tngl.sh'], service }), 'Alice.Tngl.SH'), {
+    handle: 'alice.tngl.sh',
+    did: 'did:plc:alice',
+    pds: 'https://pds.example',
+  });
   await assert.rejects(accountOf(answering({ alsoKnownAs: ['at://mallory.example'], service }), 'alice.tngl.sh'), refusal(/does not claim/));
   await assert.rejects(
     accountOf(
