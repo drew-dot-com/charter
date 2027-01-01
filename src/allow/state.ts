@@ -24,6 +24,12 @@ export interface AllowEntry {
    * sent in, so a pull lost across a period reset is never guessed at.
    */
   pullInFlight?: { micro: string; at: number; periodEndsAt?: number };
+  /**
+   * A pull given up unseen (PULL_SETTLE_MS with no spend shown): it may still land, and `book` then credits it and
+   * clears this. Kept so an expiry before that booking holds the refund for a hand check instead of refunding
+   * short, as a pull in flight at expiry does; a revoke read back, or a period reset, settles it without one.
+   */
+  pullGivenUp?: { micro: string; at: number; periodEndsAt?: number };
   /** When the biller first saw the home's lease closed (epoch ms); cleared when a lease runs again. */
   lapsedSince?: number;
   /** No pull is tried before this time (epoch ms), after the account was short. */
@@ -100,6 +106,8 @@ function check(s: unknown): string | undefined {
     if (![e.lapsedSince, e.nextTryAt, e.nextReadAt, e.nextReadAttemptAt, e.busySince, e.behindSince].every(optTime)) return `entry ${id} times`;
     const p = e.pullInFlight;
     if (p !== undefined && !(isObj(p) && isMicro(p.micro) && isTime(p.at) && optTime(p.periodEndsAt))) return `entry ${id} pullInFlight`;
+    const g = e.pullGivenUp;
+    if (g !== undefined && !(isObj(g) && isMicro(g.micro) && isTime(g.at) && optTime(g.periodEndsAt))) return `entry ${id} pullGivenUp`;
     const t = e.tickInFlight;
     if (t !== undefined && !(isObj(t) && typeof t.leaseId === 'string' && isCount(t.index) && isMicro(t.micro) && optTime(t.at))) return `entry ${id} tickInFlight`;
     const o = e.openInFlight;

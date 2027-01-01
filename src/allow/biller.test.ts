@@ -603,6 +603,52 @@ test('a pull lost across the permission end holds the end until Drew resolves it
   assert.equal(r.door.a(id).endReason, 'cancelled');
 });
 
+test('a pull given up unseen, then expired before it is booked, holds the refund', async () => {
+  const r = rig();
+  const { id } = r.door.home();
+  r.door.a(id).signed.permission.start = T0 / 1000 - 2_592_000 - 86_400;
+  r.state.entries[id] = {
+    allowanceId: id,
+    creditMicro: '161000',
+    periodPulled: { periodEndsAt: T0 + 20 * DAY, micro: '168000' },
+    pullInFlight: { micro: '168000', at: T0 - 10 * 60_000, periodEndsAt: T0 + 20 * DAY },
+    periodSpentSeen: '168000',
+  };
+  r.chain.spent = 168_000n; // the pull is still pending: given up unseen, but kept on record
+  await r.run();
+  assert.equal(r.state.entries[id]?.pullInFlight, undefined);
+  assert.equal(r.state.entries[id]?.pullGivenUp?.micro, '168000');
+  // It lands, but the permission expires before a cycle can book it: no refund short of it.
+  r.chain.spent = 336_000n;
+  r.chain.expired = true;
+  await r.run();
+  assert.deepEqual(r.chain.sends(), []);
+  assert.equal(r.door.stateOf(id), 'active');
+  assert.ok(r.problems.some((p) => /given up unseen/.test(p.msg) && /expired/.test(p.msg) && /168000/.test(p.msg)));
+  // Drew finds it landed, adds it to the credit and drops the record: the whole amount is refunded.
+  r.state.entries[id]!.creditMicro = (BigInt(r.credit(id)!) + 168_000n).toString();
+  delete r.state.entries[id]!.pullGivenUp;
+  await r.run();
+  assert.deepEqual(r.chain.sends(), [`refund:${ACCOUNT}:322000`]);
+  assert.equal(r.door.stateOf(id), 'ended');
+});
+
+test('a pull given up unseen is booked and cleared when it lands', async () => {
+  const r = rig();
+  const { id } = r.door.home();
+  r.state.entries[id] = {
+    allowanceId: id,
+    creditMicro: '161000',
+    periodPulled: { periodEndsAt: T0 + 20 * DAY, micro: '168000' },
+    pullGivenUp: { micro: '168000', at: T0 - 10 * 60_000, periodEndsAt: T0 + 20 * DAY },
+  };
+  r.chain.spent = 336_000n;
+  await r.run();
+  assert.equal(r.state.entries[id]?.pullGivenUp, undefined);
+  assert.equal(r.credit(id), '322000'); // 161000 + the landed 168000, less the tick paid this cycle
+  assert.deepEqual(r.problems, []);
+});
+
 test('a pull that certainly sent nothing is dropped at once', async () => {
   const r = rig();
   const { id } = r.door.home();

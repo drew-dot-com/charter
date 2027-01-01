@@ -424,7 +424,7 @@ class One {
   private book(st: Status): void {
     const e = this.e;
     const f = e.pullInFlight;
-    const before = JSON.stringify([e.creditMicro, e.periodPulled]);
+    const before = JSON.stringify([e.creditMicro, e.periodPulled, e.pullGivenUp]);
     let pp = e.periodPulled ?? { periodEndsAt: f?.periodEndsAt ?? st.periodEndsAt, micro: f ? (e.periodSpentSeen ?? '0') : st.periodSpentMicro.toString() };
     if (pp.periodEndsAt !== st.periodEndsAt) pp = { periodEndsAt: st.periodEndsAt, micro: '0' };
     const landed = st.periodSpentMicro - BigInt(pp.micro);
@@ -433,7 +433,17 @@ class One {
       pp = { ...pp, micro: st.periodSpentMicro.toString() };
     }
     e.periodPulled = pp;
-    if (JSON.stringify([e.creditMicro, e.periodPulled]) !== before) this.save();
+    // A pull given up unseen is settled by this reading: booked above when the spend covers it, said as lost
+    // when its period has reset without it (it may have landed in that period, which no later reading shows).
+    const g = e.pullGivenUp;
+    if (g && st.periodEndsAt >= (g.periodEndsAt ?? 0)) {
+      if (landed >= BigInt(g.micro)) delete e.pullGivenUp;
+      else if (st.periodEndsAt > (g.periodEndsAt ?? 0)) {
+        this.lost(g, "and the permission's period has reset since", this.change(g.periodEndsAt!));
+        delete e.pullGivenUp;
+      }
+    }
+    if (JSON.stringify([e.creditMicro, e.periodPulled, e.pullGivenUp]) !== before) this.save();
   }
 
   /** Books what the chain shows, then settles the record of a pull sent last time whose answer never came. */
@@ -459,9 +469,17 @@ class One {
       if (st.periodSpentMicro - seen < micro && this.t - f.at < PULL_SETTLE_MS) return;
       // Landed (booked above) or given up: if it lands later, the period's spend books it then. One that landed before
       // this period began never shows in it: said, when it was sent so close to the change that this can be.
+      // Otherwise the given-up pull is kept on record (`pullGivenUp`): booked and cleared when it lands, and an
+      // expiry before that booking holds the refund rather than refunding without it (see `finish`).
       const reset = this.change(f.at);
       const near = reset > this.p.permission.start * 1000 && Math.abs(f.at - reset) < PERIOD_EDGE_MS;
-      if (st.periodSpentMicro - seen < micro && near && !onRecord) this.lost(f, "and is given up, not in this period's spend; it was sent close to the period reset", reset);
+      if (st.periodSpentMicro - seen < micro && !onRecord) {
+        if (near) this.lost(f, "and is given up, not in this period's spend; it was sent close to the period reset", reset);
+        else {
+          const g = e.pullGivenUp;
+          e.pullGivenUp = g ? { micro: (BigInt(g.micro) + micro).toString(), at: g.at, periodEndsAt: g.periodEndsAt } : f;
+        }
+      }
     } else if (st.periodSpentMicro < micro && !onRecord) {
       this.lost(f, "and the permission's period has reset since", this.change(f.periodEndsAt!));
     }
@@ -596,6 +614,21 @@ class One {
         `allowance ${this.id}: a refund of ${r.micro} micro-USDC to ${r.to} sent at ${new Date(r.at).toISOString()} got no answer and is not sent again. Drew: check the chain for a USDC transfer from the biller to ${r.to}, then run \`${CMD} resolve-refund ${this.id} sent|unsent|abandon\` (docs/ops.md, Allowances); the allowance does not end until then.`,
       );
     }
+    // A pull given up unseen may have landed in the final period, whose spend no reading after the end can
+    // show: hold the refund for a hand check, as a pull in flight at expiry is held in `run`, never refund short.
+    if (this.e.pullGivenUp && st.isExpired) {
+      const g = this.e.pullGivenUp;
+      return this.problem(
+        'pull',
+        `allowance ${this.id}: a pull of ${g.micro} micro-USDC sent at ${new Date(g.at).toISOString()} got no answer, was given up unseen, and the permission has expired since; after its end the chain's period spend cannot show whether it landed, so the allowance is held, not ended and nothing refunded, until Drew resolves it. Drew: look for that spend from ${this.p.permission.account}; then stop the container (docker compose stop charter-allow), add the amount to this allowance's creditMicro in data/state.json if it landed, delete its pullGivenUp either way, then start it again (docs/ops.md, Allowances).`,
+      );
+    }
+    // Revoked and still in its period: this cycle's reading shows the revoke, so a given-up pull not in its
+    // spend never landed and never can; the record is settled and the refund is whole.
+    if (this.e.pullGivenUp && st.isRevoked && inPeriod(st)) {
+      delete this.e.pullGivenUp;
+      this.save();
+    }
     let closed = st.isRevoked || st.isExpired;
     if (!closed) {
       // Revoked first (mined before this goes on), so nothing more can be spent; then whatever the chain
@@ -607,6 +640,12 @@ class One {
       // next cycle goes on from here.
       if (!after.isRevoked || (inPeriod(after) && this.older(after.periodEndsAt))) return this.behind();
       if (inPeriod(after)) this.book(after);
+      // The revoke is mined and read back: a given-up pull either landed before it (booked just above, or
+      // said as lost at the reset) or never can, so its record no longer holds the refund.
+      if (this.e.pullGivenUp) {
+        delete this.e.pullGivenUp;
+        this.save();
+      }
     }
     this.caughtUp();
     const question = { credit: this.credit, closed, sent: this.e.refundInFlight !== undefined };
