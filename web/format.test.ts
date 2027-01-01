@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ago, clock, decodeOutput, duration, formatUsdc, homeKeptDays, landingLink, offerFreshness, parseOffer, perHourNote, pricePerHour, recordLabel, shortHex, sizeLabel, tickOutcome } from './format.js';
+import { ago, clock, decodeOutput, duration, formatUsdc, homeKeptDays, landingLink, leaseOfferMoved, offerFreshness, parseOffer, perHourNote, pricePerHour, recordLabel, shortHex, sizeLabel, tickOutcome } from './format.js';
 
 const b64 = (s: string | Uint8Array) => Buffer.from(s).toString('base64');
 
@@ -282,4 +282,12 @@ test('a tick error named like an Object.prototype member halts with the unknown-
       assert.equal(out.retry, true, code);
     }
   }
+});
+
+test('leaseOfferMoved: a home pinned to its disk holder is not the clicked card', () => {
+  const offer = { offerId: 'holder:1', cpu: 1, memoryMiB: 1024, intervalSeconds: 3600, tickPrice: '9000', hiddenHost: false, images: ['charter-home'] };
+  assert.equal(leaseOfferMoved('clicked:1', { offer }), true);
+  assert.equal(leaseOfferMoved('holder:1', { offer }), false);
+  assert.equal(leaseOfferMoved('clicked:1', {}), true, 'no offer in the status: the price is not known to be the card\'s');
+  assert.equal(leaseOfferMoved('clicked:1', undefined), true);
 });

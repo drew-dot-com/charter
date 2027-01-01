@@ -2,7 +2,7 @@ import { mayPay, payFrom } from './own-leases.js';
 import { crateProblem, runLine, verdictOf, type RattleResult } from '../src/rattle-crate.js';
 import { asleep } from '../src/sleep.js';
 import type { Lease } from '../src/types.js';
-import { ago, clock, decodeOutput, duration, formatUsdc, homeKeptDays, landingLink, offerFreshness, parseOffer, perHourNote, recordLabel, shortHex, sizeLabel, type JobOutput, type PublicOffer, type PythonOutput } from './format.js';
+import { ago, clock, decodeOutput, duration, formatUsdc, homeKeptDays, landingLink, leaseOfferMoved, offerFreshness, parseOffer, perHourNote, recordLabel, shortHex, sizeLabel, type JobOutput, type PublicOffer, type PythonOutput } from './format.js';
 import { call, makePost, type Answer, type DoorInfo } from './pay.js';
 import { leaseSettled, nextTickAt, pollMs } from './schedule.js';
 import { applyStatus, clearHalt, newTickState, runTick, shouldTick, type TickState } from './ticker.js';
@@ -631,7 +631,20 @@ function rentForm(o: PublicOffer, close: () => void): HTMLElement {
         });
         const id = (a.body as { leaseId?: unknown } | undefined)?.leaseId;
         if (a.status === 200 && typeof id === 'string' && /^[0-9a-f]{32}$/.test(id)) {
-          payFrom(id, store());
+          // A home whose disk another host holds opens on that host's offer, not this card's,
+          // at that host's price. Auto-pay only when the lease is on the clicked offer; a moved
+          // home lands on its lease page unpaid, where "Pay for this lease" names the real price.
+          let moved = false;
+          if (mode === 'home') {
+            moved = true;
+            try {
+              const st = await call(fetch, `/v1/leases/${id}`);
+              moved = st.status !== 200 || leaseOfferMoved(o.offerId, st.body);
+            } catch {
+              // Unreadable: not known to be the card's price, so not auto-paid.
+            }
+          }
+          if (!moved) payFrom(id, store());
           location.hash = `#/lease/${id}`;
           return;
         }

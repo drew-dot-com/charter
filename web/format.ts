@@ -316,6 +316,17 @@ export function parseOffer(o: unknown): PublicOffer | undefined {
 }
 
 /**
+ * Whether a just-opened lease is not on the offer whose card was clicked, from its status body.
+ * A home whose disk another host holds opens on that host's offer instead of the named one
+ * (the door's pinnedOffer), at that host's price: the page must not auto-pay it as if it were
+ * the clicked card. An unreadable offer counts as moved: the price is not known to be the card's.
+ */
+export function leaseOfferMoved(clickedOfferId: string, statusBody: unknown): boolean {
+  const offer = parseOffer((statusBody as { offer?: unknown } | null | undefined)?.offer);
+  return offer === undefined || offer.offerId !== clickedOfferId;
+}
+
+/**
  * How many days this closed home's disk is kept, from what the page knows: this lease's own paid time. A home that
  * also paid on earlier leases may be kept longer, never shorter.
  */
