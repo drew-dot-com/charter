@@ -74,6 +74,11 @@ export interface CliResult {
 
 class UsageError extends Error {}
 
+/** A local file or folder argument starting ~user, which nothing here expands. */
+function localArgOf(value: string, what: string): void {
+  if (value.startsWith('~') && value !== '~' && !value.startsWith('~/')) throw new UsageError(what + ' takes a local file or folder by its path here; ~user is not expanded, name it by its full path');
+}
+
 /** Splits `--name value` flags from the rest. Only the flags named in `known` are accepted, and those in `bare`, which take no value. */
 function parse(args: string[], known: string[], bare: string[] = []): { rest: string[]; flags: Record<string, string> } {
   const rest: string[] = [];
@@ -166,6 +171,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
         const { rest, flags } = parse(args, ['wait', 'referral']);
         // A lone "-" is stdin, not an option.
         if (rest.length !== 1) throw new UsageError('run-python takes one script file, or - for stdin');
+        if (rest[0] !== '-') localArgOf(rest[0]!, 'run-python');
         const wait = waitOf(flags);
         const referral = referralOf(flags);
         const script = rest[0] === '-' ? await io.readStdin() : io.readFile(rest[0]!);
@@ -174,6 +180,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'run-rattle': {
         const { rest, flags } = parse(args, ['wait', 'referral'], ['unproved']);
         if (rest.length !== 1) throw new UsageError('run-rattle takes one crate folder, the one with src/ in it');
+        localArgOf(rest[0]!, 'run-rattle');
         const wait = waitOf(flags);
         const referral = referralOf(flags);
         return ok(await io.actions().runRattle({ crateDir: rest[0]!, prove: flags.unproved === undefined }, wait, referral));
@@ -188,6 +195,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'rent-home': {
         const { rest, flags } = parse(args, ['image', 'referral'], ['charter-key']);
         if (rest.length !== (flags['charter-key'] ? 0 : 1)) throw new UsageError('rent-home takes one file of SSH public keys, one a line, or --charter-key and no file');
+        if (rest.length === 1) localArgOf(rest[0]!, 'rent-home');
         const referral = referralOf(flags);
         if (rest.length === 0) return ok(await io.actions().rentHome(undefined, flags.image, referral));
         const keys = io
@@ -252,6 +260,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'publish': {
         const { rest, flags } = parse(args, ['lease', 'identity']);
         if (rest.length !== 1 || !flags.lease) throw new UsageError('publish takes one folder and --lease <leaseId>');
+        localArgOf(rest[0]!, 'publish');
         const { lease } = (await io.actions().lease(flags.lease)) as { lease: LeaseView };
         if (lease.state !== 'running') throw new Error(`the lease is ${lease.state}, not running; nothing was sent`);
         if (lease.asleep) throw new Error('the home is asleep; wake it first. Nothing was sent');
@@ -268,6 +277,8 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'pitch': {
         const { rest, flags } = parse(args, ['name', 'keys', 'pitch-file', 'image', 'link', 'found-via']);
         if (rest.length !== 0 || !flags.name || !flags.keys || !flags['pitch-file']) throw new UsageError('pitch takes --name, --keys <file> and --pitch-file <file>');
+        localArgOf(flags.keys, 'pitch --keys');
+        localArgOf(flags['pitch-file'], 'pitch --pitch-file');
         const sshKeys = io
           .readFile(flags.keys)
           .split('\n')
@@ -282,6 +293,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'grant': {
         const { rest, flags } = parse(args, ['id', 'token-file']);
         if (rest.length !== 0 || !flags.id || !flags['token-file']) throw new UsageError('grant takes --id <grantId> and --token-file <file>');
+        localArgOf(flags['token-file'], 'grant --token-file');
         return ok(await io.actions().grantStatus(flags.id, io.readFile(flags['token-file']).trim()));
       }
       default:
