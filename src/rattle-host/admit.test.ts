@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over both headers twice on a bodyless HEAD', 400, [
+    ['a HEAD with application/json twice and Content-Encoding: identity twice, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: [JSON_TYPE, JSON_TYPE, 'Content-Encoding: identity', 'Content-Encoding: identity'] })],
+    ['a HEAD with application/json twice and Content-Encoding: gzip twice, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: [JSON_TYPE, JSON_TYPE, 'Content-Encoding: gzip', 'Content-Encoding: gzip'] })],
+    ['a HEAD with application/json twice and an unknown Content-Encoding twice, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: [JSON_TYPE, JSON_TYPE, 'Content-Encoding: x', 'Content-Encoding: x'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
