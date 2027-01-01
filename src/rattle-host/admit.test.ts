@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express does not read a media type with space or a second slash in it, and hashes the empty text', 400, [
+    ['application /json', 401, (now) => post(now, A, { type: ['Content-Type: application /json'] })],
+    ['application/ json', 401, (now) => post(now, A, { type: ['Content-Type: application/ json'] })],
+    ['application//json', 401, (now) => post(now, A, { type: ['Content-Type: application//json'] })],
+    ['application/json/', 401, (now) => post(now, A, { type: ['Content-Type: application/json/'] })],
+    ['application /json, signed as empty', 'yes', (now) => post(now, A, { type: ['Content-Type: application /json'], signed: { body: '' } })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
