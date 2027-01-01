@@ -32,6 +32,15 @@ command -v jq >/dev/null || { echo "jq not found" >&2; exit 2; }
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+# One JSON object only. jq otherwise reads a stream of documents: every check below
+# would run per document (exit code from the last one) while extraction concatenates
+# them, so an appended second body merges into the job that gets paid for instead of
+# failing like the other malformed bodies. Normalize once, then read only that copy.
+jq -se 'if length == 1 and (.[0] | type == "object") then .[0] else error("one object") end' \
+  "$body" > "$tmp/body.json" 2>/dev/null \
+  || { echo "body.json must hold one JSON object" >&2; exit 2; }
+body=$tmp/body.json
+
 args=(rent --max-intervals "$max" --json)
 [[ -n $offer ]] && args+=(--offer "$offer")
 # The door rejects these bodies for free (400 bad_request); the script must fail the same way
