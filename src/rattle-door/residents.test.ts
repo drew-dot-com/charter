@@ -181,21 +181,21 @@ test('a listing that can\'t be written is a 500 and is not shown, and with room 
   assert.deepEqual([(await tell(it, 0, lists(0))).status, inFile(it, 0).length, (await tell(it, 0, unlists(1))).status, inFile(it, 0).length], [201, 2, 200, 1]);
 });
 
-test('ticks and listings of one home at once, beside a command that takes others off: each hour that the wallet paid since is counted once, and nobody is lost', { skip, timeout: 300_000 }, async () => {
+test('ticks and listings of homes at once, and between them a command that takes others off: each hour that the wallet paid since is counted once, and nobody is lost', { skip, timeout: 300_000 }, async () => {
   const others = Array.from({ length: 8 }, (_, i) => ({ ...listed(0), homeId: (i + 1).toString(16).padStart(16, 'e'), leaseId: 'd'.repeat(32) }));
   const it = await withHomes([day(), day()], { [RESIDENTS_FILE]: JSON.stringify([...others, listed(0, { selfPaidHours: 0 })]) }, { doors: ['rattle'] });
   const { dataDir } = it.doors[0]!;
-  const removing = (async () => { for (const { homeId } of others) { new ResidentStore(join(dataDir, RESIDENTS_FILE)).remove(homeId); await sleep(150); } })();
-  const other = tell(it, 0, lists(1));
+  // The command takes no lock, so what the door writes between its read and its write may be lost. That is not promised, and here it runs while no request is under way. What it does while the door writes is in stores.test.ts.
+  const command = new ResidentStore(join(dataDir, RESIDENTS_FILE));
   for (let index = 24; index < 29; index++) {
     const paid = await exact(await asks(it, 0, index));
-    // A listing beside each hour, and one after it.
-    const [ticked, listed] = await Promise.all([sendTo(it, 0, 0, index, paid), index < 27 ? tell(it, 0, lists(0)) : undefined]);
-    assert.deepEqual([ticked.status, listed?.status ?? 201], [200, 201]);
+    // A listing beside each of the first hours, and one of another home beside the first.
+    const [ticked, ...all] = await Promise.all([sendTo(it, 0, 0, index, paid), ...(index < 27 ? [tell(it, 0, lists(0))] : []), ...(index === 24 ? [tell(it, 0, lists(1))] : [])]);
+    assert.deepEqual([ticked.status, ...all.map(({ status }) => status)], [200, ...all.map(() => 201)]);
+    // Two after each hour but the last, so that the door writes after each of these.
+    for (const { homeId } of others.splice(0, 2)) assert.equal(command.remove(homeId), true);
   }
   assert.equal((await tell(it, 0, lists(0))).status, 201);
-  await removing;
-  assert.equal((await other).status, 201);
   assert.deepEqual(inFile(it, 0).map(({ homeId, selfPaidHours }) => [homeId, selfPaidHours]).sort(), [[homeOf(0), 5], [homeOf(1), 0]].sort());
 });
 
