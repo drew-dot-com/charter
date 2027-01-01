@@ -187,6 +187,12 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express judges the Content-Type whatever case its header name is in', 400, [
+    ['CONTENT-TYPE in capitals, charset=latin1', 415, (now) => post(now, A, { type: ['CONTENT-TYPE: application/json; charset=latin1'] })],
+    ['Content-Type in mixed case, text/plain', 401, (now) => post(now, A, { type: ['CoNtEnT-TyPe: text/plain'] })],
+    ['content-type in lower case, a +json type', 401, (now) => post(now, A, { type: ['content-type: application/vnd.api+json'] })],
+    ['Content-Type in mixed case, text/plain, signed as empty', 'yes', (now) => post(now, A, { type: ['CoNtEnT-TyPe: text/plain'], signed: { body: '' } })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
