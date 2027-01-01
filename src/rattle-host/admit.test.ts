@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['JSON.parse reads objects nested over 64 deep', 400, [
+    ['65 objects, one in another', 'yes', (now) => post(now, '{"a":'.repeat(65) + '1' + '}'.repeat(65))],
+    ['100 objects, one in another', 'yes', (now) => post(now, '{"a":'.repeat(100) + '1' + '}'.repeat(100))],
+    ['40 arrays of objects, one in another', 'yes', (now) => post(now, '[{"a":'.repeat(40) + '1' + '}]'.repeat(40))],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
