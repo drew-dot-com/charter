@@ -430,7 +430,17 @@ export async function backupLoop({ every, keep, takeOver, rounds = Infinity }, m
   for (let n = 0; n < rounds; n++) {
     if (due > deps.now()) deps.log(`next backup at ${utc(due)}`);
     while (deps.now() < due) await deps.sleep(Math.min(due - deps.now(), HOUR));
-    deps = await make();
+    try {
+      deps = await make();
+    } catch (e) {
+      // The settings could not be read this round (a half-written or wrongly-moded backup.env): say so
+      // and try again on the failure backoff, like a failed run, instead of ending the loop for good.
+      // The previous round's deps still answer log/now/sleep until a round reads the settings again.
+      deps.log(`backup FAILED: ${e.message}`);
+      failures++;
+      due = deps.now() + Math.min(RETRY_MS * 2 ** (failures - 1), HOUR, every);
+      continue;
+    }
     const began = deps.now();
     // The box is held for the run alone: a restore, or root, can work while this sleeps.
     const { locked = (fn) => fn() } = deps;

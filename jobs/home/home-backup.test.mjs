@@ -445,6 +445,19 @@ test('the loop outlives a full disk: it says so and tries again', async (t) => {
   assert.equal(w.complete().length, 1);
 });
 
+test('the loop outlives settings it cannot read one round, and backs up once they read again', async (t) => {
+  const w = world(t);
+  let calls = 0;
+  const make = async () => {
+    calls++;
+    if (calls === 2) throw new Error('backup.env can be read by others: chmod 600 it');
+    return w.deps;
+  };
+  assert.equal(await backupLoop({ every: DAY, rounds: 2 }, make), 0);
+  assert.match(w.said(), /backup FAILED: backup\.env can be read by others/);
+  assert.equal(w.complete().length, 1);
+});
+
 test('the box is held for each run and free while the loop sleeps', async (t) => {
   const w = world(t);
   const held = [];
