@@ -125,6 +125,7 @@ function sleepAskOf(flags: Record<string, string>): SleepAsk {
   const wakeInMinutes = minutesOf(flags['wake-in'], '--wake-in');
   const everyMinutes = minutesOf(flags.every, '--every');
   const awakeMinutes = minutesOf(flags.awake, '--awake');
+  if (flags['wake-at'] !== undefined && (/^[0-9-]+t/.test(flags['wake-at']) || flags['wake-at'].endsWith('z'))) throw new UsageError('--wake-at takes an ISO time with its zone, such as 2027-01-31T08:00:00Z');
   return {
     ...(wakeInMinutes !== undefined ? { wakeInMinutes } : {}),
     ...(flags['wake-at'] !== undefined ? { wakeAt: flags['wake-at'] } : {}),
