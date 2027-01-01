@@ -4,7 +4,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { connect, type AddressInfo, type Socket } from 'node:net';
-import { gzipSync } from 'node:zlib';
+import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import express from 'express';
 import type { LocalAccount } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -186,6 +186,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=utf-16le', 'yes', (now) => post(now, wide, { type: [`${JSON_TYPE}; charset=utf-16le`] })],
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
+  ]],
+  ['Express answers zstd and brotli beside charset=utf-16le repeated 415, and passes over deflate and zstd beside text/plain first', 400, [
+    ['a zstd body, charset=utf-16le twice, Content-Encoding: zstd then br', 415, async (now) => ({ ...await post(now, wide, { type: ['Content-Type: application/json; charset=utf-16le','Content-Type: application/json; charset=utf-16le','Content-Encoding: zstd','Content-Encoding: br'] }), body: Buffer.from([40, 181, 47, 253, 32, 7, 57, 0, 0, 123, 34, 97, 34, 58, 49, 125]) })],
+    ['a deflated body, text/plain first, then charset=utf-16le, Content-Encoding: deflate then zstd, signed as empty', 'yes', async (now) => ({ ...await post(now, wide, { type: ['Content-Type: text/plain','Content-Type: application/json; charset=utf-16le','Content-Encoding: deflate','Content-Encoding: zstd'], signed: { body: '' } }), body: deflateSync(wide) })],
+    ['a HEAD with charset=utf-16le twice and Content-Encoding: br then zstd, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Type: application/json; charset=utf-16le','Content-Type: application/json; charset=utf-16le','Content-Encoding: br','Content-Encoding: zstd'] })],
   ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
