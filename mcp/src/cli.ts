@@ -125,6 +125,7 @@ function sleepAskOf(flags: Record<string, string>): SleepAsk {
   const wakeInMinutes = minutesOf(flags['wake-in'], '--wake-in');
   const everyMinutes = minutesOf(flags.every, '--every');
   const awakeMinutes = minutesOf(flags.awake, '--awake');
+  if (everyMinutes !== undefined && everyMinutes > 44640) throw new UsageError('--every takes a time of at most 31d');
   return {
     ...(wakeInMinutes !== undefined ? { wakeInMinutes } : {}),
     ...(flags['wake-at'] !== undefined ? { wakeAt: flags['wake-at'] } : {}),
