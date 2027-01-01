@@ -322,7 +322,10 @@ async function postTick(deps: ProactiveDeps, log: Log): Promise<void> {
   const d = new Date(now);
   if (!POST_WEEKDAYS.includes(d.getUTCDay()) || d.getUTCHours() < POST_HOUR || store.get().lastPostDay === day) return;
   const s = store.get();
-  const free = (id: string): boolean => !s.posts.some((p) => p.topic === id) && !s.droppedTopics.includes(id);
+  // Given up on in this tick only: a dry run must not spend a topic for good, and the snapshot above
+  // would otherwise offer a just-dropped topic again below.
+  const skipped = new Set<string>();
+  const free = (id: string): boolean => !skipped.has(id) && !s.posts.some((p) => p.topic === id) && !s.droppedTopics.includes(id);
   let ready: { topic: string; title: string; text: string; rewritten?: boolean } | undefined;
   let list: LiveBounties | undefined;
   for (const p of approvedPosts(cfg.configDir).filter((x) => free(x.topic) && approvedDue(x, now))) {
@@ -348,9 +351,15 @@ async function postTick(deps: ProactiveDeps, log: Log): Promise<void> {
       ready = { topic: p.topic, ...checked };
       break;
     }
-    log('skip', `post ${p.topic} dropped: no bounty can be started now`);
-    await tell(deps.tg, `post dropped (${p.topic}): no bounty can be started now`);
-    store.update((x) => void x.droppedTopics.push(p.topic));
+    skipped.add(p.topic);
+    if (cfg.dryRun) {
+      log('skip', `post ${p.topic} would drop (dry run): no bounty can be started now`);
+      await tell(deps.tg, `post would drop (${p.topic}, dry run): no bounty can be started now`);
+    } else {
+      log('skip', `post ${p.topic} dropped: no bounty can be started now`);
+      await tell(deps.tg, `post dropped (${p.topic}): no bounty can be started now`);
+      store.update((x) => void x.droppedTopics.push(p.topic));
+    }
   }
   const topic = ready ? undefined : TOPICS.find((t) => free(t.id));
   const id = ready?.topic ?? topic?.id;
@@ -368,9 +377,10 @@ async function postTick(deps: ProactiveDeps, log: Log): Promise<void> {
     if ('dropped' in draft) {
       if (/gemini cap/.test(draft.dropped)) return;
       if (draft.transient && countAttempt(deps.kill, `mbpost:${id}:${day}`) < MAX_ATTEMPTS) return;
-      await tell(deps.tg, `post dropped (${id}): ${draft.dropped}`.slice(0, 900));
-      log('skip', `post ${id} dropped: ${draft.dropped}`);
-      return doneToday((x) => void (draft.transient || x.droppedTopics.push(id)));
+      const wouldDrop = cfg.dryRun && !draft.transient;
+      await tell(deps.tg, `post ${wouldDrop ? 'would drop' : 'dropped'} (${id}${wouldDrop ? ', dry run' : ''}): ${draft.dropped}`.slice(0, 900));
+      log('skip', `post ${id} ${wouldDrop ? 'would drop (dry run)' : 'dropped'}: ${draft.dropped}`);
+      return doneToday((x) => void (draft.transient || cfg.dryRun || x.droppedTopics.push(id)));
     }
     post = draft;
   }

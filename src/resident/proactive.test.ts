@@ -284,3 +284,45 @@ test('with the door down, the approved preview still shows the drafts that need 
   await draftCommand(r.deps, ['approved'], (line) => out.push(line));
   assert.match(out.join('\n'), /future waits until[^]*## future waits: the bounty list cannot be read[^]*## ready\nReady/);
 });
+
+test('a dry run drops no topic for good: a bounty post that cannot start, and a draft that cannot be written', async () => {
+  // The approved bounty post cannot start now: the next draft is previewed, but 'b' is not spent.
+  const r = rig({ dryRun: true, approved: APPROVED });
+  r.deps.bounties = async () => ({ closesAt: TUE + 30 * DAY, list: [bounty('x', 'taken')] });
+  await r.tick();
+  assert.equal(r.made.length, 0);
+  assert.deepEqual(r.store.get().droppedTopics, []);
+  assert.ok(r.told.some((t) => /post would drop \(b, dry run\): no bounty can be started now/.test(t)), r.told.join('\n'));
+  assert.ok(r.told.some((t) => /would post \(next\)/.test(t)), 'the tick still moves on to the next post');
+  // Live on the next post day, with the bounty open again, the same topic goes out.
+  r.deps.cfg.dryRun = false;
+  r.deps.bounties = async () => ({ closesAt: TUE + 30 * DAY, list: [bounty('x', 'open')] });
+  r.to(TUE + 3 * DAY);
+  await r.tick();
+  assert.deepEqual(r.made.map((m) => m.title), ['Old']);
+  assert.deepEqual(r.store.get().droppedTopics, []);
+
+  // A draft dropped for a non-transient reason (the ledger, with no rent on record) is likewise only
+  // done for the day in a dry run, and can still be written once live.
+  const d = rig({ dryRun: true });
+  d.store.update((s) => void (s.droppedTopics = [TOPICS[0]!.id, TOPICS[1]!.id]));
+  await d.tick();
+  assert.equal(d.made.length, 0);
+  assert.equal(d.store.get().lastPostDay, '2026-12-22', 'done for the day, so the tick does not retry it');
+  assert.deepEqual(d.store.get().droppedTopics, [TOPICS[0]!.id, TOPICS[1]!.id], 'ledger is not spent');
+  assert.ok(d.told.some((t) => /post would drop \(ledger, dry run\): no rent on record/.test(t)), d.told.join('\n'));
+  d.deps.cfg.dryRun = false;
+  d.deps.live = () => [{ id: 'live:rent', text: 'In the last 7 days my wallet paid 7 hours of rent by itself.' }];
+  d.to(TUE + 3 * DAY);
+  await d.tick();
+  assert.deepEqual(d.store.get().posts.map((p) => p.topic), ['ledger']);
+});
+
+test('live, a bounty post that cannot start is still dropped for good', async () => {
+  const r = rig({ approved: APPROVED });
+  r.deps.bounties = async () => ({ closesAt: TUE + 30 * DAY, list: [bounty('x', 'taken')] });
+  await r.tick();
+  assert.deepEqual(r.made.map((m) => m.title), ['Next']);
+  assert.deepEqual(r.store.get().droppedTopics, ['b']);
+  assert.ok(r.told.some((t) => /post dropped \(b\): no bounty can be started now/.test(t)));
+});
