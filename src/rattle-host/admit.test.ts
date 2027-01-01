@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express takes the first Content-Type and takes nesting over 64 deep', 400, [
+    ['65 arrays, one in another, application/json twice', 'yes', (now) => post(now, '['.repeat(65) + ']'.repeat(65), { type: [JSON_TYPE, JSON_TYPE] })],
+    ['65 arrays, one in another, charset=latin1 first, then application/json', 415, (now) => post(now, '['.repeat(65) + ']'.repeat(65), { type: ['Content-Type: application/json; charset=latin1', JSON_TYPE] })],
+    ['65 arrays, one in another, text/plain twice, signed as empty', 'yes', (now) => post(now, '['.repeat(65) + ']'.repeat(65), { type: ['Content-Type: text/plain', 'Content-Type: text/plain'], signed: { body: '' } })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
