@@ -4,7 +4,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { connect, type AddressInfo, type Socket } from 'node:net';
-import { gzipSync } from 'node:zlib';
+import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import express from 'express';
 import type { LocalAccount } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -186,6 +186,12 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=utf-16le', 'yes', (now) => post(now, wide, { type: [`${JSON_TYPE}; charset=utf-16le`] })],
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
+  ]],
+  ['Express unpacks a body and then reads it in the charset it names', 400, [
+    ['a gzipped body in utf-16le', 'yes', async (now) => ({ ...await post(now, wide, { type: [`${JSON_TYPE}; charset=utf-16le`, 'Content-Encoding: gzip'] }), body: gzipSync(wide) })],
+    ['a brotli body in utf-16le', 'yes', async (now) => ({ ...await post(now, wide, { type: [`${JSON_TYPE}; charset=utf-16le`, 'Content-Encoding: br'] }), body: brotliCompressSync(wide) })],
+    ['a deflated body in utf-16le', 'yes', async (now) => ({ ...await post(now, wide, { type: [`${JSON_TYPE}; charset=utf-16le`, 'Content-Encoding: deflate'] }), body: deflateSync(wide) })],
+    ['a gzipped body, charset=latin1', 415, async (now) => ({ ...await post(now, A, { type: [`${JSON_TYPE}; charset=latin1`, 'Content-Encoding: gzip'] }), body: gzipSync(A) })],
   ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
