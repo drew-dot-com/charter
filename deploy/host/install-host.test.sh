@@ -35,4 +35,12 @@ expect 'no env file: it says which' 1 '' "no env file $SCRATCH/none.*CHARTER_ENV
 # The job-bridge gate: only charter-<32 hex> is a job; any other charter-* name is foreign.
 out="$(printf 'charter-0123456789abcdef0123456789abcdef\ncharter-caddy\ncharter-xyz\nredis\n' | bash "$here/install-host.sh" job-bridge-foreign 2>&1)"; rc=$?
 if [ "$rc" = 0 ] && [ "$out" = "$(printf 'charter-caddy\ncharter-xyz\nredis')" ]; then echo "PASS job-bridge-foreign"; else echo "FAIL job-bridge-foreign: exit $rc: $out"; fails=1; fi
+
+# docker Requires these units: a restart or stop of one restarts or stops docker, and every home with it.
+bad=''
+for unit in $(grep -l '^RequiredBy=.*docker.service' "$here"/*.service); do
+  name="$(basename "$unit" .service)"
+  bad+="$(grep -nE "^[^#]*systemctl[^#;|&]* (restart|try-restart|reload-or-restart|stop)[^#;|&]* $name(\.service)?([^a-z-]|$)" "$here"/install-*.sh)"
+done
+if [ -z "$bad" ]; then echo 'PASS no unit that docker needs is restarted or stopped'; else echo "FAIL this restarts docker: $bad"; fails=1; fi
 exit "$fails"

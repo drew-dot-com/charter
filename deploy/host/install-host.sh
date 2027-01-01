@@ -229,7 +229,13 @@ if put "$here/charter-job-net.sh" /usr/local/bin/charter-job-net.sh 0755; then j
 if put "$here/charter-job-net.service" /etc/systemd/system/charter-job-net.service 0644; then jobnet_changed=1; fi
 systemctl daemon-reload
 systemctl enable charter-job-net.service >/dev/null 2>&1
-if [ "$jobnet_changed" = 1 ]; then systemctl restart charter-job-net.service; else systemctl start charter-job-net.service; fi
+# Started, never restarted: docker Requires it once enabled, so a restart of it restarts docker and every home.
+systemctl start charter-job-net.service
+# Active from an earlier run, a start does nothing: what changed is applied by the script itself (safe to run again), with the unit's settings.
+if [ "$jobnet_changed" = 1 ]; then
+  # shellcheck disable=SC2046 # one word per setting, each an address or a name
+  env $(systemctl show -p Environment --value charter-job-net.service) /usr/local/bin/charter-job-net.sh
+fi
 say "job bridge firewall: private/metadata egress from docker0 dropped"
 
 # Node 22.
