@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express takes the first of repeated Content-Types over refused text, text/plain or charset=latin1', 400, [
+    ['65 arrays, one in another, text/plain first, then charset=latin1, signed as empty', 'yes', (now) => post(now, '['.repeat(65) + ']'.repeat(65), { type: ['Content-Type: text/plain', 'Content-Type: application/json; charset=latin1'], signed: { body: '' } })],
+    ['a gzipped body of 65 arrays, charset=latin1 first, then text/plain', 415, async (now) => ({ ...await post(now, '['.repeat(65) + ']'.repeat(65), { type: ['Content-Type: application/json; charset=latin1', 'Content-Type: text/plain', 'Content-Encoding: gzip'] }), body: gzipSync('['.repeat(65) + ']'.repeat(65)) })],
+    ['a HEAD with text/plain first, then charset=latin1, and Content-Encoding: GZIP, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Type: text/plain', 'Content-Type: application/json; charset=latin1', 'Content-Encoding: GZIP'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
