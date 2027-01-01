@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over an ae ligature in the charset name and refuses one in the value', 400, [
+    ['charsetæ=utf-8, an ae ligature after the name', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charsetæ=utf-8`] })],
+    ['æcharset=latin1, an ae ligature before the name, still read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; æcharset=latin1`] })],
+    ['charset=utfæ8, an ae ligature inside the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utfæ8`] })],
+    ['charset=æutf-8, an ae ligature before the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=æutf-8`] })],
+    ['charset=utf-8æ, an ae ligature after the value, read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8æ`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
