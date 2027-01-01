@@ -44,6 +44,17 @@ rm -f "$tmp.err"
 if ! tar -tzf "$tmp" > "$tmp.list" 2>/dev/null || ! grep -q '^data/door-ledger.json$' "$tmp.list"; then
   log "FAIL: tarball unreadable or missing data/door-ledger.json"; rm -f "$tmp" "$tmp.list"; exit 1
 fi
+# The member names alone do not make a backup: an empty or torn ledger (a full
+# disk on the box, a file caught mid-write) lists fine, and keeping it would let
+# rotation drop the last good tarball for one that cannot be restored. Parse the
+# JSON the restore depends on, when it is in the tarball.
+for member in data/door-ledger.json charter-fund/data/state.json charter-fund/data/stops.json \
+    charter-allow/data/state.json charter-allow/data/stops.json charter-allow/data/resolutions.json; do
+  grep -qxF "$member" "$tmp.list" || continue
+  if ! tar -xzOf "$tmp" "$member" 2>/dev/null | python3 -c 'import json,sys; sys.exit(0 if isinstance(json.load(sys.stdin), (dict, list)) else 1)' 2>/dev/null; then
+    log "FAIL: $member in the tarball is not valid JSON"; rm -f "$tmp" "$tmp.list"; exit 1
+  fi
+done
 fund="no fund state"
 grep -q '^charter-fund/data/state.json$' "$tmp.list" && fund="fund state.json included"
 mv "$tmp" "$out"

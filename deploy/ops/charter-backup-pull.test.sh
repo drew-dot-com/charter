@@ -49,5 +49,26 @@ out=$(run "$T/stale.tgz"); rc=$?
 [ "$rc" = 1 ] && echo "PASS exit 1 on channels.json-only tarball" || { echo "FAIL exit $rc on channels.json-only tarball"; echo "$out"; fails=1; }
 [ "$(kept)" = "$before" ] && echo "PASS channels.json-only tarball not kept" || { echo "FAIL channels.json-only tarball kept"; fails=1; }
 
+# 4. The ledger is named but empty (a full disk on the box): exit 1, nothing
+# kept, and the old tarball rotation would have dropped is still there.
+mkdir -p "$T/empty/data" "$T/torn/data" "$T/torn/charter-fund/data"
+: > "$T/empty/data/door-ledger.json"
+(cd "$T/empty" && tar -czf "$T/empty.tgz" data)
+echo '[]' > "$T/torn/data/door-ledger.json"
+printf '{"opening":' > "$T/torn/charter-fund/data/state.json"
+(cd "$T/torn" && tar -czf "$T/torn.tgz" data charter-fund)
+old="$T/backups/door-data-20000101-000000.tgz"; echo old > "$old"; touch -t 200001010000 "$old"
+before=$(kept)
+out=$(run "$T/empty.tgz"); rc=$?
+[ "$rc" = 1 ] && echo "PASS exit 1 on empty ledger" || { echo "FAIL exit $rc on empty ledger"; echo "$out"; fails=1; }
+grep -q 'FAIL: data/door-ledger.json in the tarball is not valid JSON' "$T/backups/pull.log" && echo "PASS FAIL names the empty ledger" || { echo "FAIL message does not name the empty ledger"; fails=1; }
+[ "$(kept)" = "$before" ] && [ -f "$old" ] && echo "PASS nothing kept and old tarball not rotated" || { echo "FAIL empty ledger kept or old tarball rotated"; fails=1; }
+
+# 5. A torn fund state.json beside a good ledger: exit 1, nothing kept.
+out=$(run "$T/torn.tgz"); rc=$?
+[ "$rc" = 1 ] && echo "PASS exit 1 on torn fund state" || { echo "FAIL exit $rc on torn fund state"; echo "$out"; fails=1; }
+grep -q 'FAIL: charter-fund/data/state.json in the tarball is not valid JSON' "$T/backups/pull.log" && echo "PASS FAIL names the torn fund state" || { echo "FAIL message does not name the torn fund state"; fails=1; }
+[ "$(kept)" = "$before" ] && echo "PASS torn fund state not kept" || { echo "FAIL torn fund state kept"; fails=1; }
+
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED"; exit 1; fi
