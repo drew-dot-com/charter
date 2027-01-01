@@ -187,6 +187,12 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express takes the first of three Content-Types and reads the refused text under it', 400, [
+    ['a body with a byte order mark, application/json three times', 'yes', (now) => post(now, `\ufeff${A}`, { type: [JSON_TYPE, JSON_TYPE, JSON_TYPE] })],
+    ['a body that is not UTF-8, application/json three times', 'yes', (now) => post(now, torn, { type: [JSON_TYPE, JSON_TYPE, JSON_TYPE] })],
+    ['half of a surrogate pair, application/json three times', 'yes', (now) => post(now, '{\"a\":\"\\\\ud800\"}', { type: [JSON_TYPE, JSON_TYPE, JSON_TYPE] })],
+    ['65 arrays, one in another, application/json three times', 'yes', (now) => post(now, '['.repeat(65) + ']'.repeat(65), { type: [JSON_TYPE, JSON_TYPE, JSON_TYPE] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
