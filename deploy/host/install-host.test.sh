@@ -31,4 +31,8 @@ run 'charter-job-python,charter-rattle-home'; expect 'one that needs more says h
 touch "$SCRATCH/no-charter-job-fetch"; run 'charter-job-fetch'; expect 'a build that fails' 1 'build -q --network host -t charter-job-fetch ./jobs/fetch;' 'charter-job-fetch'
 out="$(PATH="$SCRATCH/bin:$PATH" CHARTER_ENV_FILE="$SCRATCH/none" bash "$here/install-host.sh" images 2>&1)"; rc=$?; : > "$SCRATCH/calls"
 expect 'no env file: it says which' 1 '' "no env file $SCRATCH/none.*CHARTER_ENV_FILE"
+
+# The job-bridge gate: only charter-<32 hex> is a job; any other charter-* name is foreign.
+out="$(printf 'charter-0123456789abcdef0123456789abcdef\ncharter-caddy\ncharter-xyz\nredis\n' | bash "$here/install-host.sh" job-bridge-foreign 2>&1)"; rc=$?
+if [ "$rc" = 0 ] && [ "$out" = "$(printf 'charter-caddy\ncharter-xyz\nredis')" ]; then echo "PASS job-bridge-foreign"; else echo "FAIL job-bridge-foreign: exit $rc: $out"; fails=1; fi
 exit "$fails"

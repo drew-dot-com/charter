@@ -25,7 +25,10 @@
 # This is the default-safe form. A host where only Charter's job containers
 # use docker0 should prefer charter-job-egress.service, which forwards
 # nothing at all; the two coexist (every rule here is a DROP, so whichever
-# lands on top, the stricter answer wins).
+# lands on top, the stricter answer wins) — except the upstream-DNS ACCEPT
+# above, which is refused while charter-job-egress is installed: inserted
+# at the top of DOCKER-USER it can land above that unit's DROP and reopen
+# forwarded port 53 to the named resolver.
 #
 # Check first, as with charter-job-egress: these rules bind the whole
 # bridge, not only Charter's containers. `docker network inspect bridge`
@@ -42,6 +45,11 @@ br=${CHARTER_JOB_BRIDGE:-docker0}
 gw=${CHARTER_JOB_GW:-172.17.0.1}
 dns=${CHARTER_JOB_UPSTREAM_DNS:-}
 dns6=${CHARTER_JOB_UPSTREAM_DNS6:-}
+egress_unit=${CHARTER_JOB_EGRESS_UNIT:-/etc/systemd/system/charter-job-egress.service}
+if [ -e "$egress_unit" ] && { [ -n "$dns" ] || [ -n "$dns6" ]; }; then
+  echo "charter-job-net: charter-job-egress is installed, so CHARTER_JOB_UPSTREAM_DNS/DNS6 is refused: its ACCEPT can land above the egress DROP and open forwarded port 53. Unset it (job DNS answers on the gateway), or remove charter-job-egress." >&2
+  exit 1
+fi
 
 # canon <cmd> <chain> <rule>...: each rule as `<cmd> -S <chain>` would print it, in
 # a scratch chain nothing jumps to (so no packet ever sees it), removed after.
@@ -168,8 +176,14 @@ if command -v ip6tables >/dev/null 2>&1; then
   ordered ip6tables INPUT \
     "-i $br -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT" \
     "-i $br -j DROP"
+elif [ -s "${CHARTER_JOB_INET6_FILE:-/proc/net/if_inet6}" ]; then
+  # Fail closed: the host has IPv6 but nothing here can drop it, so jobs
+  # could still connect to a private/metadata IPv6 address. RequiredBy
+  # keeps docker down until ip6tables is installed.
+  echo "charter-job-net: no ip6tables on a host with IPv6, refusing (install ip6tables, or disable IPv6)" >&2
+  exit 1
 else
-  echo "charter-job-net: no ip6tables, IPv6 drops skipped"
+  echo "charter-job-net: no ip6tables and no IPv6, IPv6 drops skipped"
 fi
 
 echo "charter-job-net: $br, gateway $gw, private/metadata egress dropped"

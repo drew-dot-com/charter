@@ -91,8 +91,17 @@ images() {
   [ "$missing" = 0 ] || return 1
   say "the images are all there"
 }
+# job_bridge_foreign: container names on stdin, the ones that are not Charter jobs on stdout.
+# A job is charter-<leaseId> with a 32-hex lease id; any other charter-* name (charter-caddy,
+# a tenant's charter-foo) is foreign, not a job. Also runnable alone, for its test:
+#   printf '%s\n' name... | bash deploy/host/install-host.sh job-bridge-foreign
+job_bridge_foreign() { awk 'NF && $0 !~ /^charter-[0-9a-f]{32}$/'; }
 if [ "${1:-}" = images ]; then
   images "${CHARTER_ENV_FILE:-$HOME/.config/charter/env}"
+  exit
+fi
+if [ "${1:-}" = job-bridge-foreign ]; then
+  job_bridge_foreign
   exit
 fi
 
@@ -209,11 +218,11 @@ case "$runtimes" in *'"runsc"'*) ;; *) die "docker does not list the runsc runti
 # rebinding cannot connect where its guard refused (charter-job-net.sh).
 # Before docker, fail closed (the unit is RequiredBy=docker.service).
 # The rules bind the whole bridge, so refuse to install while a container
-# that is not a Charter job (charter-<leaseId>, src/host/runner.ts) sits on
+# that is not a Charter job (charter-<32-hex leaseId>, src/host/runner.ts) sits on
 # it: it would lose private egress and host access without being asked.
 # Homes live on the charter-home bridge, not here. An empty bridge (a fresh
 # host) passes; move the named containers to their own network and rerun.
-foreign=$(docker network inspect bridge --format '{{range .Containers}}{{.Name}}{{"\n"}}{{end}}' 2>/dev/null | grep -v '^charter-' | grep -v '^$' || true)
+foreign=$(docker network inspect bridge --format '{{range .Containers}}{{.Name}}{{"\n"}}{{end}}' 2>/dev/null | job_bridge_foreign || true)
 [ -z "$foreign" ] || die "docker0 holds non-charter containers ($(echo $foreign | tr '\n' ' ')); the job bridge firewall would cut their private egress and host access. Move them to their own docker network, then rerun."
 jobnet_changed=0
 if put "$here/charter-job-net.sh" /usr/local/bin/charter-job-net.sh 0755; then jobnet_changed=1; fi

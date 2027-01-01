@@ -107,4 +107,19 @@ CHARTER_JOB_BRIDGE=br-test CHARTER_JOB_GW=10.9.0.1 bash "$script" >/dev/null || 
 grep -qxF -- "-A DOCKER-USER -i br-test -d 169.254.0.0/16 -j DROP" "$FAKE/iptables/DOCKER-USER" || { echo "  FAIL: override bridge not used"; fails=$((fails+1)); }
 grep -qxF -- "-A INPUT -i br-test -d 10.9.0.1 -p udp --dport 53 -j ACCEPT" "$FAKE/iptables/INPUT" || { echo "  FAIL: override gateway not used"; fails=$((fails+1)); }
 
+
+echo "upstream DNS is refused while charter-job-egress is installed"
+new; : > "$T/egress.service"
+if CHARTER_JOB_EGRESS_UNIT="$T/egress.service" CHARTER_JOB_UPSTREAM_DNS=192.168.1.53 bash "$script" >/dev/null 2>&1; then echo "  FAIL: upstream DNS accepted beside charter-job-egress"; fails=$((fails+1)); fi
+if CHARTER_JOB_EGRESS_UNIT="$T/egress.service" CHARTER_JOB_UPSTREAM_DNS6=fd00::53 bash "$script" >/dev/null 2>&1; then echo "  FAIL: upstream DNS6 accepted beside charter-job-egress"; fails=$((fails+1)); fi
+CHARTER_JOB_EGRESS_UNIT="$T/egress.service" bash "$script" >/dev/null || { echo "  FAIL: egress without upstream DNS refused"; fails=$((fails+1)); }
+
+echo "missing ip6tables fails closed on an IPv6 host, skips without IPv6"
+new; mkdir -p "$T/bin-no6"
+for c in bash sed grep basename mkdir touch cat mv rm awk; do ln -s "$(command -v "$c")" "$T/bin-no6/$c"; done
+ln -s "$T/bin/fakeipt" "$T/bin-no6/iptables"; printf 'fe80::1 eth0\n' > "$T/if_inet6"
+if PATH="$T/bin-no6" CHARTER_JOB_INET6_FILE="$T/if_inet6" bash "$script" >/dev/null 2>&1; then echo "  FAIL: no ip6tables on IPv6 host exited 0"; fails=$((fails+1)); fi
+: > "$T/if_inet6"
+PATH="$T/bin-no6" CHARTER_JOB_INET6_FILE="$T/if_inet6" bash "$script" >/dev/null || { echo "  FAIL: no ip6tables and no IPv6 refused"; fails=$((fails+1)); }
+
 if [ "$fails" = 0 ]; then echo ok; else echo "$fails failure(s)"; exit 1; fi
