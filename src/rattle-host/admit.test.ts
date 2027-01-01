@@ -187,6 +187,14 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express reads charsets besides utf-8 and utf-16le', 400, [
+    ['charset=utf-7', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-7`] })],
+    ['charset=utf-16, a wide body', 'yes', (now) => post(now, wide, { type: [`${JSON_TYPE}; charset=utf-16`] })],
+    ['charset=utf-16, a byte order mark and a wide body', 'yes', (now) => post(now, Buffer.concat([Buffer.from([0xff, 0xfe]), wide]), { type: [`${JSON_TYPE}; charset=utf-16`] })],
+    ['charset=utf-16be, a wide body the other way round', 'yes', (now) => post(now, Buffer.from(wide).swap16(), { type: [`${JSON_TYPE}; charset=utf-16be`] })],
+    ['charset=utf-32le, a body four bytes to a character', 'yes', (now) => post(now, Buffer.from([0x7b, 0, 0, 0, 0x22, 0, 0, 0, 0x61, 0, 0, 0, 0x22, 0, 0, 0, 0x3a, 0, 0, 0, 0x31, 0, 0, 0, 0x7d, 0, 0, 0]), { type: [`${JSON_TYPE}; charset=utf-32le`] })],
+    ['charset=utf-32be, a body four bytes to a character the other way round', 'yes', (now) => post(now, Buffer.from([0, 0, 0, 0x7b, 0, 0, 0, 0x22, 0, 0, 0, 0x61, 0, 0, 0, 0x22, 0, 0, 0, 0x3a, 0, 0, 0, 0x31, 0, 0, 0, 0x7d]), { type: [`${JSON_TYPE}; charset=utf-32be`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
