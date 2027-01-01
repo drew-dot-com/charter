@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over refused text beside eight Content-Encodings, text/plain first, and answers JSON first 415', 400, [
+    ['a body with a byte order mark, text/plain twice, Content-Encoding: identity eight times, signed as empty', 'yes', (now) => post(now, `\ufeff${A}`, { type: ['Content-Type: text/plain','Content-Type: text/plain','Content-Encoding: identity','Content-Encoding: identity','Content-Encoding: identity','Content-Encoding: identity','Content-Encoding: identity','Content-Encoding: identity','Content-Encoding: identity','Content-Encoding: identity'], signed: { body: '' } })],
+    ['a body that is not UTF-8, application/json twice, Content-Encoding: identity eight times', 415, (now) => post(now, torn, { type: [JSON_TYPE,JSON_TYPE,'Content-Encoding: identity','Content-Encoding: identity','Content-Encoding: identity','Content-Encoding: identity','Content-Encoding: identity','Content-Encoding: identity','Content-Encoding: identity','Content-Encoding: identity'] })],
+    ['a HEAD with text/plain twice and Content-Encoding: GZIP eight times, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Type: text/plain','Content-Type: text/plain','Content-Encoding: GZIP','Content-Encoding: GZIP','Content-Encoding: GZIP','Content-Encoding: GZIP','Content-Encoding: GZIP','Content-Encoding: GZIP','Content-Encoding: GZIP','Content-Encoding: GZIP'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
