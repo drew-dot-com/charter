@@ -58,6 +58,8 @@ export class RealTown extends RealMachine {
     return device !== undefined && this.isMine(device) && !device.clears;
   }
   private homes = new Map<string, string[]>();
+  /** The folders a box is to mount, by name, as they were when it was made. */
+  private binds = new Map<string, string[]>();
   /** What Docker is asked to make for a box that may be made. What it had of ports, names, network and runtime is gone already. */
   protected dressed(rest: Record<string, unknown>, host: Record<string, unknown>): unknown {
     return { ...rest, User: rest.User || '10001:10001', Image: IMAGE, Entrypoint: ['sleep'], Cmd: ['600'], HostConfig: { ...host, NetworkMode: 'none' } };
@@ -78,6 +80,7 @@ export class RealTown extends RealMachine {
       const { HostConfig, ...top } = structuredClone(body as BoxBody) as BoxBody & Record<string, unknown>;
       const mounts = HostConfig.Mounts ?? [];
       this.homes.set(made, mounts.map((m) => m.Source.slice('charter-home-'.length)));
+      this.binds.set(made, (HostConfig.Binds ?? []).map((it) => it.split(':')[0]!));
       const { PortBindings: _, Dns: __, ExtraHosts: ___, Runtime: ____, ...host } = HostConfig;
       const { ExposedPorts: _____, ...rest } = top as Record<string, unknown>;
       this.made.add(made);
@@ -93,6 +96,8 @@ export class RealTown extends RealMachine {
     // It was looked at when the box was made. Its disk is mounted now, so look again, and let no device go until that is done.
     return this.alone(async () => {
       for (const id of this.homes.get(name) ?? []) if (!(await this.isOnOurs(id))) return this.refuse('the device', asked);
+      // As with the device: a folder that was the test's when the box was made may be a link out of it by now, and Docker mounts it now.
+      for (const folder of this.binds.get(name) ?? []) if (!this.isInside(folder)) return this.refuse('the folder', asked);
       return this.send(it);
     });
   }

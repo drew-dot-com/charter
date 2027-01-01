@@ -1,7 +1,7 @@
 // The guard between the tests with real disks and a machine that has disks of others (real-disks.ts), on a stand-in: no Docker, no device.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, truncateSync } from 'node:fs';
+import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, symlinkSync, truncateSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { coreRunsHere } from '../door/test-core.js';
@@ -104,11 +104,26 @@ test('no folder and no file but those of the test', { skip }, async (t) => {
   const { m, ran, passed } = await guarded(t);
   const attach = ['losetup', '--find', '--show', '--nooverlap', '/disk/disk.img'];
   for (const source of ['/home/charter/.local/share/charter/homes/0011223344556677', '/', m.dir, `${m.dir}/../x`]) assert.equal(await m.wrong(create(attach, source)), 'the folder', source);
+  // A link in the folder that points out of it is the folder it points to, as Docker follows it there.
+  const outside = mkdtempSync(join(tmpdir(), 'charter-outside-'));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  symlinkSync(outside, join(m.dir, 'away'));
+  symlinkSync(join(outside, 'not-there'), join(m.dir, 'broken'));
+  symlinkSync(join(m.dir, 'homes'), join(m.dir, 'near'));
+  for (const source of [join(m.dir, 'away'), join(m.dir, 'away', 'disk.img'), join(m.dir, 'broken')]) assert.equal(await m.wrong(create(attach, source)), 'the folder', source);
+  assert.equal(await m.wrong(create(attach, join(m.dir, 'near', A))), null);
+  // Nor may the folder be swapped for such a link between the create and the start, when Docker mounts it.
+  const home = join(m.dir, 'homes', A);
+  assert.equal((await m.pass(create(attach, home))).status, 200);
+  rmSync(home, { recursive: true });
+  symlinkSync(outside, home);
+  assert.deepEqual(await m.pass(start), { status: 500, json: { message: 'the test refuses the folder' } });
+  assert.deepEqual(passed.map(({ path }) => path.split('/').at(-1)!.split('?')[0]), ['create']);
   for (const path of ['/etc/passwd', `${m.dir}/../x`]) await assert.rejects(m.attach(path));
   for (const [method, path] of [['DELETE', '/v1.45/volumes/charter-home-x'], ['POST', '/v1.45/volumes/prune'], ['POST', '/v1.45/containers/prune'], ['DELETE', '/v1.45/containers/charter-00112233445566778899aabbccddeeff?force=1'], ['POST', '/v1.45/containers/charter-caddy/stop']]) {
     assert.equal(await m.wrong({ method: method!, path: path!, body: undefined }), 'the call', path);
   }
-  assert.deepEqual([ran, passed], [[], []]);
+  assert.deepEqual(ran, []);
 });
 
 test('the clean-up lets go of the test\'s own device alone, and says so if one stays', { skip }, async (t) => {

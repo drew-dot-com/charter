@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
-import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readdirSync, rmSync, statSync, truncateSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readdirSync, realpathSync, rmSync, statSync, truncateSync } from 'node:fs';
 import { request } from 'node:http';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { execFileExec, type Exec } from '../exec.js';
 import type { HomeStore } from '../host/homes.js';
@@ -42,6 +42,8 @@ export class RealMachine {
   }
   /** What the containers of the host are to run, by name. */
   private commands = new Map<string, string[]>();
+  /** The folders a container of the host is to mount, by name, as they were when it was made. */
+  private folders = new Map<string, string[]>();
   private count = 0;
   socket = '';
   /** What was refused since it was not of this run. None ever may be. */
@@ -77,7 +79,22 @@ export class RealMachine {
     }
     return out;
   }
-  protected isInside(path: string): boolean { return path.startsWith(`${this.dir}/`) && !path.split('/').includes('..'); }
+  /** Whether this path is in the folder, by where it leads: a link in the folder that points out of it is out of it, as Docker follows it there. What is not there yet counts by the folder it would be in. */
+  protected isInside(path: string): boolean {
+    if (!path.startsWith(`${this.dir}/`) || path.split('/').includes('..')) return false;
+    let at = path;
+    const rest: string[] = [];
+    while (lstatSync(at, { throwIfNoEntry: false }) === undefined) {
+      rest.unshift(basename(at));
+      if (dirname(at) === at) return false;
+      at = dirname(at);
+    }
+    try {
+      return join(realpathSync(at), ...rest).startsWith(`${realpathSync(this.dir)}/`);
+    } catch {
+      return false;
+    }
+  }
   isMine(d: Device): boolean { return this.files().has(`${d.dev} ${d.ino}`); }
 
   /** A program in the image of the disk tools, that goes when it ends. */
@@ -175,7 +192,18 @@ export class RealMachine {
     const [, name, action] = /\/containers\/(?:create\?name=)?(charter-disk-[0-9a-f-]+)(?:\/([a-z]+))?/.exec(asked.path) ?? [];
     if (name !== undefined && asked.path.includes('/create?')) this.commands.set(name, (asked.body as { Cmd: string[] }).Cmd);
     const command = this.commands.get(name ?? '');
-    if (action !== 'start' || command?.[1] !== '-d') return this.send(asked);
+    if (action === 'start') {
+      // The folders were looked at when the container was made. Docker mounts them now, so look again: one may have become a link out of the folder meanwhile.
+      for (const folder of this.folders.get(name ?? '') ?? []) if (!this.isInside(folder)) return this.refuse('the folder', asked);
+    }
+    if (action !== 'start' || command?.[1] !== '-d') {
+      const said = await this.send(asked);
+      if (name !== undefined && asked.path.includes('/create?') && 'status' in said && said.status < 300) {
+        const mounts = (asked.body as { HostConfig: { Mounts: { Source: string }[] } }).HostConfig.Mounts;
+        this.folders.set(name, mounts.filter((m) => m.Source !== '/dev').map((m) => m.Source));
+      }
+      return said;
+    }
     // It was looked at when the container was made. Now it runs, so look again, and let nobody in until it has ended.
     return this.alone(async () => {
       if (!(await this.mayGo(command[2]!))) return this.refuse('the device', asked);
