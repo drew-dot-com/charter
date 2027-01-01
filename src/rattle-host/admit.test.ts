@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over a privacy message (U+009E) in the charset name and refuses one in the value', 400, [
+    ['charset\u009e=utf-8, a privacy message (U+009E) after the name', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset\u009e=utf-8`] })],
+    ['\u009echarset=latin1, a privacy message (U+009E) before the name, still read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; \u009echarset=latin1`] })],
+    ['charset=utf\u009e8, a privacy message (U+009E) inside the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf\u009e8`] })],
+    ['charset=\u009eutf-8, a privacy message (U+009E) before the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=\u009eutf-8`] })],
+    ['charset=utf-8\u009e, a privacy message (U+009E) after the value, read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8\u009e`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
