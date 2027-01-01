@@ -126,6 +126,10 @@ export type HoursPaidIn = (leaseId: string, from: number, to: number) => number;
  */
 export function paidHoursBetween(leases: DoorLease[], homeId: string, payer: string, from: number, to: number, paidIn: HoursPaidIn = () => 0): number {
   let ms = 0;
+  // The stretches of the window a lease's paid time covers. Two leases of one home can cover the same
+  // stretch (one ends early, the next opens over the time the first had bought), and an hour of the
+  // period the home was paid for is one hour however many leases covered it, so they are merged.
+  const stretches: Array<[number, number]> = [];
   for (const l of leases) {
     if (l.homeId !== homeId || l.payer?.toLowerCase() !== payer) continue;
     const intervalMs = l.offer.intervalSeconds * 1000;
@@ -134,9 +138,21 @@ export function paidHoursBetween(leases: DoorLease[], homeId: string, payer: str
       ms += Math.min(bought, paidIn(l.leaseId, from, to) * intervalMs);
       continue;
     }
+    const start = Math.max(l.createdAt, from);
     const end = Math.min(l.paidThrough ?? l.createdAt + bought, to);
-    ms += Math.min(bought, Math.max(0, end - Math.max(l.createdAt, from)));
+    const covered = Math.min(bought, Math.max(0, end - start));
+    if (covered > 0) stretches.push([start, start + covered]);
   }
+  stretches.sort((a, b) => a[0] - b[0]);
+  let open: [number, number] | undefined;
+  for (const s of stretches) {
+    if (open && s[0] <= open[1]) open[1] = Math.max(open[1], s[1]);
+    else {
+      if (open) ms += open[1] - open[0];
+      open = [...s];
+    }
+  }
+  if (open) ms += open[1] - open[0];
   return Math.floor(Math.min(ms, Math.max(0, to - from)) / HOUR_MS);
 }
 

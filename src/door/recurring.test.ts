@@ -100,6 +100,22 @@ test('paidHoursBetween counts only this home, this payer, and time inside the pe
   assert.equal(hours([leaseOf({ ticksPaidByRenter: 30 })]), 30);
 });
 
+test('paidHoursBetween: overlapping leases of one home count their shared hours once', () => {
+  const end = START + 7 * DAY;
+  const hours = (ls: DoorLease[], to = end) => paidHoursBetween(ls, home(1), w(1), START, to);
+  // Two leases paid for the same first three days, then nothing: the home was paid for 72 of the
+  // period's hours, not 144, however many leases covered them.
+  const a = leaseOf({ ticksPaidByRenter: 72, paidThrough: START + 72 * HOUR });
+  const b = leaseOf({ leaseId: lease32(2), ticksPaidByRenter: 72, paidThrough: START + 72 * HOUR });
+  assert.equal(hours([a, b], START + 6 * DAY), 72);
+  // A partial overlap counts the union: 0-72 and 48-120 is 120 hours.
+  const c = leaseOf({ leaseId: lease32(3), createdAt: START + 48 * HOUR, ticksPaidByRenter: 72, paidThrough: START + 120 * HOUR });
+  assert.equal(hours([a, c]), 120);
+  // One lease inside another adds nothing.
+  const d = leaseOf({ leaseId: lease32(4), createdAt: START + 10 * HOUR, ticksPaidByRenter: 20, paidThrough: START + 30 * HOUR });
+  assert.equal(hours([a, d]), 72);
+});
+
 test('paidHoursBetween: a home that slept counts the hours paid in the period, not the hours they lasted', () => {
   const end = START + 7 * DAY;
   // 140 hours used before the week; the last 12 paid hours carry it asleep through all 168 hours of it.
