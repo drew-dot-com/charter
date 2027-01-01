@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over a partial line forward (U+008B) in the charset name and refuses one in the value', 400, [
+    ['charset\u008b=utf-8, a partial line forward (U+008B) after the name', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset\u008b=utf-8`] })],
+    ['\u008bcharset=latin1, a partial line forward (U+008B) before the name, still read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; \u008bcharset=latin1`] })],
+    ['charset=utf\u008b8, a partial line forward (U+008B) inside the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf\u008b8`] })],
+    ['charset=\u008butf-8, a partial line forward (U+008B) before the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=\u008butf-8`] })],
+    ['charset=utf-8\u008b, a partial line forward (U+008B) after the value, read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8\u008b`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
