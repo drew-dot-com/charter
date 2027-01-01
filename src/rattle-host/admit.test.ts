@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over a high octet preset (U+0081) in the charset name and refuses one in the value', 400, [
+    ['charset\u0081=utf-8, a high octet preset (U+0081) after the name', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset\u0081=utf-8`] })],
+    ['\u0081charset=latin1, a high octet preset (U+0081) before the name, still read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; \u0081charset=latin1`] })],
+    ['charset=utf\u00818, a high octet preset (U+0081) inside the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf\u00818`] })],
+    ['charset=\u0081utf-8, a high octet preset (U+0081) before the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=\u0081utf-8`] })],
+    ['charset=utf-8\u0081, a high octet preset (U+0081) after the value, read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8\u0081`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
