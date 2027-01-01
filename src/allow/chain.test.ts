@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { describe, it } from 'node:test';
 import { generatePrivateKey } from 'viem/accounts';
+import { decodeFunctionData, encodeAbiParameters, encodeFunctionResult, multicall3Abi, parseAbiParameters, toFunctionSelector, type Hex } from 'viem';
 import { baseChain, NotSent } from './chain.js';
 
 const TEST_KEY = generatePrivateKey();
@@ -265,3 +266,49 @@ for (const [label, status] of [
     );
   });
 }
+
+/** A pull whose period, at the block it is mined in, is not the one read before it was sent. `fails`: how often that block cannot be read. */
+async function pullAcrossTheChange(fails: number) {
+  const hash = `0x${'44'.repeat(32)}`;
+  const A = '0x4444444444444444444444444444444444444444';
+  const p = { signature: '0xabcdef', chainId: 8453, permission: { account: A, spender: A, token: A, allowance: '5208000', period: 2_592_000, start: 1000, end: 281474976710655, salt: '0x01', extraData: '0x' } };
+  const PERIOD_OF = toFunctionSelector('getCurrentPeriod((address,address,address,uint160,uint48,uint48,uint48,uint256,bytes))');
+  const IS_VALID = toFunctionSelector('isValid((address,address,address,uint160,uint48,uint48,uint48,uint256,bytes))');
+  const period = (start: number, spend: bigint): Hex => encodeAbiParameters(parseAbiParameters('uint48, uint48, uint160'), [start, start + 2_592_000 - 1, spend]);
+  const asked: unknown[] = [];
+  let out: unknown;
+  await withMockRpc(
+    (method, params) => {
+      if (method === 'eth_sendRawTransaction') return { result: hash };
+      if (method === 'eth_getTransactionReceipt') return { result: { transactionHash: hash, blockNumber: '0x101', status: '0x1', logs: [] } };
+      if (method !== 'eth_call') return defaultPrepare(method);
+      const data = (params[0] as { data: Hex }).data;
+      if (data.startsWith(PERIOD_OF)) {
+        asked.push(params[1]);
+        if (asked.length <= fails) return { error: { code: -32000, message: 'header not found' } };
+        return { result: period(1000 + 2_592_000, 168_000n) };
+      }
+      const calls = decodeFunctionData({ abi: multicall3Abi, data }).args![0] as readonly { callData: Hex }[];
+      const answer = (d: Hex): Hex => (d.startsWith(PERIOD_OF) ? period(1000, 0n) : encodeAbiParameters(parseAbiParameters('bool'), [d.startsWith(IS_VALID)]));
+      return { result: encodeFunctionResult({ abi: multicall3Abi, functionName: 'aggregate3', result: calls.map((c) => ({ success: true, returnData: answer(c.callData) })) }) };
+    },
+    async (rpcUrl) => {
+      out = await baseChain({ key: TEST_KEY, rpcUrl }).pull(p, 168_000n).catch((e: unknown) => e);
+    },
+  );
+  return { out, asked, hash };
+}
+
+it('a pull says the period of the block it was mined in, also when that block is there only at the second try', async () => {
+  const { out, asked, hash } = await pullAcrossTheChange(1);
+  assert.deepEqual(out, { tx: hash, periodEndsAt: (1000 + 2 * 2_592_000) * 1000 });
+  assert.deepEqual(asked, ['0x101', '0x101']);
+});
+
+it('a pull whose block cannot be read is one without an answer, not one that was never sent', async () => {
+  const { out, asked } = await pullAcrossTheChange(99);
+  assert(out instanceof Error && !(out instanceof NotSent));
+  assert.match(out.message, /mined, but its period could not be read at block 257/);
+  assert(!out.message.includes('secret-provider-key'));
+  assert.equal(asked.length, 3);
+});

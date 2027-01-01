@@ -1268,6 +1268,13 @@ address: send ETH on Base to that address. About 0.0005 ETH lasts on the order o
   resumes by itself if the price comes back down; otherwise the agent asks for a new link at the new price.
 - `pull`: a pull would not go through for a reason the biller does not know (an unreadable revert). An
   approved allowance stays approved and is tried every cycle; stop it if it never clears.
+- `behind`: for 10 minutes the chain has been read from before what the biller has on record for that allowance (its
+  period ends earlier, or a revoke that was mined does not show). Nothing is pulled, paid or refunded for it until the
+  readings catch up, and it then goes on by itself. Check that the Base RPC node is at the newest block and that the
+  box's clock is right (`timedatectl`). If both are right and it stays: stop the container, copy `data/state.json`
+  aside, and compare the entry's `periodPulled.periodEndsAt` with the period's end on chain. If the recorded one is
+  later and the entry has no `pullInFlight`, delete `periodPulled` and start again: what the period shows by then is
+  taken as booked.
 - `tick`, `open`: a tick or re-open got no answer and its lease cannot be read. It is kept for an hour (or
   until an end is pending), then booked as spent: the person bears at most that one tick.
 - `allowance`: one allowance could not be acted on this cycle; the message names it. "carries the same

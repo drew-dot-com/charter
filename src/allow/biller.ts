@@ -29,11 +29,18 @@ export const BACKOFF_MS = 5 * 60_000;
  * renew loop) is tried again next cycle; it is a problem only once the lease has stayed busy this long.
  */
 export const BUSY_PROBLEM_MS = 10 * 60_000;
+/**
+ * A reading of the chain older than the one booked last is waited out, and is a problem only once readings have been
+ * behind this long. A node that is behind catches up within seconds, so a minute's cycle or two says nothing; a tick is
+ * due half an hour before its home closes, so an alert after this still leaves time to act.
+ */
+export const BEHIND_PROBLEM_MS = 10 * 60_000;
 /** A pull with no answer whose spend the chain does not show yet is waited for this long, then dropped. */
 export const PULL_SETTLE_MS = 10 * 60_000;
 /**
- * No pull starts this close to the end of the permission's period, so a pull never lands in a period other
- * than the one it was booked to (a pull's receipt wait is 2 minutes).
+ * No pull starts this close to the end of the permission's period, so a pull lands in the period it was sent in
+ * unless it takes very long (a pull's receipt wait is 2 minutes) or the clock is wrong. It is booked to the period of
+ * its block either way.
  */
 export const PERIOD_EDGE_MS = 5 * 60_000;
 /** The longest the biller goes without reading a running lease. */
@@ -178,6 +185,9 @@ interface Home { leaseId: string | null; offerId: string | null; hostKnown: bool
 
 type Status = Awaited<ReturnType<Chain['status']>>;
 
+/** The status is from a period of the chain. Before the permission's start and past its end it is not (chain.ts). */
+const inPeriod = (st: Status): boolean => !st.notYet && !st.isExpired;
+
 /** One allowance's turn in a pass. */
 class One {
   private readonly t: number;
@@ -235,6 +245,12 @@ class One {
       if (e instanceof Unencodable) return this.unusable(errText(e));
       throw e;
     }
+    if (inPeriod(st)) {
+      this.dropClockRecord(st);
+      if (this.older(st.periodEndsAt)) return this.behind();
+    }
+    // With an end decided, `finish` says when the readings have caught up: its own may still be behind.
+    if (!this.e.ending) this.caughtUp();
     this.settlePull(st);
     if (this.e.pullInFlight) {
       if (st.isExpired) {
@@ -335,6 +351,44 @@ class One {
     return { lease, body: r.body };
   }
 
+  // ---- readings of the chain ----
+
+  /** A period that ends at `periodEndsAt` is before the last one on record: the reading is older than one already booked. So is one that is no time. */
+  private older(periodEndsAt: number): boolean {
+    return !(periodEndsAt >= Math.max(this.e.periodPulled?.periodEndsAt ?? 0, this.e.pullInFlight?.periodEndsAt ?? 0));
+  }
+
+  /** The chain was read from before what is on record: nothing more this cycle. A problem only once it lasts. */
+  private behind(): void {
+    const since = saneAt(this.e.behindSince, this.t);
+    if (since !== this.e.behindSince) {
+      this.e.behindSince = since;
+      this.save();
+    }
+    if (this.t - since < BEHIND_PROBLEM_MS) return;
+    this.problem(
+      'behind',
+      `allowance ${this.id}: for ${Math.round((this.t - since) / 60_000)} minutes the chain has been read from before what is on record; nothing is pulled, paid or refunded until it catches up. Drew: check that the Base RPC node is at the newest block and that this machine's clock is right (docs/ops.md, Allowances).`,
+    );
+  }
+
+  private caughtUp(): void {
+    if (this.e.behindSince === undefined) return;
+    delete this.e.behindSince;
+    this.save();
+  }
+
+  /**
+   * A record of the permission's own start or end with nothing booked may come from the clock, not from a period of the
+   * chain (state files before `behindSince`). No reading can be compared with that, so it is dropped: `book` then takes
+   * what the period shows as booked already.
+   */
+  private dropClockRecord(st: Status): void {
+    const pp = this.e.periodPulled;
+    const { start, end } = this.p.permission;
+    if (pp && pp.micro === '0' && pp.periodEndsAt !== st.periodEndsAt && (pp.periodEndsAt === start * 1000 || pp.periodEndsAt === end * 1000)) delete this.e.periodPulled;
+  }
+
   // ---- money held ----
 
   /** Takes a paid tick or open out of the credit. */
@@ -346,7 +400,8 @@ class One {
 
   /**
    * Books every pull the chain shows: any spend this period above what was booked is a pull that landed
-   * unbooked (its answer lost, or given up and landed later), and goes to credit.
+   * unbooked (its answer lost, or given up and landed later), and goes to credit. Only for a status that is `inPeriod`
+   * and not `older`: a period that differs from the one on record is then a later one, of which nothing is booked yet.
    */
   private book(st: Status): void {
     const e = this.e;
@@ -367,11 +422,11 @@ class One {
   private settlePull(st: Status): void {
     const e = this.e;
     const f = e.pullInFlight;
-    // Past the permission's end, status reports a period spend of 0 landed or not (chain.ts), so a lost
+    // Outside the permission's time, status reports a period spend of 0 landed or not (chain.ts), so a lost
     // pull can neither be booked nor given up from it: keep the record, and `run` holds the end with it.
     // Ending here would refund the credit without the pull and leave the hand edit the alert asks for
     // nothing to act on, the allowance already ended.
-    if (f && st.isExpired) return;
+    if (!inPeriod(st)) return;
     this.book(st);
     if (!f) return;
 
@@ -525,8 +580,13 @@ class One {
       // shows was spent is booked, so the refund is exactly what left the account and was not paid out.
       await this.d.chain.revoke(this.p);
       closed = true;
-      this.book(await this.d.chain.status(this.p));
+      const after = await this.d.chain.status(this.p);
+      // From before the revoke, or before what is on record: it may not show every pull. The end is recorded, so the
+      // next cycle goes on from here.
+      if (!after.isRevoked || (inPeriod(after) && this.older(after.periodEndsAt))) return this.behind();
+      if (inPeriod(after)) this.book(after);
     }
+    this.caughtUp();
     const question = { credit: this.credit, closed, sent: this.e.refundInFlight !== undefined };
     const ours = refundVerdict(question);
     if ('refund' in ours) {
@@ -734,8 +794,9 @@ class One {
     this.e.periodSpentSeen = st.periodSpentMicro.toString();
     this.save();
     let tx: string;
+    let periodEndsAt: number;
     try {
-      ({ tx } = await this.d.chain.pull(this.p, need));
+      ({ tx, periodEndsAt } = await this.d.chain.pull(this.p, need));
     } catch (e) {
       if (e instanceof NotSent) {
         delete this.e.pullInFlight;
@@ -745,17 +806,20 @@ class One {
       }
       throw new Error(`a pull of ${need} micro-USDC got no answer (${errText(e)}); the period's spend settles it next cycle`);
     }
+    // The period of a pull is that of its block. One before the period on record cannot be booked: the next reading settles it.
+    if (this.older(periodEndsAt)) throw new Error(`a pull of ${need} micro-USDC was mined in a period before the one on record; the period's spend settles it next cycle`);
     this.e.creditMicro = (credit + need).toString();
-    if (this.e.periodPulled?.periodEndsAt === st.periodEndsAt) this.e.periodPulled.micro = (BigInt(this.e.periodPulled.micro) + need).toString();
-    else this.e.periodPulled = { periodEndsAt: st.periodEndsAt, micro: (st.periodSpentMicro + need).toString() };
+    // `settlePull` booked the period of `st` this cycle, so a period that differs is a later one with nothing booked yet.
+    const before = this.e.periodPulled?.periodEndsAt === periodEndsAt ? BigInt(this.e.periodPulled.micro) : 0n;
+    this.e.periodPulled = { periodEndsAt, micro: (before + need).toString() };
     delete this.e.pullInFlight;
     delete this.e.periodSpentSeen;
     this.save();
     await this.post({
       state: 'active',
       lastPullTx: tx,
-      remainingMicro: (st.remainingMicro - need).toString(),
-      periodEndsAt: st.periodEndsAt,
+      remainingMicro: ((periodEndsAt === st.periodEndsAt ? st.remainingMicro : BigInt(this.p.permission.allowance)) - need).toString(),
+      periodEndsAt,
       creditMicro: this.e.creditMicro,
     });
     return true;
