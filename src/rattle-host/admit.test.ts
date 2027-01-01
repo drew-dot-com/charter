@@ -4,7 +4,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { connect, type AddressInfo, type Socket } from 'node:net';
-import { gzipSync } from 'node:zlib';
+import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import express from 'express';
 import type { LocalAccount } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -186,6 +186,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=utf-16le', 'yes', (now) => post(now, wide, { type: [`${JSON_TYPE}; charset=utf-16le`] })],
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
+  ]],
+  ['Express answers three different Content-Encodings with zstd among them 415, and passes over them on a HEAD', 400, [
+    ['a deflated body, charset=latin1 twice, Content-Encoding: deflate, br and gzip', 415, async (now) => ({ ...await post(now, A, { type: ['Content-Type: application/json; charset=latin1','Content-Type: application/json; charset=latin1','Content-Encoding: deflate','Content-Encoding: br','Content-Encoding: gzip'] }), body: deflateSync(A) })],
+    ['a brotli body, charset=utf-16le twice, Content-Encoding: br, deflate and zstd', 415, async (now) => ({ ...await post(now, wide, { type: ['Content-Type: application/json; charset=utf-16le','Content-Type: application/json; charset=utf-16le','Content-Encoding: br','Content-Encoding: deflate','Content-Encoding: zstd'] }), body: brotliCompressSync(wide) })],
+    ['a HEAD with text/plain twice and Content-Encoding: zstd, br and gzip, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Type: text/plain','Content-Type: text/plain','Content-Encoding: zstd','Content-Encoding: br','Content-Encoding: gzip'] })],
   ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
