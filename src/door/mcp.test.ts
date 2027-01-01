@@ -159,6 +159,23 @@ test('charter_lease reads a lease the door knows, with a finished job\'s output 
   }
 });
 
+test('charter_lease keeps the lease when only its output part fails', async () => {
+  const done: Lease = { leaseId: LEASE, state: 'done', createdAt: 1_000, paidIntervals: 1, paidThrough: 31_000, outputParts: 1 } as Lease;
+  const d = await start({}, host({ status: async () => done, outputPart: async () => { throw new Error('host gone'); } }));
+  try {
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
+    const c = await d.client();
+    const r = await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } });
+    assert.equal(isError(r), false, textOf(r));
+    const body = JSON.parse(textOf(r));
+    assert.equal(body.lease.state, 'done');
+    assert.match(body.outputError, /output part 0/);
+    assert.match(body.next, /charter_lease again/);
+  } finally {
+    await d.close();
+  }
+});
+
 test('charter_lease repeats only a home way in that checks out, never a host-sent one that does not', async () => {
   const onion = `${'a'.repeat(56)}.anyone`;
   const bad = {

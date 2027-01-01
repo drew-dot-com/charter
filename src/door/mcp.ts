@@ -234,7 +234,14 @@ function serverFor(door: Door, receipts: boolean): McpServer {
         const finished = l.state === 'done' || l.state === 'closed';
         const access = cleanAccess(l.access);
         const lease = { ...l, ...(access === undefined ? {} : { access }) };
-        return { ...r.body, lease, ...(finished && parts > 0 ? { output: await outputOf(door, leaseId, parts) } : {}) };
+        if (!finished || parts === 0) return { ...r.body, lease };
+        try {
+          return { ...r.body, lease, output: await outputOf(door, leaseId, parts) };
+        } catch (e) {
+          // The lease read succeeded; only its output did not (a part rate-limited or gone).
+          // Keep the lease, as the local server does, so the caller can retry the free read.
+          return { ...r.body, lease, outputError: (e as Error).message, next: 'Call charter_lease again; it costs nothing.' };
+        }
       }),
   );
 
