@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express joins seven Content-Encodings sent before seven Content-Types and answers 415 beside JSON, passing over them beside text/plain', 400, [
+    ['Content-Encoding: gzip, deflate, br, zstd, identity, x and y, then application/json seven times over a gzipped body', 415, async (now) => ({ ...await post(now, A, { type: ['Content-Encoding: gzip','Content-Encoding: deflate','Content-Encoding: br','Content-Encoding: zstd','Content-Encoding: identity','Content-Encoding: x','Content-Encoding: y',JSON_TYPE,JSON_TYPE,JSON_TYPE,JSON_TYPE,JSON_TYPE,JSON_TYPE,JSON_TYPE] }), body: gzipSync(A) })],
+    ['Content-Encoding: identity seven times, then text/plain seven times, signed as empty', 'yes', (now) => post(now, A, { type: ['Content-Encoding: identity','Content-Encoding: identity','Content-Encoding: identity','Content-Encoding: identity','Content-Encoding: identity','Content-Encoding: identity','Content-Encoding: identity','Content-Type: text/plain','Content-Type: text/plain','Content-Type: text/plain','Content-Type: text/plain','Content-Type: text/plain','Content-Type: text/plain','Content-Type: text/plain'], signed: { body: '' } })],
+    ['a HEAD with an unknown Content-Encoding seven times, then charset=utf-16le seven times, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Encoding: X','Content-Encoding: X','Content-Encoding: X','Content-Encoding: X','Content-Encoding: X','Content-Encoding: X','Content-Encoding: X','Content-Type: application/json; charset=utf-16le','Content-Type: application/json; charset=utf-16le','Content-Type: application/json; charset=utf-16le','Content-Type: application/json; charset=utf-16le','Content-Type: application/json; charset=utf-16le','Content-Type: application/json; charset=utf-16le','Content-Type: application/json; charset=utf-16le'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
