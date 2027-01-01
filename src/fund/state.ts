@@ -53,8 +53,12 @@ export interface FundGrant {
    * cannot see. Nothing more is paid for this grant until Drew stops it.
    */
   openUnknown?: number;
-  /** A tick sent whose answer never came: counted once the host's paidIntervals passes `index`. */
-  inflight?: { leaseId: string; index: number; price: string };
+  /**
+   * A tick sent whose answer never came: counted once the host's paidIntervals passes `index`. `at` is when it
+   * was sent (epoch ms); while it may still land the marker is kept, as the allowance biller keeps its own.
+   * Absent in a state file written before `at` existed: the wait then runs from first sight.
+   */
+  inflight?: { leaseId: string; index: number; price: string; at?: number };
   /**
    * A tick answered with an error the door may have given after it paid the host (a 5xx such as a host send
    * timeout, a 402 settlement failure): the host may count the hour though the fund's payment did not settle.
@@ -114,7 +118,7 @@ function check(s: unknown): string | undefined {
     if (o !== undefined && !(isObj(o) && typeof o.offerId === 'string' && typeof o.at === 'number' && Number.isFinite(o.at))) return `grant ${id} opening`;
     if (g.offerId !== undefined && typeof g.offerId !== 'string') return `grant ${id} offerId`;
     const f = g.inflight;
-    if (f !== undefined && !(isObj(f) && typeof f.leaseId === 'string' && isCount(f.index) && typeof f.price === 'string' && /^\d+$/.test(f.price))) return `grant ${id} inflight`;
+    if (f !== undefined && !(isObj(f) && typeof f.leaseId === 'string' && isCount(f.index) && typeof f.price === 'string' && /^\d+$/.test(f.price) && isTime(f.at))) return `grant ${id} inflight`;
     const h = g.hostPaid;
     if (h !== undefined && !(isObj(h) && typeof h.leaseId === 'string' && isCount(h.index))) return `grant ${id} hostPaid`;
     const d = g.daySpend;

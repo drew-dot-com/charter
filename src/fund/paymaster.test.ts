@@ -722,6 +722,36 @@ test('a tick whose answer never came is counted once the host shows it, never pa
   assert.equal(r.door.lease(leaseId).paidIntervals, 2, 'not paid twice');
 });
 
+test('a tick with no answer is not re-sent while it may still land, and is paid once the window ends', async () => {
+  const r = rig();
+  const { id, leaseId } = await opened(r);
+  r.door.onPay = (path) => {
+    if (!path.endsWith('/ticks')) return undefined;
+    // sent, but the host has not counted it yet and the answer is lost
+    throw new Error('timeout');
+  };
+  r.clock.t += HOUR / 2;
+  await r.run();
+  const sentAt = r.clock.t;
+  assert.equal(r.state.grants[id]!.fundTicks, 1);
+  assert.equal(r.state.grants[id]!.inflight?.at, sentAt, 'the send time is kept with the marker');
+  const pays = r.door.pays.length;
+  r.door.onPay = undefined;
+  // the 5-minute backoff ends before the 6-minute land window: read, keep the marker, send nothing
+  r.clock.t += 5 * 60_000;
+  await r.run();
+  assert.equal(r.door.pays.length, pays, 'no second send while the first may still land');
+  assert.ok(r.state.grants[id]!.inflight, 'the marker is kept');
+  assert.equal(r.state.grants[id]!.fundTicks, 1);
+  assert.equal(r.state.grants[id]!.renewedByGrantee ?? false, false);
+  // the window ends with the host still not counting it: it never landed, so the tick is paid now
+  r.clock.t += 60_000;
+  await r.run();
+  assert.equal(r.state.grants[id]!.inflight, undefined);
+  assert.equal(r.state.grants[id]!.fundTicks, 2);
+  assert.equal(r.door.lease(leaseId).paidIntervals, 2);
+});
+
 for (const [status, error] of [[502, 'host send timed out'], [402, 'settlement_failed'], [503, 'retry_later']] as const) {
   test(`a tick answered ${status} ${error} that the host counted is the door's hour, never the grantee's`, async () => {
     const r = rig();

@@ -16,6 +16,13 @@ export const GRANT_HOURS = 720;
 export const MAX_TICK_MICRO = 20_000n;
 /** After a refused open or tick, the grant is left alone this long. */
 export const BACKOFF_MS = 5 * 60_000;
+/**
+ * How long a tick with no answer may still land, as the allowance biller's IN_FLIGHT_LAND_MS: the door sends
+ * the host nothing later than 285 s after the payment was signed and waits at most 60 s for its answer. A lease
+ * that reads as not counted before this has not settled the tick either way, so its marker is kept and nothing
+ * more is sent for the grant; after it the tick never landed and the marker is dropped unbooked.
+ */
+export const IN_FLIGHT_LAND_MS = 6 * 60_000;
 /** An approved grant that waited this long for a slot expires. */
 export const WAIT_MS = 45 * 86_400_000;
 /** After hour 720 the lease is read this long, only to see whether the grantee renews. */
@@ -35,6 +42,10 @@ const isCount = (x: unknown): x is number => typeof x === 'number' && Number.isS
 const errText = (e: unknown): string => String((e as Error)?.message ?? e).slice(0, 200);
 const errOf = (a: Answer): string => (isObj(a.body) && typeof a.body.error === 'string' ? a.body.error.slice(0, 64) : 'no error field');
 const short = (id: string): string => id.slice(0, 8);
+/** A sent-at that can be waited from: a missing, invalid or future one (a state file from before `at`, a clock
+ * stepped back) waits from first sight, never for as long as it lies ahead and never not at all. */
+const saneAt = (at: number | undefined, now: number): number =>
+  typeof at === 'number' && Number.isFinite(at) && at > 0 && at <= now ? at : now;
 
 // ---- the pure checks ----
 
@@ -737,9 +748,23 @@ class Pass {
     }
     const paid = lease.paidIntervals;
 
-    // A tick sent last time whose answer never came: the host's count says whether it was paid.
+    // A tick sent last time whose answer never came: the host's count says whether it was paid. A count that
+    // has not passed it yet settles nothing while the tick may still land (IN_FLIGHT_LAND_MS from when it was
+    // sent, not from this pass's start: a pass that judged and tended others first can send minutes in, and a
+    // restart reads with no backoff at all). Dropping the marker then and re-sending the same index leaves the
+    // hour the first send paid uncounted when it lands, read as the grantee paying. Keep the marker, read
+    // again when the window ends, and send nothing more for this grant meanwhile.
     if (g.inflight) {
       const f = g.inflight;
+      if (f.leaseId === leaseId && paid <= f.index) {
+        const at = saneAt(f.at, this.t);
+        if (this.t - at < IN_FLIGHT_LAND_MS) {
+          f.at = at;
+          g.nextReadAt = at + IN_FLIGHT_LAND_MS;
+          this.d.save();
+          return;
+        }
+      }
       delete g.inflight;
       if (f.leaseId === leaseId && paid > f.index) await this.counted(g, BigInt(f.price), {});
       else this.d.save();
@@ -809,7 +834,7 @@ class Pass {
   private async payTick(g: FundGrant, leaseId: string, index: number, offer: Offer): Promise<void> {
     if (!this.mayPay(g)) return;
     // Saved before the request: if the answer is lost, the next read of the host's count settles it.
-    g.inflight = { leaseId, index, price: offer.tick.toString() };
+    g.inflight = { leaseId, index, price: offer.tick.toString(), at: this.d.now() };
     this.d.save();
     let a: Answer;
     try {
