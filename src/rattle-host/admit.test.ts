@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over a set transmit state (U+0093) in the charset name and refuses one in the value', 400, [
+    ['charset\u0093=utf-8, a set transmit state (U+0093) after the name', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset\u0093=utf-8`] })],
+    ['\u0093charset=latin1, a set transmit state (U+0093) before the name, still read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; \u0093charset=latin1`] })],
+    ['charset=utf\u00938, a set transmit state (U+0093) inside the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf\u00938`] })],
+    ['charset=\u0093utf-8, a set transmit state (U+0093) before the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=\u0093utf-8`] })],
+    ['charset=utf-8\u0093, a set transmit state (U+0093) after the value, read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8\u0093`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
