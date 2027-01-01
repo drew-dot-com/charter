@@ -15,7 +15,12 @@ const n = (l: Line, k: string): bigint => BigInt(l[k]!);
 const rule = asked.map((l) => answerText(tickVoucher({ price: n(l, 'price'), amount: n(l, 'amount'), start: n(l, 'start'), charged: n(l, 'charged'), unanswered: n(l, 'unanswered') })));
 const skip = coreRunsHere();
 const input = asked.map((l, i) => `1 ${i} ${l.price} ${l.amount} ${l.start} ${l.charged} ${l.unanswered}\n`).join('');
-const core = skip ? undefined : spawnSync(CORE_PROGRAM, [], { input, env: {}, encoding: 'latin1' }).stdout.split('\n');
+// One answer line per question asked, so size the buffer to the log: the 1 MiB default
+// kills charter-core (ENOBUFS) part-way through a grown log and every remaining
+// question is then reported as differing.
+const askedCore = skip ? undefined : spawnSync(CORE_PROGRAM, [], { input, env: {}, encoding: 'latin1', maxBuffer: asked.length * 128 + 65536 });
+if (askedCore?.error) { console.log(`charter-core could not be run: ${askedCore.error.message}`); process.exit(1); }
+const core = askedCore?.stdout.split('\n');
 let wrong = 0;
 asked.forEach((l, i) => {
   if (rule[i] === l.door && (l.core === undefined || l.core === l.door) && (!core || core[i] === `1 ${i} ${rule[i]}`)) return;
