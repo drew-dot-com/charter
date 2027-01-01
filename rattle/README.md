@@ -594,6 +594,7 @@ The TypeScript host has no limit of connections, so there slow strangers keep no
 |---|---|---|
 | Any `Content-Encoding`, also on a GET | Unpacked, or passed over | 400 |
 | `Content-Type` twice | The first counts | 400 |
+| Application/json repeated with the Content-Encoding three times in other places | As the cases say | 400 |
 | A POST with no `Content-Type`, or another than `application/json` | The body is not read, and the hash is that of the empty text | 400 |
 | Another `charset` than `utf-8`, or another parameter of the type | Read, or 415 | 400 |
 | A POST with no body | Read as `{}` | 400 |
