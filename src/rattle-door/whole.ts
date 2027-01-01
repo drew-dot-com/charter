@@ -47,7 +47,7 @@ export function begin(program: string, args: string[], env: Record<string, strin
   const signal = (how: 'SIGTERM' | 'SIGKILL'): void => {
     if (program !== 'strace') return void child.kill(how);
     try {
-      for (const pid of readFileSync(`/proc/${child.pid}/task/${child.pid}/children`, 'utf8').trim().split(' ')) process.kill(Number(pid), how);
+      for (const pid of readFileSync(`/proc/${child.pid}/task/${child.pid}/children`, 'utf8').trim().split(' ').filter(Boolean)) process.kill(Number(pid), how);
     } catch {
       // It has ended.
     }
