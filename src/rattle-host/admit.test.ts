@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['JSON.parse takes half of a surrogate pair in a key and in an array too', 400, [
+    ['the second half of a surrogate pair alone', 'yes', (now) => post(now, '{"a":"\\udc00"}')],
+    ['half of a surrogate pair in a key', 'yes', (now) => post(now, '{"\\ud800":1}')],
+    ['a surrogate pair the wrong way round', 'yes', (now) => post(now, '{"a":"\\udc00\\ud800"}')],
+    ['half of a surrogate pair in an array', 'yes', (now) => post(now, '["\\ud800"]')],
+    ['half of a surrogate pair inside a string', 'yes', (now) => post(now, '{"a":"x\\udfffy"}')],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
