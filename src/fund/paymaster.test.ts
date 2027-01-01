@@ -454,6 +454,32 @@ test('a timed-out open is retried on the same offer only', async () => {
   assert.equal(r.state.grants[id]!.opening, undefined, 'a 200 clears the marker');
 });
 
+test('a first open answered settlement_failed or 502 keeps its marker and retries the same offer only', async () => {
+  for (const answer of [{ status: 402, body: { error: 'settlement_failed' } }, { status: 502, body: { error: 'bad_host_answer' } }]) {
+    const r = rig();
+    r.door.offers = [freeOffer('hostpub:offer1', 1), freeOffer(B, 1)];
+    let fail = true;
+    r.door.onPay = (path, json) => {
+      if (path !== '/v1/rent' || !fail) return undefined;
+      // the door opened the home on offer1, then settlement/the host answer failed
+      const l = hex();
+      r.door.leases.set(l, { state: 'running', paidIntervals: 1, paidThrough: r.clock.t + HOUR, keys: json.home.sshKeys.join('\n'), offerId: json.offerId });
+      return answer;
+    };
+    const id = r.door.grant();
+    await r.run();
+    assert.deepEqual(r.state.grants[id]!.opening, { offerId: 'hostpub:offer1', at: T0 }, `${answer.status} keeps the marker`);
+    fail = false;
+    r.door.offers = [freeOffer(B, 1), freeOffer('hostpub:offer1', 0)];
+    r.clock.t += 5 * 60_000;
+    await r.run();
+    const rents = r.door.pays.filter((p) => p.path === '/v1/rent');
+    assert.ok(rents.every((p) => p.json.offerId === 'hostpub:offer1'), 'never a second home on another offer');
+    assert.equal(r.door.g(id).state, 'approved_waiting', 'held as open-unknown, not ended');
+    assert.ok(r.state.grants[id]!.openUnknown !== undefined);
+  }
+});
+
 test('home_in_use after an unanswered open records open-unknown and does not end the grant', async () => {
   const r = rig();
   r.door.offers = [freeOffer('hostpub:offer1', 1), freeOffer(B, 1)];

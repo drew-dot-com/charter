@@ -148,14 +148,21 @@ function readOffer(o: unknown): Offer | undefined {
  * - `refused`: a definite refusal; nothing of this grant's runs on that host.
  * - `refused_still_unknown`: a door-level refusal of a retry (it never reached the host), so the earlier
  *   unanswered open is still unknown.
+ *
+ * On a first open, a 402 `settlement_failed` (the door opened the home, then settlement failed) and a
+ * 502 with no `closedReason` (the host send failed or its answer was unusable, after the open may have
+ * landed) are `lost`, not `refused`: the home may already be running on that host, so the marker stays
+ * and the retry goes to the same offer only, never to a second home elsewhere. A re-open keeps its
+ * documented ending for those answers.
  */
 type RentOutcome = 'opened' | 'lost' | 'held' | 'in_use' | 'refused' | 'refused_still_unknown';
 
-function rentOutcome(a: Answer | Error, retry: boolean): RentOutcome {
+function rentOutcome(a: Answer | Error, retry: boolean, first: boolean): RentOutcome {
   if (a instanceof Error) return 'lost';
   if (a.status === 200) return 'opened';
   const body = isObj(a.body) ? a.body : {};
   if (body.error === 'home_in_use' || body.closedReason === 'home_in_use') return retry ? 'held' : 'in_use';
+  if (first && typeof body.closedReason !== 'string' && (body.error === 'settlement_failed' || a.status === 502)) return 'lost';
   // A `closedReason` means the host itself answered the open, after its home_in_use check passed.
   if (!retry || typeof body.closedReason === 'string') return 'refused';
   return 'refused_still_unknown';
@@ -679,7 +686,7 @@ class Pass {
     g.opening = { offerId: offer.offerId, at: pinned?.at ?? this.t };
     this.d.save();
     const a = await this.rent(g, offer, home);
-    switch (rentOutcome(a, pinned !== undefined)) {
+    switch (rentOutcome(a, pinned !== undefined, true)) {
       case 'opened': {
         const ok = a as Answer;
         const paid = ok.paid ?? offer.tick;
@@ -695,7 +702,7 @@ class Pass {
       }
       case 'lost':
         this.backOff(g);
-        return this.problem('open', `grant ${short(g.grantId)}: the open on offer ${offer.offerId} got no answer (${errText(a)}); trying that offer again in 5 minutes`);
+        return this.problem('open', `grant ${short(g.grantId)}: the open on offer ${offer.offerId} ${a instanceof Error ? `got no answer (${errText(a)})` : `answered ${a.status} ${errOf(a)}, so a home may already be running there`}; trying that offer again in 5 minutes`);
       case 'held':
         g.openUnknown = this.t;
         this.d.save();
@@ -908,7 +915,7 @@ class Pass {
     g.opening = { offerId: offer.offerId, at: pinned?.at ?? this.t };
     this.d.save();
     const a = await this.rent(g, offer, home);
-    switch (rentOutcome(a, pinned !== undefined)) {
+    switch (rentOutcome(a, pinned !== undefined, false)) {
       case 'opened': {
         const ok = a as Answer;
         const paid = ok.paid ?? offer.tick;
