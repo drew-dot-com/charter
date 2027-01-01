@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over refused text beside repeated text/plain types and an encoding, signed as empty', 400, [
+    ['a body with a byte order mark in it, text/plain twice, Content-Encoding: IDENTITY, signed as empty', 'yes', async (now) => ({ ...await post(now, `\ufeff${A}`, { type: ['Content-Type: text/plain', 'Content-Type: text/plain', 'Content-Encoding: IDENTITY'], signed: { body: '' } }), body: Buffer.from(`\ufeff${A}`) })],
+    ['a gzipped body of 65 arrays, text/plain three times, Content-Encoding: GZIP, signed as empty', 'yes', async (now) => ({ ...await post(now, '['.repeat(65) + ']'.repeat(65), { type: ['Content-Type: text/plain', 'Content-Type: text/plain', 'Content-Type: text/plain', 'Content-Encoding: GZIP'], signed: { body: '' } }), body: gzipSync('['.repeat(65) + ']'.repeat(65)) })],
+    ['a body that is not UTF-8, text/plain twice, an unknown Content-Encoding in capitals, signed as empty', 'yes', (now) => post(now, torn, { type: ['Content-Type: text/plain', 'Content-Type: text/plain', 'Content-Encoding: X'], signed: { body: '' } })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
