@@ -4,7 +4,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { connect, type AddressInfo, type Socket } from 'node:net';
-import { gzipSync } from 'node:zlib';
+import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import express from 'express';
 import type { LocalAccount } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -186,6 +186,12 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=utf-16le', 'yes', (now) => post(now, wide, { type: [`${JSON_TYPE}; charset=utf-16le`] })],
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
+  ]],
+  ['Express unpacks a chunked body whose Content-Encoding is named in capitals', 400, [
+    ['a chunked gzipped body, Content-Encoding: GZIP', 'yes', async (now) => ({ ...await post(now, A, { type: [JSON_TYPE, 'Content-Encoding: GZIP'] }), body: gzipSync(A), isChunked: true })],
+    ['a chunked body, Content-Encoding: IDENTITY', 'yes', async (now) => ({ ...await post(now, A, { type: [JSON_TYPE, 'Content-Encoding: IDENTITY'] }), isChunked: true })],
+    ['a chunked deflated body, Content-Encoding: Deflate', 'yes', async (now) => ({ ...await post(now, A, { type: [JSON_TYPE, 'Content-Encoding: Deflate'] }), body: deflateSync(A), isChunked: true })],
+    ['a chunked brotli body, Content-Encoding: BR', 'yes', async (now) => ({ ...await post(now, A, { type: [JSON_TYPE, 'Content-Encoding: BR'] }), body: brotliCompressSync(A), isChunked: true })],
   ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
