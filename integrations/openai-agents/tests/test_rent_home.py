@@ -220,7 +220,7 @@ class CharterOpenAIAgentsExampleTests(unittest.IsolatedAsyncioTestCase):
         ):
             server = rent_home.build_charter_server("0.03", "0.06")
         self.assertEqual(server.params.command, "npx")
-        self.assertEqual(server.params.args, ["-y", "charter-mcp@0.9"])
+        self.assertEqual(server.params.args, ["-y", "charter-mcp@0.10.0"])
         self.assertEqual(server.params.env["CHARTER_MAX_USDC_PER_HOUR"], "0.03")
         self.assertEqual(server.params.env["CHARTER_MAX_USDC_PER_DAY"], "0.06")
         self.assertEqual(server.params.env["PATH"], "/usr/bin")

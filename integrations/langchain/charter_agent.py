@@ -8,7 +8,7 @@ The graph is deterministic -- no LLM is involved. Three nodes call the
     (free)              (paid, one interval)     job outlives the wait; free)
 
 ``charter-mcp`` runs beside this process as a stdio MCP server
-(``npx -y charter-mcp@0.9``) and LangChain's MCP adapters turn its tools into
+(``npx -y charter-mcp@0.10.0``) and LangChain's MCP adapters turn its tools into
 LangChain tools. All money rules -- the price read before signing, the hourly
 and daily spend caps, the payee check -- live in ``charter-mcp``; this file
 only checks the shape of its own arguments (a script file that exists, at most
@@ -38,7 +38,7 @@ MIN_WAIT_SECONDS = 10
 MAX_WAIT_SECONDS = 240
 DEFAULT_WAIT_SECONDS = 40
 
-CHARTER_MCP_PACKAGE = "charter-mcp@0.9"
+CHARTER_MCP_PACKAGE = "charter-mcp@0.10.0"
 
 
 class UsageError(Exception):

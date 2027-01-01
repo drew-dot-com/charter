@@ -28,7 +28,7 @@ python3 -m venv .venv
 python -m pip install -r requirements.txt
 ```
 
-The example starts Charter's MCP server as `npx -y charter-mcp@0.9`.
+The example starts Charter's MCP server as `npx -y charter-mcp@0.10.0`.
 
 ## Prepare an SSH key
 
@@ -49,14 +49,14 @@ authoritative public-key validation before any payment.
 Base. Ask it for the wallet address (free):
 
 ```bash
-npx -y charter-mcp@0.9 wallet
+npx -y charter-mcp@0.10.0 wallet
 ```
 
 Send USDC on Base to that address. No ETH is needed. Check the current
 interval price before running the example (free):
 
 ```bash
-npx -y charter-mcp@0.9 offers
+npx -y charter-mcp@0.10.0 offers
 ```
 
 Keep only the amount you intend to spend in this wallet: its key is a plain

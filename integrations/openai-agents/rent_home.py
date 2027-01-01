@@ -192,7 +192,7 @@ def build_charter_server(
     return MCPServerStdio(
         params={
             "command": "npx",
-            "args": ["-y", "charter-mcp@0.9"],
+            "args": ["-y", "charter-mcp@0.10.0"],
             "env": env,
         },
         cache_tools_list=True,
