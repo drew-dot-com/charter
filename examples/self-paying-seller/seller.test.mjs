@@ -5,7 +5,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -307,4 +307,21 @@ test("the card is served unpaid, with CORS, naming the paid route and payTo", as
   assert.deepEqual(card.services, [{ name: "hello", method: "GET", path: "/v1/hello", priceMicro: 2000 }]);
   assert.equal((await fetch(`${base}/.well-known/charter-card.json`, { method: "POST" })).status, 404);
   assert.equal(fac.calls.filter((c) => c.url === "/verify").length, verifiesBefore);
+});
+
+test("boot.sh installs over a partial node_modules instead of skipping it forever", async () => {
+  const home = await mkdtemp(join(tmpdir(), "seller-boot-"));
+  const app = join(home, "self-paying-seller");
+  const bin = join(home, "bin");
+  await mkdir(join(app, "node_modules"), { recursive: true }); // what an interrupted install leaves
+  await mkdir(join(home, ".charter"), { recursive: true });
+  await mkdir(bin);
+  await copyFile(join(here, "boot.sh"), join(app, "boot.sh"));
+  const calls = join(home, "calls");
+  // Stub npm: `ls` reports the partial tree invalid, `install` succeeds and is recorded.
+  await writeFile(join(bin, "npm"), `#!/bin/sh\necho "$@" >> "${calls}"\n[ "$1" = ls ] && exit 1\nexit 0\n`, { mode: 0o755 });
+  await writeFile(join(bin, "node"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  await writeFile(join(bin, "charter-x402"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  await execFileAsync("sh", [join(app, "boot.sh")], { env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` } });
+  assert.match(await readFile(calls, "utf8"), /install --no-audit --no-fund/);
 });

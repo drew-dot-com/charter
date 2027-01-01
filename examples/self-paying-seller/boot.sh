@@ -7,7 +7,11 @@
 set -eu
 umask 077
 cd "$HOME/self-paying-seller"
-[ -d node_modules ] || npm install --no-audit --no-fund
+# Validate the tree, not the folder: an install cut short (the home restarting, the interval
+# ending) leaves a partial node_modules behind, and a folder check would skip the install on
+# every later boot while the seller crashes on its missing imports and the renewal loop keeps
+# paying rent from the same wallet.
+npm ls --depth=0 >/dev/null 2>&1 || npm install --no-audit --no-fund
 
 # Earns while the lease runs. Port 8080 is reachable from outside only through the home's
 # https://<name>.homes... address (plain HTTP on localhost).
