@@ -982,11 +982,20 @@ export async function runCli(argv: string[], env: Env, deps: Partial<CliDeps> = 
 // Run only when executed (also through the npm bin symlink), not when imported by a test.
 const self = process.argv[1] ? realpathSync(process.argv[1]) : '';
 if (self === fileURLToPath(import.meta.url)) {
+  // Writes to a pipe are asynchronous: a job's output can be megabytes in one
+  // console.log, and process.exit right after would cut it off mid-JSON.
+  // Wait for both streams to drain (an empty write's callback runs once
+  // everything queued before it has been handed over) before exiting.
+  const drained = (s: NodeJS.WriteStream): Promise<void> => new Promise((resolve) => s.write('', () => resolve()));
+  const exit = async (code: number): Promise<never> => {
+    await Promise.all([drained(process.stdout), drained(process.stderr)]);
+    process.exit(code);
+  };
   runCli(process.argv.slice(2), process.env).then(
-    (code) => process.exit(code),
+    (code) => exit(code),
     (e) => {
       console.error(String(e instanceof Error ? e.message : e));
-      process.exit(1);
+      return exit(1);
     },
   );
 }
