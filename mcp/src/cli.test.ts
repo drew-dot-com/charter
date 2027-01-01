@@ -120,6 +120,23 @@ test('a bad or misplaced --referral exits 2 before reading files or making actio
   assert.deepEqual(t.calls, []);
 });
 
+test('a repeated flag exits 2 before any action runs, never last-wins', async () => {
+  const ref = '0xab5801a7d398351b8be11c439e05c5b3259aec9b';
+  const other = '0x0000000000000000000000000000000000000001';
+  const t = io({ 'keys.pub': 'ssh-ed25519 AAAA one\n' });
+  for (const argv of [
+    ['rent-home', 'keys.pub', '--referral', ref, '--referral', other],
+    ['publish', 'site', '--lease', ID, '--lease', ID],
+    ['exec', ID, 'true', '--root', '--root'],
+  ]) {
+    const r = await cli(argv, t.i);
+    assert.equal(r.code, 2, argv.join(' '));
+    assert.match(JSON.parse(r.out).error, /given more than once/, argv.join(' '));
+  }
+  assert.equal(t.made(), 0);
+  assert.deepEqual(t.calls, []);
+});
+
 test('--wait only accepts 10 to 240 seconds, and 010 counts as 10', async () => {
   const t = io({}, 'print(2)');
   for (const wait of ['0', '9', '241', '999']) {
