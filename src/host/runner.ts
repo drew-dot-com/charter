@@ -434,6 +434,13 @@ export function dockerRunner(opts: {
         // No Linux capabilities, and no setuid path back to any.
         '--cap-drop', 'ALL',
         '--security-opt', 'no-new-privileges',
+        // PID 1's stdout/stderr land in docker's log file on the host's own disk, outside every
+        // other cap here (fsize is per file and does not apply to a pipe; the home disk quota does
+        // not cover the log). A tenant who can write to that pipe -- root in a root home, or a job
+        // script sharing its wrapper's uid via /proc/1/fd/1 -- could otherwise fill the host disk
+        // for the whole paid lease. Rotate at 10 MiB, keep 3.
+        '--log-opt', 'max-size=10m',
+        '--log-opt', 'max-file=3',
       ];
       // A home writes its own disk; only jobs hand a result back through /out.
       if (!home) {

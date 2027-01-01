@@ -59,6 +59,9 @@ test('F-C3: create emits docker create (nothing runs yet) with the limits, the o
   // F-C4: no capabilities, and nothing in the container can gain more.
   has('--cap-drop', 'ALL');
   has('--security-opt', 'no-new-privileges');
+  // The container log lives on the host's disk, outside the fsize/home-disk caps: rotate it.
+  has('--log-opt', 'max-size=10m');
+  has('--log-opt', 'max-file=3');
   has('-v', `${join(root, 'l1')}:/out`);
   has('-e', 'URLS=https://example.com,https://example.org');
   assert.equal(a[a.length - 1], 'charter-job-fetch');
