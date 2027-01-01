@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express answers two different unknown Content-Encodings 415 beside repeated JSON, and passes over them beside text/plain', 400, [
+    ['application/json twice, Content-Encoding: x then y', 415, (now) => post(now, A, { type: [JSON_TYPE,JSON_TYPE,'Content-Encoding: x','Content-Encoding: y'] })],
+    ['text/plain twice, Content-Encoding: y then x, signed as empty', 'yes', (now) => post(now, A, { type: ['Content-Type: text/plain','Content-Type: text/plain','Content-Encoding: y','Content-Encoding: x'], signed: { body: '' } })],
+    ['a HEAD with charset=utf-16le twice and Content-Encoding: X then Y, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Type: application/json; charset=utf-16le','Content-Type: application/json; charset=utf-16le','Content-Encoding: X','Content-Encoding: Y'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
