@@ -39,8 +39,8 @@ export const BEHIND_PROBLEM_MS = 10 * 60_000;
 export const PULL_SETTLE_MS = 10 * 60_000;
 /**
  * No pull starts this close to the end of the permission's period, so a pull lands in the period it was sent in
- * unless it takes very long (a pull's receipt wait is 2 minutes) or the clock is wrong. It is booked to the period of
- * its block either way.
+ * unless it takes very long (a pull's receipt wait is 2 minutes) or the clock is wrong. One mined in a later period
+ * is booked to that one.
  */
 export const PERIOD_EDGE_MS = 5 * 60_000;
 /** The longest the biller goes without reading a running lease. */
@@ -372,6 +372,15 @@ class One {
     );
   }
 
+  /** The change of the permission's period within PERIOD_EDGE_MS of `at`, if there is one; its start is no change. */
+  private changeNear(at: number): number | undefined {
+    const first = this.p.permission.start * 1000;
+    const period = this.p.permission.period * 1000;
+    const n = Math.round((at - first) / period);
+    const change = first + n * period;
+    return n > 0 && Math.abs(at - change) < PERIOD_EDGE_MS ? change : undefined;
+  }
+
   private caughtUp(): void {
     if (this.e.behindSince === undefined) return;
     delete this.e.behindSince;
@@ -436,7 +445,15 @@ class One {
       const seen = BigInt(e.periodSpentSeen ?? '0');
       // Not on chain yet and young: it may still be pending, so nothing else is sent for this allowance.
       if (st.periodSpentMicro - seen < micro && this.t - f.at < PULL_SETTLE_MS) return;
-      // Landed (booked above) or given up: if it lands later, the period's spend books it then.
+      // Landed (booked above) or given up: if it lands later, the period's spend books it then. One that landed before
+      // this period began never shows in it: said, when it was sent so close to the change that this can be.
+      const reset = this.changeNear(f.at);
+      if (st.periodSpentMicro - seen < micro && reset !== undefined) {
+        this.problem(
+          'pull',
+          `allowance ${this.id}: a pull of ${micro} micro-USDC sent at ${new Date(f.at).toISOString()} got no answer, is not in this period's spend and is given up; it was sent close to the period reset (at ${new Date(reset).toISOString()}). Drew: look for that spend from ${this.p.permission.account}. Landed BEFORE the reset: stop the container (docker compose stop charter-allow), add it to this allowance's creditMicro in data/state.json, start it again. Landed AFTER the reset, or not at all: do nothing, one after it is booked by itself (docs/ops.md, Allowances).`,
+        );
+      }
     } else if (st.periodSpentMicro < micro) {
       this.problem(
         'pull',
@@ -806,20 +823,24 @@ class One {
       }
       throw new Error(`a pull of ${need} micro-USDC got no answer (${errText(e)}); the period's spend settles it next cycle`);
     }
-    // The period of a pull is that of its block. One before the period on record cannot be booked: the next reading settles it.
-    if (this.older(periodEndsAt)) throw new Error(`a pull of ${need} micro-USDC was mined in a period before the one on record; the period's spend settles it next cycle`);
+    if (!Number.isFinite(periodEndsAt)) throw new Error(`a pull of ${need} micro-USDC was mined in a period that could not be read; the period's spend settles it next cycle`);
+    // Mined, so it is credit. The period of a pull is that of its block. In one before the period on record it took nothing
+    // from that period, and no reading of its own period is booked any more: the record stays as it is.
+    const earlier = this.older(periodEndsAt);
     this.e.creditMicro = (credit + need).toString();
-    // `settlePull` booked the period of `st` this cycle, so a period that differs is a later one with nothing booked yet.
-    const before = this.e.periodPulled?.periodEndsAt === periodEndsAt ? BigInt(this.e.periodPulled.micro) : 0n;
-    this.e.periodPulled = { periodEndsAt, micro: (before + need).toString() };
+    if (!earlier) {
+      // `settlePull` booked the period of `st` this cycle, so a period that differs is a later one with nothing booked yet.
+      const before = this.e.periodPulled?.periodEndsAt === periodEndsAt ? BigInt(this.e.periodPulled.micro) : 0n;
+      this.e.periodPulled = { periodEndsAt, micro: (before + need).toString() };
+    }
     delete this.e.pullInFlight;
     delete this.e.periodSpentSeen;
     this.save();
     await this.post({
       state: 'active',
       lastPullTx: tx,
-      remainingMicro: ((periodEndsAt === st.periodEndsAt ? st.remainingMicro : BigInt(this.p.permission.allowance)) - need).toString(),
-      periodEndsAt,
+      remainingMicro: (earlier ? st.remainingMicro : (periodEndsAt === st.periodEndsAt ? st.remainingMicro : BigInt(this.p.permission.allowance)) - need).toString(),
+      periodEndsAt: earlier ? st.periodEndsAt : periodEndsAt,
       creditMicro: this.e.creditMicro,
     });
     return true;

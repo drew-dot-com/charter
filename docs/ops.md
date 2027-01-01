@@ -1252,7 +1252,8 @@ copy `data/state.json` aside, edit, check it parses (`jq . data/state.json`), th
 ask for this, both key `pull`. A pull lost across a period reset ("the permission's period has reset
 since"; the alert gives the time of the reset): if Basescan shows the pull landed BEFORE the reset, add its
 amount to that allowance's `creditMicro`. If it landed after the reset, add nothing: the biller books that one
-by itself. A pull lost
+by itself. The same goes for a pull given up that was sent close to a reset ("it was sent close to the period
+reset"). If the allowance has ended by then, send the amount back to the person's account by hand instead. A pull lost
 across the permission's end ("the permission has expired since"): the allowance is held, not ended, until
 this is done — if Basescan shows the pull landed, add its amount to `creditMicro`, and delete the entry's
 `pullInFlight` and `periodSpentSeen` either way; the next cycle then ends it and refunds the credit.

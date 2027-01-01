@@ -174,8 +174,11 @@ class FakeChain implements Chain {
   calls: string[] = [];
   revoked = false;
   allowance = 5_208_000n;
-  spent = 0n;
   periodEndsAt = T0 + 20 * DAY;
+  /** What was spent in each period, by its end. */
+  private readonly spends = new Map<number, bigint>();
+  /** The end of the period a pull is mined in, when it is not the one the status shows. */
+  minedIn?: number;
   canPullAnswer?: Awaited<ReturnType<Chain['canPull']>>;
   /** The pull lands on chain but its answer is lost. */
   pullLostAnswer = false;
@@ -189,6 +192,15 @@ class FakeChain implements Chain {
   savedAtSend: string[] = [];
 
   constructor(readonly saved: { s: string }) {}
+
+  /** The spend of the period the status shows, and of no other. */
+  get spent(): bigint {
+    return this.spends.get(this.periodEndsAt) ?? 0n;
+  }
+
+  set spent(micro: bigint) {
+    this.spends.set(this.periodEndsAt, micro);
+  }
 
   async status(_p: SignedPermission) {
     this.calls.push('status');
@@ -211,9 +223,10 @@ class FakeChain implements Chain {
     this.calls.push(`pull:${micro}`);
     this.savedAtSend.push(this.saved.s);
     if (this.pullPending) throw new Error('receipt wait timed out');
-    this.spent += micro;
+    const minedIn = this.minedIn ?? this.periodEndsAt;
+    this.spends.set(minedIn, (this.spends.get(minedIn) ?? 0n) + micro);
     if (this.pullLostAnswer) throw new Error('receipt wait timed out');
-    return { tx: '0xpull', periodEndsAt: this.periodEndsAt };
+    return { tx: '0xpull', periodEndsAt: minedIn };
   }
 
   async revoke(_p: SignedPermission) {
@@ -2086,23 +2099,78 @@ test('a pull mined after the period changed is booked to the new period', async 
   assert.equal(r.credit(r.id), '161000');
 });
 
-test('a pull mined in a period before the one on record is not booked there, and the next reading settles it', async () => {
+/** As `booked`, in the next period with no credit and a tick due: the pull it takes is mined in the period before. */
+function minedBefore() {
   const r = booked();
   r.e.creditMicro = '0';
   r.read(P2, 0n);
+  r.chain.minedIn = P1;
   r.door.leases.get(r.leaseId)!.paidThrough = T0;
-  const pull = r.chain.pull.bind(r.chain);
-  r.chain.pull = async (p, micro) => ({ ...(await pull(p, micro)), periodEndsAt: P1 });
+  return r;
+}
+
+test('a pull mined in a period before the one on record is credited at once, and the record stays', async () => {
+  const r = minedBefore();
+  await r.run();
+  const settled = () => {
+    assert.equal(r.credit(r.id), '161000');
+    assert.deepEqual(r.e.periodPulled, { periodEndsAt: P2, micro: '0' });
+    assert.deepEqual([r.e.pullInFlight, r.e.periodSpentSeen], [undefined, undefined]);
+    assert.deepEqual(r.chain.sends(), ['pull:168000']);
+    assert.deepEqual(r.problems, []);
+  };
+  settled();
+  const a = r.door.a(r.id);
+  assert.deepEqual([a.state, a.lastPullTx, a.creditMicro, a.remainingMicro, a.periodEndsAt], ['active', '0xpull', '161000', '5208000', P2]);
+  // No later reading books it again, of whichever period.
+  r.door.leases.get(r.leaseId)!.paidThrough = T0 + 300 * DAY;
+  for (const period of [P2, P1, P2]) {
+    r.chain.periodEndsAt = period;
+    r.clock.t += 60_000;
+    await r.run();
+    settled();
+  }
+  r.stops.add(r.id);
+  await r.run();
+  assert.deepEqual(r.chain.sends(), ['pull:168000', 'revoke', `refund:${ACCOUNT}:161000`]);
+});
+
+test('a pull without an answer, sent as the period changed and never seen, is said when it is given up', async () => {
+  const r = minedBefore();
+  // The permission's second period began a minute ago.
+  r.door.a(r.id).signed.permission.start = (T0 - 60_000) / 1000 - 2_592_000;
+  r.chain.pullLostAnswer = true;
   await r.run();
   assert.equal(r.credit(r.id), '0');
-  assert.deepEqual(r.e.periodPulled, { periodEndsAt: P2, micro: '0' });
-  assert.equal(r.e.pullInFlight?.micro, '168000');
-  assert.equal(r.door.pays.length, 0);
-  assert.ok(r.problems.some((p) => /before the one on record/.test(p.msg)));
+  r.chain.canPullAnswer = { ok: false, why: 'short', detail: 'x' };
+  r.problems.length = 0;
+  r.clock.t += 10 * 60_000;
   await r.run();
   assert.equal(r.e.pullInFlight, undefined);
-  assert.equal(r.credit(r.id), '161000');
-  assert.deepEqual(r.chain.sends(), ['pull:168000']);
+  assert.deepEqual(r.problems.map((p) => p.key), ['pull']);
+  assert.match(r.problems[0]!.msg, /period reset \(at 2026-11-24T11:59:00\.000Z\).*BEFORE the reset.*AFTER the reset/);
+});
+
+for (const [when, start] of [['in the middle of a period', T0 / 1000 - 2_592_000 - 86_400], ["at the permission's own start", T0 / 1000 - 60]] as const) {
+  test(`a pull without an answer, sent ${when} and never seen, is given up with no such problem`, async () => {
+    const r = booked();
+    r.door.a(r.id).signed.permission.start = start;
+    r.e.pullInFlight = { micro: '168000', at: T0, periodEndsAt: P1 };
+    r.e.periodSpentSeen = '168000';
+    r.clock.t += 10 * 60_000;
+    await r.run();
+    assert.equal(r.e.pullInFlight, undefined);
+    assert.deepEqual(r.problems, []);
+  });
+}
+
+test('a pull whose period is no time is one without an answer', async () => {
+  const r = minedBefore();
+  r.chain.pull = async () => ({ tx: '0xpull', periodEndsAt: NaN });
+  await r.run();
+  assert.equal(r.credit(r.id), '0');
+  assert.equal(r.e.pullInFlight?.micro, '168000');
+  assert.deepEqual(r.e.periodPulled, { periodEndsAt: P2, micro: '0' });
 });
 
 test('a pull without an answer is settled once when the next reading is older', async () => {
@@ -2148,8 +2216,8 @@ test('behindSince is read back, and one that is no time is refused', () => {
 
 /**
  * Random orders of readings over several short periods: each is true for some moment of the last three minutes, or comes
- * from a clock before the start or past the end. Pulls are mined up to seven minutes after they are sent and some
- * answers get lost. What was credited in all (paid, refunded or still held) is never more than was spent on the chain, and with no
+ * from a clock before the start or past the end. Pulls are mined up to seven minutes after they are sent, or just before a
+ * change that was already read, and some answers get lost. What was credited in all (paid, refunded or still held) is never more than was spent on the chain, and with no
  * reading outstanding it is equal. (A pull is seen before it is given up: seven minutes and three are PULL_SETTLE_MS.)
  * CHARTER_READING_SEEDS=1-2000 runs those.
  */
@@ -2157,14 +2225,16 @@ test('random orders of readings: what is credited is what was spent', async () =
   const MIN = 60_000;
   const PERIOD = 30 * MIN;
   const [from, to] = (process.env.CHARTER_READING_SEEDS ?? '1-300').split('-').map(Number) as [number, number?];
-  const seen = { late: 0, crossed: 0, lost: 0, byHand: 0, before: 0, past: 0, held: 0, pulls: 0 };
+  const seen = { late: 0, crossed: 0, earlier: 0, lost: 0, byHand: 0, before: 0, past: 0, held: 0, pulls: 0 };
   for (let seed = from; seed <= (to ?? from); seed++) {
     const below = seeded(seed);
     const r = rig();
     const { id, leaseId } = r.door.home();
-    const spends: { at: number; micro: bigint; crossed: boolean }[] = [];
+    Object.assign(r.door.a(id).signed.permission, { start: (T0 - PERIOD) / 1000, period: PERIOD / 1000 });
+    const spends: { at: number; micro: bigint }[] = [];
     let revokedAt = Infinity;
     let fresh = false;
+    let lost = false;
     let refunded = 0n;
     const allowance = BigInt(30_000 + below(300_000));
     // A third start, and pull, just before a change.
@@ -2192,12 +2262,16 @@ test('random orders of readings: what is credited is what was spent', async () =
       const sentIn = indexAt(r.clock.t);
       // Close to the change it is mostly slow enough to be mined after it.
       r.clock.t += (endOf(r.clock.t) - r.clock.t <= 7 * MIN ? 5 + below(3) : below(8)) * MIN;
-      const mined = r.clock.t;
-      const crossed = indexAt(mined) !== sentIn;
-      spends.push({ at: mined, micro, crossed });
+      const start = endOf(r.clock.t) - PERIOD;
+      // Just after a change it is now and then in a block from before it.
+      const mined = start > T0 && r.clock.t - start < 4 * MIN && below(2) === 0 ? start - MIN : r.clock.t;
+      spends.push({ at: mined, micro });
       seen.pulls++;
-      if (crossed) seen.crossed++;
-      if (below(3) === 0) {
+      if (indexAt(mined) > sentIn) seen.crossed++;
+      if (indexAt(mined) < sentIn) seen.earlier++;
+      // Of two without an answer in a row, the first one's spend would pass for that of a second from before the change.
+      lost = below(3) === 0 && !(lost && indexAt(mined) < sentIn);
+      if (lost) {
         seen.lost++;
         throw new Error('no answer');
       }
@@ -2224,10 +2298,13 @@ test('random orders of readings: what is credited is what was spent', async () =
       const last = spends.at(-1);
       await r.run();
       if (r.state.entries[id]?.behindSince !== undefined) seen.held++;
-      // What the alert asks for: a pull without an answer that landed before its period changed is added by hand.
-      if (r.problems.some((p) => /period has reset/.test(p.msg)) && last && !last.crossed) {
+      // What the alerts ask for: a pull without an answer that landed before the reset they name is added by hand, or
+      // sent back by hand when the allowance ended in that cycle.
+      const reset = r.problems.map((p) => /reset.*?\(at (\S+Z)\)/.exec(p.msg)?.[1]).find(Boolean);
+      if (reset && last && last.at < Date.parse(reset)) {
         seen.byHand++;
-        r.state.entries[id]!.creditMicro = (BigInt(r.credit(id)!) + last.micro).toString();
+        if (r.door.stateOf(id) === 'ended') refunded += last.micro;
+        else r.state.entries[id]!.creditMicro = (BigInt(r.credit(id)!) + last.micro).toString();
       }
       r.problems.length = 0;
       assert.ok(credited() <= total(), `seed ${seed} step ${step}: ${credited()} credited of ${total()} spent`);
