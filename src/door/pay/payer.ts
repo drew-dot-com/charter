@@ -1006,7 +1006,7 @@ export function doorPayer(o: {
         /** This call's turn among the door's deposits, while it holds one: freed once its deposit is booked, or the call ends. */
         let freeTurn: (() => void) | undefined;
         /**
-         * Kind 3 in charge: waits until no other deposit of the door is between its question and its booking. The wait is
+         * Waits until no other deposit of the door is between its sizing and its booking. The wait is
          * the door's own; when the call's own time limit passes first, nothing is signed (NotCheckedError).
          */
         const takeTurn = async (): Promise<void> => {
@@ -1121,8 +1121,12 @@ export function doorPayer(o: {
               refused.pending = true;
               throw new DepositPendingError(offer.hostId);
             }
-            // In charge, the question is built only once this deposit's turn has come.
-            if (depositsCharged) await takeTurn();
+            // The deposit is sized only once this deposit's turn has come: the allocator reads the
+            // tier total, and the booking lands after payment creation, so concurrent deposits to
+            // hosts in one tier would otherwise each size against the same unbooked total and
+            // together pass the tier cap. The turn is held until the deposit is booked (or the
+            // call ends), in every mode, not only while charter-core is in charge.
+            await takeTurn();
             const ruled = o.deposits || o.risks ? o.depositFor.ruling?.(offer.hostId) : undefined;
             const d = ruled ? ('give' in ruled.answer ? ruled.answer.give : 'over_cap') : o.depositFor(offer.hostId);
             if (ruled && o.deposits && !o.deposits.inCharge) o.deposits.ask(offer.hostId, ruled.question, ruled.answer);
