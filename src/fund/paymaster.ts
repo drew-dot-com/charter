@@ -821,7 +821,9 @@ class Pass {
     delete g.inflight;
     if (a.status === 200) {
       this.readAgainAt(g, isObj(a.body) ? a.body.paidThrough : undefined, offer.intervalSeconds);
-      return this.counted(g, offer.tick, {});
+      // The door prices the tick when it lands, capped at the checked offer tick: book what was
+      // signed (a.paid), as the open and re-open do, not the price read before the call.
+      return this.counted(g, a.paid ?? offer.tick, {});
     }
     // duplicate: the host already counted this index. out_of_order: the grantee paid it between this read
     // and this tick. Either way nothing was paid and the next read has the host's new count.

@@ -291,6 +291,26 @@ test('fund accounts for the amount signed when the offer changes price before th
   assert.equal(r.state.spend.micro, '17000');
 });
 
+test('a tick books the amount signed, not the offer price read before it landed', async () => {
+  const r = rig();
+  const { id } = await opened(r);
+  assert.equal(r.state.spend.micro, '7000');
+  // The door prices the tick when it lands: the price dropped after the lease read, so the
+  // signed amount (Answer.paid) is under the checked offer tick that capped the call.
+  const pay = r.door.pay.bind(r.door);
+  r.door.pay = async (path, json) => {
+    assert.match(path, /\/ticks$/);
+    const answer = await pay(path, json);
+    assert.equal(answer.status, 200);
+    return { ...answer, paid: 6000n };
+  };
+  r.clock.t += HOUR;
+  await r.run();
+  assert.equal(r.state.grants[id]!.fundTicks, 2);
+  assert.equal(r.state.grants[id]!.daySpend?.micro, '13000');
+  assert.equal(r.state.spend.micro, '13000');
+});
+
 test('opens only when home.free > 0', async () => {
   const r = rig();
   r.door.offers = [offer({ home: { diskGiB: 2, retentionDays: 7, slots: 2, free: 0 } })];
