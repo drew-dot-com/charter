@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over a reverse line feed (U+008D) in the charset name and refuses one in the value', 400, [
+    ['charset\u008d=utf-8, a reverse line feed (U+008D) after the name', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset\u008d=utf-8`] })],
+    ['\u008dcharset=latin1, a reverse line feed (U+008D) before the name, still read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; \u008dcharset=latin1`] })],
+    ['charset=utf\u008d8, a reverse line feed (U+008D) inside the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf\u008d8`] })],
+    ['charset=\u008dutf-8, a reverse line feed (U+008D) before the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=\u008dutf-8`] })],
+    ['charset=utf-8\u008d, a reverse line feed (U+008D) after the value, read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8\u008d`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
