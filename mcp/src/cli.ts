@@ -181,6 +181,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'fetch': {
         const { rest, flags } = parse(args, ['wait', 'referral']);
         if (rest.length < 1) throw new UsageError('fetch takes one to five URLs');
+        for (const u of rest) { const port = /^https?:\/\/[^/?#]*:(\d+)(?:[/?#]|$)/i.exec(u)?.[1]; if (port !== undefined && Number(port) > 65535) throw new UsageError('fetch takes URLs with a port of at most 65535'); }
         const wait = waitOf(flags);
         const referral = referralOf(flags);
         return ok(await io.actions().fetchPages(rest, wait, referral));
