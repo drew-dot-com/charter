@@ -4,7 +4,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { connect, type AddressInfo, type Socket } from 'node:net';
-import { gzipSync } from 'node:zlib';
+import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import express from 'express';
 import type { LocalAccount } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -186,6 +186,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=utf-16le', 'yes', (now) => post(now, wide, { type: [`${JSON_TYPE}; charset=utf-16le`] })],
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
+  ]],
+  ['Express joins eight Content-Encodings threaded between the Content-Types and answers 415 beside JSON first, passing over them beside text/plain first', 400, [
+    ['a gzipped body, eight Content-Encodings threaded between nine Content-Types, application/json first', 415, async (now) => ({ ...await post(now, A, { type: [JSON_TYPE,'Content-Encoding: gzip','Content-Type: text/plain','Content-Encoding: deflate','Content-Type: application/json; charset=latin1','Content-Encoding: br','Content-Type: application/json; charset=utf-16le','Content-Encoding: zstd',JSON_TYPE,'Content-Encoding: identity','Content-Type: text/plain','Content-Encoding: x','Content-Type: application/json; charset=latin1','Content-Encoding: y','Content-Type: application/json; charset=utf-16le','Content-Encoding: z',JSON_TYPE] }), body: gzipSync(A) })],
+    ['a brotli body, eight Content-Encodings threaded between nine Content-Types, text/plain first, signed as empty', 'yes', async (now) => ({ ...await post(now, A, { type: ['Content-Type: text/plain','Content-Encoding: br',JSON_TYPE,'Content-Encoding: zstd','Content-Type: application/json; charset=utf-16le','Content-Encoding: gzip','Content-Type: application/json; charset=latin1','Content-Encoding: deflate','Content-Type: text/plain','Content-Encoding: identity',JSON_TYPE,'Content-Encoding: y','Content-Type: application/json; charset=utf-16le','Content-Encoding: x','Content-Type: application/json; charset=latin1','Content-Encoding: z','Content-Type: text/plain'], signed: { body: '' } }), body: brotliCompressSync(A) })],
+    ['a HEAD with eight Content-Encodings threaded between nine Content-Types, charset=latin1 first, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Type: application/json; charset=latin1','Content-Encoding: ZSTD','Content-Type: text/plain','Content-Encoding: Gzip',JSON_TYPE,'Content-Encoding: BR','Content-Type: application/json; charset=utf-16le','Content-Encoding: X','Content-Type: application/json; charset=latin1','Content-Encoding: Y','Content-Type: text/plain','Content-Encoding: Z',JSON_TYPE,'Content-Encoding: W','Content-Type: application/json; charset=utf-16le','Content-Encoding: V','Content-Type: application/json; charset=latin1'] })],
   ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
