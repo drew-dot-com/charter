@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express reads charset=utf-32, with or without a byte order mark', 400, [
+    ['charset=utf-32, a body four bytes to a character', 'yes', (now) => post(now, Buffer.from([0x7b, 0, 0, 0, 0x22, 0, 0, 0, 0x61, 0, 0, 0, 0x22, 0, 0, 0, 0x3a, 0, 0, 0, 0x31, 0, 0, 0, 0x7d, 0, 0, 0]), { type: [`${JSON_TYPE}; charset=utf-32`] })],
+    ['charset=utf-32, a little-endian byte order mark and a body', 'yes', (now) => post(now, Buffer.concat([Buffer.from([0xff, 0xfe, 0, 0]), Buffer.from([0x7b, 0, 0, 0, 0x22, 0, 0, 0, 0x61, 0, 0, 0, 0x22, 0, 0, 0, 0x3a, 0, 0, 0, 0x31, 0, 0, 0, 0x7d, 0, 0, 0])]), { type: [`${JSON_TYPE}; charset=utf-32`] })],
+    ['charset=utf-32, a big-endian byte order mark and a body the other way round', 'yes', (now) => post(now, Buffer.concat([Buffer.from([0, 0, 0xfe, 0xff]), Buffer.from([0, 0, 0, 0x7b, 0, 0, 0, 0x22, 0, 0, 0, 0x61, 0, 0, 0, 0x22, 0, 0, 0, 0x3a, 0, 0, 0, 0x31, 0, 0, 0, 0x7d])]), { type: [`${JSON_TYPE}; charset=utf-32`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
