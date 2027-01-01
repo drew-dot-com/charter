@@ -187,6 +187,12 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express reads a utf-16le body on a chunked GET, gzipped or not, and passes it over with no body', 400, [
+    ['a GET with a chunked utf-16le body', 'yes', async (now) => ({ ...await get(now, { headers: ['Content-Type: application/json; charset=utf-16le'], body: A, signed: { body: wide.toString('utf8') } }), body: wide, isChunked: true })],
+    ['a GET with a chunked gzipped utf-16le body', 'yes', async (now) => ({ ...await get(now, { headers: ['Content-Type: application/json; charset=utf-16le', 'Content-Encoding: gzip'], body: A, signed: { body: wide.toString('utf8') } }), body: gzipSync(wide), isChunked: true })],
+    ['a HEAD with charset=utf-16le and no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Type: application/json; charset=utf-16le'] })],
+    ['a GET with charset=utf-16le and no body', 'yes', (now) => get(now, { headers: ['Content-Type: application/json; charset=utf-16le'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
