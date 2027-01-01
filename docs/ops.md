@@ -1221,6 +1221,8 @@ the home's hourly tick through the door, exactly as the grant fund does. Design:
 **Alerts.** `charter-allow-check.sh` (in `charter-ops-check.sh`) alerts under key `allow` when `problems` is
 not empty or `health.json` is older than 10 minutes (the process is down: `docker logs charter-allow`). Run
 it by hand: no argument prints the state and alerts nothing; `--alert` alerts. It alerts on the second failed check in a row (`ALLOW_FAIL_AFTER`, default 2), as the fund check does.
+A lost pull (`pull_lost:<first 8 of the allowanceId>`, below) is an alert of its own at the next check, also while `allow` is failing already. It is said
+once: it leaves `health.json` by itself after an hour and there is no all-clear, so do what it says from the message.
 
 **The commands.** From the box; each takes effect at the start of the next cycle (within a minute):
 
@@ -1251,8 +1253,11 @@ hand. `abandon` only applies to an allowance whose end is already decided (stop 
 **Editing state.json by hand.** Only with the container stopped: the running loop rewrites the file every
 cycle and would overwrite the edit. `docker compose -f deploy/allow/docker-compose.yml stop charter-allow`,
 copy `data/state.json` aside, edit, check it parses (`jq . data/state.json`), then `start`. Two problems
-ask for this, both key `pull`. A pull lost across a period reset ("the permission's period has reset
-since"): if Basescan shows the pull landed, add its amount to that allowance's `creditMicro`. A pull lost
+ask for this. A pull lost across a period reset (key `pull_lost:<first 8 of the allowanceId>`: "the permission's
+period has reset since", or "it was sent close to the period reset"; the alert gives the time of the reset): if
+Basescan shows the pull landed BEFORE the reset, add its amount to that allowance's `creditMicro`. If it landed
+after the reset, add nothing: the biller books that one by itself. If the allowance has ended by then, send the
+amount back to the person's account by hand instead. A pull lost (key `pull`)
 across the permission's end ("the permission has expired since"): the allowance is held, not ended, until
 this is done — if Basescan shows the pull landed, add its amount to `creditMicro`, and delete the entry's
 `pullInFlight` and `periodSpentSeen` either way; the next cycle then ends it and refunds the credit.
@@ -1270,6 +1275,14 @@ address: send ETH on Base to that address. About 0.0005 ETH lasts on the order o
   resumes by itself if the price comes back down; otherwise the agent asks for a new link at the new price.
 - `pull`: a pull would not go through for a reason the biller does not know (an unreadable revert). An
   approved allowance stays approved and is tried every cycle; stop it if it never clears.
+- `behind`: for 10 minutes the chain has been read from before what the biller has on record for that allowance (its
+  period ends earlier, or a revoke that was mined does not show). Nothing is pulled, paid or refunded for it until the
+  readings catch up, and it then goes on by itself. Check that the Base RPC node is at the newest block and that the
+  box's clock is right (`timedatectl`). If both are right and it stays: stop the container, copy `data/state.json`
+  aside, and compare the entry's `periodPulled.periodEndsAt` with the period's end on chain. If the recorded one is
+  later and the entry has no `pullInFlight`, delete `periodPulled` and start again. Do this only when the node is at
+  the newest block and the clock is right, so that the next reading is of the true current period: what that period
+  shows by then is taken as booked.
 - `tick`, `open`: a tick or re-open got no answer and its lease cannot be read. It is kept for an hour (or
   until an end is pending), then booked as spent: the person bears at most that one tick.
 - `allowance`: one allowance could not be acted on this cycle; the message names it. "carries the same

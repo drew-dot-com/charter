@@ -158,7 +158,7 @@ test('the biller, cycle by cycle beside each door: it pulls, pays an hour and en
       spender: BILLER_WALLET,
       status: async ({ permission: { salt } }) => ({ isRevoked: revoked.has(salt), isExpired: false, notYet: false, remainingMicro: 20_000_000n - (spent.get(salt) ?? 0n), periodSpentMicro: spent.get(salt) ?? 0n, periodEndsAt: period }),
       canPull: async () => ({ ok: true }),
-      pull: async ({ permission: { salt } }, micro) => { chained.push(`pull ${salt} ${micro}`); spent.set(salt, (spent.get(salt) ?? 0n) + micro); return tx(); },
+      pull: async ({ permission: { salt } }, micro) => { chained.push(`pull ${salt} ${micro}`); spent.set(salt, (spent.get(salt) ?? 0n) + micro); return { ...tx(), periodEndsAt: period }; },
       revoke: async ({ permission: { salt } }) => { chained.push(`revoke ${salt}`); revoked.add(salt); return tx(); },
       refund: async (to, micro) => { chained.push(`refund ${to} ${micro}`); return tx(); },
       usdc: async () => 50_000_000n, eth: async () => 10n ** 18n,

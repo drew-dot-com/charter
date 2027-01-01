@@ -16,7 +16,7 @@ export interface AllowEntry {
   allowanceId: string;
   /** USDC (decimal micro) pulled from the person's account and not yet paid out as ticks or refunded. */
   creditMicro: string;
-  /** The permission's spend this period when the in-flight pull was sent (decimal micro). */
+  /** What was booked of the permission's spend this period when the in-flight pull was sent (decimal micro). */
   periodSpentSeen?: string;
   /**
    * A pull sent whose answer has not come: saved before the send. The next status read settles it: if the
@@ -57,8 +57,11 @@ export interface AllowEntry {
   nextReadAttemptAt?: number;
   /** When the door first answered this lease's tick 409 busy, in a run of busy answers. */
   busySince?: number;
+  /** When a reading of the chain was first older than the one booked last, in a run of such readings. */
+  behindSince?: number;
   /**
-   * What the biller has booked to credit from the permission's period that ends at `periodEndsAt`. Only the
+   * What the biller has booked to credit from the permission's period that ends at `periodEndsAt`, always a period
+   * read from the chain; a reading of an earlier period books nothing and never replaces it. Only the
    * biller can spend the permission, so any period spend above `micro` is a pull that landed unbooked (an
    * answer lost, or a pull given up that landed later) and is booked to credit at the next status read.
    */
@@ -94,7 +97,7 @@ function check(s: unknown): string | undefined {
     if (!isObj(e) || e.allowanceId !== id) return `entry ${id}`;
     if (!isMicro(e.creditMicro)) return `entry ${id} creditMicro`;
     if (e.periodSpentSeen !== undefined && !isMicro(e.periodSpentSeen)) return `entry ${id} periodSpentSeen`;
-    if (![e.lapsedSince, e.nextTryAt, e.nextReadAt, e.nextReadAttemptAt, e.busySince].every(optTime)) return `entry ${id} times`;
+    if (![e.lapsedSince, e.nextTryAt, e.nextReadAt, e.nextReadAttemptAt, e.busySince, e.behindSince].every(optTime)) return `entry ${id} times`;
     const p = e.pullInFlight;
     if (p !== undefined && !(isObj(p) && isMicro(p.micro) && isTime(p.at) && optTime(p.periodEndsAt))) return `entry ${id} pullInFlight`;
     const t = e.tickInFlight;
