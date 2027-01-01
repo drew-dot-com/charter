@@ -4,7 +4,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { connect, type AddressInfo, type Socket } from 'node:net';
-import { gzipSync } from 'node:zlib';
+import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import express from 'express';
 import type { LocalAccount } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -186,6 +186,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=utf-16le', 'yes', (now) => post(now, wide, { type: [`${JSON_TYPE}; charset=utf-16le`] })],
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
+  ]],
+  ['Express takes the first of two Content-Types and unpacks a capitals-named encoding beside them', 400, [
+    ['application/json twice, gzipped, Content-Encoding: GZIP', 'yes', async (now) => ({ ...await post(now, A, { type: [JSON_TYPE, JSON_TYPE, 'Content-Encoding: GZIP'] }), body: gzipSync(A) })],
+    ['charset=latin1 first, then application/json, brotli, Content-Encoding: BR', 415, async (now) => ({ ...await post(now, A, { type: ['Content-Type: application/json; charset=latin1', JSON_TYPE, 'Content-Encoding: BR'] }), body: brotliCompressSync(A) })],
+    ['text/plain twice, an unknown Content-Encoding in capitals, signed as empty', 'yes', (now) => post(now, A, { type: ['Content-Type: text/plain', 'Content-Type: text/plain', 'Content-Encoding: X'], signed: { body: '' } })],
   ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
