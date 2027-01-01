@@ -323,15 +323,16 @@ export function payingSide(o: { env: NodeJS.ProcessEnv; dataDir: string; key: He
     };
   });
 
-  // One round of each at a time, the timer's and those that were asked for together.
-  const reap = guardedPass((only?: ReadonlySet<string>) => reapChannels(only ? { ...reaper, only } : reaper));
-  // Payouts and the sweep send from the same wallet, each by the balance it has read, so one waits for the other.
+  // Payouts, the sweep and the reaper's withdrawals send from the same wallet, each by the balance and nonce it
+  // has read, so one waits for the others: two sends at once can take the same nonce, and one is replaced.
   let walletTurn: Promise<unknown> = Promise.resolve();
   const inTurn = <T>(run: () => Promise<T>): Promise<T> => {
     const mine = walletTurn.then(run);
     walletTurn = mine.catch(() => undefined);
     return mine;
   };
+  // One round of each at a time, the timer's and those that were asked for together.
+  const reap = guardedPass((only?: ReadonlySet<string>) => inTurn(() => reapChannels(only ? { ...reaper, only } : reaper)));
   let isSweeping = false;
   const sweep = async (): Promise<`0x${string}` | null> => {
     if (isSweeping) return null;

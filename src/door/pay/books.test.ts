@@ -1,9 +1,11 @@
 // How the payment code is tied to the door's records: what it reads through `DoorFacts` and writes through `KeyEvents`. The rules themselves are tested where they are.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { parseTransaction, toFunctionSelector } from 'viem';
 import { generatePrivateKey } from 'viem/accounts';
 import { PAYOUTS_FILE, PayoutLog, REFERRAL_OPS_FILE } from '../referral-payouts.js';
 import { REFERRALS_FILE, ReferralStore } from '../referrals.js';
@@ -78,4 +80,77 @@ test('the claim key and the settings of the sweep are asked for at their first u
   const { paying } = side(t);
   assert.throws(() => paying.claims, /CHARTER_CLAIM_KEY_FILE is required/);
   assert.throws(() => paying.startSweep(), /CHARTER_SWEEP_TO is required/);
+});
+
+test('a reap round waits for a sweep send from the same wallet, so their transactions never share a nonce', async (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'charter-books-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  t.mock.method(console, 'error', () => {});
+  t.mock.method(console, 'log', () => {});
+  const hostId = 'cd'.repeat(32);
+  const channelId = '0x' + 'ef'.repeat(32);
+  const configDir = join(dataDir, 'host-channels', hostId, 'config');
+  mkdirSync(configDir, { recursive: true });
+  const addr = '0x' + '44'.repeat(20);
+  writeFileSync(join(configDir, `${channelId}.json`), JSON.stringify({ payer: addr, payerAuthorizer: addr, receiver: addr, receiverAuthorizer: addr, token: addr, withdrawDelay: 60, salt: '0x' + hostId }));
+  const word = (n: bigint) => n.toString(16).padStart(64, '0');
+  const sent: string[] = [];
+  let releaseSweep!: () => void;
+  const sweepHeld = new Promise<void>((r) => (releaseSweep = r));
+  let sweepHash = '';
+  const receipt = (hash: string) => ({
+    transactionHash: hash, transactionIndex: '0x0', blockHash: '0x' + '00'.repeat(32), blockNumber: '0x1',
+    from: addr, to: addr, cumulativeGasUsed: '0x5208', gasUsed: '0x5208', effectiveGasPrice: '0x1',
+    contractAddress: null, logs: [], logsBloom: '0x' + '00'.repeat(256), status: '0x1', type: '0x2',
+  });
+  const server = createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => (raw += c));
+    req.on('end', async () => {
+      const { id, method, params } = JSON.parse(raw) as { id: number; method: string; params: unknown[] };
+      let result: unknown;
+      if (method === 'eth_fillTransaction') { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32601, message: 'eth_fillTransaction is not available' } })); return; }
+      if (method === 'eth_call') {
+        const data = (params[0] as { data: string }).data;
+        result = data.startsWith('0x70a08231') ? '0x' + word(10_000_000n) : '0x' + word(500_000n) + word(0n);
+        if (data.startsWith(toFunctionSelector('pendingWithdrawals(bytes32)'))) result = '0x' + word(0n) + word(0n);
+      } else if (method === 'eth_estimateGas') result = '0x5208';
+      else if (method === 'eth_getTransactionCount') result = '0x5';
+      else if (method === 'eth_maxPriorityFeePerGas') result = '0x3b9aca00';
+      else if (method === 'eth_blockNumber') result = '0x1';
+      else if (method === 'eth_getBlockByNumber') result = { number: '0x1', hash: '0x' + '00'.repeat(32), parentHash: '0x' + '00'.repeat(32), timestamp: '0x1', baseFeePerGas: '0x3b9aca00', gasLimit: '0x1c9c380', gasUsed: '0x0', miner: addr, difficulty: '0x0', totalDifficulty: '0x0', size: '0x0', extraData: '0x', transactions: [], uncles: [], sha3Uncles: '0x' + '00'.repeat(32), logsBloom: '0x' + '00'.repeat(256), transactionsRoot: '0x' + '00'.repeat(32), stateRoot: '0x' + '00'.repeat(32), receiptsRoot: '0x' + '00'.repeat(32), mixHash: '0x' + '00'.repeat(32), nonce: '0x0000000000000000' };
+      else if (method === 'eth_sendRawTransaction') {
+        const tx = parseTransaction(params[0] as `0x${string}`);
+        sent.push((tx.data ?? '0x').slice(0, 10));
+        result = '0x' + (sent.length === 1 ? 'aa' : 'bb').repeat(32);
+        if (sent.length === 1) sweepHash = result as string;
+      } else if (method === 'eth_getTransactionReceipt') {
+        if (params[0] === sweepHash) await sweepHeld;
+        result = receipt(params[0] as string);
+      } else throw new Error(method);
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ jsonrpc: '2.0', id, result }));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => server.close());
+  const rpc = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const host = { hostId, url: 'https://host.example', state: 'dropped' as const, registeredAt: 1, probes: { passed: 0, failed: 0, consecutiveFailed: 0 }, leases: { opened: 0, finished: 0, hostFailed: 0, consecutiveHostFailed: 0 }, intervalsPaid: 0, homeTested: false };
+  const paying = payingSide({
+    env: { CHARTER_DATA_DIR: dataDir, BASE_RPC_URL: rpc, CHARTER_SWEEP_TO: addr, CHARTER_SWEEP_KEEP: '0' },
+    dataDir, key: generatePrivateKey(), now: Date.now,
+    facts: { host: () => host, hosts: () => [host], ticking: () => false, lastLeaseAt: () => undefined, intervals: () => [], referrers: () => [] },
+    events: { depositSigned: () => {}, depositLapsed: () => {}, claimedUnbooked: () => {}, paid: () => {}, held: () => {}, released: () => {}, homeBound: () => {} },
+  });
+  const sweeping = paying.sweep();
+  while (sent.length === 0) await new Promise((r) => setTimeout(r, 5));
+  const reaping = paying.reap();
+  await new Promise((r) => setTimeout(r, 300));
+  try {
+    assert.deepEqual(sent, ['0xa9059cbb'], 'the withdrawal is not sent while the sweep transaction is in flight');
+  } finally {
+    releaseSweep();
+  }
+  await Promise.all([sweeping, reaping]);
+  assert.deepEqual(sent, ['0xa9059cbb', toFunctionSelector('initiateWithdraw((address,address,address,address,address,uint40,bytes32),uint128)')]);
 });
