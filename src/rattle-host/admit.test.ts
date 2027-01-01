@@ -187,6 +187,14 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express reads the body of a GET under other spellings too', 400, [
+    ['a GET with a body, charset=latin1', 415, (now) => get(now, { headers: ['Content-Type: application/json; charset=latin1'], body: A, signed: { body: A } })],
+    ['a GET with a body of a +json type, signed as empty', 'yes', (now) => get(now, { headers: ['Content-Type: application/vnd.api+json'], body: A })],
+    ['a GET with a body of text/plain, signed as empty', 'yes', (now) => get(now, { headers: ['Content-Type: text/plain'], body: A })],
+    ['a GET with a gzipped body', 'yes', async (now) => ({ ...await get(now, { headers: [JSON_TYPE, 'Content-Encoding: gzip'], body: A, signed: { body: A } }), body: gzipSync(A) })],
+    ['a GET with a body and a Content-Encoding that nobody knows', 415, (now) => get(now, { headers: [JSON_TYPE, 'Content-Encoding: x'], body: A, signed: { body: A } })],
+    ['a GET with a wide body, charset=utf-16le', 'yes', async (now) => ({ ...await get(now, { headers: ['Content-Type: application/json; charset=utf-16le'], body: A, signed: { body: A } }), body: wide })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
