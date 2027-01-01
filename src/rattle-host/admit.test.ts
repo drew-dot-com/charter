@@ -187,6 +187,12 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over two Content-Encodings beside charset=utf-16le on a HEAD and refuses them chunked, on a GET and empty with 415', 400, [
+    ['a chunked utf-16le body, Content-Encoding: identity twice', 415, async (now) => ({ ...await post(now, wide, { type: ['Content-Type: application/json; charset=utf-16le', 'Content-Encoding: identity', 'Content-Encoding: identity'] }), isChunked: true })],
+    ['a GET with a gzipped utf-16le body, Content-Encoding: gzip twice', 415, async (now) => ({ ...await get(now, { headers: ['Content-Type: application/json; charset=utf-16le', 'Content-Encoding: gzip', 'Content-Encoding: gzip'], body: A, signed: { body: wide.toString('utf8') } }), body: gzipSync(wide) })],
+    ['an empty body, charset=utf-16le, Content-Encoding: identity twice', 415, (now) => post(now, '', { type: ['Content-Type: application/json; charset=utf-16le', 'Content-Encoding: identity', 'Content-Encoding: identity'] })],
+    ['a HEAD with charset=utf-16le and Content-Encoding: identity twice, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Type: application/json; charset=utf-16le', 'Content-Encoding: identity', 'Content-Encoding: identity'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
