@@ -386,6 +386,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
       throw new PayError(
         `${String((e as Error)?.message ?? e).slice(0, 300)}. ${signed ? 'A signed payment had left, so it is counted against the day in case it settles.' : 'No payment was signed; nothing was charged.'}`,
         signed,
+        paid,
       );
     }
     const out: Answer = { status: res.status, body: parsed, signed, ...(paid !== undefined ? { paid } : {}) };

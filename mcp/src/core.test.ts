@@ -276,6 +276,25 @@ test('the reservation comes back only when nothing was signed or the signed paym
   assert.equal(await after(() => { throw new Error('unknown'); }, /unknown/), 7000n);
 });
 
+test('a refused home rent keeps only the signed price in the book, not the whole reservation ceiling', async () => {
+  const cheap = { ...OFFER, offerId: 'host:cheap', tickPrice: '5000', home: { slots: 1, free: 1 } };
+  const pinned = { ...OFFER, offerId: 'host:pinned', tickPrice: '9000', home: { slots: 1, free: 1 } };
+  const routes = { '/v1/offers': { status: 200, body: [cheap, pinned] } };
+  const job = { home: { sshKeys: ['ssh-ed25519 AAAA one'] } } as const;
+  // The reservation is the 9000 ceiling, but the payment signed was the cheap host's 5000; the
+  // 4000 above it was never signed, so a refusal (or a lost answer) must not book it.
+  const refused = fake(routes, () => ({ status: 409, body: { error: 'busy' }, signed: true, paid: 5000n }), { maxHour: 10_000n });
+  await assert.rejects(rent(refused, job), /busy/);
+  assert.equal(refused.spend.spent('2026-11-18'), 5000n);
+  const lost = fake(routes, () => { throw new PayError('socket hang up', true, 5000n); }, { maxHour: 10_000n });
+  await assert.rejects(rent(lost, job), /socket hang up/);
+  assert.equal(lost.spend.spent('2026-11-18'), 5000n);
+  // With no signed amount read, the whole ceiling stays booked: the book errs toward having spent.
+  const unknown = fake(routes, () => ({ status: 409, body: { error: 'busy' }, signed: true }), { maxHour: 10_000n });
+  await assert.rejects(rent(unknown, job), /busy/);
+  assert.equal(unknown.spend.spent('2026-11-18'), 9000n);
+});
+
 test('an offer or lease with no usable price is refused before any payment', async () => {
   for (const tickPrice of ['0', '-5', '7e3', '', undefined, '9'.repeat(13)]) {
     const offer = { ...OFFER, tickPrice };

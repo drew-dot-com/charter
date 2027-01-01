@@ -52,6 +52,8 @@ export class PayError extends Error {
   constructor(
     message: string,
     readonly signed: boolean,
+    /** Micro-USDC the signed payment carried, when it was read off the outgoing header. */
+    readonly paid?: bigint,
   ) {
     super(message);
     this.name = 'PayError';
@@ -159,9 +161,13 @@ async function capped(
     r = await pay(reserved);
   } catch (e) {
     if (e instanceof PayError && !e.signed) d.spend.release(today, reserved);
+    // A signed payment is kept in case it settles, but only the amount it carried: the part of a
+    // home reservation above the signed price was never signed and cannot settle.
+    else if (e instanceof PayError && e.paid !== undefined && e.paid > 0n && e.paid < reserved) d.spend.release(today, reserved - e.paid);
     throw e;
   }
   if (r.status !== 200 && (r.signed === false || (r.status === 402 && !r.tx))) d.spend.release(today, reserved);
+  else if (r.status !== 200 && r.paid !== undefined && r.paid > 0n && r.paid < reserved) d.spend.release(today, reserved - r.paid);
   return { answer: r, day: today, reserved };
 }
 
