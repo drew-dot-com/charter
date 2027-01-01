@@ -9,6 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileRequestSink, REQUEST_LOG_MAX_BYTES, type RequestEntry } from '../door/reqlog.js';
 import { coreRunsHere, seeded } from '../door/test-core.js';
 import { ask, read, sent, written, type Asked } from './compare.js';
+import { inTime } from './in-time.js';
 import { folder, ran, startDoor, startPages, website, type Limits } from './programs.js';
 
 const skip = coreRunsHere();
@@ -278,7 +279,7 @@ test('a folder that can\'t be written does not change an answer', { skip: skip |
     assert.equal(await many(port, Array.from({ length: 50 }, () => robots())), 50);
     await sleep(100);
     // It says so, and not for each line.
-    assert.match(said(), /^charter-door pages: \d+ lines of the request log were dropped\n$/);
+    await inTime(() => assert.match(said(), /^charter-door pages: \d+ lines of the request log were dropped\n$/));
   }
   assert.deepEqual(readdirSync(dir), []);
 });
@@ -291,10 +292,13 @@ test('a full disk does not change an answer, and leaves no part of a line', { sk
   const ua: [string, string][] = [['User-Agent', 'u'.repeat(200)]];
   for (let i = 0; i < 4; i++) assert.equal(await many(port, Array.from({ length: 100 }, () => robots(ua))), 100);
   await sleep(100);
-  const text = readFileSync(file, 'utf8');
-  assert.ok(text.endsWith('\n') && text.length > 30_000, String(text.length));
+  const text = await inTime(() => {
+    const text = readFileSync(file, 'utf8');
+    assert.ok(text.endsWith('\n') && text.length > 30_000, String(text.length));
+    return text;
+  });
   for (const line of text.split('\n').slice(0, -1)) JSON.parse(line);
-  assert.match(said(), /lines of the request log were dropped/);
+  await inTime(() => assert.match(said(), /lines of the request log were dropped/));
   // With room again it goes on.
   writeFileSync(file, '');
   await ask(`127.0.0.1:${port}`, robots());
@@ -324,6 +328,7 @@ test('nobody waits for a disk that does not answer, and what waits for it is bou
   const reader = createReadStream(join(dir, LOG), 'utf8').on('data', (part) => { text += part; });
   for (let i = 0; i < 100 && !said(); i++) await sleep(20);
   await sleep(100);
+  await inTime(() => assert.equal(said(), `charter-door pages: ${all - (text.split('\n').length - 1)} lines of the request log were dropped\n`));
   // Had nobody opened it to write, its open would wait without end. This ends that.
   closeSync(openSync(join(dir, LOG), 'r+'));
   reader.destroy();

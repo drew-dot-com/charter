@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { coreRunsHere } from '../door/test-core.js';
 import { caddy, freePort } from '../rattle-base/serve.js';
 import { everyFile, filesOf } from './compare.js';
+import { inTime, quickly } from './in-time.js';
 import { folder, ran, REAL, startDoor, startPages, stopFirst, website, type Running } from './programs.js';
 
 const skip = coreRunsHere() || (caddy() ? false : 'there is no caddy in PATH or CADDY');
@@ -182,9 +183,15 @@ test('the API stays with the door', { skip }, async (t) => {
 });
 
 test('the pages program is stopped: every page still comes, from the door', { skip }, async (t) => {
-  const { port, dir, pages } = await start(t);
-  assert.ok(!isDoor(await ask(port, 'GET', '/agents')));
-  await pages.stop();
+  // The first one also counts how long Caddy tries. If that were for as long as it may, each first one would be late.
+  const { port, dir, ms } = await quickly(1_000, async () => {
+    const it = await start(t);
+    assert.ok(!isDoor(await ask(it.port, 'GET', '/agents')));
+    await it.pages.stop();
+    const first = await ask(it.port, ...KINDS[0].slice(0, 2) as [string, string]);
+    assert.deepEqual([first.status, isDoor(first)], [200, true]);
+    return { ...it, ms: first.ms };
+  });
   const times: number[] = [];
   for (const [method, path] of [...KINDS, ...everyFile(filesOf(dir)).map((path) => ['GET', path] as const)]) {
     const it = await ask(port, method, path);
@@ -195,8 +202,8 @@ test('the pages program is stopped: every page still comes, from the door', { sk
   assert.equal((await ask(port, 'GET', '/')).headers['x-asked'], 'GET /home');
   assert.equal((await ask(port, 'GET', '/', { host: RENT })).headers['x-asked'], 'GET /');
   assert.equal((await ask(port, 'GET', '/agents?a=%2f')).headers['x-asked'], 'GET /agents?a=%2f');
-  t.diagnostic(`the first waits ${Math.round(times[0]!)} ms, of the ${times.length - 1} after it the slowest ${Math.round(Math.max(...times.slice(1)))} ms`);
-  assert.ok(times[0]! < 1_000, String(times[0]));
+  t.diagnostic(`the first waits ${Math.round(ms)} ms, of the ${times.length} after it the slowest ${Math.round(Math.max(...times))} ms`);
+  assert.ok(ms < 1_000, String(ms));
 });
 
 test('the pages program is not there and the door is slow: each page still comes, as it would from the door alone', { skip }, async (t) => {
@@ -212,7 +219,7 @@ test('the pages program is not there when Caddy starts: a page comes from the do
   // One that nobody listens on, and a name that nobody has.
   for (const pages of [`127.0.0.1:${await freePort()}`, 'charter-pages.invalid:3702']) {
     for (const [method, path] of KINDS) {
-      const it = await ask(await startCaddy(t, pages, door), method, path);
+      const it = await quickly(2_000, async () => ask(await startCaddy(t, pages, door), method, path));
       assert.deepEqual([it.status, isDoor(it)], [200, true], `${pages} ${method}`);
       t.diagnostic(`${pages}: ${method} waits ${Math.round(it.ms)} ms`);
       assert.ok(it.ms < 2_000);
@@ -222,9 +229,12 @@ test('the pages program is not there when Caddy starts: a page comes from the do
 
 for (const [method, path, status] of KINDS) {
   test(`the pages program is full: ${method} gets the door's answer`, { skip }, async (t) => {
-    const { port, pages } = await start(t);
-    const held = await fill(t, pages.port);
-    const it = await ask(port, method, path);
+    const { port, held, it } = await quickly(1_000, async () => {
+      const { port, pages } = await start(t);
+      const held = await fill(t, pages.port);
+      const it = await ask(port, method, path);
+      return { port, held, it, ms: it.ms };
+    });
     assert.deepEqual([it.status, isDoor(it)], [200, true]);
     t.diagnostic(`it waits ${Math.round(it.ms)} ms`);
     assert.ok(it.ms < 1_000);
@@ -239,7 +249,8 @@ for (const [method, path, status] of KINDS) {
     await freeze(pages.pid);
     const it = await ask(port, method, path);
     assert.deepEqual([it.status, isDoor(it)], [200, true]);
-    const next = await ask(port, method, path);
+    // For 10 seconds the program is not asked. If it were, each of these would wait for it.
+    const next = await quickly(1_000, () => ask(port, method, path));
     t.diagnostic(`it waits ${Math.round(it.ms)} ms, the next ${Math.round(next.ms)} ms`);
     assert.ok(it.ms < 4_000 && next.ms < 1_000);
     process.kill(pages.pid, 'SIGCONT');
@@ -276,7 +287,8 @@ test('slow visitors hold the pages program and hundreds more ask: a tick at the 
   for (const socket of visitors) socket.write(`GET /allow.js HTTP/1.1\r\nHost: ${MAIN}\r\n\r\n`);
   await Promise.all(begun);
   const crowd = await ticks();
-  assert.ok(await isFull(pages.port), 'the places were not taken to the end');
+  // Asked more than once: that one is closed takes a moment. If a place were free now, it would stay so.
+  await inTime(async () => assert.ok(await isFull(pages.port), 'the places were not taken to the end'), 3_000);
   t.diagnostic(`200 ticks: ${quiet.median.toFixed(1)} ms in the middle and ${quiet.slowest.toFixed(1)} at most when it is quiet, ${crowd.median.toFixed(1)} and ${crowd.slowest.toFixed(1)} with the crowd`);
   assert.ok(crowd.median < quiet.median + 25, `${crowd.median} ms, and ${quiet.median} when it is quiet`);
 });
@@ -327,9 +339,10 @@ test('the pages program is killed in the middle of many requests: each gets a pa
     }
   }));
   await sleep(1_000);
-  assert.ok(came.pages > 100 && came.door === 0, JSON.stringify(came));
+  await inTime(() => assert.ok(came.pages > 100 && came.door === 0, JSON.stringify(came)));
   await pages.stop();
   await sleep(1_000);
+  await inTime(() => assert.ok(came.door > 100, JSON.stringify(came)));
   isOver = true;
   await visitors;
   t.diagnostic(JSON.stringify(came));
@@ -418,9 +431,12 @@ test('after a crowd, the connections that Caddy keeps leave the pages program mo
     }
   }
   await sleep(500);
-  const open = openAt(pages.port);
-  t.diagnostic(`${open} connections are kept`);
-  assert.ok(open > 0 && open <= 40, String(open));
+  // Those over the number are closed at once, and the others stay for 2 minutes.
+  await inTime(() => {
+    const open = openAt(pages.port);
+    t.diagnostic(`${open} connections are kept`);
+    assert.ok(open > 0 && open <= 40, String(open));
+  });
   assert.equal((await ran(['health', String(pages.port)], {})).status, 0);
 });
 

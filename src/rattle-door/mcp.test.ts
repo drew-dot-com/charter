@@ -16,6 +16,7 @@ import type { Lease } from '../types.js';
 import { askDoor } from './ask.js';
 import { sameAnswers, type Difference, type Sent } from './both.js';
 import { HOUR, idOf, type Files, type Opened } from './hours.js';
+import { inTime } from './in-time.js';
 import { both, get, skip } from './made.js';
 import { GRANTS, grantOf, homes, lines, madeId, tell, tokenOf } from './papers.js';
 import { homeOf, keyOf } from './rents.js';
@@ -273,6 +274,7 @@ test('a door that ends lets the call of a post end that is under way, and begins
   const began = Date.now();
   const said = tell(it, 0, post([0, 1, 2, 3].map((n) => uses('charter_lease', { leaseId: idOf(n) }, n))));
   await sleep(1000);
+  await inTime(() => assert.equal(it.hosts[0]!.calls.length, 1));
   // Not by `stop`, which waits for a few seconds only.
   const pid = it.doors[0]!.pid()!;
   process.kill(pid, 'SIGTERM');
@@ -295,7 +297,8 @@ test('a client who has left while a tool of its post is asking: no other tool as
     const body = JSON.stringify(ns.map((n) => uses('charter_lease', { leaseId: idOf(n) }, n)));
     // The start of a next request does not hide it.
     socket.write(`POST /mcp HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\nAccept: ${ACCEPT.accept}\r\nX-Forwarded-For: ${from()['x-forwarded-for']}\r\nContent-Length: ${body.length}\r\n\r\n${body}GET /v1/offers HTTP/1.1\r\n`);
-    await sleep(500);
+    // As soon as the host is asked, which answers after 1.5 seconds.
+    await inTime(() => assert.equal(asked().length, 1));
     end(socket);
     await sleep(4000);
     assert.deepEqual(asked(), [`/v1/leases/${idOf(ns[0]!)}`]);
@@ -402,6 +405,7 @@ test('what differs from the other door, in what no client sends', { skip, timeou
     const body = JSON.stringify(uses('charter_lease', { leaseId: idOf(0) }));
     socket.end(`POST /mcp HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\nAccept: ${ACCEPT.accept}\r\nContent-Length: ${body.length}\r\n\r\n${body}`);
     await sleep(2000);
+    if (door === 1) await inTime(() => assert.ok(came.includes('aborted due to timeout'), came.slice(-300)));
     socket.destroy();
     return came;
   }));

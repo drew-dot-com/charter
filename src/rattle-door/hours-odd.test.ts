@@ -8,6 +8,7 @@ import { hostIdOf } from '../door/hosts.js';
 import { askJson } from './ask.js';
 import { fromHere, sameAnswers } from './both.js';
 import { asks, exact, idOf, isPaid, journal, keysBetween, leaseIn, micro, openIn, paid, paidCalls, sendTo, settles, seconds, signed, tickOf, withLeases } from './hours.js';
+import { inTime } from './in-time.js';
 import { get, LEDGER_FILE, skip } from './made.js';
 import { channelOf, configOf } from './paying.js';
 import { RENTER, type Call, type Town } from './town.js';
@@ -88,7 +89,7 @@ test("a host's yes that cannot be written: one hour at one price, nothing is set
   rmSync(inTheWay, { recursive: true });
   for (const until = Date.now() + 15_000; leaseIn(it, 0, 0).ticksPaidToHost === 0; await sleep(100)) assert.ok(Date.now() < until);
   await sleep(200);
-  assert.deepEqual([stateOf(it, 0, 0), unpaid(it, 0), openIn(it, 'asked'), settles(it, 0)], [[1, 0, false, '0'], '10000', [], 0]);
+  await inTime(() => assert.deepEqual([stateOf(it, 0, 0), unpaid(it, 0), openIn(it, 'asked'), settles(it, 0)], [[1, 0, false, '0'], '10000', [], 0]));
   // The first paid hour of a home pins it to its host, also when it is written later.
   const homes = JSON.parse(readFileSync(join(dataDir, 'hosts.json'), 'utf8')).homes as Record<string, unknown>;
   assert.deepEqual(Object.keys(homes), [leaseIn(it, 0, 0).homeId]);

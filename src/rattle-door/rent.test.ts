@@ -6,6 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { headerOf } from '../rattle-host/payments.js';
 import { fromHere, sameAnswers, type Sent } from './both.js';
 import { asks, exact, HOUR, idOf, isPaid, isTick, journal, openIn, paidCalls, seconds, sendTo, settles, signed, UNCLEAR, withLeases } from './hours.js';
+import { inTime } from './in-time.js';
 import { both, get, hostsFile, LEDGER_FILE, recordOf, skip } from './made.js';
 import { asksRent, FETCH, home, homeOf, isOpen, keyOf, ledgerOf, offerId, opens, openOf, PYTHON, RATTLE, rentAt, rentOf, rentWith, standOf } from './rents.js';
 import { DOOR, POOR, RENTER, type Call, type HostAnswer, type Town } from './town.js';
@@ -251,7 +252,7 @@ test('one home rented by two payers at once: its host opens it once, and the oth
     assert.deepEqual(words(all), [[200, undefined], [409, 'home_in_use']]);
     // The TypeScript door writes the hour after its answer.
     if (door === 0) await sleep(1000);
-    assert.deepEqual([settles(it, door), ledgerOf(it, door).map((l) => l.ticksPaidByRenter).sort()], [1, [0, 1]]);
+    await inTime(() => assert.deepEqual([settles(it, door), ledgerOf(it, door).map((l) => l.ticksPaidByRenter).sort()], [1, [0, 1]]));
     assert.match(all.find(({ status }) => status === 409)!.body.leaseId, /^[0-9a-f]{32}$/);
   }
 });
@@ -339,7 +340,7 @@ test('a renter who goes away in the middle holds up neither themselves nor the l
   await assert.rejects(first);
   for (const until = Date.now() + 10_000; ledgerOf(it, 0)[0]?.ticksPaidByRenter !== 1; await sleep(50)) assert.ok(Date.now() < until);
   await sleep(200);
-  assert.equal((await rentAt(it, 0, FETCH, await exact(required))).status, 200);
+  await inTime(async () => assert.equal((await rentAt(it, 0, FETCH, await exact(required))).status, 200));
   const { leaseId } = ledgerOf(it, 0)[0]!;
   assert.equal((await fetch(`${it.doors[0]!.url}/v1/leases/${leaseId}/ticks`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"index":1}' })).status, 402);
 });

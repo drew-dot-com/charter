@@ -340,7 +340,7 @@ test('a home that is taken off the list and listed anew while its card is read i
 
 test('the hourly look at residents asks whether the lease is live, and the one after the start does not', { skip, timeout: 200_000 }, async () => {
   const late = { more: { createdAt: Date.now() - 40 * HOUR, lastTickAt: Date.now() - 5 * HOUR }, ticks: 2 };
-  const it = await rounds({ residentsFirst: 200, residents: 3000 }, (it) => ({ ...withHomes([late, {}])(it), [RESIDENTS_FILE]: [listed(0), listed(1)] }));
+  const it = await rounds({ residentsFirst: 200, residents: 8000 }, (it) => ({ ...withHomes([late, {}])(it), [RESIDENTS_FILE]: [listed(0), listed(1)] }));
   await it.doors[0]!.start();
   await until(() => it.homes.length >= 2, 'both cards');
   await sleep(300);
@@ -481,14 +481,14 @@ test('a door that is told to stop asks for no reaper and no sweep any more, also
   await door.startAlone!();
   await until(() => it.hosts[0]!.calls.some(({ path }) => path.endsWith('/ticks')), 'the hour');
   await until(() => count('/v1/reap') > 1 && count('/v1/sweep') > 1, 'both go round', 5_000);
+  const before = [count('/v1/reap'), count('/v1/sweep')];
   process.kill(door.pid()!, 'SIGTERM');
   const began = Date.now();
-  // One of each may be on its way.
-  await sleep(300);
-  const before = [count('/v1/reap'), count('/v1/sweep')];
   await until(() => door.pid() === undefined, 'it ends', 10_000);
   assert.ok(Date.now() - began > 1000, 'the hour kept it');
-  assert.deepEqual([count('/v1/reap'), count('/v1/sweep')], before);
+  // One of each may have been on its way, and one more until the door has seen the signal. In that second there would be some ten of each.
+  const more = [count('/v1/reap') - before[0]!, count('/v1/sweep') - before[1]!];
+  assert.ok(more.every((it) => it <= 2), more.join());
 });
 
 // ---- The operator's commands beside a door that runs

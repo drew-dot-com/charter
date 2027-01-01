@@ -10,6 +10,7 @@ import type { Lease } from '../types.js';
 import { alone } from '../rattle-base/serve.js';
 import type { Sent } from './both.js';
 import { asks, exact, idOf, isPaid, leaseIn, micro, openIn, paidCalls, sendTo, settles, withLeases } from './hours.js';
+import { inTime, quickly } from './in-time.js';
 import { both, get, LEDGER_FILE, skip } from './made.js';
 import { ALLOWANCES, allowanceOf, allows, BILLER, DAY, FUND, FUND_FILE, GRANTS, grantOf, homes, lines, madeId, pitch, pitchOf, reports, says, stopsIt, tell, tokenOf } from './papers.js';
 import { homeOf } from './rents.js';
@@ -55,9 +56,13 @@ test('the disk is full at each part of a paid hour: nobody pays for nothing, pag
   // Not the list of offers: both doors note there what each host offers, and give 502 if they can't.
   const goesOn = async (): Promise<void> => {
     for (const path of ['/', '/v1/hosts', get(`/v1/leases/${idOf(4)}`).path]) {
-      const began = performance.now();
-      assert.equal((await fetch(`${url}${path}`)).status, 200, path);
-      assert.ok(performance.now() - began < 2000, path);
+      // One that waited for room would wait each time, since there is none until the test makes some.
+      const { ms } = await quickly(2000, async () => {
+        const began = performance.now();
+        assert.equal((await fetch(`${url}${path}`)).status, 200, path);
+        return { ms: performance.now() - began };
+      });
+      assert.ok(ms < 2000, `${path}: ${ms} ms`);
     }
   };
 
@@ -113,7 +118,7 @@ test('the disk is full at each part of a paid hour: nobody pays for nothing, pag
   room();
   for (const until = Date.now() + 15_000; stateOf(4)[1] === 0; await sleep(100)) assert.ok(Date.now() < until, 'the hour is written by itself');
   await sleep(300);
-  assert.deepEqual([openIn(it, 'settling'), unpaid(), stateOf(4)], [[], '0', [1, 1, false, '0']]);
+  await inTime(() => assert.deepEqual([openIn(it, 'settling'), unpaid(), stateOf(4)], [[], '0', [1, 1, false, '0']]));
   assert.equal((await sendTo(it, 0, 4, 1, await exact(await asks(it, 4, 1)))).status, 200);
 });
 

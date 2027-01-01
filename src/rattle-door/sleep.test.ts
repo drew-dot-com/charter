@@ -11,6 +11,7 @@ import type { Lease, SleepState } from '../types.js';
 import { askJson } from './ask.js';
 import { sameAnswers, type Sent } from './both.js';
 import { HOUR, idOf, leaseIn, paid, asks, exact, isPaid, keysBetween, sendTo, withLeases as withAny, type Opened } from './hours.js';
+import { inTime } from './in-time.js';
 import { each, killedBefore, logged, nameOf, noStrace, writesIn, type Write } from './killed.js';
 import { both, get, LEDGER_FILE, skip } from './made.js';
 import { allowanceOf, ALLOWANCES, grantOf, GRANTS, homes, lines, tell } from './papers.js';
@@ -370,11 +371,11 @@ test('a host that says nothing to a sleep takes 4 places, and all such hosts 16:
   const send = (from: number, to: number): Array<Promise<void>> => Array.from({ length: to - from }, async (_, i) => { const n = from + i; const { status } = await tell(it, 0, n % 2 ? wakes(n) : sleeps(n)); out.push({ n, status, ms: Date.now() - began }); });
   const first = send(0, 10);
   await sleep(1500);
-  assert.deepEqual([out.length, out.every(({ status }) => status === 503)], [6, true]);
+  await inTime(() => assert.deepEqual([out.length, out.every(({ status }) => status === 503)], [6, true]));
   assert.equal((await tell(it, 0, sleeps(40))).status, 200, 'another host still has room');
   const second = send(10, 40);
   await sleep(1500);
-  assert.deepEqual([out.length, out.every(({ status }) => status === 503)], [24, true]);
+  await inTime(() => assert.deepEqual([out.length, out.every(({ status }) => status === 503)], [24, true]));
   // One that was not asked for has no mark.
   for (const { n } of out) assert.deepEqual([leaseIn(it, n, 0).slept, recordIn(it, n, 0)], [undefined, undefined]);
   assert.equal((await tell(it, 0, sleeps(41))).status, 503);

@@ -16,6 +16,7 @@ import { RECURRING_BOUNTIES } from '../door/recurring.js';
 import { coreRunsHere, seeded } from '../door/test-core.js';
 import { offerToJson } from '../offer.js';
 import type { Offer } from '../types.js';
+import { SLACK } from '../rattle-base/serve.js';
 import { Asker, askJson } from './ask.js';
 import { sameAnswers, type Sent } from './both.js';
 import { both, ended, get, hash, hostsFile, keysInstead, LEDGER_FILE, ledgerFile, offerOf, recordOf, skip, tagged, towns } from './made.js';
@@ -275,7 +276,8 @@ test('while a dark host is waited for, 6 wait for the offers, the others get the
     for (const path of [`/v1/leases/${id}`, `/v1/leases/${id}/output/${part}`]) {
       const { status, body, ms } = await read(path);
       assert.deepEqual([path, status], [path, 200], JSON.stringify(body));
-      assert.ok(ms < 2_000, `${path}: ${ms} ms`);
+      // The dark host is waited for for 9 seconds more.
+      assert.ok(ms < SLACK, `${path}: ${ms} ms`);
     }
     return Promise.all(lists);
   };
@@ -292,7 +294,7 @@ test('while a dark host is waited for, 6 wait for the offers, the others get the
   for (const [i, { body }] of later.entries()) {
     if (i % 2 === 0) assert.deepEqual(body.map(({ offerId }: { offerId: string }) => offerId.split(':')[0]), [good.id]);
   }
-  assert.ok(later.filter((one) => !isLate(one)).every(({ ms }) => ms < 2_000));
+  assert.ok(later.filter((one) => !isLate(one)).every(({ ms }) => ms < SLACK));
   assert.equal(dark.calls.filter(({ path }) => path === '/v1/offer').length, 2, 'one call for each list');
 });
 

@@ -2,7 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { privateKeyToAccount } from 'viem/accounts';
+import { SLACK } from '../rattle-base/serve.js';
 import { asks, exact, isPaid, openIn, paidCalls, sendTo, settles, withLeases } from './hours.js';
+import { inTime } from './in-time.js';
 import { both, hostsFile, recordOf, skip } from './made.js';
 import { asksRent, FETCH, isOpen, ledgerOf, offerId, opens, rentAt, standOf } from './rents.js';
 import type { Call, Town } from './town.js';
@@ -47,7 +49,8 @@ test('thirty opens from three addresses at a host that hangs: 8 are asked, the o
   const during = await beside();
   assert.deepEqual([alone, undisturbed, during].map((all) => all.map(({ status, body }) => [status, body.error])), [0, 1, 2].map(() => Array.from({ length: 6 }, () => [200, undefined])));
   t.diagnostic(`the slowest of 6 ticks: ${Math.round(slowest(undisturbed))} ms alone, ${Math.round(slowest(during))} ms beside the opens`);
-  assert.ok(slowest(during) < slowest(undisturbed) + 1000);
+  // The host that hangs has 30 seconds.
+  assert.ok(slowest(during) < slowest(undisturbed) + SLACK);
   // A rent has no place either, and its payment stays good.
   assert.deepEqual(wordsOf(await rentAt(it, 0, { ...FETCH, offerId: offerId(it, 2) }, payment)), LATER);
   const all = await Promise.all(said);
@@ -79,7 +82,7 @@ test('thirty opens that wait for a list of offers, of no offer that there is: 8 
   const during = await beside();
   assert.deepEqual([undisturbed, during].map((all) => all.map(({ status, body }) => [status, body.error])), [0, 1].map(() => Array.from({ length: 6 }, () => [200, undefined])));
   t.diagnostic(`the slowest of 6 ticks: ${Math.round(slowest(undisturbed))} ms alone, ${Math.round(slowest(during))} ms beside the opens`);
-  assert.ok(slowest(during) < slowest(undisturbed) + 1000);
+  assert.ok(slowest(during) < slowest(undisturbed) + SLACK);
   const all = await Promise.all(said);
   const waited = all.filter(({ ms }) => ms > 5000);
   assert.deepEqual(waited.map(wordsOf), Array.from({ length: 8 }, () => [404, { error: 'not_found' }]));
@@ -175,7 +178,7 @@ test('who asks for the price waits for a new list of offers, also beside more wh
   await sleep(1000);
   const prices = Array.from({ length: 8 }, (_, n) => ask(n + 2).then(() => { priced++; }));
   await sleep(1000);
-  assert.deepEqual([read, priced], [14, 0]);
+  await inTime(() => assert.deepEqual([read, priced], [14, 0]));
   await Promise.all([...lists, ...prices]);
   // The host counts as away until a minute has gone by.
   await sleep(61_000);

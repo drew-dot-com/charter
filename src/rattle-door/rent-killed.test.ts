@@ -8,6 +8,7 @@ import { decodePaymentRequiredHeader } from '@x402/core/http';
 import type { DoorLease } from '../door/ledger.js';
 import { headerOf } from '../rattle-host/payments.js';
 import { exact, isPaid, micro, openIn, seconds, settles } from './hours.js';
+import { inTime } from './in-time.js';
 import { each, killedBefore, logged, nameOf, noStrace, writesIn } from './killed.js';
 import { both, LEDGER_FILE, skip } from './made.js';
 import { channelOf, configOf } from './paying.js';
@@ -249,10 +250,13 @@ for (const [pays, how] of [['exact', 'exact'], ['batch', 'a channel']] as const)
   await mine.start();
   assert.equal((await rentAt(it, 0, home(1), await pay(1))).status, 200);
   await sleep(300);
-  const writes = writesIn(log, mine.dataDir);
+  const { writes, names } = await inTime(() => {
+    const writes = writesIn(log, mine.dataDir);
+    const names = writes.map(nameOf);
+    assert.deepEqual([...names].sort(), Object.keys(THEN[pays]).sort(), 'the places that the table has');
+    return { writes, names };
+  });
   await it.close();
-  const names = writes.map(nameOf);
-  assert.deepEqual([...names].sort(), Object.keys(THEN[pays]).sort(), 'the places that the table has');
   const cases = writes.map((write, n): Case => { const [next, tries, gets] = THEN[pays][names[n]!]!; return { name: names[n]!, pays, next, tries, gets, under: killedBefore(write) }; });
   // The rent once more after each kill between the open and the ledger, by a job that is no home.
   for (const write of writes.filter(({ file, nth }) => file.startsWith('door-ledger.json') && !file.endsWith('.payments') && nth === 1)) cases.push({ name: `${nameOf(write)}, a job that is no home`, pays, next: 'rattle', tries: 'rent', gets: pays === 'exact' ? '200' : '402 invalid_batch_settlement_evm_channel_busy', job: FETCH, under: killedBefore(write) });
@@ -283,6 +287,7 @@ test('going back to the TypeScript door after a kill with a voucher at the host:
     const { status, body } = await rentAt(it, 0, home(2), await exact(required));
     // It books the hour after its answer.
     await sleep(1000);
+    await inTime(() => assert.equal(standing(it).byRenter, status === 200 ? 2 : 1));
     const after = standing(it);
     await mine.other!.stop();
     await mine.keys!.start();

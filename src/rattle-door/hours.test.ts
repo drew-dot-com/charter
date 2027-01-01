@@ -4,6 +4,7 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { asks, exact, idOf, isAsk, isPaid, isReport, journal, keysBetween, leaseIn, micro, openIn, paidCalls, sendTo, settles, withLeases } from './hours.js';
+import { inTime } from './in-time.js';
 import { LEDGER_FILE, skip } from './made.js';
 import type { Town } from './town.js';
 
@@ -52,7 +53,7 @@ test('the door finds out itself how an hour ended of which the key program did n
   keys.how = () => 'pass';
   for (const until = Date.now() + 200_000; openIn(it, 'asked').length > 0; await sleep(500)) assert.ok(Date.now() < until, JSON.stringify(openIn(it, 'asked')));
   await sleep(500);
-  assert.deepEqual([0, 1, 2].map((n) => ends(it, n)), [[{ end: 'booked', cost: '10000' }], [{ end: 'not_paid' }], [{ end: 'booked', cost: '12000' }]]);
+  await inTime(() => assert.deepEqual([0, 1, 2].map((n) => ends(it, n)), [[{ end: 'booked', cost: '10000' }], [{ end: 'not_paid' }], [{ end: 'booked', cost: '12000' }]]));
   const leases = [0, 1, 2].map((n) => { const l = leaseIn(it, n, 0); return [l.ticksPaidToHost, l.ticksPaidByRenter, l.nextIndex, l.stopped, micro(l.losses)]; });
   assert.deepEqual(leases, [[0, 0, 0, true, '10000'], [0, 0, 0, false, '0'], [1, 0, 1, false, '0']]);
   // The first is its host's loss, and the third the door's own spending.

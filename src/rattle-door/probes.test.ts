@@ -8,6 +8,7 @@ import { HOSTS_FILE, type HostRecord } from '../door/hosts.js';
 import { PROBE_SCRIPT } from '../door/probe.js';
 import { fromHere, sameAnswers } from './both.js';
 import { filesFor, idOf, isAsk, isPaid, isReport, isTick, keysBetween, longer } from './hours.js';
+import { inTime } from './in-time.js';
 import { get, skip } from './made.js';
 import { atRest, callsOf, DAY, dueHost, hostIn, hostsIn, isOffer, isOpen, isPart, isStatus, pairProbes, saidOf, saysOf, startAll, until, type State } from './probes.js';
 import type { Call, Town, TownHost } from './town.js';
@@ -187,6 +188,7 @@ test('a new host whose hour the key program has no capital for, once it was aske
   await door.keys!.start();
   const between = await keysBetween(t, it, 0);
   between.how = (path, body) => (isAsk(path) && (JSON.parse(body) as { hostId: string }).hostId === host.id ? NO_CAPITAL_SAID : 'pass');
+  const began = Date.now();
   await door.startAlone!();
   const none = (): number => saidOf(it).filter((line) => NO_CAPITAL.test(line)).length;
   await until(() => none() > 0, `no capital: ${door.said!()}`, 30_000);
@@ -196,7 +198,8 @@ test('a new host whose hour the key program has no capital for, once it was aske
   const { state, probes } = hostIn(it, 0);
   assert.deepEqual([host.calls.filter(isOpen).length, host.calls.filter(isPaid).length, none(), hostsIn(it).firstProbes.count], [1, 0, 1, 1], saidOf(it).join('\n'));
   assert.deepEqual([state, probes.failed, probes.passed], ['probing', 0, 0]);
-  assert.ok(Math.abs(probes.lastAt! - at) < 2000, `${probes.lastAt! - at} ms`);
+  // That of the first round, and not of a later one: it is there before the line is.
+  assert.ok(probes.lastAt! >= began && probes.lastAt! <= at, `${probes.lastAt! - at} ms`);
   // The same day.
   await register(it, 1);
   await until(() => hostIn(it, 1)?.state === 'listed', `the other one is listed: ${door.said!()}`, 5000);
@@ -310,7 +313,7 @@ test('no more new hosts are probed in a day than the door may, and those that wa
   await startAll(it);
   await Promise.all([0, 1].map((door) => saysOf(it, 2, door)));
   await sleep(1500);
-  for (const k of [0, 1, 2, 3]) assert.deepEqual(callsOf(it, k, 1), callsOf(it, k, 0));
+  await inTime(() => { for (const k of [0, 1, 2, 3]) assert.deepEqual(callsOf(it, k, 1), callsOf(it, k, 0)); });
   assert.deepEqual([0, 1].map((door) => hostsIn(it, door).firstProbes.count), [2, 2]);
 });
 
@@ -328,7 +331,7 @@ test('new hosts are probed in the order of their registration, or of their last 
   await Promise.all([0, 1].map((door) => saysOf(it, 4, door)));
   await sleep(1500);
   for (const door of [0, 1]) assert.deepEqual(saidOf(it, door), [1, 4, 0, 2].map((k) => `probe ${it.hosts[k]!.url}: passed`), it.doors[door]!.kind);
-  for (const k of since.keys()) assert.deepEqual(callsOf(it, k, 1), callsOf(it, k, 0));
+  await inTime(() => { for (const k of since.keys()) assert.deepEqual(callsOf(it, k, 1), callsOf(it, k, 0)); });
 });
 
 /** Every line of a door about its probes, also those on more than one host. */

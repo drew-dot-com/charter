@@ -10,6 +10,7 @@ import { HOSTS_FILE, hostIdOf } from '../door/hosts.js';
 import type { Lease } from '../types.js';
 import type { Sent } from './both.js';
 import { idOf, leaseIn, withLeases, type Opened } from './hours.js';
+import { inTime } from './in-time.js';
 import { noStrace } from './killed.js';
 import { get, hostsFile, recordOf, skip } from './made.js';
 import { tell } from './papers.js';
@@ -66,7 +67,7 @@ test('a host that hangs on the status holds 8 requests, declared receipts, reads
   const waiting = async (sent: Sent[], other: number): Promise<ReturnType<typeof sending>> => {
     const some = sending(it, sent);
     await sleep(2000);
-    assert.deepEqual([some.waiting(), some.said.filter((one) => JSON.stringify(one) !== JSON.stringify(BUSY))], [8, []]);
+    await inTime(() => assert.deepEqual([some.waiting(), some.said.filter((one) => JSON.stringify(one) !== JSON.stringify(BUSY))], [8, []]));
     // What needs no host, what another host is asked for, and what the door knows already.
     assert.deepEqual(await soon(it, [get('/v1/hosts'), get('/v1/grants'), reads(OVER), part(OVER), reads(OLD), wants(OVER), reads(other), declares(other), sleeps(other), wakes(other)]), Array(10).fill(200));
     return some;

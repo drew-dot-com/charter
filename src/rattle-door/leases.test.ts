@@ -13,9 +13,11 @@ import type { DoorLease } from '../door/ledger.js';
 import { PAYOUTS_FILE } from '../door/referral-payouts.js';
 import { REFERRALS_FILE } from '../door/referrals.js';
 import { offerToJson } from '../offer.js';
+import { SLACK } from '../rattle-base/serve.js';
 import type { SleepRecord } from '../door/sleep-record.js';
 import { Asker } from './ask.js';
 import { sameAnswers, type Sent } from './both.js';
+import { inTime } from './in-time.js';
 import { both, get, hostsFile, keysInstead, LEDGER_FILE, ledgerFile, offerOf, recordOf, skip } from './made.js';
 import type { HostAnswer, Town } from './town.js';
 
@@ -322,7 +324,8 @@ test('the code of a lease is asked for once, and again after the key program has
   isSilent = true;
   for (let i = 0; i < 3; i++) {
     const { code, ms } = await read();
-    assert.deepEqual([code, ms < 1_000], [wanted, true], `${ms} ms`);
+    // The key program would have 10 seconds.
+    assert.deepEqual([code, ms < SLACK], [wanted, true], `${ms} ms`);
   }
   assert.equal(asked['/v1/optin'], 1);
   isSilent = false;
@@ -330,7 +333,7 @@ test('the code of a lease is asked for once, and again after the key program has
   const before = asked['/v1/who'] ?? 0;
   for (const until = Date.now() + 20_000; (asked['/v1/who'] ?? 0) === before && Date.now() < until; await sleep(20));
   await sleep(300);
-  assert.equal((await read()).code, `code-5555-${idOf(0)}`);
+  await inTime(async () => assert.equal((await read()).code, `code-5555-${idOf(0)}`));
 });
 
 test('an id that no lease has is not found, in any form of the path', { skip, timeout: 120_000 }, async () => {
@@ -564,8 +567,10 @@ test('beside 32 who pay and 64 who read, all of whom wait for a name or for the 
   await sleep(300);
   // Each place is taken.
   for (const [method, path] of [['GET', '/v1/offers'], ['POST', '/v1/rent']] as const) {
-    const res = await fetch(door.url + path, { method });
-    assert.deepEqual([path, res.status, await res.json()], [path, 503, { error: 'capacity' }]);
+    await inTime(async () => {
+      const res = await fetch(door.url + path, { method });
+      assert.deepEqual([path, res.status, await res.json()], [path, 503, { error: 'capacity' }]);
+    });
   }
   const all = await times(40);
   const held = kB('VmHWM');

@@ -14,6 +14,7 @@ import { headerOf } from '../rattle-host/payments.js';
 import { askJson } from './ask.js';
 import { fromHere, sameAnswers, type Sent } from './both.js';
 import { HOUR, idOf, tickOf, paid, filesFor, withLeases, leaseIn, journal, openIn, seconds, asks, longer, nonce, exact, signed, UNCLEAR, only, micro, isPaid, isTick, bases, sendTo, paidCalls, settles, keysBetween, isAsk, isReport } from './hours.js';
+import { inTime } from './in-time.js';
 import { logged, noStrace } from './killed.js';
 import { both, get, hash, LEDGER_FILE, skip } from './made.js';
 import { channelOf, configOf, type Paid } from './paying.js';
@@ -506,7 +507,7 @@ test('lines that a door left open, as after a kill or a power cut: the ledger de
   assert.match(door.said!(), /7 paid hours were under way when the door ended\. It finds out how they did, and until then their leases answer retry_later\. Of 1 it can't/);
   for (const until = Date.now() + 20_000; openIn(it, 'settling').length > 1; await sleep(100)) assert.ok(Date.now() < until, JSON.stringify(openIn(it, 'settling')));
   await sleep(300);
-  assert.deepEqual([openIn(it, 'settling').map(({ n }) => n), openIn(it, 'asked').map(({ n }) => n)], [[7], [4]]);
+  await inTime(() => assert.deepEqual([openIn(it, 'settling').map(({ n }) => n), openIn(it, 'asked').map(({ n }) => n)], [[7], [4]]));
   const paidFor = Array.from({ length: 9 }, (_, n) => leaseIn(it, n, 0)).map(({ ticksPaidToHost, ticksPaidByRenter, stopped }) => [ticksPaidToHost, ticksPaidByRenter, stopped]);
   assert.deepEqual(paidFor, [[1, 1, false], [1, 1, false], [1, 0, false], [1, 1, false], [2, 1, false], [2, 2, false], [1, 0, true], [1, 0, false], [1, 0, false]]);
   assert.equal(JSON.parse(readFileSync(join(door.dataDir, `${LEDGER_FILE}.unpaid`), 'utf8')).micro, '40000', '2, 4, 8 and 10 are the door\'s own');
@@ -517,7 +518,7 @@ test('lines that a door left open, as after a kill or a power cut: the ledger de
     assert.deepEqual([n, was], [n, status], JSON.stringify(body));
   }
   await sleep(200);
-  assert.deepEqual([openIn(it, 'asked'), settles(it, 0)], [[], 4]);
+  await inTime(() => assert.deepEqual([openIn(it, 'asked'), settles(it, 0)], [[], 4]));
   await door.stop();
   writeFileSync(join(door.dataDir, 'asked.jsonl'), '{"n":1,"leaseId":5}\n');
   await assert.rejects(door.start(), /asked\.jsonl/);
@@ -559,7 +560,7 @@ test('a file that cannot be written: nothing is asked, or the renter is not char
   }
   for (const until = Date.now() + 8000; leaseIn(it, 2, 0).ticksPaidByRenter === 0 && Date.now() < until; await sleep(100));
   await sleep(200);
-  assert.deepEqual([leaseIn(it, 2, 0).ticksPaidByRenter, unpaid(), openIn(it, 'settling')], [1, '10000', []]);
+  await inTime(() => assert.deepEqual([leaseIn(it, 2, 0).ticksPaidByRenter, unpaid(), openIn(it, 'settling')], [1, '10000', []]));
   assert.equal((await sendTo(it, 0, 3, 0, payment)).status, 200);
 });
 
@@ -581,14 +582,13 @@ test('with a facilitator that does not take channels a tick is by exact only, an
       assert.equal(asked() - before, 1, 'its answer is a no');
       assert.match(own.said!(), /does not list batch-settlement on eip155:8453; ticks are exact only until a restart/);
     } else {
-      assert.ok(asked() - before > 2, String(asked() - before));
+      await inTime(() => assert.ok(asked() - before > 2, String(asked() - before)));
       assert.equal(own.said!().split('does not say whether it takes batch-settlement').length, 2, own.said!());
     }
   }
   it.payai.supported = undefined;
   await sleep(1500);
-  const required = await schemes(it, 1, 1, 0);
-  assert.deepEqual(required, ['batch-settlement', 'exact']);
+  await inTime(async () => assert.deepEqual(await schemes(it, 1, 1, 0), ['batch-settlement', 'exact']));
   assert.match(own.said!(), /takes batch-settlement on eip155:8453 after all/);
 });
 /** How one door may be paid for this hour. */
@@ -606,13 +606,13 @@ test('a door whose way out comes up after it takes channels once PayAI has answe
   await door.stop();
   await door.start();
   await sleep(1500);
-  assert.match(door.said!(), /does not say whether it takes batch-settlement/);
+  await inTime(() => assert.match(door.said!(), /does not say whether it takes batch-settlement/));
   for (const [n, real] of door.way![0]!.split(',').entries()) {
     const relay = createServer((from) => { const to = connect(Number(real), '127.0.0.1'); from.on('error', () => to.destroy()).pipe(to).on('error', () => from.destroy()).pipe(from); }).listen(ports[n], '127.0.0.1');
     t.after(() => relay.close());
   }
   await sleep(2000);
-  assert.deepEqual(await schemes(it, 0, 0, 0), ['batch-settlement', 'exact']);
+  await inTime(async () => assert.deepEqual(await schemes(it, 0, 0, 0), ['batch-settlement', 'exact']));
   const required = await asks(it, 0);
   assert.equal((await sendTo(it, 0, 0, 0, await channelOf(required, 11_000n, 100_000n, configOf(10, { receiverAuthorizer: required.accepts.find(({ scheme }) => scheme === 'batch-settlement')!.extra!.receiverAuthorizer as `0x${string}` })))).status, 200);
 });
@@ -639,7 +639,7 @@ test('the end of a line that is the door\'s own spending is on the disk at once,
     assert.ok(at >= 0, `${name} ${n}`);
     return /f(data)?sync\(/.test(calls[at + 1] ?? '');
   };
-  assert.deepEqual([isSynced('asked', 1), isSynced('settling', 1), isSynced('asked', 2), isSynced('settling', 2)], [true, true, false, false]);
+  await inTime(() => assert.deepEqual([isSynced('asked', 1), isSynced('settling', 1), isSynced('asked', 2), isSynced('settling', 2)], [true, true, false, false]));
 });
 
 test('the first hour of a home gives it a host and its referrer, who gets a share of each', { skip, timeout: 300_000 }, async () => {
@@ -716,7 +716,7 @@ test('pages and what reads for free are as fast as before beside 32 paid hours t
   for (let n = 22; n < 32; n++) all.push(send(n));
   await sleep(500);
   // Each place is taken.
-  assert.equal((await fetch(`${door.url}/v1/leases/${idOf(0)}/ticks`, { method: 'POST' })).status, 503);
+  await inTime(async () => assert.equal((await fetch(`${door.url}/v1/leases/${idOf(0)}/ticks`, { method: 'POST' })).status, 503));
   const paths = ['/robots.txt', '/', '/v1/door', '/v1/recent', '/v1/hosts'];
   for (const path of paths) {
     const took: [number[], number[]] = [[], []];

@@ -18,6 +18,14 @@ const [PAID, PRICE] = [11_000, 10_000];
 const logs = mkdtempSync(join(tmpdir(), 'charter-killed-'));
 after(() => rmSync(logs, { recursive: true, force: true }));
 
+/**
+ * How long a page or a free read may take while a payment is under way. One that waited for that would wait until its line has an end. For a payment that was never sent that is 30 seconds after the 125 for which it is good, and for an hour
+ * that was the host's 175 seconds after the start. A read that waited for a host that says nothing would take 30. A machine that stands still, or a disk that takes seconds for one write, stays far below.
+ */
+const READ_MS = 15_000;
+/** The longest that a line was open while pages and reads were asked. */
+let longest = 0;
+
 type Pays = 'exact' | 'batch';
 type Next = 'rattle' | 'ts';
 interface Case {
@@ -67,7 +75,7 @@ async function killedAt(one: Case): Promise<string | null> {
   // It lapses soon, so that one which was never sent is known to be that soon.
   const pay = async (pays: Pays, deposit = false): Promise<unknown> => (pays === 'exact' ? exact(required, RENTER, { validBefore: String(seconds() + 125) }) : channelOf(required, (signed += BigInt(PAID)), deposit ? 100_000n : undefined, config));
   const first = await sendTo(it, 0, 0, 0, await pay(one.pays, true));
-  assert.deepEqual([first.status, first.body.error], [200, undefined], one.name);
+  assert.deepEqual([first.status, first.body.error], [200, undefined], `${one.name}: the first payment got ${first.status} ${first.body.error}`);
   let isAtStart = false;
   if (one.under) {
     // Started once more, so that a start with nothing to do is what counts.
@@ -91,7 +99,7 @@ async function killedAt(one: Case): Promise<string | null> {
   // It may be killed after the answer, as it writes on.
   if (said !== 'killed') for (let i = 0; i < 50 && !isGone(); i++) await sleep(20);
   if (said !== 'killed' && !isGone()) return null;
-  for (const until = Date.now() + 10_000; !isGone() || (one.both && mine.keys!.pid() !== undefined); await sleep(20)) assert.ok(Date.now() < until, `${one.name}: it goes on`);
+  for (const until = Date.now() + 10_000; !isGone() || (one.both && mine.keys!.pid() !== undefined); await sleep(20)) assert.ok(Date.now() < until, `${one.name}: it goes on 10 seconds after it was to be killed`);
   it.hosts[0]!.dropped();
   it.coinbase.settles = undefined;
   const then = standing(it);
@@ -123,13 +131,19 @@ async function killedAt(one: Case): Promise<string | null> {
       if (status !== 503) break;
     }
   }
+  const asked = Date.now();
   for (const until = Date.now() + 420_000; openIn(it, 'asked').length + openIn(it, 'settling').length > 0; await sleep(500)) {
     // Pages and free reads never wait for it.
-    const began = performance.now();
-    assert.equal((await fetch(`${mine.url}/v1/leases/${idOf(0)}`, { headers: { 'x-forwarded-for': `10.7.0.${Math.floor(Math.random() * 250)}` } })).status, 200);
-    assert.ok(performance.now() - began < 2000, one.name);
+    for (const path of ['/', `/v1/leases/${idOf(0)}`]) {
+      const began = performance.now();
+      const { status } = await fetch(`${mine.url}${path}`, { headers: { 'x-forwarded-for': `10.7.0.${Math.floor(Math.random() * 250)}` } });
+      const ms = Math.round(performance.now() - began);
+      assert.equal(status, 200, `${one.name}: ${path} got ${status} while a line was open`);
+      assert.ok(ms < READ_MS, `${one.name}: ${path} took ${ms} ms while a line was open`);
+    }
     assert.ok(Date.now() < until, `${one.name}: a line stays open: ${JSON.stringify([openIn(it, 'asked'), openIn(it, 'settling')])}`);
   }
+  longest = Math.max(longest, Date.now() - asked);
   const took = Math.round((Date.now() - began) / 1000);
   await sleep(300);
   const now = standing(it);
@@ -137,12 +151,12 @@ async function killedAt(one: Case): Promise<string | null> {
   if (one.both) {
     // The next hour at that host, by another lease.
     const { status, body } = await sendTo(it, 0, 1, 0, await exact(await asks(it, 1)));
-    assert.deepEqual([one.name, status, body.error, standing(it).hostLoss], [one.name, 200, undefined, 0], JSON.stringify(now));
+    assert.deepEqual([one.name, status, body.error, standing(it).hostLoss], [one.name, 200, undefined, 0], `${one.name}: the other lease got ${status} ${body.error}, after ${JSON.stringify(now)}`);
     more = ', another lease 200';
   }
   if (!now.stopped) {
     const { status, body } = await sendTo(it, 0, 0, next(it), await exact(required));
-    assert.deepEqual([one.name, status, body.error], [one.name, 200, undefined], JSON.stringify(now));
+    assert.deepEqual([one.name, status, body.error], [one.name, 200, undefined], `${one.name}: the next hour got ${status} ${body.error}, after ${JSON.stringify(now)}`);
     more += ', then 200';
   }
   const last = standing(it);
@@ -150,13 +164,13 @@ async function killedAt(one: Case): Promise<string | null> {
   // Of another lease that is one hour more.
   if (one.both) last.renter--;
   for (const at of [now, last]) {
-    assert.equal(at.renter, at.byRenter, `what the renter paid is what the ledger has: ${row}`);
+    assert.equal(at.renter, at.byRenter, `what the renter paid is what the ledger has, ${at.renter} and ${at.byRenter}: ${row}`);
     const booked = at.byRenter * PRICE + at.unpaid + at.hostLoss;
     // After the TypeScript door has sold the hour by that very voucher the host has counted it.
-    assert.equal(booked, (at.host + (one.isUncounted && one.next !== 'ts' ? 1 : 0)) * PRICE, `what the host got is in the books, once: ${row}`);
-    assert.ok(at.toHost >= then.toHost && at.byRenter >= then.byRenter && at.unpaid >= then.unpaid && at.host >= then.host, `no total goes down: ${row}`);
+    assert.equal(booked, (at.host + (one.isUncounted && one.next !== 'ts' ? 1 : 0)) * PRICE, `what the host got is in the books, once, ${at.host} hours and ${booked}: ${row}`);
+    assert.ok(at.toHost >= then.toHost && at.byRenter >= then.byRenter && at.unpaid >= then.unpaid && at.host >= then.host, `no total goes down, from ${JSON.stringify(then)} to ${JSON.stringify(at)}: ${row}`);
   }
-  assert.ok(settles(it, 0) - before <= 4, row);
+  assert.ok(settles(it, 0) - before <= 4, `${settles(it, 0) - before} settlements: ${row}`);
   await it.close();
   return row;
 }
@@ -240,9 +254,12 @@ test('killed before each write of a file: nobody pays twice, and the books have 
     await it.close();
     for (const [n, write] of writes.entries()) cases.push({ name: nameOf(write), pays, next: (n % 2 === 0) === (pays === 'exact') ? 'ts' : 'rattle', tries: n % 4 < 2, under: killedBefore(write) });
   }
+  longest = 0;
   const rows = await run(t, cases);
-  t.diagnostic(`${cases.length} places`);
+  t.diagnostic(`${cases.length} places, and a line was open for ${Math.round(longest / 1000)} s at the most`);
   assert.ok(cases.length >= 20);
+  // Else the bound of the reads would say nothing.
+  assert.ok(longest > 5 * READ_MS, `no line was open for longer than ${longest} ms`);
   assert.deepEqual(cases.filter((_, n) => rows[n] === null).map(({ name, pays }) => `${pays}: ${name}`), [], 'each was killed');
 });
 

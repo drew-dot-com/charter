@@ -7,6 +7,7 @@ import { connect, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { asks as hourOf, exact, idOf, sendTo, type Opened } from './hours.js';
+import { inTime } from './in-time.js';
 import { both, skip } from './made.js';
 import { GRANTS, homes } from './papers.js';
 import { testLimits } from './programs.js';
@@ -100,8 +101,10 @@ test('as many posts as have a place, of one client with 100 lists of the tools e
   }
   const held = Array.from({ length: PLACES }, () => new Slow(it, Array.from({ length: 100 }, (_, id) => list(id)), '10.1.0.3'));
   await sleep(2000);
-  const over = await say(it, list(1), '10.1.0.4');
-  assert.deepEqual([over.status, over.body], [503, '{"error":"capacity"}']);
+  await inTime(async () => {
+    const over = await say(it, list(1), '10.1.0.4');
+    assert.deepEqual([over.status, over.body], [503, '{"error":"capacity"}']);
+  }, 5_000);
   for (const one of held) assert.equal((await one.read()).status, 200);
 });
 
@@ -312,7 +315,7 @@ test('what waits for a host holds no room', { skip, timeout: 300_000 }, async ()
   for (let n = 0; n < 3; n++) it.hosts[0]!.next('hang', ({ path }) => path.includes('/output/'));
   const waits = Array.from({ length: 3 }, (_, n) => new Slow(it, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'charter_lease', arguments: { leaseId: idOf(n + 1) } } }, `10.13.0.${n}`));
   await sleep(1500);
-  assert.equal(it.hosts[0]!.calls.filter(({ path }) => path.includes('/output/')).length, 3);
+  await inTime(() => assert.equal(it.hosts[0]!.calls.filter(({ path }) => path.includes('/output/')).length, 3));
   // With the room of three more there would be none for the last of these.
   const held = Array.from({ length: 13 }, (_, n) => new Slow(it, whole(1), `10.13.1.${n}`));
   await sleep(4000);

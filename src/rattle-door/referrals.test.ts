@@ -10,6 +10,7 @@ import { seeded } from '../door/test-core.js';
 import { askJson } from './ask.js';
 import { sameAnswers } from './both.js';
 import { asks, exact, idOf, leaseIn, openIn, paid, seconds, sendTo, tickOf, UNCLEAR, signed, withLeases } from './hours.js';
+import { inTime } from './in-time.js';
 import { each, killedBefore, logged, nameOf, noStrace, writesIn, type Write } from './killed.js';
 import { both, get, hash, skip } from './made.js';
 import { tell } from './papers.js';
@@ -131,7 +132,7 @@ test('the share is added once for an hour, also for one that was decided late, a
   for (const chain of it.base.chains) chain.nonces.set(`${from} ${nonce}`.toLowerCase(), { block: ++chain.block, tx: `0x${hash(nonce)}`, to, value: BigInt(value) });
   await door.start();
   await settled(it);
-  assert.deepEqual(hours(it), [1, 1]);
+  await inTime(() => assert.deepEqual(hours(it), [1, 1]));
   for (let n = 0; n < 2; n++) {
     await door.stop(n ? 'SIGKILL' : 'SIGTERM');
     await door.start();
@@ -140,7 +141,7 @@ test('the share is added once for an hour, also for one that was decided late, a
   }
   assert.equal((await sendTo(it, 0, 0, 1, await exact(required))).status, 200);
   await settled(it);
-  assert.deepEqual(hours(it), [2, 2]);
+  await inTime(() => assert.deepEqual(hours(it), [2, 2]));
 });
 
 test('a door that is killed before any write of a paid hour adds the share once or not at all, and the next hour earns as ever', { skip: noStrace, timeout: 1_100_000 }, async (t) => {

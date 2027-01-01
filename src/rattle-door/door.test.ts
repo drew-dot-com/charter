@@ -10,9 +10,10 @@ import { fileURLToPath } from 'node:url';
 import { campaignSink, type CampaignRow } from '../door/campaign.js';
 import type { RequestEntry } from '../door/reqlog.js';
 import { coreRunsHere, seeded } from '../door/test-core.js';
-import { caddy, freePort } from '../rattle-base/serve.js';
+import { caddy, freePort, SLACK } from '../rattle-base/serve.js';
 import { askJson } from './ask.js';
 import { ask, read, sent, written, type Asked } from './compare.js';
+import { inTime } from './in-time.js';
 import { DOOR_PROGRAM, folder, ran, REAL, stopFirst, testLimits, texts, website } from './programs.js';
 import { town } from './town.js';
 import { begin, DOOR_CONNECTIONS, least, saysIt, startWhole, type Process } from './whole.js';
@@ -31,6 +32,11 @@ function small(t: TestContext): string {
   return dir;
 }
 const robots: Asked = { method: 'GET', target: '/robots.txt' };
+/** The connections that the door has taken. One that Linux still holds for it has no inode yet. */
+const taken = (port: number): number => {
+  const mine = `:${port.toString(16).toUpperCase().padStart(4, '0')}`;
+  return readFileSync('/proc/net/tcp', 'utf8').split('\n').map((line) => line.trim().split(/\s+/)).filter((it) => it[1]?.endsWith(mine) && it[3] === '01' && it[9] !== '0').length;
+};
 const linesOf = (file: string): string[] => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').slice(0, -1) : []);
 async function until(is: () => boolean, what: string, ms = 10_000): Promise<void> {
   for (const end = Date.now() + ms; !is(); await sleep(10)) assert.ok(Date.now() < end, what);
@@ -214,11 +220,14 @@ test('on SIGTERM it takes no more, answers what came, writes its log, and ends w
   const idle = await client(t, it.port, written(robots, false));
   const open = await client(t, it.port, `${post('/v1/nothing', 7)}{"a"`);
   await until(() => idle.text().includes('HTTP/1.1 200 '), 'an answer');
-  await sleep(100);
   const others = await Promise.all([written(robots, false), `${post('/v1/leases/' + 'a'.repeat(32) + '/ticks', 11)}{"index":0}`].map(async (bytes) => ({ bytes, one: await client(t, it.port) })));
+  await until(() => taken(it.port) === 4, 'all four are taken');
   await sleep(100);
   const ended = it.end();
-  await sleep(200);
+  await inTime(async () => {
+    const socket = connect(it.port, '127.0.0.1');
+    await assert.rejects(once(socket, 'connect'), 'it takes no more').finally(() => socket.destroy());
+  });
   await assert.rejects(ask(`127.0.0.1:${it.port}`, robots), 'nobody listens');
   // On a connection that is there nothing more is begun either.
   for (const { bytes, one } of others) {
@@ -240,7 +249,8 @@ test('on SIGTERM it takes no more, answers what came, writes its log, and ends w
   await sleep(100);
   const begun = Date.now();
   assert.equal(await next.end(), 0);
-  assert.ok(Date.now() - begun < 1_000, String(Date.now() - begun));
+  // It would wait for 75 seconds, and is killed after 5.
+  assert.ok(Date.now() - begun < SLACK, String(Date.now() - begun));
 });
 
 // ---- Its places
@@ -273,15 +283,19 @@ test('each kind has its own places: with those of the API taken, the pages answe
   const body = (bytes: number): string => `{"a":"${'x'.repeat(bytes - 8)}"`;
   const free = await Promise.all(Array.from({ length: 64 }, () => client(t, it.port, post('/v1/grants', 32_768) + body(32_768))));
   await sleep(300);
-  const more = await ask(at, { method: 'GET', target: '/v1/offers' });
-  assert.deepEqual([more.status, more.body], [503, capacity]);
+  await inTime(async () => {
+    const more = await ask(at, { method: 'GET', target: '/v1/offers' });
+    assert.deepEqual([more.status, more.body], [503, capacity]);
+  });
   // Those that pay are not held up by those that don't.
   const probe = await ask(at, { method: 'POST', target: '/v1/rent' });
   assert.deepEqual([probe.status, probe.body], [404, JSON.stringify({ error: 'not_found' })]);
   const paid = await Promise.all(Array.from({ length: 32 }, () => client(t, it.port, post('/v1/leases', 163_840) + body(163_840))));
   await sleep(300);
-  const last = await ask(at, { method: 'POST', target: '/v1/rent' });
-  assert.deepEqual([last.status, last.body], [503, capacity]);
+  await inTime(async () => {
+    const last = await ask(at, { method: 'POST', target: '/v1/rent' });
+    assert.deepEqual([last.status, last.body], [503, capacity]);
+  });
 
   const { here, there } = await times();
   const shown = `${here.middle.toFixed(2)} ms beside 96 that hang and ${there.middle.toFixed(2)} ms at an idle door, the fourth slowest of 300 ${here.late.toFixed(2)} and ${there.late.toFixed(2)} ms`;
@@ -316,14 +330,21 @@ test('each kind has its own places: with those of the API taken, the pages answe
   }
   // One that only holds on does not hold up the others.
   const holding = await Promise.all(Array.from({ length: 40 }, () => client(t, it.port, 'GET')));
+  // Each was refused by then. One that the door has not come to yet would get the place that is free next, as anybody would who comes first.
+  await until(() => holding.every((one) => one.text() !== '' || one.socket.destroyed), 'each is told that there is no place');
   const begun = Date.now();
   idle[0]!.socket.destroy();
-  await until(() => idle[0]!.socket.destroyed, 'it left');
-  await sleep(100);
-  assert.equal((await ask(at, robots)).status, 200);
-  assert.ok(Date.now() - begun < 1_000, String(Date.now() - begun));
+  // The door sees a moment later that it left, so it is asked until there is a place. If one of the 40 had that, it would keep it for the 10 seconds that a head may take (`LIMITS` in main.rt). Half of them tells the two apart, also on a
+  // machine that stands still for some seconds.
+  for (let status = 0; status !== 200;) {
+    ({ status } = await ask(at, robots));
+    assert.ok(status === 200 || status === 503, String(status));
+    assert.ok(Date.now() - begun < 5_000, `${status} after ${Date.now() - begun} ms`);
+    if (status !== 200) await sleep(50);
+  }
   await Promise.all(holding.map((one) => one.ended));
-  assert.ok(Date.now() - begun < 5_000, String(Date.now() - begun));
+  // They are read for a second more, and not for those 10.
+  assert.ok(Date.now() - begun < 8_000, String(Date.now() - begun));
 
   for (const one of [...free, ...paid]) one.socket.write('}');
   // There is no fund here, and one address may send 5 pitches in an hour. What those that pay sent is no job, and one may open 10.

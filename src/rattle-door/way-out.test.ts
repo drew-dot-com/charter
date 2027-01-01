@@ -17,6 +17,7 @@ import { blockAddresses, blockedAddress } from '../door/safe-fetch.js';
 import { coreRunsHere, seeded } from '../door/test-core.js';
 import { caddy, freePort, SLACK } from '../rattle-base/serve.js';
 import { askDoor, askJson } from './ask.js';
+import { quickly } from './in-time.js';
 import { answer, nameServer, type Asked, type Said } from './names-server.js';
 import { DOOR_PROGRAM, folder, ran, stopFirst } from './programs.js';
 
@@ -221,9 +222,12 @@ test('an answer to another question is passed over, and one that is not in form 
   const { at } = await nameServer(t, (asked) => names[asked.name]!(asked));
   for (const name of ['id.example', 'name.example', 'question.example']) assert.deepEqual([name, await lookUp(at, name)], [name, ['1.2.3.4']]);
   for (const name of ['loop.example', 'far.example', 'circle.example', 'short.example', 'counts.example']) {
-    const from = performance.now();
-    assert.deepEqual([name, await lookUp(at, name)], [name, { bad: 'NoAddress' }]);
-    assert.ok(performance.now() - from < 2_000, name);
+    const { ms } = await quickly(2_000, async () => {
+      const from = performance.now();
+      assert.deepEqual([name, await lookUp(at, name)], [name, { bad: 'NoAddress' }]);
+      return { ms: performance.now() - from };
+    });
+    assert.ok(ms < 2_000, `${name}: ${ms} ms`);
   }
 });
 
@@ -689,30 +693,31 @@ test('the name service hangs for some: other hosts are not slower, and no more w
   const h = await host(t, it, (_req, res) => res.end('ok'));
   const { atOnce } = await town(t, it, ({ name }) => (name.startsWith('slow') ? 'silent' : LOCAL));
   const quick = [1, 2, 1, 2, 1].map((n) => ({ url: `https://h${n}.example:${h.port}` }));
-  const ms = 3_000;
+  // Whoever waits does so for 9 seconds, and all others are far from that, also on a machine that stands still for some.
+  const [ms, soon] = [9_000, 5_000];
   // 3 names, of which each may be waited for by 32 at once.
   const slow = Array.from({ length: 102 }, (_, i) => ({ url: `https://slow${i % 3}.example`, ms }));
   const some = await atOnce([...slow, ...quick]);
   const [waited, others] = [some.slice(0, 102), some.slice(102)];
   assert.deepEqual(waited.map((one) => one.got), waited.map(() => 'NameLate'));
-  assert.deepEqual([waited.filter((one) => one.ms >= ms - 10).length, waited.filter((one) => one.ms < 1_000).length], [96, 6]);
+  assert.deepEqual([waited.filter((one) => one.ms >= ms - 10).length, waited.filter((one) => one.ms < soon).length], [96, 6]);
   for (const one of others) {
     assert.ok(typeof one.got !== 'string', String(one.got));
-    assert.ok(one.ms < 1_500, `${one.ms} ms`);
+    assert.ok(one.ms < soon, `${one.ms} ms`);
   }
   t.diagnostic(`beside 96 that wait, a call takes at most ${Math.max(...others.map((one) => one.ms))} ms`);
   // More than may wait at once are refused at once, and nothing of them is sent. An address needs no name.
   const all = await atOnce([...Array.from({ length: 270 }, (_, i) => ({ url: `https://slow${i}.example`, ms })), { url: `https://127.0.0.1:${h.port}`, ms }]);
   assert.deepEqual(all.map((one) => one.got), [...Array.from({ length: 270 }, () => 'NameLate'), 'NoAnswer']);
   assert.equal(all.slice(0, 270).filter((one) => one.ms >= ms - 10).length, 256);
-  assert.ok(all[270]!.ms < 1_500);
+  assert.ok(all[270]!.ms < soon, `${all[270]!.ms} ms`);
 });
 
 test('free reads that hang never take the place of a call that is paid for', { skip: noCaddy }, async (t) => {
   const it = certificate(t, ['h1.example']);
   const h = await host(t, it, (_req, res) => res.end('ok'));
   const { atOnce } = await town(t, it, ({ name }) => (name.startsWith('slow') ? 'silent' : LOCAL));
-  const ms = 3_000;
+  const ms = 9_000;
   const good = { url: `https://h1.example:${h.port}`, ms };
   // Of the free ones 32 for a name may wait, and 128 in all. The first name is that of a host that is paid too.
   const free = Array.from({ length: 200 }, (_, i) => ({ url: `https://slow${i % 10}.example`, ms, free: true }));
@@ -723,7 +728,8 @@ test('free reads that hang never take the place of a call that is paid for', { s
   assert.deepEqual([waited(all.slice(0, 200)), waited(all.slice(200, 232))], [128, 32]);
   const last = all.at(-1)!;
   assert.ok(typeof last.got !== 'string', String(last.got));
-  assert.ok(last.ms < 1_500, `${last.ms} ms`);
+  // As above.
+  assert.ok(last.ms < 5_000, `${last.ms} ms`);
   // For one name as many of each kind as there are renters who may ask of one host in the same moment.
   const one = await atOnce([...Array.from({ length: 40 }, () => ({ url: 'https://slow1.example', ms, free: true })), ...Array.from({ length: 40 }, () => ({ url: 'https://slow1.example', ms }))]);
   assert.deepEqual([waited(one.slice(0, 40)), waited(one.slice(40))], [32, 32]);

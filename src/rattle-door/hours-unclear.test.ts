@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { asks, exact, isAsk, isPaid, isReport, journal, keysBetween, leaseIn, micro, openIn, paidCalls, sendTo, settles, withLeases } from './hours.js';
+import { inTime } from './in-time.js';
 import { LEDGER_FILE, skip } from './made.js';
 import type { Town } from './town.js';
 
@@ -150,5 +151,5 @@ test('an end that can not be written is made good before the next line', { skip:
   it.coinbase.settles = undefined;
   assert.equal((await sendTo(it, 0, 1, 0, two)).status, 200);
   await sleep(300);
-  assert.deepEqual([openIn(it, 'settling'), journal(it, 'settling').filter(({ end }) => end === undefined).length], [[], 1]);
+  await inTime(() => assert.deepEqual([openIn(it, 'settling'), journal(it, 'settling').filter(({ end }) => end === undefined).length], [[], 1]));
 });
