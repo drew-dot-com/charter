@@ -176,3 +176,28 @@ test('the card example passes the door\'s own card check once payTo is an addres
   const raw = readFileSync(new URL('../../deploy/resident/card.json.example', import.meta.url), 'utf8').replace("<the home's wallet address>", '0x' + '1'.repeat(40));
   assert.deepEqual(parseCard(raw), { payTo: '0x' + '1'.repeat(40) });
 });
+
+test('a settlement whose answer is lost keeps the job for a free retry, never drops a maybe-paid run', async () => {
+  const s = await start({
+    settle: async () => {
+      throw new Error('facilitator connection dropped after settling');
+    },
+  });
+  try {
+    const r = await s.post('/v1/fit', { script: 'a' }, true);
+    assert.equal(r.status, 500);
+    const body = (await r.json()) as { error: string; id: string; result: string };
+    assert.equal(body.error, 'settlement_unknown');
+    assert.equal(body.result, `/v1/fit/${body.id}`);
+    assert.equal(s.ran.length, 0, 'nothing ran on an unknown settlement');
+    const read = (await (await fetch(s.base + body.result)).json()) as { status: string; retry: string };
+    assert.equal(read.status, 'no_home');
+    assert.ok(read.retry.includes('/retry'));
+    const again = await s.post(`/v1/fit/${body.id}/retry`, {});
+    assert.equal(again.status, 202);
+    assert.equal(s.ran.length, 1);
+    assert.equal(s.settles(), 1, 'the retry is free: no second settlement');
+  } finally {
+    await s.close();
+  }
+});

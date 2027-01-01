@@ -164,8 +164,21 @@ export function fitHandler(d: FitDeps): (req: IncomingMessage, res: ServerRespon
         try {
           settled = await pay.settle(body);
         } catch (e) {
-          d.store.drop(job.id, d.now());
-          throw e;
+          // The settlement's answer was lost: it may have settled, so the job is kept for the free
+          // retry a no-home job gets, never dropped as if nothing was paid. A definite refusal
+          // (settled.ok false, below) still frees the run.
+          d.store.noHome(job.id, 'the payment settlement answer was lost; it may have settled', d.now());
+          d.log(`job ${job.id}: settlement answer lost (${e instanceof Error ? e.message : String(e)}); kept for a free retry`);
+          return send(res, {
+            status: 500,
+            body: {
+              error: 'settlement_unknown',
+              id: job.id,
+              result: `/v1/fit/${job.id}`,
+              retry: `POST /v1/fit/${job.id}/retry (free)`,
+              hint: 'the payment may have settled, so the run is kept: retry it free instead of paying again',
+            },
+          });
         }
         if (!settled.ok) {
           d.store.drop(job.id, d.now());
