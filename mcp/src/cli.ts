@@ -122,6 +122,8 @@ function minutesOf(value: string | undefined, flag: string): number | undefined 
 }
 
 function sleepAskOf(flags: Record<string, string>): SleepAsk {
+  const wakeHour = flags['wake-at'] === undefined ? undefined : /T(\d\d):/.exec(flags['wake-at'])?.[1];
+  if (wakeHour !== undefined && Number(wakeHour) > 23) throw new UsageError('--wake-at takes an ISO time with an hour of 00 to 23, such as 2027-01-31T08:00:00Z');
   const wakeInMinutes = minutesOf(flags['wake-in'], '--wake-in');
   const everyMinutes = minutesOf(flags.every, '--every');
   const awakeMinutes = minutesOf(flags.awake, '--awake');
