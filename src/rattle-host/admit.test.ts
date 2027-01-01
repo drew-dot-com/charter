@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express answers an empty body under charset=latin1 three times 415, and passes over it beside text/plain first', 400, [
+    ['an empty body, charset=latin1 three times', 415, (now) => post(now, '', { type: ['Content-Type: application/json; charset=latin1', 'Content-Type: application/json; charset=latin1', 'Content-Type: application/json; charset=latin1'] })],
+    ['an empty body, text/plain first, then charset=latin1 twice, Content-Encoding: identity, signed as empty', 'yes', (now) => post(now, '', { type: ['Content-Type: text/plain', 'Content-Type: application/json; charset=latin1', 'Content-Type: application/json; charset=latin1', 'Content-Encoding: identity'] })],
+    ['a HEAD with charset=latin1 three times and an unknown Content-Encoding, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Type: application/json; charset=latin1', 'Content-Type: application/json; charset=latin1', 'Content-Type: application/json; charset=latin1', 'Content-Encoding: X'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
