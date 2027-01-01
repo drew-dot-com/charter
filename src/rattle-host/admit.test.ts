@@ -4,7 +4,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { connect, type AddressInfo, type Socket } from 'node:net';
-import { gzipSync } from 'node:zlib';
+import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import express from 'express';
 import type { LocalAccount } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -186,6 +186,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=utf-16le', 'yes', (now) => post(now, wide, { type: [`${JSON_TYPE}; charset=utf-16le`] })],
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
+  ]],
+  ['Express answers gzip and deflate sent together 415 beside repeated JSON, and passes over them on a HEAD', 400, [
+    ['a gzipped body, application/json twice, Content-Encoding: gzip then deflate', 415, async (now) => ({ ...await post(now, A, { type: [JSON_TYPE,JSON_TYPE,'Content-Encoding: gzip','Content-Encoding: deflate'] }), body: gzipSync(A) })],
+    ['a deflated body, application/json first, then text/plain, Content-Encoding: deflate then gzip', 415, async (now) => ({ ...await post(now, A, { type: [JSON_TYPE,'Content-Type: text/plain','Content-Encoding: deflate','Content-Encoding: gzip'] }), body: deflateSync(A) })],
+    ['a HEAD with application/json twice and Content-Encoding: GZIP then DEFLATE, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: [JSON_TYPE,JSON_TYPE,'Content-Encoding: GZIP','Content-Encoding: DEFLATE'] })],
   ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
