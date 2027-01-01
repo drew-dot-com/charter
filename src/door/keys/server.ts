@@ -1,8 +1,8 @@
 // The key program: it holds the door's keys and the books that limit them, and answers the door over a Unix socket. It calls no host, and nobody else can ask it.
-import { chmodSync, lstatSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { connect } from 'node:net';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createFacilitatorConfig } from '@coinbase/x402';
 import { privateKeyToAccount } from 'viem/accounts';
 import { requireRules } from '../../core/client.js';
@@ -10,6 +10,7 @@ import { signDoorRequest } from '../../door-auth.js';
 import { idleMsFor, startClaims } from '../../x402/claims.js';
 import { doorFunding, parseCdpKey, referralConfig } from '../config.js';
 import { CAPITAL, DEPOSIT, RANGES, REFERRAL, SWEEP } from '../core-shadow.js';
+import { isProven, type HostRecord } from '../hosts.js';
 import { optinCodeOf, optinKey } from '../optin-codes.js';
 import { need, payingSide, type PayingSide } from '../pay/books.js';
 import { httpHostApi } from '../pay/tick.js';
@@ -19,7 +20,9 @@ import { buildReceipt, isCid, leaseRefOf, signReceipt, type Receipt } from '../r
 import type { HostApi } from '../../tenant/host-api.js';
 import type { Offer } from '../../types.js';
 import { Answers } from './answers.js';
+import { BeginBy } from './begin-by.js';
 import { Desk, REPORT_MS, type Next, type Said } from './calls.js';
+import { noteCutOff } from './cut-off.js';
 import { EventLog, logged } from './events.js';
 import { FactsError, keyFacts, type KeyFacts } from './facts.js';
 
@@ -92,22 +95,25 @@ function saidOf(body: Fields): Said {
   };
 }
 
-/** The two routes of a tick. `check` finds the offer that the records have for it, or throws a Refusal; `api` makes what pays it, for this tick alone. */
+/** The two routes of a tick. `check` finds the offer that the records have for it, or throws a Refusal; `api` makes what pays it, for this tick alone. `beginBy` (epoch ms): one whose turn at its host has not come by then ends as `not_checked`, with nothing signed. */
 export function tickRoutes(d: {
   desk: Desk;
   check: (q: { hostId: string; leaseId: string; index: number; price: bigint }) => Offer;
-  api: (offer: Offer, price: bigint) => Pick<HostApi, 'tick' | 'spent' | 'booked'>;
+  api: (offer: Offer, price: bigint, beginBy?: number) => Pick<HostApi, 'tick' | 'spent' | 'booked'>;
 }): Routes {
   return {
     'POST /v1/ticks': (body) => {
-      only(body, ['hostId', 'leaseId', 'index', 'price'], ['deadline']);
+      only(body, ['hostId', 'leaseId', 'index', 'price'], ['deadline', 'beginBy']);
       const q = { hostId: text(body.hostId, HOST_ID), leaseId: text(body.leaseId, HEX32), index: whole(body.index), price: BigInt(text(body.price, MICRO)) };
       const deadline = body.deadline === undefined ? {} : { deadline: whole(body.deadline) };
+      const beginBy = body.beginBy === undefined ? undefined : whole(body.beginBy);
       // Before the records are looked at: they may be past it already.
       const ended = d.desk.ended(q.hostId, q.leaseId, q.index);
       if (ended) return ended;
+      // The same goes for one that is under way: another word would say that nothing is kept of it.
+      if (d.desk.isOpen(q.hostId, q.leaseId, q.index)) throw new Refusal(409, 'busy');
       const offer = d.check(q);
-      const next = d.desk.start({ api: d.api(offer, q.price), hostId: q.hostId, url: offer.url, leaseId: q.leaseId, index: q.index, ...deadline });
+      const next = d.desk.start({ api: d.api(offer, q.price, beginBy), hostId: q.hostId, url: offer.url, leaseId: q.leaseId, index: q.index, ...deadline });
       if (next === 'busy') throw new Refusal(409, 'busy');
       return next;
     },
@@ -220,6 +226,25 @@ function receiptOf(v: unknown, facts: KeyFacts, now: number): Receipt {
   });
 }
 
+/** The hosts that have a folder with the records of their channels. */
+function hostsWithChannels(channelDir: string): string[] {
+  try {
+    return readdirSync(channelDir).filter((name) => HOST_ID.test(name));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw e;
+  }
+}
+
+/**
+ * The hosts whose deposit waits for room under the cap, as `hostFundingWaiting` in ../hosts.ts has them, but for the dropped ones, which get none in any case.
+ * **The answer is one for all of them**: they passed a probe and nothing of the door's is with them, so each asks for the same deposit under the same cap. So it is asked for once: it adds up the whole tier.
+ */
+function hostsWaiting(hosts: HostRecord[], side: Pick<PayingSide, 'locked' | 'depositFor'>): Set<string> {
+  const free = hosts.filter((h) => isProven(h) && h.state !== 'dropped' && side.locked(h.hostId) === 0n).map((h) => h.hostId);
+  return new Set(free.length > 0 && side.depositFor(free[0]!) === 'over_cap' ? free : []);
+}
+
 export interface KeyProgram {
   socket: string;
   paying: PayingSide;
@@ -260,6 +285,9 @@ export async function startKeys(env: NodeJS.ProcessEnv, key: `0x${string}`, o: {
   const side = (paying = payingSide({ env: settings, dataDir, key, facts, events: logged(log), now, fetch: desk.fetch, oneCap: true }));
   const { core, payer, x402 } = side;
   if (core) await requireRules(core, settings, [RANGES, DEPOSIT, REFERRAL, SWEEP, CAPITAL]).catch(async (e: unknown) => (await core.stop(), Promise.reject(e)));
+  // Before anything reads the booked totals: that takes the marks away. What it keeps is noted as booked right below.
+  const channelDir = env.CHARTER_HOST_CHANNEL_DIR?.trim() || join(dataDir, 'host-channels');
+  noteCutOff(channelDir, (host, tick, cost, booked) => answers.keepCutOff(host, tick, cost, booked));
   // An answer is kept first and booked after it. A stop between the two is made good here, before the chain is looked at.
   for (const { host, tick, all } of answers.booked()) {
     try {
@@ -297,22 +325,26 @@ export async function startKeys(env: NodeJS.ProcessEnv, key: `0x${string}`, o: {
       return found.offer;
     },
     // The free calls of this API are the door's to make.
-    api: (offer, price) => httpHostApi(offer, { payer, queue: side.queue, tickPrice: price, fetch: () => Promise.reject(new Error('the key program calls no host')) }),
+    api: (offer, price, beginBy) => httpHostApi(offer, { payer, queue: beginBy === undefined ? side.queue : new BeginBy(side.queue, beginBy), tickPrice: price, fetch: () => Promise.reject(new Error('the key program calls no host')) }),
   });
   const routes: Routes = {
     'GET /v1/who': () => ({ payer: payer.address, claimAuthorizer }),
+    // The door books by this one, so it asks for no record and is as short with any number of hosts.
+    'GET /v1/events': () => ({ last: log.last }),
+    // A host without a row has no money here, no channel, and does not wait. Most hosts that ever registered are such.
     'GET /v1/books': () => {
-      const ids = new Set([...facts.hosts().map((h) => h.hostId), ...side.capital.hostIds()]);
+      const waiting = hostsWaiting(facts.hosts(), side);
+      const ids = new Set([...side.capital.hostIds(), ...hostsWithChannels(channelDir), ...waiting]);
       return {
-        hosts: [...ids].map((hostId) => {
-          const atRisk = side.locked(hostId);
-          return {
-            hostId, deposited: String(side.capital.locked(hostId)), charged: String(payer.chargedNow(hostId)), atRisk: String(atRisk),
-            waiting: atRisk === 0n && side.depositFor(hostId) === 'over_cap',
-          };
-        }),
-        lastEvent: log.last,
+        hosts: [...ids].map((hostId) => ({
+          hostId, deposited: String(side.capital.locked(hostId)), charged: String(payer.chargedNow(hostId)), atRisk: String(side.locked(hostId)), waiting: waiting.has(hostId),
+        })),
       };
+    },
+    // For a host that is to be probed, which may be one that never passed: nothing of the door's is with it, and its deposit has no room.
+    'POST /v1/waits': (body) => {
+      const hostId = text(only(body, ['hostId']).hostId, HOST_ID);
+      return { waiting: side.locked(hostId) === 0n && side.depositFor(hostId) === 'over_cap' };
     },
     'POST /v1/sign': async (body) => {
       only(body, ['hostId', 'method', 'path', 'body']);

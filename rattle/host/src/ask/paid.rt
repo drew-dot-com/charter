@@ -1,11 +1,12 @@
 //! Questions about payments and the channel records, for `charter-host ask`. rattle/README.md has a table of them.
 
 use crate::base::json::{self, Json};
+use crate::base::members::add;
 use crate::base::sha256::hex;
 use crate::base::signer::{Address, parse_address};
-use crate::channels::{self, Place, Reservation, Trouble};
-use crate::offer::{add, number};
-use crate::payment::{self, Charge, Kind, Numbers, Payment, Refusal, Settled, Standing, Terms, Verdict, Verified, amount, parse_id, write_id};
+use crate::base::x402::channels::{self, Place, Reservation, Trouble};
+use crate::base::x402::payment::{self, Charge, Kind, Numbers, Payment, Refusal, Settled, Standing, Terms, Verdict, Verified, amount, parse_id, write_id};
+use crate::offer::number;
 
 #[unconfined]
 pub fn answer(operation: u8, bytes: &[u8], place: Option<&Place>) -> Result<Json, String> {
@@ -160,7 +161,7 @@ fn terms(v: &Json) -> Result<Terms, String> {
     let (Some(door), Some(claim), Some(price)) = (parse_address(door.as_str()), parse_address(claim.as_str()), amount(price.as_str())) else {
         return Err(shape());
     };
-    match Terms::new(door, pay_to.as_str(), claim, price) {
+    match Terms::new(Some(door), pay_to.as_str(), claim, price) {
         Some(it) => Ok(it),
         None => Err("None".to_string()),
     }

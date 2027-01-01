@@ -9,9 +9,12 @@ import {
 import { Answers } from './answers.js';
 import { DEPOSIT_TICK_TIMEOUT_MS, HOST_TIMEOUT_MS } from '../pay/tick.js';
 
-/** Why a tick was not paid, or not for a result: one name for each error of the payment code. */
+/**
+ * Why a tick was not paid, or not for a result: one name for each error of the payment code. `cut_off` is none of these: this program was killed during
+ * the tick, and says so at its next start (cut-off.ts), so what the host answered never got here.
+ */
 export type Refused =
-  | 'capital_cap' | 'unexpected_payment' | 'voucher_kept' | 'deposit_timeout' | 'deposit_pending' | 'already_paid' | 'not_checked' | 'sent_unchecked' | 'host_error' | 'no_answer';
+  | 'capital_cap' | 'unexpected_payment' | 'voucher_kept' | 'deposit_timeout' | 'deposit_pending' | 'already_paid' | 'not_checked' | 'sent_unchecked' | 'host_error' | 'no_answer' | 'cut_off';
 
 /** How a tick ended. `cost` is what the door books for it, in micro-USDC. `status`: what the host answered. */
 export interface Done {
@@ -49,6 +52,9 @@ function later<T>(): { promise: Promise<T>; resolve: (v: T) => void; reject: (e:
 }
 
 interface Tick {
+  hostId: string;
+  leaseId: string;
+  index: number;
   url: string;
   body: string;
   deadline: number | undefined;
@@ -64,6 +70,8 @@ interface Call {
   next: Promise<Next>;
   /** Takes the report. Undefined once there was one, or it is too late. */
   settle: ((said: Said) => void) | undefined;
+  /** Ends the request that waits for the report. After the report it does nothing. */
+  end: () => void;
 }
 
 const count = (v: unknown): number | undefined => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined);
@@ -136,7 +144,7 @@ export class Desk {
     const url = new URL(`${q.url.replace(/\/+$/, '')}/v1/leases/${leaseId}/ticks`).href;
     const body = JSON.stringify({ index });
     if (this.ticks.size >= MAX_TICKS || this.find(url, body)) return 'busy';
-    const tick: Tick = { url, body, deadline: q.deadline, next: later(), calls: [], outside: 0 };
+    const tick: Tick = { hostId, leaseId, index, url, body, deadline: q.deadline, next: later(), calls: [], outside: 0 };
     this.ticks.add(tick);
     const first = tick.next.promise;
     let unkept: unknown;
@@ -160,8 +168,12 @@ export class Desk {
         unkept = e;
       }
       this.ticks.delete(tick);
-      // What the door still has in hand comes too late.
-      for (const call of tick.calls) call.settle = undefined;
+      // What the door still has in hand comes too late, and what waits for its report has to know: it writes down that a voucher was not answered.
+      // The tick's own abort may not get there: on Node 22 the signal of a Request made of another one is lost once that is collected.
+      for (const call of tick.calls) {
+        call.settle = undefined;
+        call.end();
+      }
       if (unkept === undefined) tick.next.resolve({ done });
       else tick.next.reject(unkept);
     })();
@@ -172,6 +184,12 @@ export class Desk {
   ended(hostId: string, leaseId: string, index: number): Next | undefined {
     const done = this.answers.get(hostId, leaseId, index);
     return done && { done };
+  }
+
+  /** Whether this tick is under way, whatever address it was begun with. */
+  isOpen(hostId: string, leaseId: string, index: number): boolean {
+    for (const t of this.ticks) if (t.hostId === hostId && t.leaseId === leaseId && t.index === index) return true;
+    return false;
   }
 
   /** What the door says of call `id`. Only its first word counts, and only in time; any other gets the same answer. Undefined: no such call. */
@@ -195,11 +213,12 @@ export class Desk {
     const ms = Math.max(1, Math.floor(Math.min((deposits(req.headers) ? this.depositTimeoutMs : this.timeoutMs) - tick.outside, left)));
     const id = randomBytes(16).toString('hex');
     const next = later<Next>();
-    const call: Call = { next: next.promise, settle: undefined };
+    const call: Call = { next: next.promise, settle: undefined, end: () => {} };
     let timer: NodeJS.Timeout | undefined;
     try {
       const said = await new Promise<Said>((resolve, reject) => {
         const out = (): void => reject(new Error('the call ended'));
+        call.end = out;
         if (req.signal.aborted) return out();
         req.signal.addEventListener('abort', out, { once: true });
         timer = setTimeout(() => resolve({ lost: true }), this.reportMs);

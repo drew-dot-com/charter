@@ -1,0 +1,18 @@
+//! What a referrer gets of one paid hour: `shareOf` of src/door/referrals.ts. What is promised of `of` is specs/Share.antt.
+//!
+//! This is the one place where a share is worked out. That it is asked with what the renter paid, with the door's fee and with the operator's list, and that a share is booked once for an hour, is only tested: src/rattle-door/referrals.test.ts.
+
+ghost { use Rattle.job.specs.Share as share };
+
+/// `bps` ten-thousandths of `paid`, rounded down, and not more than the door's `fee` but for a host of the operator's list.
+#[total]
+pub fn of(paid: u64, fee: u64, bps: u16, is_listed: bool) -> u64
+    ensures part { share.WithinPart result paid bps }
+    ensures fee { share.WithinFee result fee is_listed }
+{
+    // No product of these two is over 80 bits.
+    let part = (paid as u128) * (bps as u128) / 10000;
+    // Over 64 bits only for more than the whole, which no setting allows (config.rt).
+    let Ok(part) = u64::try_from(part) else { return 0; };
+    if is_listed || part <= fee { part } else { fee }
+}

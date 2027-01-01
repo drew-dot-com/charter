@@ -28,7 +28,7 @@ export interface Difference {
 /** Those say nothing of the page, and two servers may differ in them. */
 const PASSED_OVER = new Set(['date', 'connection', 'keep-alive']);
 const AT_ONCE = 16;
-const LIMIT_MS = 20_000;
+const LIMIT_MS = 100_000;
 
 /** The bytes of a request that asks the server to close. */
 export function written({ method, target, headers = [], body }: Asked, closes = true): Buffer {

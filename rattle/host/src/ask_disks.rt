@@ -8,12 +8,13 @@ use std::time::{Duration, Instant};
 use crate::ask::{count, home_flag, shape};
 use crate::ask_boxes::failed;
 use crate::base::json::{self, Json};
+use crate::base::members::add;
 use crate::boxes::{BoxBad, code_name};
 use crate::config::{Config, digits};
 use crate::disks;
 use crate::homes::{self, Homes};
-use crate::offer::add;
-use crate::records::{Contents, Records, Unsaved};
+use crate::base::whole::Unsaved;
+use crate::records::{Contents, Records};
 use crate::shapes::{Record, access_json};
 
 #[unconfined]

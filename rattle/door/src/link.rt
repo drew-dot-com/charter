@@ -1,0 +1,359 @@
+//! The link in a pitch as it is kept and shown: the `href` that `new URL` of the TypeScript door makes of it. It is published, so it is an `https` URL with no user and no password in it, and always begins with `https://`.
+//!
+//! No contract speaks of any of this: src/rattle-door/link.test.ts compares it with `new URL`. **A name with letters outside ASCII** is written in Punycode, as there, if its letters are of the common scripts for which that takes no more than
+//! small letters (`small`). Any other is refused, where the other door has the tables of Unicode (rattle/README.md).
+
+use std::net::Ipv6Addr;
+
+use crate::address::{ends_in_a_number, in_brackets, is_dots, is_of_no_name, v4_of};
+use crate::base::json::nibble;
+
+/// Why a text is no link.
+#[derive(Clone, Copy)]
+pub enum Bad {
+    /// No URL, or none with `https`.
+    NotHttps,
+    HasUser,
+}
+
+pub fn href(text: &str) -> Result<String, Bad> {
+    // What `new URL` passes over: controls and spaces around it, and these three anywhere.
+    let mut whole = String::new();
+    for c in text.trim_matches(|c: char| c <= ' ').chars() {
+        if !matches!(c, '\t' | '\n' | '\r') {
+            whole.push(c);
+        }
+    }
+    let Some((scheme, rest)) = whole.as_str().split_once(':') else { return Err(Bad::NotHttps); };
+    if !scheme.eq_ignore_ascii_case("https") {
+        return Err(Bad::NotHttps);
+    }
+    // As many slashes as there are, or none. Then who, up to the path, the query or the fragment.
+    let rest = rest.trim_start_matches(|c: char| is_slash(c));
+    let (who, rest) = match rest.find(|c: char| is_slash(c) || c == '?' || c == '#') {
+        Some(at) => rest.split_at_checked(at).unwrap_or((rest, "")),
+        None => (rest, ""),
+    };
+    let (user, place) = who.rsplit_once('@').unwrap_or(("", who));
+    let Some(place) = place_of(place) else { return Err(Bad::NotHttps); };
+    // `:` is an empty user with an empty password, which is none.
+    if user != "" && user != ":" {
+        return Err(Bad::HasUser);
+    }
+    let (rest, fragment) = match rest.split_once('#') {
+        Some((rest, it)) => (rest, Some(it)),
+        None => (rest, None),
+    };
+    let (path, query) = match rest.split_once('?') {
+        Some((path, it)) => (path, Some(it)),
+        None => (rest, None),
+    };
+    let mut out = "https://".to_string();
+    out.push_str(place.as_str());
+    push_path(&mut out, path);
+    if let Some(it) = query {
+        out.push('?');
+        push_encoded(&mut out, it, b"\"#<>'");
+    }
+    if let Some(it) = fragment {
+        out.push('#');
+        push_encoded(&mut out, it, b"\"<>`");
+    }
+    Ok(out)
+}
+
+fn is_slash(c: char) -> bool {
+    c == '/' || c == '\\'
+}
+
+/// What has an escape in a path, with controls, spaces, and all outside ASCII.
+const IN_PATH: &[u8] = b"\"#<>?`{}";
+
+/// Whether Node 22 leaves the path as it is: it has no escape and needs none, and its first part that begins with a dot is a name. The parts after that one are not looked at there, so `/a/.x/../b` stays.
+fn is_left(path: &str) -> bool {
+    if path.starts_with('.') || path.bytes().any(|byte| byte <= b' ' || byte >= 0x7f || byte == b'%' || byte == b'\\' || IN_PATH.contains(&byte)) {
+        return false;
+    }
+    match path.split_once("/.") {
+        Some((_, after)) => after != "" && !after.starts_with('.') && !after.starts_with('/'),
+        None => false,
+    }
+}
+
+/// The path once `.` and `..` were followed.
+fn push_path(out: &mut String, path: &str) {
+    let path = path.strip_prefix(|c: char| is_slash(c)).unwrap_or("");
+    if is_left(path) {
+        out.push('/');
+        out.push_str(path);
+        return;
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    let mut left = path.split(|c: char| is_slash(c)).peekable();
+    while let Some(part) = left.next() {
+        let is_last = left.peek().is_none();
+        if is_dots(part, 2) {
+            let _ = parts.pop();
+        } else if !is_dots(part, 1) {
+            parts.push(part);
+            continue;
+        }
+        // What ends with dots names a folder.
+        if is_last {
+            parts.push("");
+        }
+    }
+    for part in parts {
+        out.push('/');
+        push_encoded(out, part, IN_PATH);
+    }
+}
+
+/// Adds a text with an escape for each byte of a control, a space, of these, and of all outside ASCII. What is an escape already stays.
+fn push_encoded(out: &mut String, text: &str, these: &[u8]) {
+    for byte in text.bytes() {
+        if byte > b' ' && byte < 0x7f && !these.contains(&byte) {
+            out.push(byte as char);
+            continue;
+        }
+        out.push('%');
+        for digit in [byte / 16, byte % 16] {
+            if let Some(it) = char::from_digit(digit as u32, 16) {
+                out.push(it.to_ascii_uppercase());
+            }
+        }
+    }
+}
+
+// ---- The place
+
+/// A name or an address, and a port that is not 443.
+fn place_of(text: &str) -> Option<String> {
+    let (mut out, port) = if let Some(inside) = text.strip_prefix('[') {
+        let (address, after) = inside.split_once(']')?;
+        let port = if after.len() == 0 { "" } else { after.strip_prefix(':')? };
+        (in_brackets(address.parse::<Ipv6Addr>().ok()?), port)
+    } else {
+        let (name, port) = text.split_once(':').unwrap_or((text, ""));
+        (name_of(name)?, port)
+    };
+    let mut number: u32 = 0;
+    for byte in port.bytes() {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        number = number.saturating_mul(10).saturating_add(byte.saturating_sub(b'0') as u32);
+    }
+    if number > 65535 {
+        return None;
+    }
+    if port.len() > 0 && number != 443 {
+        out.push(':');
+        out.push_str(number.to_string().as_str());
+    }
+    Some(out)
+}
+
+fn name_of(text: &str) -> Option<String> {
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut rest = text.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        rest = after;
+        if byte != b'%' {
+            bytes.push(byte);
+            continue;
+        }
+        let (&[high, low], after) = rest.split_first_chunk::<2>()?;
+        rest = after;
+        let [_, _, _, byte] = ((nibble(high)? << 4) | nibble(low)?).to_be_bytes();
+        bytes.push(byte);
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    if text.len() == 0 {
+        return None;
+    }
+    let mut out = String::new();
+    let mut is_first = true;
+    for label in text.as_str().split('.') {
+        if !is_first {
+            out.push('.');
+        }
+        is_first = false;
+        push_label(&mut out, label)?;
+    }
+    if out.len() == 0 {
+        return None;
+    }
+    if ends_in_a_number(out.as_str()) {
+        return Some(v4_of(out.as_str())?.to_string());
+    }
+    Some(out)
+}
+
+/// One part of a name, in small letters.
+fn push_label(out: &mut String, label: &str) -> Option<()> {
+    let mut letters: Vec<char> = Vec::new();
+    for c in label.chars() {
+        letters.push(small(c)?);
+    }
+    let mut low = String::new();
+    for &c in letters.as_slice() {
+        low.push(c);
+    }
+    if let Some(inside) = low.as_str().strip_prefix("xn--") {
+        // One that says nothing, or says it another way than this door would, is none. Nor is one with a letter that this door would not write itself.
+        let said = from_punycode(inside)?;
+        if !low.is_ascii() || said.is_empty() || !said.iter().all(|&c| is_kept(c)) || punycode(said.as_slice())?.as_str() != inside {
+            return None;
+        }
+        out.push_str(low.as_str());
+        return Some(());
+    }
+    if low.is_ascii() {
+        out.push_str(low.as_str());
+        return Some(());
+    }
+    out.push_str("xn--");
+    out.push_str(punycode(letters.as_slice())?.as_str());
+    Some(())
+}
+
+/// Whether a name has this letter as it is.
+fn is_kept(c: char) -> bool {
+    match small(c) {
+        Some(it) => it == c,
+        None => false,
+    }
+}
+
+/// The small letter, or None for one that no name may have or that this door can't judge. Those outside ASCII are letters that stay as they are when they are small, stand alone, and are written from left to right.
+fn small(c: char) -> Option<char> {
+    if c.is_ascii() {
+        return u8::try_from(c as u32).ok().filter(|byte| !is_of_no_name(*byte)).map(|byte| byte.to_ascii_lowercase() as char);
+    }
+    let n = c as u32;
+    let is_known = match n {
+        0xdf..=0xf6 | 0xf8..=0xff => return Some(c),
+        0xc0..=0xd6 | 0xd8..=0xde | 0x391..=0x3a1 | 0x3a3..=0x3ab | 0x410..=0x42f => return char::from_u32(n.saturating_add(32)),
+        0x400..=0x40f => return char::from_u32(n.saturating_add(80)),
+        // Pairs, the capital first.
+        0x100..=0x12f | 0x134..=0x137 | 0x14a..=0x177 | 0x48a..=0x4bf | 0x4d0..=0x52f => return char::from_u32(n | 1),
+        0x139..=0x13e | 0x141..=0x148 | 0x179..=0x17e => return char::from_u32(n.saturating_add(n % 2)),
+        0x138 | 0x390 | 0x3ac..=0x3ce | 0x430..=0x45f => true,
+        // Kana, what is written of Chinese, and Hangul.
+        0x3005 | 0x3041..=0x3096 | 0x309d..=0x309e | 0x30a1..=0x30fa | 0x30fc..=0x30fe | 0x3400..=0x4db5 | 0x4e00..=0x9fea | 0xac00..=0xd7a3 => true,
+        _ => false,
+    };
+    if is_known { Some(c) } else { None }
+}
+
+// ---- Punycode, RFC 3492
+
+const BASE: u32 = 36;
+const LEAST: u32 = 1;
+const MOST: u32 = 26;
+
+fn adapted(delta: u32, count: u32, is_first: bool) -> u32 {
+    let mut delta = if is_first { delta / 700 } else { delta / 2 };
+    delta = delta.saturating_add(delta.checked_div(count).unwrap_or(0));
+    let mut k: u32 = 0;
+    while delta > 455 {
+        delta /= 35;
+        k = k.saturating_add(BASE);
+    }
+    k.saturating_add(delta.saturating_mul(36).checked_div(delta.saturating_add(38)).unwrap_or(0))
+}
+
+fn threshold(k: u32, bias: u32) -> u32 {
+    let it = k.saturating_sub(bias);
+    if it < LEAST { LEAST } else if it > MOST { MOST } else { it }
+}
+
+fn punycode(letters: &[char]) -> Option<String> {
+    let mut out = String::new();
+    for &c in letters {
+        if c.is_ascii() {
+            out.push(c);
+        }
+    }
+    let first = u32::try_from(out.len()).ok()?;
+    let all = u32::try_from(letters.len()).ok()?;
+    if first > 0 {
+        out.push('-');
+    }
+    let (mut n, mut delta, mut bias, mut done): (u32, u32, u32, u32) = (128, 0, 72, first);
+    while done < all {
+        let next = letters.iter().map(|c| *c as u32).filter(|it| *it >= n).min()?;
+        delta = delta.checked_add(next.checked_sub(n)?.checked_mul(done.checked_add(1)?)?)?;
+        n = next;
+        for &c in letters {
+            let c = c as u32;
+            if c < n {
+                delta = delta.checked_add(1)?;
+            }
+            if c != n {
+                continue;
+            }
+            let (mut q, mut k) = (delta, BASE);
+            loop {
+                let t = threshold(k, bias);
+                if q < t {
+                    break;
+                }
+                let step = BASE.saturating_sub(t);
+                out.push(digit(t.saturating_add(q.checked_sub(t)?.checked_rem(step)?))?);
+                q = q.checked_sub(t)?.checked_div(step)?;
+                k = k.checked_add(BASE)?;
+            }
+            out.push(digit(q)?);
+            bias = adapted(delta, done.checked_add(1)?, done == first);
+            delta = 0;
+            done = done.checked_add(1)?;
+        }
+        delta = delta.checked_add(1)?;
+        n = n.checked_add(1)?;
+    }
+    Some(out)
+}
+
+fn digit(n: u32) -> Option<char> {
+    char::from_u32(if n < 26 { n.saturating_add(0x61) } else { n.saturating_add(22) })
+}
+
+fn from_punycode(text: &str) -> Option<Vec<char>> {
+    let (first, rest) = text.rsplit_once('-').unwrap_or(("", text));
+    let mut out: Vec<char> = Vec::new();
+    for c in first.chars() {
+        out.push(c);
+    }
+    let (mut n, mut i, mut bias): (u32, u32, u32) = (128, 0, 72);
+    let mut left = rest.bytes().peekable();
+    while left.peek().is_some() {
+        let (before, mut weight, mut k) = (i, 1u32, BASE);
+        loop {
+            let digit = match left.next()? {
+                byte @ b'a'..=b'z' => byte.saturating_sub(b'a'),
+                byte @ b'0'..=b'9' => byte.saturating_sub(22),
+                _ => return None,
+            } as u32;
+            i = i.checked_add(digit.checked_mul(weight)?)?;
+            let t = threshold(k, bias);
+            if digit < t {
+                break;
+            }
+            weight = weight.checked_mul(BASE.saturating_sub(t))?;
+            k = k.checked_add(BASE)?;
+        }
+        let count = u32::try_from(out.len()).ok()?.checked_add(1)?;
+        bias = adapted(i.checked_sub(before)?, count, before == 0);
+        n = n.checked_add(i.checked_div(count)?)?;
+        i = i.checked_rem(count)?;
+        let at = usize::try_from(i).ok()?;
+        if at > out.len() {
+            return None;
+        }
+        out.insert(at, char::from_u32(n)?);
+        i = i.checked_add(1)?;
+    }
+    Some(out)
+}

@@ -1,0 +1,222 @@
+//! What the fund asks and says: `/v1/fund/queue`, `/v1/fund/grants` and `/v1/fund/public` of src/door/server.ts. Each wants the fund's word first. No contract speaks of any of this: src/rattle-door/grants.test.ts asks both doors.
+
+use crate::base::http::server::Answer;
+use crate::base::json::{Json, get, nibble};
+use crate::base::members::{Members, add, name, text};
+use crate::base::whole::Unsaved;
+use crate::config::is_address;
+use crate::door::Door;
+use crate::jobs::units;
+use crate::offer::safe;
+use crate::offers::amount;
+use crate::reqlog::now;
+use crate::routes::grants::fund_view;
+use crate::routes::{Asked, Listed, bad_field, entries, is_digits, not_found, unauthorized, unwritten, without};
+use crate::stores::Refused;
+use crate::stores::grants::{GRANTS, Grant, Patch, State, state_of};
+use crate::stores::log::Entry;
+use crate::stores::papers::{FUND, Fund, store_fund};
+
+/// Of a text that the fund sends, in units of UTF-16.
+pub const MOST_TEXT: usize = 2000;
+/// So many pairs of a query are read, as there.
+const MOST_PAIRS: usize = 1000;
+
+/// The fund never sees by whom a pitcher found us: it runs the judge.
+fn view(g: &Grant) -> Json {
+    Json::Obj(without(g.json(), &["tokenHash", "foundVia"]))
+}
+
+/// `GET /v1/fund/queue`: the oldest pitch that waits, and how many grants are live.
+#[unconfined]
+pub fn queue(door: &Door, asked: &Asked) -> Answer {
+    if !asked.shows(&door.fund_token) {
+        return unauthorized();
+    }
+    let found = door.grants.with(|all| {
+        let mut oldest: Option<&Grant> = None;
+        let mut live: u64 = 0;
+        for g in all.all() {
+            if matches!(g.state, State::Active | State::ApprovedWaiting) {
+                live = live.saturating_add(1);
+            }
+            if g.state == State::Queued && !oldest.is_some_and(|it| it.created_at <= g.created_at) {
+                oldest = Some(g);
+            }
+        }
+        let grant = match oldest {
+            None => Json::Null,
+            Some(g) => {
+                let mut out: Members = Vec::new();
+                add(&mut out, "grantId", text(&g.grant_id));
+                add(&mut out, "name", text(&g.name));
+                add(&mut out, "link", g.link.as_ref().map_or(Json::Null, |it| text(it)));
+                add(&mut out, "image", text(&g.image));
+                add(&mut out, "pitch", g.pitch.as_ref().map_or(name(""), |it| text(it)));
+                add(&mut out, "homeId", text(&g.home_id));
+                Json::Obj(out)
+            }
+        };
+        (grant, live)
+    });
+    let Ok((grant, live)) = found else { return Answer::error(500, "internal"); };
+    let mut out: Members = Vec::new();
+    add(&mut out, "grant", grant);
+    add(&mut out, "live", amount(live));
+    Answer::json(200, &Json::Obj(out))
+}
+
+/// `GET /v1/fund/grants`: each, or those of one state.
+#[unconfined]
+pub fn list(door: &Door, asked: &Asked) -> Answer {
+    if !asked.shows(&door.fund_token) {
+        return unauthorized();
+    }
+    let wanted = match states_of(asked.query().unwrap_or("")).as_slice() {
+        [] => None,
+        [one] => match state_of(one.as_str()) {
+            Some(it) => Some(it),
+            None => return Answer::error(400, "bad_state"),
+        },
+        // For the other door this is a list, and no text.
+        _ => return Answer::error(400, "bad_state"),
+    };
+    let found = door.grants.with(|all| {
+        // One by one, since there may be thousands, each with its pitch.
+        let mut out = Listed::after("{\"grants\":[");
+        for g in all.all() {
+            if !wanted.is_some_and(|it| it != g.state) {
+                out.push(&view(g));
+            }
+        }
+        out
+    });
+    match found {
+        Ok(it) => it.answer(),
+        Err(_) => Answer::error(500, "internal"),
+    }
+}
+
+/// What a query says of `state`, once for each time that it does, as `querystring` of Node reads it.
+fn states_of(query: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut left = MOST_PAIRS;
+    for pair in query.split('&') {
+        if pair.len() == 0 {
+            continue;
+        }
+        if left == 0 {
+            break;
+        }
+        left = left.saturating_sub(1);
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if unescaped(key).as_str() == "state" {
+            out.push(unescaped(value));
+        }
+    }
+    out
+}
+
+/// A space for each `+`, and the byte for each escape. What is no escape stays as it is.
+fn unescaped(text: &str) -> String {
+    let mut out: Vec<u8> = Vec::new();
+    let mut rest = text.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        rest = after;
+        if byte == b'%' && let Some((&[high, low], beyond)) = after.split_first_chunk::<2>() && let (Some(high), Some(low)) = (nibble(high), nibble(low)) {
+            let [_, _, _, byte] = ((high << 4) | low).to_be_bytes();
+            out.push(byte);
+            rest = beyond;
+            continue;
+        }
+        out.push(if byte == b'+' { b' ' } else { byte });
+    }
+    String::from_utf8_lossy(out.as_slice()).into_owned()
+}
+
+/// `POST /v1/fund/grants/:id`: what became of one.
+#[unconfined]
+pub fn change(door: &Door, asked: &Asked) -> Answer {
+    if !asked.shows(&door.fund_token) {
+        return unauthorized();
+    }
+    let id = asked.part(3);
+    if !door.grants.with(|all| all.get(id).is_some()).unwrap_or(false) {
+        return not_found();
+    }
+    let Some(Json::Obj(body)) = &asked.body else { return Answer::error(400, "body must be a JSON object"); };
+    let mut patch = Patch { state: None, summary: None, reason: None, lease_id: None, paid_hours: None, is_renewed: None, decided_at: None, said: Vec::new() };
+    for (member, value) in entries(body) {
+        let is_good = match (member, value) {
+            ("state", Json::Str(it)) => {
+                patch.state = state_of(it.as_str());
+                patch.state.is_some()
+            }
+            ("summary" | "reason" | "leaseId", Json::Str(it)) if units(it.as_str()) <= MOST_TEXT => {
+                let it = Some(it.clone());
+                match member {
+                    "summary" => patch.summary = it,
+                    "reason" => patch.reason = it,
+                    _ => patch.lease_id = it,
+                }
+                true
+            }
+            ("paidHours", it) => {
+                patch.paid_hours = safe(it);
+                patch.paid_hours.is_some()
+            }
+            ("renewedByGrantee", Json::Bool(it)) => {
+                patch.is_renewed = Some(*it);
+                true
+            }
+            _ => false,
+        };
+        if !is_good {
+            return bad_field(member);
+        }
+        patch.said.push(member.to_string());
+    }
+    let now = now().unwrap_or(asked.now);
+    let done = door.grants.change(|all| {
+        if patch.state.is_some() && all.get(id).is_some_and(|it| it.state == State::Queued) {
+            patch.decided_at = Some(now);
+            patch.said.push("decidedAt".to_string());
+        }
+        all.update(id, patch, now)?;
+        Ok::<Json, Refused>(all.get(id).map_or(Json::Null, |it| view(it)))
+    });
+    match done {
+        Ok(it) => Answer::json(200, &it),
+        Err(Unsaved::Declined(Refused::BadMove)) => Answer::error(409, "bad_move"),
+        Err(Unsaved::Declined(Refused::Unknown)) => not_found(),
+        Err(Unsaved::Unwritten(_)) => unwritten(GRANTS.file),
+    }
+}
+
+/// `PUT /v1/fund/public`: what the fund has, for `GET /v1/grants` and to open the door for pitches.
+#[unconfined]
+pub fn report(door: &Door, asked: &Asked) -> Answer {
+    if !asked.shows(&door.fund_token) {
+        return unauthorized();
+    }
+    let Some(it) = asked.body.as_ref().and_then(|it| fund_of(it)) else {
+        return Answer::error(400, "address, balanceMicro (digits), grantsLeft (integer) and open (boolean) are required");
+    };
+    let _reporting = door.reporting.lock();
+    // The door's clock: a report that is over 10 minutes old counts as closed.
+    let now = now().unwrap_or(asked.now);
+    if store_fund(door.config.data_dir.as_str(), &it, now).is_err() {
+        return unwritten(FUND);
+    }
+    let mut out = fund_view(&it);
+    add(&mut out, "reportedAt", amount(now));
+    Answer::json(200, &Json::Obj(out))
+}
+
+fn fund_of(body: &Json) -> Option<Fund> {
+    let (Json::Str(address), Json::Str(balance), left, Json::Bool(open)) = (get(body, "address")?, get(body, "balanceMicro")?, safe(get(body, "grantsLeft")?)?, get(body, "open")?) else { return None; };
+    if !is_address(address.as_str()) || !is_digits(balance.as_str()) {
+        return None;
+    }
+    Some(Fund { address: address.clone(), balance_micro: balance.clone(), grants_left: left, open: *open })
+}

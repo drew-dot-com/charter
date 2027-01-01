@@ -95,7 +95,7 @@ export async function doorSide() {
       replace(data, 'r.tmp', REFERRALS_FILE);
     },
     /** Pays a tick as the door would: asks, carries each call to the host, reports, until it is done. `seen` is told each step before it is answered. */
-    async tick(q: { hostId?: string; leaseId?: string; index?: number; price?: bigint; deadline?: number }, acts: Act[] = [], seen: (n: Next, said?: Said) => void = () => {}): Promise<Done> {
+    async tick(q: { hostId?: string; leaseId?: string; index?: number; price?: bigint; deadline?: number; beginBy?: number }, acts: Act[] = [], seen: (n: Next, said?: Said) => void = () => {}): Promise<Done> {
       const hostId = q.hostId ?? HOST;
       hostOf(hostId).acts.push(...acts);
       const { hostId: _h, price = 5000n, leaseId = LEASE, index = 0, ...rest } = q;

@@ -1,0 +1,627 @@
+//! What the door does by the clock, as src/door/main.ts does after it listens: the events of the key program, the probes, the reaper, the payouts with the sweep, web addresses, the cards of residents, and old pitches with the keys that nobody needs any more.
+//!
+//! **Each round has a thread of its own**, so one that waits for a host or for the key program holds up no other, and no request: it takes none of their places, and holds no lock during a call. A round that still runs is not begun once more.
+//!
+//! Rounds go by a clock that nobody can set (`Clock`), and what they write by the time of day. What was read before a call is read again after it. Once the door stops no round begins, and no new step of one.
+//!
+//! No contract speaks of any of this: src/rattle-door/timers.test.ts and probes.test.ts test it.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::marker::Unconditional;
+use std::sync::Arc;
+use std::thread::{self, Builder};
+use std::time::{Duration, Instant};
+
+use crate::api::Api;
+use crate::base::framed::{ERRORS, write_all};
+use crate::base::http::server::STACK;
+use crate::base::json::{self, Json, get};
+use crate::base::members::{Members, add, number};
+use crate::door::{Door, drop_keys, drop_pitches, say, tell};
+use crate::host_api::{self, Bad, Way};
+use crate::keys::KeysBad;
+use crate::lease::{Lease, Terms};
+use crate::ledger;
+use crate::offer::{LONGEST_INTERVAL, Offer, safe};
+use crate::probe;
+use crate::registry::{Host, PROBE_EVERY_MS, PROBE_RETRY_MS, State};
+use crate::reqlog::now;
+use crate::residents::{fetch_card, home_web_origin, interval_ms, lease_live, parse_card};
+use crate::routes::residents::web_off;
+use crate::stores::grants;
+use crate::stores::shared::Resident;
+use crate::ticks;
+use crate::way_out::Caller;
+
+/// How long after its newest lease or probe the door takes its money back from a host: `IDLE_WITHDRAW_MS`.
+const IDLE_MS: u64 = 604800000;
+/// What a lease has beyond two of its hours before it no longer ticks: `TICKING_GRACE_MS`.
+const GRACE_MS: u64 = 10000;
+/// How long one paid hour lasts asleep.
+const ASLEEP: u64 = 12;
+/// The most hosts that the key program takes in one question. The door's list of hosts would have to be far longer than any that it can serve.
+const MOST_DUE: usize = 10000;
+/// How long the card of a resident may fail before it is taken off the list: `CARD_GRACE_MS`.
+const CARD_GRACE_MS: u64 = 86400000;
+/// How often a thread that waits looks whether the door stops.
+const LOOK_MS: u64 = 100;
+
+// ---- The times
+
+/// How often each round begins, and what a probe waits, in milliseconds.
+#[derive(Clone, Copy)]
+pub struct Times {
+    /// The events of the key program, and hours that ended unclear.
+    pub events: u64,
+    /// What the key program says of itself and of the hosts that wait for money.
+    pub look: u64,
+    /// When a round that did not begin, since the key program did not take it, is tried again.
+    pub again: u64,
+    pub probes: u64,
+    /// Between two looks at the job of a probe, and how long it may take in all.
+    pub poll: u64,
+    pub wait: u64,
+    /// How long a full host is not asked for another lease.
+    pub busy: u64,
+    /// When a host is due again that a failed probe hid, and any other.
+    pub retry: u64,
+    pub day: u64,
+    pub reaper: u64,
+    pub sweep: u64,
+    pub web_first: u64,
+    pub web: u64,
+    pub residents_first: u64,
+    pub residents: u64,
+    pub pitches: u64,
+}
+
+impl Times {
+    pub const REAL: Times = Times {
+        events: 1000, look: 5000, again: 60000, probes: 600000, poll: 2000, wait: 300000, busy: 3600000, retry: PROBE_RETRY_MS, day: PROBE_EVERY_MS, reaper: 3600000, sweep: 86400000, web_first: 60000, web: 60000, residents_first: 60000, residents: 3600000,
+        pitches: 3600000,
+    };
+
+    fn each(&mut self) -> [(&'static str, &mut u64); 16] {
+        [
+            ("events", &mut self.events), ("look", &mut self.look), ("again", &mut self.again), ("probes", &mut self.probes), ("poll", &mut self.poll), ("wait", &mut self.wait), ("busy", &mut self.busy), ("retry", &mut self.retry), ("day", &mut self.day), ("reaper", &mut self.reaper),
+            ("sweep", &mut self.sweep), ("webFirst", &mut self.web_first), ("web", &mut self.web), ("residentsFirst", &mut self.residents_first), ("residents", &mut self.residents), ("pitches", &mut self.pitches),
+        ]
+    }
+
+    /// The real ones, but for those in this JSON. None if it has a name that is not here, or a time that is 0 or longer than the real one.
+    pub fn read(text: &[u8]) -> Option<Times> {
+        let Json::Obj(members) = json::read(text).ok()? else { return None; };
+        let mut out = Times::REAL;
+        for (wanted, value) in &members {
+            let ms = safe(value)?;
+            let mut is_known = false;
+            for (name, time) in out.each() {
+                if name == wanted.as_str() {
+                    if ms == 0 || ms > *time {
+                        return None;
+                    }
+                    *time = ms;
+                    is_known = true;
+                }
+            }
+            if !is_known {
+                return None;
+            }
+        }
+        Some(out)
+    }
+
+    pub fn json(mut self) -> Json {
+        let mut out: Members = Vec::new();
+        for (name, time) in self.each() {
+            add(&mut out, name, number(*time).unwrap_or(Json::Null));
+        }
+        Json::Obj(out)
+    }
+}
+
+/// The milliseconds since the door started its rounds. Setting the time of day does not change it.
+#[derive(Clone, Copy)]
+pub struct Clock {
+    start: Instant,
+}
+
+impl Clock {
+    #[unconfined]
+    pub fn new() -> Option<Clock> {
+        Some(Clock { start: Instant::try_now().ok()? })
+    }
+
+    /// None if the clock can't be read.
+    #[unconfined]
+    pub fn ms(&self) -> Option<u64> {
+        u64::try_from(Instant::try_now().ok()?.saturating_duration_since(self.start).as_millis()).ok()
+    }
+
+    /// Waits until then. False if the door stops, and then at once.
+    #[unconfined]
+    pub fn wait(&self, api: &Api, until: u64) -> bool {
+        loop {
+            if api.is_stopping() {
+                return false;
+            }
+            // Without a clock nothing begins.
+            let left = self.ms().map_or(LOOK_MS, |at| until.saturating_sub(at));
+            if left == 0 {
+                return true;
+            }
+            let _ = thread::try_sleep(Duration::from_millis(if left < LOOK_MS { left } else { LOOK_MS }));
+        }
+    }
+}
+
+// ---- The rounds
+
+/// What became of a round.
+#[derive(Clone, Copy)]
+pub enum Round {
+    Done,
+    /// The key program did not take it, or did not say so. It is tried again soon.
+    NotTaken,
+}
+
+/// Begins a round at `first`, and then at each `every` after the one that was done. One that takes longer leaves out those that come meanwhile. It ends when the door stops.
+#[unconfined]
+fn keep<F: FnMut() -> Round + Unconditional + Drop>(api: &Api, clock: Clock, what: &str, first: u64, every: u64, again: u64, mut round: F) {
+    let mut due = first;
+    let mut is_told = false;
+    while clock.wait(api, due) {
+        let began = clock.ms().unwrap_or(due);
+        match round() {
+            Round::Done => {
+                is_told = false;
+                let took = clock.ms().unwrap_or(began).saturating_sub(began);
+                let gone = took.checked_div(every).unwrap_or(0);
+                due = began.saturating_add(every.saturating_mul(gone.saturating_add(1)));
+            }
+            Round::NotTaken => {
+                if !is_told {
+                    is_told = true;
+                    let mut line = what.to_string();
+                    line.push_str(": the key program did not take this round. It is tried again until it does");
+                    tell(line.as_str());
+                }
+                due = clock.ms().unwrap_or(began).saturating_add(again);
+            }
+        }
+    }
+}
+
+/// Starts a thread for each round. False if one can't start.
+#[unconfined]
+pub fn start(api: &Arc<Api>, times: Times) -> bool {
+    let Some(clock) = Clock::new() else { return false; };
+    let it = api.clone();
+    let events = move || {
+        // It asks less often than it books: the key program needs a moment to say what it has for each host.
+        let mut look_at: u64 = 0;
+        keep(&it, clock, "events", 0, times.events, times.again, || {
+            // It says itself what is wrong.
+            let _ = it.door.keys.book_events();
+            let at = clock.ms().unwrap_or(0);
+            if at >= look_at {
+                it.door.keys.look();
+                look_at = at.saturating_add(times.look);
+            }
+            ticks::settle_left(&it.door);
+            ticks::look_for_unclear(&it.door);
+            Round::Done
+        });
+    };
+    let it = api.clone();
+    let probes = move || {
+        let mut memory = probe::Memory::new();
+        keep(&it, clock, "probes", 0, times.probes, times.again, || probe::round(&it, &times, clock, &mut memory));
+    };
+    let it = api.clone();
+    let reaper = move || keep(&it, clock, "reaper", 0, times.reaper, times.again, || reap(&it.door));
+    let it = api.clone();
+    let money = move || keep(&it, clock, "payouts and sweep", 0, times.sweep, times.again, || sweep(&it.door));
+    let it = api.clone();
+    let web = move || {
+        let mut told: BTreeMap<String, On> = BTreeMap::new();
+        keep(&it, clock, "web blocks", times.web_first, times.web, times.again, || {
+            if let Err(error) = enforce_web(&it, &mut told) {
+                tell_of("web blocks", &error);
+            }
+            Round::Done
+        });
+    };
+    let it = api.clone();
+    let residents = move || {
+        // The one soon after the start does not look whether the lease is live: a door that was down saw no hours paid.
+        if clock.wait(&it, times.residents_first) {
+            check_residents(&it, true);
+        }
+        keep(&it, clock, "residents", times.residents, times.residents, times.again, || {
+            check_residents(&it, false);
+            Round::Done
+        });
+    };
+    let it = api.clone();
+    let pitches = move || {
+        keep(&it, clock, "pitches", times.pitches, times.pitches, times.again, || {
+            if let Some(at) = now() {
+                drop_pitches(&it.door.grants, at);
+            }
+            drop_keys(&it.door.allowances);
+            Round::Done
+        });
+    };
+    let one = || Builder::new().stack_size(STACK);
+    one().spawn(events).is_ok() && one().spawn(probes).is_ok() && one().spawn(reaper).is_ok() && one().spawn(money).is_ok() && one().spawn(web).is_ok() && one().spawn(residents).is_ok() && one().spawn(pitches).is_ok()
+}
+
+/// `charter-door <what>: <why>`, as the other door writes it.
+#[unconfined]
+fn tell_of(what: &str, error: &io::Error) {
+    let mut line = "charter-door ".to_string();
+    line.push_str(what);
+    line.push_str(": ");
+    line.push_str(error.to_string().as_str());
+    line.push('\n');
+    let _ = write_all(ERRORS, line.as_bytes());
+}
+
+// ---- The money at the hosts
+
+/// The payouts to referrers and then the sweep. **One question for both**: the key program pays out before it sweeps, whenever there is a rate. After no answer it is asked again, as the reaper is: while one is under way the key program begins no other.
+#[unconfined]
+fn sweep(door: &Door) -> Round {
+    match door.keys.sweep() {
+        Ok(()) => Round::Done,
+        Err(_) => Round::NotTaken,
+    }
+}
+
+/// Has the key program take money back from hosts that are due, and end what it began before. It is asked also when none is due. It looks at each again itself, and a second time does no harm.
+#[unconfined]
+fn reap(door: &Door) -> Round {
+    let Some(at) = now() else { return Round::NotTaken; };
+    let hosts = door.books.registry.with(|hosts| Used::all(hosts.hosts()));
+    let due = door.books.ledger.with(|books| due(hosts, books.leases(), at));
+    match door.keys.reap(due.as_slice()) {
+        Ok(()) => Round::Done,
+        Err(_) => Round::NotTaken,
+    }
+}
+
+/// What counts of a host for the reaper.
+#[derive(Drop)]
+pub struct Used {
+    host_id: String,
+    is_dropped: bool,
+    registered_at: u64,
+    /// Its last probe, and then its newest lease or probe.
+    last_at: Option<u64>,
+    is_ticking: bool,
+}
+
+impl Used {
+    pub fn new(host_id: String, is_dropped: bool, registered_at: u64, probed_at: Option<u64>) -> Used {
+        Used { host_id, is_dropped, registered_at, last_at: probed_at, is_ticking: false }
+    }
+
+    pub fn all(hosts: &[Host]) -> Vec<Used> {
+        let mut out: Vec<Used> = Vec::new();
+        for host in hosts {
+            out.push(Used::of(host));
+        }
+        out
+    }
+
+    fn of(host: &Host) -> Used {
+        Used::new(host.host_id.clone(), matches!(host.state, State::Dropped), host.registered_at, host.probes.last_at)
+    }
+}
+
+/// The hosts that are dropped or had no lease and no probe for 7 days, and on which no lease ticks: the choice of `reapChannels` in src/door/hosts.ts.
+pub fn due(mut hosts: Vec<Used>, leases: &[Lease], now: u64) -> Vec<String> {
+    let mut places: BTreeMap<String, usize> = BTreeMap::new();
+    for (at, host) in hosts.iter().enumerate() {
+        let _ = places.insert(host.host_id.clone(), at);
+    }
+    for lease in leases {
+        let Some(id) = host_of(lease) else { continue; };
+        let Some(host) = places.get(id).copied().and_then(|at| hosts.get_mut(at)) else { continue; };
+        let used = match lease.last_tick_at {
+            Some(at) if at > lease.created_at => at,
+            _ => lease.created_at,
+        };
+        if host.last_at.is_none_or(|at| at < used) {
+            host.last_at = Some(used);
+        }
+        host.is_ticking = host.is_ticking || is_ticking(lease, now);
+    }
+    let mut out: Vec<String> = Vec::new();
+    for host in hosts {
+        let is_idle = now.saturating_sub(host.last_at.unwrap_or(host.registered_at)) >= IDLE_MS;
+        if (host.is_dropped || is_idle) && !host.is_ticking && out.len() < MOST_DUE {
+            out.push(host.host_id);
+        }
+    }
+    out
+}
+
+pub fn host_of(lease: &Lease) -> Option<&str> {
+    match &lease.offer {
+        Terms::Of(it) => Some(it.host_id.as_str()),
+        Terms::Before(it) => match it.as_ref().and_then(|it| get(it, "hostId")) {
+            Some(Json::Str(it)) => Some(it.as_str()),
+            _ => None,
+        },
+    }
+}
+
+/// `leasesTicking`, for one lease: an hour was paid within two of them, or the time that its hours bought is not over.
+fn is_ticking(lease: &Lease, now: u64) -> bool {
+    let Some(last) = lease.last_tick_at else { return false; };
+    if lease.is_stopped {
+        return false;
+    }
+    let interval = interval_ms(lease);
+    let interval = if interval > LONGEST_INTERVAL * 1000 { LONGEST_INTERVAL * 1000 } else { interval };
+    if now.saturating_sub(last) < interval.saturating_mul(2).saturating_add(GRACE_MS) {
+        return true;
+    }
+    let lasts = if lease.has_slept { interval.saturating_mul(ASLEEP) } else { interval };
+    let first = if lease.created_at < last { lease.created_at } else { last };
+    lease.ticks_paid_to_host > 0 && now < first.saturating_add(lease.ticks_paid_to_host.saturating_mul(lasts)).saturating_add(GRACE_MS)
+}
+
+// ---- Web addresses
+
+/// What a home's web address is to be.
+#[derive(Clone, Copy, PartialEq)]
+enum On {
+    Full,
+    Static,
+    Off,
+}
+
+fn word(on: On) -> &'static str {
+    match on {
+        On::Full => "on",
+        On::Static => "static",
+        On::Off => "off",
+    }
+}
+
+/// What the pass needs of a lease.
+#[derive(Drop)]
+pub struct Home {
+    pub lease_id: String,
+    home_id: String,
+    host_id: String,
+}
+
+/// The homes whose web address may have to change.
+pub fn web_homes(leases: &[Lease]) -> Vec<Home> {
+    let mut out: Vec<Home> = Vec::new();
+    for lease in leases {
+        if let (Some(home_id), Some(host_id)) = (web_home(lease), host_of(lease)) {
+            out.push(Home { lease_id: lease.lease_id.clone(), home_id: home_id.to_string(), host_id: host_id.to_string() });
+        }
+    }
+    out
+}
+
+/// The offer of such a home, if it is still one.
+pub fn web_offer(books: &ledger::Contents, id: &str) -> Option<Offer> {
+    books.lease(id).filter(|it| web_home(it).is_some()).and_then(|it| it.offer.offer().cloned())
+}
+
+/// Tells the host of each running home what its web address is to be, if that is another than it was told last: `enforceWeb` of src/door/web-blocks.ts. A home that has no block, also no lifted one, and is on no grant is left as it opened.
+///
+/// `told` is what each lease was told. One that is not in it is told once, since a start forgets them. It keeps none but those that run.
+#[unconfined]
+fn enforce_web(api: &Api, told: &mut BTreeMap<String, On>) -> io::Result<()> {
+    let door = &api.door;
+    let homes = door.books.ledger.with(|books| web_homes(books.leases()));
+    let mut running: BTreeMap<String, On> = BTreeMap::new();
+    for home in &homes {
+        if let Some(on) = told.remove(&home.lease_id) {
+            let _ = running.insert(home.lease_id.clone(), on);
+        }
+    }
+    *told = running;
+    let blocks = blocks_of(door)?;
+    for home in homes {
+        if api.is_stopping() {
+            return Ok(());
+        }
+        let (id, home_id) = (home.lease_id.as_str(), home.home_id.as_str());
+        let before = told.get(&home.lease_id).copied();
+        let on = wanted(door, &home, &blocks)?;
+        if on.is_none() || on == before {
+            continue;
+        }
+        // The calls before took their time, so what counts is read again now. Of the file of blocks that is one look at whether it changed (`WebBlocks::all`): it is only read and parsed if it did.
+        let Some(offer) = door.books.ledger.with(|books| web_offer(books, id)) else { continue; };
+        let Some(on) = wanted(door, &home, &blocks_of(door)?)? else { continue; };
+        if before == Some(on) {
+            continue;
+        }
+        let mut line = "charter-door: web ".to_string();
+        line.push_str(word(on));
+        line.push_str(" for lease ");
+        line.push_str(id);
+        match change_web(door, id, &offer, on) {
+            Ok(()) => {
+                line.push_str(" (home ");
+                line.push_str(home_id);
+                line.push(')');
+            }
+            // The host says that the lease is over, so there is nothing to change.
+            Err(Bad::Refused { status: 409, .. }) => {
+                let _ = told.insert(home.lease_id, on);
+                continue;
+            }
+            Err(why) => {
+                line.push_str(" failed, will try again: ");
+                line.push_str(why_not(&why).as_str());
+                say(line.as_str());
+                continue;
+            }
+        }
+        say(line.as_str());
+        let _ = told.insert(home.lease_id, on);
+    }
+    Ok(())
+}
+
+/// What the host of a home is to be told by these blocks and by its grant. None if it is left as it is.
+#[unconfined]
+fn wanted(door: &Door, home: &Home, blocks: &BTreeMap<String, bool>) -> io::Result<Option<On>> {
+    let blocked = blocks.get(&home.home_id).copied();
+    let grant = door.grants.with(|all| all.grant_web(home.home_id.as_str()))?;
+    Ok(match (blocked, grant) {
+        (None, None) => None,
+        (Some(true), _) => Some(On::Off),
+        // What a host can serve is what it says today.
+        (_, Some(grants::Web::Static)) if door.books.registry.with(|hosts| hosts.host(home.host_id.as_str()).is_some_and(|it| can_be_static(it))) => Some(On::Static),
+        (_, Some(grants::Web::Static)) => Some(On::Off),
+        _ => Some(On::Full),
+    })
+}
+
+#[unconfined]
+fn blocks_of(door: &Door) -> io::Result<BTreeMap<String, bool>> {
+    let mut out: BTreeMap<String, bool> = BTreeMap::new();
+    for (home_id, is_blocked) in door.blocks.all()? {
+        let _ = out.insert(home_id, is_blocked);
+    }
+    Ok(out)
+}
+
+/// The home of a lease that the door still pays, on a host that gives homes a web address.
+fn web_home(lease: &Lease) -> Option<&str> {
+    let has_http = lease.offer.offer().and_then(|it| it.home.as_ref()).is_some_and(|it| it.has_http);
+    if lease.is_stopped || !has_http {
+        return None;
+    }
+    lease.home_id.as_ref().filter(|it| it.len() > 0).map(|it| it.as_str())
+}
+
+fn can_be_static(host: &Host) -> bool {
+    host.offer.as_ref().and_then(|it| it.home.as_ref()).is_some_and(|it| it.has_static_web)
+}
+
+#[unconfined]
+fn change_web(door: &Door, id: &str, offer: &Offer, on: On) -> Result<(), Bad> {
+    let way = Way { out: &door.out, keys: &door.keys, who: Caller::Paid, offer };
+    host_api::web(way, id, match on {
+        On::Full => host_api::Web::On,
+        On::Static => host_api::Web::Static,
+        On::Off => host_api::Web::Off,
+    })
+}
+
+/// Why a call to a host failed, for the operator.
+pub fn why_not(why: &Bad) -> String {
+    match why {
+        Bad::Refused { status, word, .. } => {
+            let mut out = "host answered ".to_string();
+            out.push_str(status.to_string().as_str());
+            out.push(' ');
+            out.push_str(plain(word.as_str()));
+            out
+        }
+        Bad::NotAsked { .. } => "the door could not ask the host".to_string(),
+        Bad::NoAddress { .. } => "the host's name has no address".to_string(),
+        Bad::Timeout => "no answer in time".to_string(),
+        _ => "no answer".to_string(),
+    }
+}
+
+/// A word of a host in a line of the log. It may be any text of a stranger, so one that is no plain word is not shown.
+pub fn plain(it: &str) -> &str {
+    if it.len() > 0 && it.len() <= 64 && it.as_bytes().iter().all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_' || *byte == b'-') { it } else { "another word" }
+}
+
+// ---- The cards of residents
+
+/// Looks at each home that is listed: `checkResidents` of src/door/residents.ts. One goes when its lease or its web address ended, or when its card failed for 24 hours. What is wrong with one stops no other.
+#[unconfined]
+fn check_residents(api: &Api, skips_liveness: bool) {
+    let all = match api.door.residents.with(|all| all.all().to_vec()) {
+        Ok(it) => it,
+        Err(error) => return tell_of("residents check", &error),
+    };
+    for it in all {
+        if api.is_stopping() {
+            return;
+        }
+        if let Err(error) = check_resident(api, &it, skips_liveness) {
+            let mut line = "charter-door: resident ".to_string();
+            line.push_str(it.home_id.as_str());
+            line.push_str(" check failed: ");
+            line.push_str(error.to_string().as_str());
+            say(line.as_str());
+        }
+    }
+}
+
+/// Whether this is the listing that was looked at. A home may have been taken off the list and listed anew meanwhile.
+fn is_same(now: Option<&Resident>, then: &Resident) -> bool {
+    now.is_some_and(|it| it.lease_id == then.lease_id && it.web == then.web && it.wallet == then.wallet)
+}
+
+#[unconfined]
+fn check_resident(api: &Api, it: &Resident, skips_liveness: bool) -> io::Result<()> {
+    let door = &api.door;
+    let home_id = it.home_id.as_str();
+    let at = now().ok_or_else(|| io::Error::from(io::ErrorKind::Other))?;
+    let has_lease = door.books.ledger.with(|books| books.lease(it.lease_id.as_str()).is_some_and(|lease| !lease.is_stopped && (skips_liveness || lease_live(lease, at))));
+    let has_web = has_lease && web_off(door, home_id)?.is_none() && home_web_origin(it.web.as_str(), home_id).is_some_and(|web| web == it.web);
+    if !has_web {
+        return unlist(api, it, "its lease or web name ended", |_| true);
+    }
+    let is_good = fetch_card(door, it.web.as_str()).and_then(|card| parse_card(card.as_slice())).is_some_and(|wallet| wallet == it.wallet);
+    let at = now().unwrap_or(at);
+    let _busy = api.begin();
+    let is_over = door.residents.change(|all| {
+        if !is_same(all.get(home_id), it) {
+            return Ok(false);
+        }
+        if is_good {
+            all.card_ok(home_id, at);
+        } else {
+            all.card_failed(home_id, at);
+        }
+        Ok::<bool, ()>(!is_good)
+    }).map_err(|_| unwritten())?;
+    if !is_over {
+        return Ok(());
+    }
+    unlist(api, it, "its card failed for 24 hours", |now| now.card_failing_since.is_some_and(|since| at.saturating_sub(since) >= CARD_GRACE_MS))
+}
+
+fn unwritten() -> io::Error {
+    io::Error::other("residents.json can't be written")
+}
+
+/// Takes the listing off the list, if it is still the one that was looked at and `f` says so.
+#[unconfined]
+fn unlist<F: Fn(&Resident) -> bool + Unconditional + Drop>(api: &Api, it: &Resident, why: &str, f: F) -> io::Result<()> {
+    let _busy = api.begin();
+    let home_id = it.home_id.as_str();
+    let is_gone = api.door.residents.change(|all| {
+        let is_it = is_same(all.get(home_id), it) && all.get(home_id).is_some_and(|now| f(now));
+        Ok::<bool, ()>(is_it && all.remove(home_id))
+    }).map_err(|_| unwritten())?;
+    if is_gone {
+        let mut line = "charter-door: resident ".to_string();
+        line.push_str(home_id);
+        line.push_str(" unlisted: ");
+        line.push_str(why);
+        say(line.as_str());
+    }
+    Ok(())
+}

@@ -1,0 +1,283 @@
+//! `POST /v1/leases/:id/sleep` and `/wake` of src/door/sleep-routes.ts: the door passes the call to the lease's host, and answers with the lease as the host then has it. Neither costs anybody anything. Whoever has the id of the lease may call.
+//!
+//! **The record of the home's sleep (sleep_record.rt) is true whatever becomes of a call.** Before the host is asked, it is on the disk that nothing is counted any more, and the lease is marked as one that slept. After the answer it is changed only by
+//! the newest call of the lease, and only a host that says in its own words that it did nothing has it put back. After any other error the host may have acted, so the record stays unsure until a read of the lease says more (statuses.rt).
+//!
+//! No lock is held while the host is asked. No contract speaks of any of this: src/rattle-door/sleep.test.ts asks both doors.
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use crate::base::http::server::Answer;
+use crate::base::json::{Json, get};
+use crate::base::members::{Members, add, name};
+use crate::base::whole::Unsaved;
+use crate::door::Door;
+use crate::host_api::{self, Bad, Way};
+use crate::lease::Sleeping;
+use crate::ledger::{Contents, NoLease};
+use crate::limit::{HOUR_MS, Limit};
+use crate::offer::{Offer, safe};
+use crate::offers::amount;
+use crate::paid_time::Record;
+use crate::reqlog::now;
+use crate::routes::leases::{known, paid_by};
+use crate::routes::{Asked, not_found};
+use crate::seats::{SLEEPS, Seat, Seats};
+use crate::sleep_record::{Ask, before_of, calling, fell_asleep, parse_sleep, stop_counting, surely_asleep, wake_is_due};
+use crate::statuses::seen;
+use crate::way_out::Caller;
+
+/// Sleep and wake calls of one lease in an hour, together: each wake makes a box on the host.
+const CALLS: usize = 12;
+/// The hours asleep that use one paid hour, by which this door counts. A host with another number gets no sleep call.
+const HOURS: u64 = 12;
+/// What a host may refuse with, passed on as it is.
+const REFUSALS: [&str; 5] = ["not_a_home", "not_running", "waking", "sleep_full", "not_enough_paid"];
+
+/// What these routes keep beside the records.
+#[derive(Drop)]
+pub struct Calls {
+    limit: Limit,
+    newest: Mutex<Newest>,
+    /// Those that wait for a host here.
+    seats: Seats,
+}
+
+/// The newest call of each lease that has one out. The answer to an older one changes no record after it.
+#[derive(Drop)]
+struct Newest {
+    last: u64,
+    of: BTreeMap<String, u64>,
+}
+
+impl Calls {
+    pub fn new() -> Calls {
+        Calls { limit: Limit::new(CALLS, HOUR_MS), newest: Mutex::new(Newest { last: 0, of: BTreeMap::new() }), seats: Seats::new(SLEEPS.0, SLEEPS.1) }
+    }
+
+    /// A number that no other call has.
+    #[unconfined]
+    fn number(&self) -> u64 {
+        let mut newest = self.newest.lock();
+        newest.last = newest.last.saturating_add(1);
+        newest.last
+    }
+
+    #[unconfined]
+    fn begin(&self, id: &str, call: u64) {
+        let _ = self.newest.lock().of.insert(id.to_string(), call);
+    }
+
+    #[unconfined]
+    fn is_newest(&self, id: &str, call: u64) -> bool {
+        self.newest.lock().of.get(id) == Some(&call)
+    }
+
+    #[unconfined]
+    fn end(&self, id: &str, call: u64) {
+        let mut newest = self.newest.lock();
+        if newest.of.get(id) == Some(&call) {
+            let _ = newest.of.remove(id);
+        }
+    }
+}
+
+/// What a route asks of the host.
+#[derive(Clone, Copy)]
+enum To {
+    /// Whether the host is to take a schedule that the paid time does not reach yet: an allowance goes on paying.
+    Sleep { ask: Ask, may_be_short: bool },
+    Wake,
+}
+
+#[unconfined]
+pub fn sleep(door: &Door, asked: &Asked) -> Answer {
+    let (id, offer, _seat) = match first(door, asked) {
+        Ok(it) => it,
+        Err(answer) => return answer,
+    };
+    let at = now().unwrap_or(asked.now);
+    let Some(ask) = parse_sleep(asked.body.as_ref(), at) else { return Answer::error(400, "bad_request"); };
+    let home_id = door.books.ledger.with(|books| books.lease(id).and_then(|it| it.home_id.clone()));
+    let by = match paid_by(door, id, home_id.as_ref(), at) {
+        Ok(it) => it,
+        Err(()) => return unreachable(),
+    };
+    // A grant is a number of paid hours. Asleep they could last a year, and hold the place of a grant all that time.
+    if by == Some("grant") {
+        return Answer::error(409, "grant_home");
+    }
+    let hours = offer.home.as_ref().and_then(|it| it.sleep.as_ref()).map_or(HOURS, |it| it.hours_per_paid_hour);
+    if hours != HOURS {
+        return Answer::error(409, "sleep_not_supported");
+    }
+    let lease = match call(door, id, &offer, To::Sleep { ask, may_be_short: by == Some("allowance") }) {
+        Ok(it) => it,
+        Err(answer) => return answer,
+    };
+    if ask.wake.is_none() {
+        let at = now().unwrap_or(at);
+        let sleeping = door.books.ledger.with(|books| books.lease(id).and_then(|it| it.sleeping.clone()));
+        // Nothing is counted for a home that is about to wake, so its hours may be paid as awake. The renter hears of it, and asks again.
+        if get(&lease, "sleep").is_some_and(|it| wake_is_due(it, at)) && !surely_asleep(&sleeping, at) {
+            return match seen(door, id, Some(lease)) {
+                Ok(_) => Answer::error(409, "waking"),
+                Err(_) => unreachable(),
+            };
+        }
+    }
+    shown(door, id, lease)
+}
+
+#[unconfined]
+pub fn wake(door: &Door, asked: &Asked) -> Answer {
+    let (id, offer, _seat) = match first(door, asked) {
+        Ok(it) => it,
+        Err(answer) => return answer,
+    };
+    match call(door, id, &offer, To::Wake) {
+        Ok(lease) => shown(door, id, lease),
+        Err(answer) => answer,
+    }
+}
+
+/// What both routes look at first: the lease, that it has a host to call, a place to wait for it, and only then how often it was called. So a call that finds no place is not counted.
+#[unconfined]
+fn first<'a, 'b>(door: &'b Door, asked: &'a Asked) -> Result<(&'a str, Offer, Option<Seat<'b>>), Answer> {
+    let id = known(door, asked).ok_or(not_found())?;
+    let offer = door.books.ledger.with(|books| books.lease(id).and_then(|it| it.offer.offer()).cloned());
+    let seat = offer.as_ref().and_then(|it| door.sleeps.seats.take(it.host_id.as_str()));
+    if offer.is_some() && seat.is_none() {
+        return Err(Answer::error(503, "capacity"));
+    }
+    if !door.sleeps.limit.allows(id, asked.now) {
+        return Err(Answer::error(429, "rate_limited"));
+    }
+    Ok((id, offer.ok_or(unreachable())?, seat))
+}
+
+fn unreachable() -> Answer {
+    Answer::error(502, "host_unreachable")
+}
+
+/// Asks the host, and keeps the record true. The error is the answer to the renter.
+#[unconfined]
+fn call(door: &Door, id: &str, offer: &Offer, to: To) -> Result<Json, Answer> {
+    let call = door.sleeps.number();
+    let given = with_record(door, id, offer, to, call);
+    door.sleeps.end(id, call);
+    given
+}
+
+#[unconfined]
+fn with_record(door: &Door, id: &str, offer: &Offer, to: To, call: u64) -> Result<Json, Answer> {
+    let is_sleep = matches!(to, To::Sleep { .. });
+    // On the disk before the host is asked, since an answer that is lost may still have put the home to sleep.
+    let began = door.books.ledger.change(|books| {
+        // Numbered here, so that of two that begin at once the one that is written last is the newest.
+        door.sleeps.begin(id, call);
+        let sent = now().ok_or(NoLease)?;
+        let before = books.lease(id).and_then(|it| it.sleeping.clone());
+        let is_first = is_sleep && books.mark_slept(id)?;
+        books.set_sleeping(id, Some(calling(&before, sent)))?;
+        Ok::<(Option<Sleeping>, bool, u64), NoLease>((before, is_first, sent))
+    });
+    let Ok((before, is_first, sent)) = began else { return Err(unreachable()); };
+
+    let way = Way { out: &door.out, keys: &door.keys, who: Caller::Free, offer };
+    let given = match to {
+        To::Sleep { ask, may_be_short } => host_api::sleep(way, id, body_of(ask, may_be_short)),
+        To::Wake => host_api::wake(way, id),
+    };
+    let booked = match &given {
+        Ok(lease) => written(door, id, call, |books| {
+            let next = match to {
+                To::Sleep { ask, .. } => fell_asleep(&before_of(before, is_first, sent), sent, now().unwrap_or(sent), ask, get(lease, "sleep").unwrap_or(&Json::Null)),
+                To::Wake => stop_counting(&before, sent),
+            };
+            books.set_sleeping(id, Some(next))
+        }),
+        Err(why) if is_refusal(why) => written(door, id, call, |books| {
+            books.set_sleeping(id, before)?;
+            if is_first { books.unmark_slept(id) } else { Ok(()) }
+        }),
+        Err(_) => true,
+    };
+    if !booked {
+        return Err(unreachable());
+    }
+    given.map_err(|why| failed(why))
+}
+
+/// Changes the record, if the call is still the newest of the lease. False if it can't be written: then it is unsure, on the disk and here.
+#[unconfined]
+fn written<F: FnOnce(&mut Contents) -> Result<(), NoLease> + Unconditional + Drop>(door: &Door, id: &str, call: u64, f: F) -> bool {
+    // Looked at under the lock of the ledger, where a newer one begins.
+    let done = door.books.ledger.change(|books| if door.sleeps.is_newest(id, call) { f(books) } else { Err(NoLease) });
+    !matches!(done, Err(Unsaved::Unwritten(_)))
+}
+
+/// The members that the host is sent, in the order of the other door.
+fn body_of(ask: Ask, may_be_short: bool) -> Json {
+    let mut out: Members = Vec::new();
+    if let Some(wake) = ask.wake {
+        add(&mut out, "wakeAt", amount(wake));
+    }
+    if let Some((every, awake)) = ask.repeats {
+        add(&mut out, "everyMinutes", amount(every));
+        add(&mut out, "awakeMinutes", amount(awake));
+    }
+    if may_be_short {
+        add(&mut out, "allowShort", Json::Bool(true));
+    }
+    Json::Obj(out)
+}
+
+/// Whether the host says itself that it did nothing.
+fn is_refusal(why: &Bad) -> bool {
+    match why {
+        Bad::Refused { status: 404, .. } => true,
+        Bad::Refused { status: 409, word, .. } => word.as_str() == "sleep_off" || REFUSALS.contains(&word.as_str()),
+        _ => false,
+    }
+}
+
+fn failed(why: Bad) -> Answer {
+    let (status, word, body) = match why {
+        Bad::Refused { status, word, body } => (status, word, body),
+        Bad::BadAnswer => return Answer::error(502, "bad_host_answer"),
+        _ => return unreachable(),
+    };
+    // A host from before there was sleep has no such route, and one that has it off says so. The lease is fine on both.
+    if status == 404 || word.as_str() == "sleep_off" {
+        return Answer::error(409, "sleep_not_supported");
+    }
+    if status != 409 || !REFUSALS.contains(&word.as_str()) {
+        return Answer::error(502, "bad_host_answer");
+    }
+    let mut out: Members = Vec::new();
+    add(&mut out, "error", name(word.as_str()));
+    match get(&body, "ticksNeeded") {
+        // Every whole number that JavaScript holds, also one under 0.
+        Some(Json::Int(n)) => add(&mut out, "ticksNeeded", Json::Int(*n)),
+        Some(it) => if let Some(n) = safe(it) {
+            add(&mut out, "ticksNeeded", amount(n));
+        },
+        None => {}
+    }
+    Answer::json(409, &Json::Obj(out))
+}
+
+/// Keeps what the host said, so that the next read shows it, and answers with it as payers are shown it.
+#[unconfined]
+fn shown(door: &Door, id: &str, lease: Json) -> Answer {
+    if seen(door, id, Some(lease.clone())).is_err() {
+        return unreachable();
+    }
+    let record = door.books.ledger.with(|books| Record::of(books.lease(id)?));
+    let (Some(record), Some(now)) = (record, now()) else { return unreachable(); };
+    let mut out: Members = Vec::new();
+    add(&mut out, "lease", record.shown(lease, now));
+    Answer::json(200, &Json::Obj(out))
+}

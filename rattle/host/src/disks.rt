@@ -22,11 +22,11 @@ use std::os::unix::fs::MetadataExt;
 use std::time::SystemTime;
 
 use crate::base::json::Json;
+use crate::base::members::{add, is_hex};
 use crate::boxes::{BoxBad, BoxCode, below, joined, local, no_boot, volume_name};
 use crate::config::digits;
 use crate::docker::{self, DockerBad};
-use crate::offer::{add, number};
-use crate::shapes::is_hex;
+use crate::offer::number;
 
 /// The image with the two tools. It is not a setting.
 pub const IMAGE: &str = "charter-disk";

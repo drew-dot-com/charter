@@ -1,0 +1,585 @@
+//! The offers of the listed hosts: asked for and kept as `listedOffers` in src/door/host-offers.ts does, ranked as `rankOffers` in src/door/hosts.ts does, and shown as `publicOffer` in src/door/server.ts does.
+//! No contract speaks of any of this: src/rattle-door/reads.test.ts asks both doors.
+
+use std::collections::BTreeMap;
+use std::num::MaybeNan;
+use std::sync::{Arc, Mutex};
+use std::thread::{self, Builder};
+
+use crate::address::HostUrl;
+use crate::base::json::{self, Json};
+use crate::base::members::{Members, add, number, take, texts, whole_pairs};
+use crate::base::sha256::{hex, sha256};
+use crate::config::{Config, LARGE_MAX_TICK, is_address};
+use crate::door::Door;
+use crate::offer::{self, LONGEST_INTERVAL, Offer, home_json, size_json, whole};
+use crate::once::Flights;
+use crate::registry::{Contents, Host, Registry};
+use crate::reqlog::now;
+use crate::seats::{OFFERS, Seats};
+use crate::share;
+use crate::way_out::{Caller, OutBad, WayOut, ask};
+
+/// How long the list is used before it is made again.
+const LIST_MS: u64 = 60000;
+/// How old an offer may get before its host is asked again, and how long nobody asks a host that did not answer.
+const REFRESH_MS: u64 = 60000;
+/// How long the last offer of a host counts that no longer answers.
+const KEEP_MS: u64 = 600000;
+/// How many hosts are asked at once. The other door asks all.
+const AT_ONCE: usize = 32;
+/// The oldest list that those others get: no offer in the other door's list is older either (`KEEP_MS`).
+const LATE_MS: u64 = 600000;
+
+/// For the whole answer of a host to `GET /v1/offer`. An offer has some forty values.
+const OFFER_MS: u64 = 10000;
+const OFFER_BYTES: usize = 65536;
+const OFFER_VALUES: usize = 1024;
+
+/// Every job that a renter can ask for: `JOB_IMAGES` of src/images.ts.
+const IMAGES: [&str; 6] = ["charter-job-fetch", "charter-job-python", "charter-job-rattle", "charter-home", "charter-hermes", "charter-rattle-home"];
+/// The most that the door pays for the open, a status and a tick of an offer that it lists, in micro-USDC.
+const MAX_OPEN: u64 = 10000;
+const MAX_STATUS: u64 = 1000;
+pub const MAX_TICK: u64 = 50000;
+/// An hour, and how long a listed host waits for the first of them.
+const INTERVAL: u64 = 3600;
+const MAX_GRACE: u64 = 90;
+/// The longest id of an offer, and the longest name of an image, in bytes of UTF-8, and the most images: a listed offer is kept, asked for again and shown to everybody.
+const MOST_NAME: usize = 128;
+const MOST_IMAGES: usize = 16;
+/// 10^18: a price has at most 18 digits. One over 64 bits counts as 2^64 - 1.
+const PRICE_END: u64 = 1000000000000000000;
+
+// ---- One host's offer
+
+/// Why the door does not take a host's offer.
+#[derive(Drop)]
+pub enum Refused {
+    /// There was no answer to read.
+    Call(OutBad),
+    /// The word for it: `OfferRefusal`.
+    For(String),
+}
+
+/// `checkHostOffer`: what the host at this URL offers, for this one. No lock may be held during this.
+#[unconfined]
+pub fn check(out: &WayOut, who: Caller, url: &HostUrl) -> Result<Offer, Refused> {
+    let answer = match ask(out, who, url, "GET", "/v1/offer", &[("Accept", "application/json")], b"", OFFER_MS, OFFER_BYTES) {
+        Ok(it) => it,
+        Err(why) => return Err(Refused::Call(why)),
+    };
+    if answer.status != 200 {
+        let mut word = "status_".to_string();
+        word.push_str(answer.status.to_string().as_str());
+        return Err(Refused::For(word));
+    }
+    judged(out, url, answer.body.as_slice()).map_err(|word| Refused::For(word.to_string()))
+}
+
+fn judged(out: &WayOut, url: &HostUrl, body: &[u8]) -> Result<Offer, &'static str> {
+    let Ok(said) = said(body, OFFER_VALUES) else { return Err("unparseable"); };
+    let pay_to = json::get(&said, "payTo");
+    if !matches!(pay_to, Some(Json::Str(it)) if is_address(it.as_str())) {
+        return Err("pay_to");
+    }
+    if json::get(&said, "intervalSeconds").and_then(|it| whole(it)).is_some_and(|it| it > LONGEST_INTERVAL) {
+        return Err("interval");
+    }
+    let Some(offer) = offer::from_host(said) else { return Err("unparseable"); };
+    let own = url.text();
+    if offer.host_id != hex(&sha256(own.as_bytes())) || !out.url(offer.url.as_str()).is_some_and(|it| it.text() == own) {
+        return Err("url_mismatch");
+    }
+    if offer.open_price.micro() != 0 {
+        return Err("open_price");
+    }
+    if offer.status_price.micro() != 0 {
+        return Err("status_price");
+    }
+    if offer.interval_seconds != INTERVAL {
+        return Err("interval");
+    }
+    if offer.first_tick_grace_seconds > MAX_GRACE {
+        return Err("first_tick_grace");
+    }
+    if offer.id.len() > MOST_NAME {
+        return Err("id");
+    }
+    if offer.images.len() > MOST_IMAGES || offer.images.iter().any(|it| it.len() > MOST_NAME) {
+        return Err("images");
+    }
+    if offer.tick_price.micro() >= PRICE_END {
+        return Err("tick_price");
+    }
+    Ok(offer)
+}
+
+/// Why an answer of a host can't be read.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Unread {
+    /// It is no JSON.
+    NoJson,
+    /// It has too many values, or too many of them one inside another. The other door reads it.
+    TooMuch,
+}
+
+/// The JSON that a host sent, as `JSON.parse(await res.text())` reads it, if it has no more than so many values: many small ones take a hundred times their length in memory.
+pub fn said(body: &[u8], most: usize) -> Result<Json, Unread> {
+    let body = body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(body);
+    if crate::bodies::values(body) > most {
+        return Err(Unread::TooMuch);
+    }
+    let text = String::from_utf8_lossy(body);
+    json::read(whole_pairs(text.as_bytes()).as_slice()).map_err(|why| match why {
+        json::Bad::Depth => Unread::TooMuch,
+        _ => Unread::NoJson,
+    })
+}
+
+// ---- The list
+
+/// The offers of all listed hosts, as they were last asked for.
+#[derive(Drop)]
+pub struct Listing {
+    last: Mutex<Option<(u64, Arc<Vec<Offer>>)>>,
+    asking: Flights<Result<Arc<Vec<Offer>>, NoList>>,
+    /// The places of those who only read the offers and wait for the next list.
+    readers: Seats,
+    /// When a host last did not answer well.
+    failed: Mutex<BTreeMap<String, u64>>,
+}
+
+/// Why there is no list.
+#[derive(Clone, Copy)]
+pub enum NoList {
+    /// An offer could not be written to the records.
+    Unwritten,
+    /// Enough readers wait for the next one, and there is no last one that will do.
+    Busy,
+}
+
+/// How a caller wants the list.
+#[derive(Clone, Copy)]
+pub enum Wanted {
+    /// The last one will do if enough readers wait already for the next. It is little older than a minute while people ask, and never over 10. Whoever rents looks at the offer anew.
+    Soon,
+    /// No older than a minute, however long that takes.
+    Fresh,
+}
+
+/// A listed host whose offer is old.
+#[derive(Drop)]
+struct Old {
+    at: usize,
+    host_id: String,
+    url: String,
+    /// Its last offer, if that still counts.
+    kept: Option<Offer>,
+}
+
+/// Whether a list that was made at `at` is still given to those who come while enough wait for the next.
+pub fn is_for_late(at: u64, now: u64) -> bool {
+    now.saturating_sub(at) <= LATE_MS
+}
+
+impl Listing {
+    pub fn new() -> Listing {
+        Listing { last: Mutex::new(None), asking: Flights::new(), readers: Seats::new(OFFERS, OFFERS), failed: Mutex::new(BTreeMap::new()) }
+    }
+
+    /// One whose last list is empty and was made at `at`, for a test that can't wait until a list is old (ask.rt).
+    pub fn made_at(at: u64) -> Listing {
+        Listing { last: Mutex::new(Some((at, Arc::new(Vec::new())))), asking: Flights::new(), readers: Seats::new(OFFERS, OFFERS), failed: Mutex::new(BTreeMap::new()) }
+    }
+
+    /// Of those who ask at once, one asks the hosts.
+    #[unconfined]
+    pub fn offers(&self, door: &Door, wanted: Wanted) -> Result<Arc<Vec<Offer>>, NoList> {
+        if let Some(it) = self.fresh() {
+            return Ok(it);
+        }
+        // Who opens or rents has a place among those with money (ticks.rt), so takes none of these.
+        let mut _seat = None;
+        if matches!(wanted, Wanted::Soon) {
+            _seat = self.readers.take("");
+            if _seat.is_none() {
+                return self.last_one();
+            }
+        }
+        self.asking.run("", || {
+            if let Some(it) = self.fresh() {
+                return Ok(it);
+            }
+            let at = now().unwrap_or(0);
+            let list = Arc::new(self.ask_all(door)?);
+            *self.last.lock() = Some((at, list.clone()));
+            Ok(list)
+        })
+    }
+
+    /// The last list, for one more reader than may wait.
+    #[unconfined]
+    fn last_one(&self) -> Result<Arc<Vec<Offer>>, NoList> {
+        let Some(now) = now() else { return Err(NoList::Busy); };
+        let last = self.last.lock();
+        match &*last {
+            Some((at, list)) if is_for_late(*at, now) => Ok(list.clone()),
+            _ => Err(NoList::Busy),
+        }
+    }
+
+    #[unconfined]
+    fn fresh(&self) -> Option<Arc<Vec<Offer>>> {
+        let now = now()?;
+        let last = self.last.lock();
+        match &*last {
+            Some((at, list)) if now.saturating_sub(*at) < LIST_MS => Some(list.clone()),
+            _ => None,
+        }
+    }
+
+    #[unconfined]
+    fn ask_all(&self, door: &Door) -> Result<Vec<Offer>, NoList> {
+        let start = now().unwrap_or(0);
+        let (mut found, mut old) = door.books.registry.with(|hosts| sorted_out(hosts, start));
+        {
+            let mut failed = self.failed.lock();
+            let mut left: Vec<Old> = Vec::new();
+            for mut one in old {
+                if failed.get(&one.host_id).is_some_and(|at| start.saturating_sub(*at) < REFRESH_MS) {
+                    if let (Some(place), kept) = (found.get_mut(one.at), one.kept.take()) {
+                        *place = kept;
+                    }
+                } else {
+                    left.push(one);
+                }
+            }
+            old = left;
+        }
+        let count = if old.len() < AT_ONCE { old.len() } else { AT_ONCE };
+        let work = Mutex::new(old);
+        let given: Mutex<Vec<(usize, Option<Offer>)>> = Mutex::new(Vec::new());
+        let is_written = thread::scope(|scope| {
+            let mut threads = Vec::new();
+            // This thread is one of them. If Linux gives no more, those that are there ask all hosts, which only takes longer.
+            for _ in 1..count {
+                match Builder::new().spawn_scoped(scope, || self.ask_some(door, &work, &given)) {
+                    Ok(it) => threads.push(it),
+                    Err(_) => break,
+                }
+            }
+            let mut is_written = self.ask_some(door, &work, &given);
+            for it in threads {
+                is_written = it.join() && is_written;
+            }
+            is_written
+        });
+        if !is_written {
+            return Err(NoList::Unwritten);
+        }
+        for (at, offer) in given.into_inner() {
+            if let Some(place) = found.get_mut(at) {
+                *place = offer;
+            }
+        }
+        let mut out: Vec<Offer> = Vec::new();
+        for it in found {
+            if let Some(offer) = it {
+                out.push(offer);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Asks one host after another until none is left. False if an offer could not be written.
+    #[unconfined]
+    fn ask_some(&self, door: &Door, work: &Mutex<Vec<Old>>, given: &Mutex<Vec<(usize, Option<Offer>)>>) -> bool {
+        let mut is_written = true;
+        loop {
+            let next = work.lock().pop();
+            let Some(one) = next else { return is_written; };
+            let offer = match door.out.url(one.url.as_str()) {
+                Some(url) => check(&door.out, Caller::Free, &url).ok(),
+                None => None,
+            };
+            let at = now().unwrap_or(0);
+            let offer = match offer {
+                Some(offer) => {
+                    let _ = self.failed.lock().remove(&one.host_id);
+                    let copy = offer.clone();
+                    if door.books.registry.change(|hosts| hosts.set_offer(one.host_id.as_str(), copy, at)).is_err() {
+                        is_written = false;
+                    }
+                    Some(offer)
+                }
+                None => {
+                    let _ = self.failed.lock().insert(one.host_id.clone(), at);
+                    one.kept
+                }
+            };
+            given.lock().push((one.at, offer));
+        }
+    }
+}
+
+/// A place for each listed host, with its offer if that is young, and the hosts whose offer is not.
+fn sorted_out(hosts: &Contents, now: u64) -> (Vec<Option<Offer>>, Vec<Old>) {
+    let mut found: Vec<Option<Offer>> = Vec::new();
+    let mut old: Vec<Old> = Vec::new();
+    for host in hosts.hosts() {
+        if !host.is_listed() {
+            continue;
+        }
+        let age = match (&host.offer, host.offer_fetched_at) {
+            (Some(_), Some(at)) => now.saturating_sub(at),
+            _ => u64::MAX,
+        };
+        if age < REFRESH_MS {
+            found.push(host.offer.clone());
+            continue;
+        }
+        let kept = if age < KEEP_MS { host.offer.clone() } else { None };
+        old.push(Old { at: found.len(), host_id: host.host_id.clone(), url: host.url.clone(), kept });
+        found.push(None);
+    }
+    (found, old)
+}
+
+// ---- Which is best
+
+/// The offers in the order in which the door picks them for one job: `rankOffers`. Only those of listed hosts are there, and none of a host in `waiting`, whose deposit waits for room. Hosts of whose leases
+/// fewer than 4 in 5 ended well are left out while there is a better one.
+#[unconfined]
+pub fn ranked(list: &[Offer], hosts: &Registry, waiting: &[String], is_home: bool) -> Vec<Offer> {
+    let order = hosts.with(|hosts| order(list, hosts, waiting, is_home));
+    let mut out: Vec<Offer> = Vec::new();
+    for at in order {
+        if let Some(offer) = list.get(at) {
+            out.push(offer.clone());
+        }
+    }
+    out
+}
+
+/// The places in `list`, the best first.
+fn order(list: &[Offer], hosts: &Contents, waiting: &[String], is_home: bool) -> Vec<usize> {
+    let mut good: Vec<(bool, bool, u64, &str, &str, usize)> = Vec::new();
+    let mut poor: Vec<(bool, bool, u64, &str, &str, usize)> = Vec::new();
+    let mut at: usize = 0;
+    for offer in list {
+        if let Some(host) = hosts.host(offer.host_id.as_str()) && host.is_listed() && !waiting.contains(&offer.host_id) {
+            let row = (is_home && !host.is_home_tested, is_new(host), offer.tick_price.micro(), offer.host_id.as_str(), offer.id.as_str(), at);
+            if is_good(host) { good.push(row) } else { poor.push(row) }
+        }
+        at = at.saturating_add(1);
+    }
+    let mut rows = if good.len() > 0 { good } else { poor };
+    rows.sort();
+    let mut out: Vec<usize> = Vec::new();
+    for (_, _, _, _, _, at) in rows {
+        out.push(at);
+    }
+    out
+}
+
+/// Every offer of the list, in the order in which the door would pick them: what it passes over comes after what it takes, and a host that waits last. `doorOrder` of src/door/server.ts.
+fn in_order(list: Vec<Offer>, hosts: &Contents, waiting: &[String]) -> Vec<Offer> {
+    let mut left = list;
+    let mut out: Vec<Offer> = Vec::new();
+    for waiting in [waiting, &[]] {
+        loop {
+            let tier = order(left.as_slice(), hosts, waiting, false);
+            if tier.len() == 0 {
+                break;
+            }
+            for at in &tier {
+                if let Some(offer) = left.get(*at) {
+                    out.push(offer.clone());
+                }
+            }
+            let mut rest: Vec<Offer> = Vec::new();
+            let mut at: usize = 0;
+            for offer in left {
+                if !tier.contains(&at) {
+                    rest.push(offer);
+                }
+                at = at.saturating_add(1);
+            }
+            left = rest;
+        }
+    }
+    for offer in left {
+        out.push(offer);
+    }
+    out
+}
+
+fn ended(host: &Host) -> u64 {
+    host.leases.finished.saturating_add(host.leases.host_failed)
+}
+
+/// None of its leases has ended yet.
+fn is_new(host: &Host) -> bool {
+    ended(host) == 0
+}
+
+/// At least 4 in 5 of its leases ended well.
+fn is_good(host: &Host) -> bool {
+    host.leases.finished.saturating_mul(5) >= ended(host).saturating_mul(4)
+}
+
+/// How many of so many leases ended well, as JavaScript writes the number.
+pub fn success_rate(finished: u64, failed: u64) -> String {
+    let all = finished.saturating_add(failed);
+    if all == 0 {
+        return "1".to_string();
+    }
+    let rate = double(finished) / double(all);
+    f64::from_bits(rate.to_bits()).to_string()
+}
+
+/// The number as a float. It is read from its text, since a cast asks for a proof that it gives no NaN.
+fn double(n: u64) -> MaybeNan<f64> {
+    MaybeNan::<f64>::new(n.to_string().as_str().parse::<f64>().unwrap_or(0.0))
+}
+
+// ---- What a renter sees
+
+/// The most a host may ask for a tick, in micro-USDC.
+pub fn max_tick(config: &Config, host_id: &str) -> u64 {
+    for one in &config.funding.large_hosts {
+        if one.as_str() == host_id {
+            return LARGE_MAX_TICK;
+        }
+    }
+    MAX_TICK
+}
+
+/// The offers that a renter can open a job on now. Those that are not taken are left out: too dear, past their time, of no image that a job has, or of a host that is no longer listed.
+#[unconfined]
+pub fn rentable(door: &Door, list: &[Offer], now: u64) -> Vec<Offer> {
+    door.books.registry.with(|hosts| {
+        let mut out: Vec<Offer> = Vec::new();
+        for offer in list {
+            let has_image = offer.images.iter().any(|image| IMAGES.contains(&image.as_str()));
+            if has_image && offer.expires_at > now && is_fair(&door.config, hosts, offer) {
+                out.push(offer.clone());
+            }
+        }
+        out
+    })
+}
+
+/// Whether its host is listed, and asks no more than a host may.
+pub fn is_fair(config: &Config, hosts: &Contents, offer: &Offer) -> bool {
+    let is_paid = offer.open_price.micro() <= MAX_OPEN && offer.status_price.micro() <= MAX_STATUS && offer.tick_price.micro() <= max_tick(config, offer.host_id.as_str());
+    is_paid && hosts.host(offer.host_id.as_str()).is_some_and(|host| host.is_listed())
+}
+
+/// What a referrer gets of one tick (share.rt), by the settings.
+pub fn share_of(config: &Config, offer: &Offer, fee: u64) -> u64 {
+    let paid = offer.tick_price.micro().saturating_add(fee);
+    share::of(paid, fee, config.referral.bps, config.referral.hosts.contains(&offer.host_id))
+}
+
+/// `GET /v1/offers`: every offer that can be rented, in the order in which the door picks, with what its host has done.
+#[unconfined]
+pub fn shown(door: &Door, list: &[Offer], now: u64) -> Json {
+    let list = rentable(door, list, now);
+    let waiting = door.keys.waiting();
+    let mut stats: BTreeMap<String, (u64, Option<u64>)> = BTreeMap::new();
+    for offer in &list {
+        let _ = stats.insert(offer.host_id.clone(), (0, None));
+    }
+    let stats = door.books.ledger.with(|books| {
+        for lease in books.leases() {
+            if lease.ticks_paid_by_renter == 0 {
+                continue;
+            }
+            let Some((host_id, _)) = lease.offer_id.as_str().split_once(':') else { continue; };
+            if let Some((count, last)) = stats.get_mut(host_id) {
+                *count = count.saturating_add(1);
+                if last.is_none_or(|it| lease.created_at > it) {
+                    *last = Some(lease.created_at);
+                }
+            }
+        }
+        stats
+    });
+    let fee = door.config.funding.door_fee;
+    door.books.registry.with(|hosts| {
+        let mut rows: Vec<Json> = Vec::new();
+        for offer in in_order(list, hosts, waiting.as_slice()) {
+            let mut row = public_offer(&offer, hosts.host(offer.host_id.as_str()), fee, waiting.contains(&offer.host_id), share_of(&door.config, &offer, fee), door.config.can_sleep);
+            if let Some((count, last)) = stats.get(&offer.host_id) {
+                add(&mut row, "leases", amount(*count));
+                if let Some(last) = last {
+                    add(&mut row, "lastLeaseAt", amount(*last));
+                }
+            }
+            rows.push(Json::Obj(row));
+        }
+        Json::Arr(rows)
+    })
+}
+
+/// `publicOffer`: an offer as a renter sees it, with the door's fee in its price.
+pub fn public_offer(offer: &Offer, host: Option<&Host>, fee: u64, is_waiting: bool, share: u64, can_sleep: bool) -> Members {
+    let mut out: Members = Vec::new();
+    let mut id = offer.host_id.clone();
+    id.push(':');
+    id.push_str(offer.id.as_str());
+    add(&mut out, "offerId", Json::Str(id));
+    add(&mut out, "cpu", amount(offer.cpu));
+    add(&mut out, "memoryMiB", amount(offer.memory_mib));
+    if let Some(job) = &offer.job {
+        add(&mut out, "job", size_json(job).unwrap_or(Json::Null));
+    }
+    add(&mut out, "intervalSeconds", amount(offer.interval_seconds));
+    add(&mut out, "tickPrice", Json::Str(offer.tick_price.micro().saturating_add(fee).to_string()));
+    add(&mut out, "images", texts(offer.images.as_slice()));
+    add(&mut out, "hiddenHost", Json::Bool(offer.hidden_host));
+    add(&mut out, "hiddenEgress", Json::Bool(offer.hidden_egress));
+    add(&mut out, "expiresAt", amount(offer.expires_at));
+    if let Some(home) = &offer.home && let Some(Json::Obj(mut home)) = home_json(home) {
+        // A host may offer sleep on a door that does not have it.
+        if !can_sleep {
+            let _ = take(&mut home, "sleep");
+        }
+        add(&mut home, "tested", Json::Bool(host.is_some_and(|it| it.is_home_tested)));
+        add(&mut out, "home", Json::Obj(home));
+    }
+    if let Some(words) = &offer.rattle {
+        add(&mut out, "rattle", texts(words.as_slice()));
+    }
+    add(&mut out, "operator", Json::Str("independent".to_string()));
+    if share > 0 {
+        add(&mut out, "referralShare", Json::Str(share.to_string()));
+    }
+    if let Some(host) = host {
+        add(&mut out, "record", public_record(host, is_waiting));
+    }
+    out
+}
+
+/// `publicRecord` of src/door/hosts.ts.
+pub fn public_record(host: &Host, is_waiting: bool) -> Json {
+    let mut out: Members = Vec::new();
+    add(&mut out, "probesPassed", amount(host.probes.passed));
+    add(&mut out, "leasesFinished", amount(host.leases.finished));
+    add(&mut out, "successRate", Json::Raw(success_rate(host.leases.finished, host.leases.host_failed)));
+    add(&mut out, "new", Json::Bool(is_new(host)));
+    if let Some(at) = host.probes.last_failed_at {
+        add(&mut out, "lastProbeFailedAt", amount(at));
+    }
+    if is_waiting {
+        add(&mut out, "funding", Json::Str("waiting".to_string()));
+    }
+    Json::Obj(out)
+}
+
+/// A number of the records, which holds none that JavaScript would round.
+pub fn amount(n: u64) -> Json {
+    number(n).unwrap_or(Json::Null)
+}

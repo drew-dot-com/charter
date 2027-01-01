@@ -27,7 +27,7 @@ export interface Sent {
   pays?: 'exact' | 'batch';
 }
 
-/** Where two doors differ. In `may`, one without `asked`, `a` or `b` stands for any. */
+/** Where two doors differ. In `may`, one without `asked`, `a` or `b` stands for any. One with both `a` and `b` covers one difference in an answer, and one behind it: for two that are the same it is there twice. */
 export interface Difference {
   /** `POST /v1/rent` */
   asked?: string;
@@ -97,6 +97,8 @@ interface Known {
   compared: Map<string, [number, number]>;
   /** Files with a difference that a test allowed, and a hash of what both had then. It stays in them, and is told again when either changes. */
   allowed: Map<string, string>;
+  /** The ETags that each door gave with a body of theirs, with the path that was asked for before it. */
+  tags: [Set<string>, Set<string>];
   /** What RENTER has signed for so far on its channel to the doors. */
   signed: bigint;
   requests: number;
@@ -113,10 +115,16 @@ function pair([there, back]: Known['pairs'], x: string, y: string): boolean {
 function knownOf(t: Town): Known {
   const has = towns.get(t);
   if (has) return has;
-  const it: Known = { pairs: [new Map(), new Map()], kept: [{}, {}], compared: new Map(), allowed: new Map(), signed: 0n, requests: 0 };
+  const it: Known = { pairs: [new Map(), new Map()], kept: [{}, {}], compared: new Map(), allowed: new Map(), tags: [new Set(), new Set()], signed: 0n, requests: 0 };
   for (const { id } of t.hosts) pair(it.pairs, id, id);
   towns.set(t, it);
   return it;
+}
+
+/** Notes ids that each door was given by a host, without a request of a renter: `x` at the first is `y` at the second. */
+export function standFor(t: Town, x: string, y: string): void {
+  const { pairs } = knownOf(t);
+  for (const [n, made] of [x, ...madeFrom(x)].entries()) if (!pair(pairs, made, [y, ...madeFrom(y)][n]!)) throw new Error(`${x} stands for another id than ${y}`);
 }
 
 type Mark = { kind: string; text: string };
@@ -241,13 +249,28 @@ function opened(name: string, value: string): string {
   return parts?.every((part) => part !== undefined) ? `Bearer ${parts.map((part) => part.replace(/("nonce":")[0-9a-f]+"/, '$1*"')).join(' ')}` : value;
 }
 
-/** An ETag of Express, made from a body with other ids: whether it is that of the body that came. A failed settlement leaves the one of the body it replaced. */
-const etagOf = (tag: string, body: string): string =>
-  tag.replace(/-([\w+/]{27})"$/, (_, hash: string) => (createHash('sha1').update(body, 'latin1').digest('base64').startsWith(hash) ? '-<of this body>"' : '-<of another body>"'));
+/** An answer, and the path that it is of. */
+type Of = Answered & { target: string };
+
+/**
+ * An ETag of Express, made from a body with other ids: whether it is that of the body that came. A failed settlement leaves the one of the body it replaced. Where no
+ * body comes, as with a 304 and for HEAD, it has to be one that the same door gave with a body at this path. One that it did not is left as it is, so two of them differ.
+ */
+const etagOf = (known: Set<string>, tag: string, { body, target }: Of): string =>
+  tag.replace(/-([\w+/]{27})"$/, (mark, hash: string) => {
+    if (body === '') return known.has(`${target} ${tag}`) ? '-<of a body that it gave>"' : mark;
+    return isOfBody(hash, body) ? '-<of this body>"' : '-<of another body>"';
+  });
+const isOfBody = (hash: string, body: string): boolean => createHash('sha1').update(body, 'latin1').digest('base64').startsWith(hash);
 
 const ETAG = /^W\/"[0-9a-f]+-[\w+/]{27}"$/;
 
-function answersDiffer(it: Known, a: Answered, b: Answered): Difference[] {
+function answersDiffer(it: Known, a: Of, b: Of): Difference[] {
+  for (const [n, { headers, body, target }] of [a, b].entries()) {
+    const tag = headers.find(([name]) => name === 'etag')?.[1];
+    const hash = body === '' ? undefined : /-([\w+/]{27})"$/.exec(tag ?? '')?.[1];
+    if (hash !== undefined && isOfBody(hash, body)) it.tags[n as 0 | 1].add(`${target} ${tag}`);
+  }
   const body = differs(it, 'body', a.body, b.body);
   const found = [...differs(it, 'status', String(a.status), String(b.status)), ...body];
   const of = (answer: Answered, name: string): string | undefined => {
@@ -259,7 +282,7 @@ function answersDiffer(it: Known, a: Answered, b: Answered): Difference[] {
     const [one, other] = [of(a, name), of(b, name)];
     // Of another body there is another one. It still has to be there, and look like one.
     if (name === 'etag' && body.length > 0) found.push(...differs(it, 'header etag', one?.replace(ETAG, '<an ETag>'), other?.replace(ETAG, '<an ETag>')));
-    else if (name === 'etag' && one !== other) found.push(...differs(it, 'header etag', one && etagOf(one, a.body), other && etagOf(other, b.body)));
+    else if (name === 'etag' && one !== other) found.push(...differs(it, 'header etag', one && etagOf(it.tags[0], one, a), other && etagOf(it.tags[1], other, b)));
     else found.push(...differs(it, `header ${name}`, one, other));
   }
   return found;
@@ -277,13 +300,32 @@ async function receiptsDiffer(answers: Answered[]): Promise<Difference[]> {
 
 // ---- Files
 
+/** The same with the members of each object by name. */
+const sorted = (_key: string, it: unknown): unknown => (it && typeof it === 'object' && !Array.isArray(it) ? Object.fromEntries(Object.entries(it).sort(([a], [b]) => (a < b ? -1 : 1))) : it);
+
+/**
+ * A file of JSON with each part on a line of its own: one door writes it so, and the other with no space. In the ledger the TypeScript door has the members of a lease in the order in which they came to it, and the
+ * Rattle door always in one: that says nothing to who reads it.
+ */
+function spaced(name: string, text: string): string {
+  if (!name.endsWith('.json')) return text;
+  try {
+    return JSON.stringify(JSON.parse(Buffer.from(text, 'latin1').toString()), ['door-ledger.json', 'referrals.json'].includes(name) ? sorted : undefined, 2);
+  } catch {
+    return text;
+  }
+}
+
 function filesOf(dir: string): Map<string, string> {
   const files = new Map<string, string>();
   for (const name of (readdirSync(dir, { recursive: true }) as string[]).sort()) {
+    // The Rattle door makes its lock itself. For the other door the command of its image does.
+    // And what is under way with money is in two files that only that door has: ticks.test.ts looks into them. The key program has files of its own.
+    if (['door.lock', 'asked.jsonl', 'settling.jsonl', 'key-answers.json', 'key-events.jsonl', 'key-events.at'].includes(name)) continue;
     try {
       const { mode } = lstatSync(join(dir, name));
       const isFolder = (mode & 0o170000) === 0o040000;
-      files.set(name, `${isFolder ? 'folder' : 'file'} ${(mode & 0o777).toString(8)}\n${isFolder ? '' : readFileSync(join(dir, name), 'latin1')}`);
+      files.set(name, `${isFolder ? 'folder' : 'file'} ${(mode & 0o777).toString(8)}\n${isFolder ? '' : spaced(name, readFileSync(join(dir, name), 'latin1'))}`);
     } catch (e) {
       // It went between the two reads: a file that is written beside its place and moved.
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
@@ -327,7 +369,9 @@ function filesDiffer(it: Known, t: Town): Behind[] {
 // ---- Calls
 
 /** Those say how a call came, and not what it asks. */
-const CARRIAGE = new Set(['host', 'connection', 'content-length', 'transfer-encoding', 'user-agent', 'accept', 'accept-encoding', 'accept-language', 'sec-fetch-mode']);
+const CARRIAGE = new Set(['host', 'connection', 'content-length', 'transfer-encoding', 'user-agent', 'accept', 'accept-encoding', 'accept-language', 'sec-fetch-mode',
+  // Coinbase's library counts its users by it.
+  'correlation-context']);
 
 const textOf = (call: Call): string => {
   const headers = Object.entries(call.headers).filter(([name]) => !CARRIAGE.has(name)).sort(([a], [b]) => (a < b ? -1 : 1));
@@ -370,6 +414,13 @@ function callsDiffer(it: Known, t: Town, isDone = false): Difference[] {
   return found;
 }
 
+/** Takes the calls that came so far as compared: each door makes others at its start. It waits until none has come for a moment. */
+export async function fromHere(t: Town): Promise<void> {
+  const count = (): number => [...t.hosts.map((host) => host.calls), t.homes, t.payai.calls, t.coinbase.calls, t.base.calls].reduce((n, calls) => n + calls.length, 0);
+  for (let before = -1; before !== count(); await sleep(500)) before = count();
+  callsDiffer(knownOf(t), t, true);
+}
+
 /** Files and calls, once they are the same or have had the time for it. */
 async function behindDiffer(it: Known, t: Town, settleMs: number): Promise<Behind[]> {
   for (const until = Date.now() + settleMs; ; await sleep(20)) {
@@ -407,7 +458,7 @@ async function fromChannel(it: Known, accepted: PaymentRequirements): Promise<un
 }
 
 /** Asks both doors at once. */
-async function askBoth(it: Known, t: Town, sent: Sent, payments?: string[]): Promise<[Answered, Answered]> {
+async function askBoth(it: Known, t: Town, sent: Sent, payments?: string[]): Promise<[Of, Of]> {
   // Each request comes from a client of its own, unless it says which.
   const n = ++it.requests;
   const text = sent.body === undefined ? undefined : typeof sent.body === 'string' ? sent.body : JSON.stringify(sent.body);
@@ -418,18 +469,20 @@ async function askBoth(it: Known, t: Town, sent: Sent, payments?: string[]): Pro
     ...sent.headers,
   };
   for (const { groups, 0: mark } of [sent.path, text ?? '', ...Object.values(sent.headers ?? {})].join('\n').matchAll(MADE)) if (groups!.id) pair(it.pairs, mark, mark);
-  return await Promise.all(t.doors.map((door, i) => {
+  return await Promise.all(t.doors.map(async (door, i) => {
     const filled = (value: string): string => value.replace(/\$([a-zA-Z]+)/g, (whole, name: string) => {
       const kept = it.kept[i as 0 | 1][name];
       if (kept === undefined) throw new Error(`no answer has given ${whole}`);
       return kept;
     });
-    return ask(new URL(door.url).host, {
-      method: sent.method, target: filled(sent.path),
+    const target = filled(sent.path);
+    const answer = await ask(new URL(door.url).host, {
+      method: sent.method, target,
       headers: Object.entries({ ...headers, ...(payments ? { 'payment-signature': payments[i]! } : {}) }).map(([name, value]) => [name, filled(value)]),
       ...(text === undefined ? {} : { body: Buffer.from(filled(text)).toString('latin1') }),
     });
-  })) as [Answered, Answered];
+    return { ...answer, target };
+  })) as [Of, Of];
 }
 
 function fieldOf({ headers, body }: Answered, name: string): string {
@@ -445,13 +498,17 @@ function fieldOf({ headers, body }: Answered, name: string): string {
 export async function sameAnswers(t: Town, requests: Sent[], may: Difference[] = [], { settleMs = 3000, quietMs = 300 }: Waits = {}): Promise<void> {
   if (t.doors.length !== 2) throw new Error('two doors are compared');
   const it = knownOf(t);
-  const used = new Set<Difference>();
+  const used = new Set<number>();
   const judge = (asked: string, all: Difference[]): void => {
     const found = all.map(({ where, a, b }) => ({ asked, where, a, b }));
+    // Those with an exact text, by their places in `may`: each covers one of these differences.
+    const spent = new Set<number>();
     const bad = found.filter((d) => {
-      const by = may.find((m) => m.where === d.where && (m.asked ?? asked) === asked && (m.a ?? d.a) === d.a && (m.b ?? d.b) === d.b);
-      if (by) used.add(by);
-      return !by;
+      const by = may.findIndex((m, i) => !spent.has(i) && m.where === d.where && (m.asked ?? asked) === asked && (m.a ?? d.a) === d.a && (m.b ?? d.b) === d.b);
+      if (by < 0) return true;
+      used.add(by);
+      if (may[by]!.a !== undefined && may[by]!.b !== undefined) spent.add(by);
+      return false;
     });
     if (bad.length > 0) throw new DoorsDiffer(bad);
   };
@@ -480,6 +537,6 @@ export async function sameAnswers(t: Town, requests: Sent[], may: Difference[] =
   }
   await sleep(quietMs);
   await behind('after the last request');
-  const same = may.filter((m) => !used.has(m));
+  const same = may.filter((_, i) => !used.has(i));
   if (same.length > 0) throw new Error(`the doors do not differ in: ${same.map((m) => `${m.asked ?? 'any'}: ${m.where}`).join(', ')}`);
 }

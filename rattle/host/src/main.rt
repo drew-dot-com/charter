@@ -65,26 +65,17 @@ mod admit;
 /// `charter-host ask`.
 mod ask;
 
-/// The channel records, on disk.
-mod channels;
-
 /// `charter-host check`.
 mod check;
 
 /// The settings.
 mod config;
 
-/// What is asked of the payment facilitator.
-mod facilitator;
-
 /// The offer.
 mod offer;
 
 /// Kind 10 of charter-core: paid time. rattle/build.sh copies this file from core/src/rules, and specs/Paid.antt from core/specs.
 mod paid;
-
-/// What a payment says, and whether it may be charged.
-mod payment;
 
 /// What each path answers.
 mod routes;
@@ -127,7 +118,8 @@ use base::http::relay::Waits;
 use base::http::server::{Answer, Limits, serve};
 use base::json::get;
 use base::signer::{Address, checksummed, parse_address};
-use channels::{Place, Record, Times};
+use base::x402::channels::{self, Place, Record, Times};
+use base::x402::payment;
 use config::Config;
 use docker::DockerBad;
 use homes::Homes;

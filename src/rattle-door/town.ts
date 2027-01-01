@@ -1,7 +1,7 @@
 // A town for tests: doors as processes of their own, and stand-ins for all that a door talks to: hosts, both facilitators and Base. All of it is on 127.0.0.1.
 // Each door has its own data folder, its own chain and its own books at each host, so that two doors can be asked the same and compared (both.ts).
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { generateKeyPairSync } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { once } from 'node:events';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -12,6 +12,8 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { decodePaymentRequiredHeader } from '@x402/core/http';
+import type { PaymentRequired } from '@x402/core/types';
 import { BATCH_SETTLEMENT_ADDRESS } from '@x402/evm';
 import express from 'express';
 import { decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodeFunctionResult, keccak256, numberToHex, pad, parseAbi, verifyTypedData, type Hex } from 'viem';
@@ -31,6 +33,9 @@ import { freePort } from '../rattle-base/serve.js';
 import { facilitatorOn, idOf, type Chain as Channels, type Config } from '../rattle-host/payments.js';
 import type { Offer } from '../types.js';
 import { BASE_USDC, buildSchemes } from '../x402/seller.js';
+import { nameServer, type Asked as AskedName, type Said as SaidName } from './names-server.js';
+import { DOOR_PROGRAM, texts } from './programs.js';
+import { begin, saysIt, wayOut, type Process } from './whole.js';
 
 const NETWORK = 'eip155:8453';
 const LOOPBACK = '127.0.0.1';
@@ -63,16 +68,22 @@ export interface Call {
   body: string;
 }
 
-/** What a host answers in the place of its own answer. `hang`: nothing. `leave`: it closes the connection. `lost`: it does what was asked, and then closes it. */
-export type HostAnswer = { status: number; body: unknown } | 'hang' | 'leave' | 'lost';
+/** What a host answers in the place of its own answer: `body` as JSON, or `raw` as it is, after `afterMs` if it is there. `hang`: nothing. `leave`: it closes the connection. `lost`: it does what was asked, and then closes it. `slow`: it does so after 1.5 seconds. `demand`: its own answer, but for what it asks to be paid. */
+export type HostAnswer = { status: number; body: unknown } | { status: number; raw: string | Buffer; headers?: Record<string, string>; afterMs?: number } | { demand: (required: PaymentRequired) => string } | 'hang' | 'leave' | 'lost' | 'slow';
 
 export interface TownHost {
   id: string;
   url: string;
   offer: Offer;
   calls: Call[];
+  /** Its leases, one store for each door. */
+  leases: LeaseStore[];
   /** What each door gets for its next call, or for its next one that is as `when` says. More than one wait in line. */
   next(answer: HostAnswer, when?: (call: Call) => boolean): void;
+  /** Drops what still waits in line. */
+  dropped(): void;
+  /** What its jobs print. Without it a job of the door's own probe prints what that asks for, and any other `what the job wrote`. */
+  prints?: string;
 }
 
 /**
@@ -85,6 +96,8 @@ export interface TownFacilitator {
   answer: Answer;
   /** What `/settle` gets, where it is not `answer`. */
   settles?: Answer;
+  /** `/supported` names no channels, or gets no answer. A door asks for it when it starts. */
+  supported?: 'exact' | 'nothing';
   slowMs: number;
   /** All that a door asked of it, `/supported` and paths that it does not have among them. */
   calls: Call[];
@@ -106,19 +119,42 @@ export interface Town {
   hosts: TownHost[];
   payai: TownFacilitator;
   coinbase: TownFacilitator;
-  /** One chain for each door, in their order. `calls`: each JSON-RPC request, with its method as `method` and its parameters as `body`. */
-  base: { chains: TownChain[]; calls: Call[] };
+  /** One chain for each door, in their order. `calls`: each JSON-RPC request, with its method as `method` and its parameters as `body`. `hangs`: it answers none. `wide`: each block has so many more receipts of nearly 4 MiB. */
+  base: { chains: TownChain[]; calls: Call[]; hangs?: boolean; wide?: number };
   /** What came to a home on a host, or to a name that nobody has, with that name in `path`. */
   homes: Call[];
+  /** What a home answers in the place of its own card, by its name. It may answer nothing. */
+  card?: (res: ServerResponse, name: string) => void;
   close(): Promise<void>;
 }
 
 export interface Door {
+  /** Of a Rattle door: starts it and not its key program. */
+  startAlone?(): Promise<void>;
   kind: 'ts' | 'rattle';
   url: string;
   dataDir: string;
+  /** Its programs: with a Rattle door the key program starts first, and ends last. */
   start(): Promise<void>;
   stop(how?: 'SIGTERM' | 'SIGKILL'): Promise<void>;
+  /** Of the door itself, while it runs. */
+  pid(): number | undefined;
+  /** What it wrote to its log since its last start. */
+  said?(): string;
+  /** The way out of a Rattle door, as `charter-door ask` takes it (ask.ts). */
+  way?: string[];
+  /** The key program beside a Rattle door, for a test that ends it alone. */
+  keys?: { socket: string; pid(): number | undefined; start(): Promise<void>; stop(how?: 'SIGTERM' | 'SIGKILL'): Promise<void> };
+  /** The TypeScript door on the folder and the port of a Rattle door, for a test that has stopped that one and its key program. */
+  other?: { start(): Promise<void>; stop(how?: 'SIGTERM' | 'SIGKILL'): Promise<void>; said(): string };
+  /** The name service of a Rattle door says nothing. */
+  namesAreAway?: boolean;
+  /** Nothing listens on the ports of its way out, or it has these, on which something may listen later. Read at its start. */
+  outIsAway?: boolean | string;
+  /** What a Rattle door is started by, such as strace with its options. */
+  under?: string[];
+  /** More arguments for it, such as `testLimits` of programs.ts. */
+  args?: string[];
 }
 
 const get = (map: Map<string, bigint>, address: string): bigint => map.get(address.toLowerCase()) ?? 0n;
@@ -134,13 +170,13 @@ function mined(chain: TownChain): { block: bigint; tx: Hex } {
 
 // ---- Facilitators
 
-interface Asked {
+export interface Asked {
   paymentPayload: { payload: Record<string, unknown> };
   paymentRequirements: { scheme: string; amount: string; asset: string; payTo: string; network: string; extra: { name: string; version: string } };
 }
-type Said = Record<string, unknown>;
+export type Said = Record<string, unknown>;
 
-const TRANSFER = {
+export const TRANSFER = {
   TransferWithAuthorization: [
     { name: 'from', type: 'address' }, { name: 'to', type: 'address' }, { name: 'value', type: 'uint256' },
     { name: 'validAfter', type: 'uint256' }, { name: 'validBefore', type: 'uint256' }, { name: 'nonce', type: 'bytes32' },
@@ -166,7 +202,7 @@ async function exactFault(chain: TownChain, { paymentPayload, paymentRequirement
 }
 
 /** What an honest facilitator does with a payment, on this chain. For channels it is the library's own code. */
-async function honest(chain: TownChain, path: string, asked: Asked): Promise<Said> {
+export async function honest(chain: TownChain, path: string, asked: Asked): Promise<Said> {
   const p = asked.paymentPayload.payload;
   if (asked.paymentRequirements.scheme === 'exact') {
     const a = p.authorization as Record<string, string>;
@@ -261,13 +297,18 @@ function reads(chain: TownChain, method: string, params: unknown[]): unknown {
 // ---- Hosts
 
 const OUTPUT = Buffer.from('what the job wrote\n');
+/** What the script of a probe prints (`PROBE_SCRIPT` in src/door/probe.ts). */
+const probed = (script: string | undefined): Buffer | undefined => {
+  const nonce = /sha256\(b"([0-9a-f]+)"\)/.exec(script ?? '')?.[1];
+  return nonce === undefined ? undefined : Buffer.from(`${createHash('sha256').update(nonce).digest('hex')}\n`);
+};
 
 /** The host of src/host over HTTP, with a runner that does nothing: a job is done once it is asked for again, and a home is up. */
-function hostApp(host: TownHost, facilitatorUrl: string, channelDir: string): express.Express {
-  const store = new LeaseStore();
+function hostApp(host: TownHost, facilitatorUrl: string, channelDir: string, store: LeaseStore): express.Express {
   const runner = {
     ensureHome: async () => undefined, create: async () => undefined, start: async () => undefined, stop: async () => undefined,
-    publishHome: async () => undefined, writePaidThrough: async () => undefined, output: async () => OUTPUT,
+    publishHome: async () => undefined, writePaidThrough: async () => undefined,
+    output: async (id: string) => (host.prints === undefined ? probed(store.get(id)?.job.args.SCRIPT) ?? OUTPUT : Buffer.from(host.prints)),
   } as unknown as Runner;
   const { offer } = host;
   const x402 = { payTo: offer.payTo, network: NETWORK, facilitatorUrl, claimKey: HOST_CLAIM_KEY, channelDir } as const;
@@ -312,6 +353,8 @@ async function bodyOf(req: IncomingMessage): Promise<string> {
 
 const send = (res: ServerResponse, status: number, body: unknown): void => void res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
 
+type Answers = (req: IncomingMessage, res: ServerResponse) => void;
+
 /** Whether something listens there now. */
 const listens = (port: number): Promise<boolean> => new Promise((resolve) => {
   const socket = connect(port, LOOPBACK, () => (socket.destroy(), resolve(true)));
@@ -351,23 +394,23 @@ function settingsOf(root: string, hosts: TownHost[]): Record<string, string> {
   };
 }
 
-/** Starts a town: its stand-ins, and then its doors, which list each host as one that has passed a probe today. `settings` go over those of a door with every route on. */
-export async function town(o: { doors: Array<'ts' | 'rattle'>; hosts?: number; settings?: Record<string, string> }): Promise<Town> {
-  if (o.doors.includes('rattle')) throw new Error('the Rattle door is not built yet');
+/** Starts a town: its stand-ins, and then its doors, which list each host as one that has passed a probe today. `settings` go over those of a door with every route on. `price` is what an hour costs at each host: without it each asks more than the one before.
+ * `names` says what the name service of a door has for a name, and undefined for the town's own answer. With it the TypeScript door asks such a service too. */
+export async function town(o: { doors: Array<'ts' | 'rattle'>; hosts?: number; settings?: Record<string, string>; dataDir?: string; price?: bigint; names?: (asked: AskedName, door: number, it: Town) => SaidName | undefined; headBytes?: number }): Promise<Town> {
   const root = mkdtempSync(join(tmpdir(), 'charter-town-'));
   const servers: Server[] = [];
-  const children = new Set<{ child: ChildProcess; ended: Promise<unknown> }>();
-  const listen = async (server: Server): Promise<number> => {
-    servers.push(server);
-    server.listen(0, LOOPBACK);
+  const children = new Set<Process>();
+  /** What else a Rattle door has that ends with the town. */
+  const others: Array<() => unknown> = [];
+  const listen = async (server: Server, port = 0, address = LOOPBACK): Promise<number> => {
+    server.listen(port, address);
     await once(server, 'listening');
+    servers.push(server);
     return (server.address() as AddressInfo).port;
   };
   const close = async (): Promise<void> => {
-    for (const { child, ended } of children) {
-      child.kill('SIGKILL');
-      await ended;
-    }
+    for (const it of children) await it.stop('SIGKILL');
+    for (const end of others.splice(0)) await end();
     for (const server of servers.splice(0)) {
       server.closeAllConnections();
       server.close();
@@ -389,13 +432,13 @@ export async function town(o: { doors: Array<'ts' | 'rattle'>; hosts?: number; s
 
     let came = 0;
     // `/<door>/verify`. A host asks the same facilitator at `/<door>/host/verify`: that is not recorded, and it always gets an honest answer.
-    const facilitator = async (who: TownFacilitator, schemes: string[]): Promise<string> => {
-      const port = await listen(createHttpServer((req, res) => void (async () => {
+    const facilitator = async (who: TownFacilitator, schemes: string[]): Promise<{ url: string; answers: Answers }> => {
+      const answers: Answers = (req, res) => void (async () => {
         const [, door, ofHost, path] = /^\/(\d+)(\/host)?(\/.*)$/.exec(req.url!)!;
         const n = ++came;
         const body = await bodyOf(req);
         if (!ofHost) who.calls.push({ n, door: Number(door), method: req.method!, path: path!, headers: headersOf(req), body });
-        if (path === '/supported') return send(res, 200, SUPPORTED(schemes));
+        if (path === '/supported') return who.supported === 'nothing' && !ofHost ? void req.socket.destroy() : send(res, 200, SUPPORTED(who.supported && !ofHost ? ['exact'] : schemes));
         if (path !== '/verify' && path !== '/settle') return send(res, 404, { error: 'not_found' });
         const asked = JSON.parse(body) as Asked;
         const chain = chains[Number(door)]!;
@@ -408,24 +451,28 @@ export async function town(o: { doors: Array<'ts' | 'rattle'>; hosts?: number; s
         const said = await honest(chain, path!, asked);
         if (answer === 'lost') return void req.socket.destroy();
         send(res, 200, said);
-      })().catch((e: unknown) => send(res, 500, { error: String(e) }))));
-      return `http://${LOOPBACK}:${port}`;
+      })().catch((e: unknown) => send(res, 500, { error: String(e) }));
+      return { url: `http://${LOOPBACK}:${await listen(createHttpServer(answers))}`, answers };
     };
-    const payai = await facilitator(it.payai, ['batch-settlement', 'exact']);
-    const coinbase = await facilitator(it.coinbase, ['exact']);
+    const { url: payai, answers: ofPayai } = await facilitator(it.payai, ['batch-settlement', 'exact']);
+    const { url: coinbase, answers: ofCoinbase } = await facilitator(it.coinbase, ['exact']);
 
-    const rpc = await listen(createHttpServer((req, res) => void (async () => {
+    const ofBase: Answers = (req, res) => void (async () => {
       const door = Number(req.url!.slice(1));
       const n = ++came;
       const asked = JSON.parse(await bodyOf(req)) as { id: number; method: string; params?: unknown[] };
       it.base.calls.push({ n, door, method: asked.method, path: '', headers: {}, body: JSON.stringify(asked.params ?? []) });
+      if (it.base.hangs) return;
       const answer = { jsonrpc: '2.0', id: asked.id };
       try {
-        send(res, 200, { ...answer, result: reads(chains[door]!, asked.method, asked.params ?? []) });
+        const result = reads(chains[door]!, asked.method, asked.params ?? []);
+        if (asked.method === 'eth_getBlockReceipts') for (let i = 0; i < (it.base.wide ?? 0); i++) (result as unknown[]).push({ transactionHash: `0x${'5'.repeat(64)}`, logs: Array.from({ length: 12_000 }, () => ({ address: BASE_USDC, topics: [`0x${'7'.repeat(64)}`], data: `0x${'0'.repeat(128)}`, logIndex: '0x7' })) });
+        send(res, 200, { ...answer, result });
       } catch (e) {
         send(res, 200, { ...answer, error: { code: -32601, message: (e as Error).message } });
       }
-    })().catch((e: unknown) => send(res, 500, { error: String(e) }))));
+    })().catch((e: unknown) => send(res, 500, { error: String(e) }));
+    const rpc = await listen(createHttpServer(ofBase));
 
     const waiting = new Map<TownHost, Array<Array<{ answer: HostAnswer; when?: (call: Call) => boolean }>>>();
     for (let k = 0; k < (o.hosts ?? 1); k++) {
@@ -433,8 +480,9 @@ export async function town(o: { doors: Array<'ts' | 'rattle'>; hosts?: number; s
       const id = hostIdOf(url);
       const lines = o.doors.map(() => [] as Array<{ answer: HostAnswer; when?: (call: Call) => boolean }>);
       const host: TownHost = {
-        id, url, offer: offerOf(k, id, url), calls: [],
+        id, url, offer: { ...offerOf(k, id, url), ...(o.price === undefined ? {} : { tickPrice: o.price }) }, calls: [], leases: o.doors.map(() => new LeaseStore()),
         next: (answer, when) => lines.forEach((line) => line.push({ answer, ...(when ? { when } : {}) })),
+        dropped: () => lines.forEach((line) => line.splice(0)),
       };
       waiting.set(host, lines);
       it.hosts.push(host);
@@ -442,14 +490,14 @@ export async function town(o: { doors: Array<'ts' | 'rattle'>; hosts?: number; s
 
     const cert = join(root, 'town.crt');
     const names = it.hosts.map(({ url }) => new URL(url).hostname).flatMap((name) => [`DNS:${name}`, `DNS:*.${name}`]);
-    await promisify(execFile)('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '2', '-subj', '/CN=a town', '-addext', `subjectAltName=${['DNS:a.example', ...names].join(',')}`, '-keyout', join(root, 'town.key'), '-out', cert]);
+    await promisify(execFile)('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '2', '-subj', '/CN=a town', '-addext', `subjectAltName=${['DNS:a.example', `IP:${LOOPBACK}`, ...names].join(',')}`, '-keyout', join(root, 'town.key'), '-out', cert]);
     const website = join(root, 'website');
     await promisify(execFile)(process.execPath, [fileURLToPath(new URL('../../scripts/build-web.mjs', import.meta.url)), website]);
     const settings = settingsOf(root, it.hosts);
 
     for (const [n, kind] of o.doors.entries()) {
       // Each door finds all hosts, and the homes on them, at one address of its own.
-      const apps = new Map(it.hosts.map((host, k) => [new URL(host.url).hostname, { host, app: hostApp(host, `${payai}/${n}/host`, join(root, `${n}`, `host${k}`)) }]));
+      const apps = new Map(it.hosts.map((host, k) => [new URL(host.url).hostname, { host, app: hostApp(host, `${payai}/${n}/host`, join(root, `${n}`, `host${k}`), host.leases[n]!) }]));
       const street = express();
       street.use(rawJson, (req, res, next) => {
         const name = req.hostname;
@@ -462,6 +510,7 @@ export async function town(o: { doors: Array<'ts' | 'rattle'>; hosts?: number; s
           // A home. It has a card, and nothing else.
           const isHome = apps.has(name.slice(name.indexOf('.') + 1));
           if (!isHome || req.path !== CARD_PATH) return void res.status(404).end();
+          if (it.card) return it.card(res, name);
           return void res.json({ name: 'A home of the town', about: 'It stands in for one that sells.', payTo: RENTER.address, services: [{ name: 'time', method: 'GET', path: '/time', priceMicro: 1000 }] });
         }
         const line = waiting.get(at.host)![n]!;
@@ -469,13 +518,23 @@ export async function town(o: { doors: Array<'ts' | 'rattle'>; hosts?: number; s
         const answer = first < 0 ? undefined : line.splice(first, 1)[0]!.answer;
         if (answer === 'hang') return;
         if (answer === 'leave') return void req.socket.destroy();
+        if (answer === 'slow') return void setTimeout(() => at.app(req, res, next), 1500);
+        if (typeof answer === 'object' && 'demand' in answer) {
+          const set = res.setHeader.bind(res);
+          res.setHeader = (name, value) => set(name, name.toLowerCase() === 'payment-required' ? Buffer.from(answer.demand(decodePaymentRequiredHeader(String(value)))).toString('base64') : value);
+          return void at.app(req, res, next);
+        }
         if (answer === 'lost') res.end = () => (req.socket.destroy(), res);
+        else if (answer && 'raw' in answer) return void setTimeout(() => res.status(answer.status).set(answer.headers ?? {}).type('json').send(answer.raw), answer.afterMs ?? 0);
         else if (answer) return void res.status(answer.status).json(answer.body);
         at.app(req, res, next);
       });
-      const streetPort = await listen(createHttpsServer({ key: readFileSync(join(root, 'town.key')), cert: readFileSync(cert) }, street) as unknown as Server);
+      const tls = { key: readFileSync(join(root, 'town.key')), cert: readFileSync(cert) };
+      // `headBytes`: the hosts take a head of that length. Without it Node refuses one over 16 KiB.
+      const wide = { ...tls, ...(o.headBytes === undefined ? {} : { maxHeaderSize: o.headBytes }) };
+      const streetPort = await listen(createHttpsServer(wide, street) as unknown as Server);
 
-      const dataDir = join(root, `${n}`, 'data');
+      const dataDir = o.dataDir ?? join(root, `${n}`, 'data');
       mkdirSync(dataDir, { recursive: true });
       chmodSync(dataDir, 0o700);
       const now = Date.now();
@@ -487,40 +546,92 @@ export async function town(o: { doors: Array<'ts' | 'rattle'>; hosts?: number; s
       writeFileSync(join(dataDir, HOSTS_FILE), JSON.stringify({ hosts: listed, homes: {}, firstProbes: { day: '', count: 0 } }), { mode: 0o600 });
 
       const port = await freePort();
-      const env = {
+      const env: Record<string, string> = {
         PATH: process.env.PATH ?? '', ...settings,
         CHARTER_DOOR_PORT: String(port), CHARTER_DATA_DIR: dataDir,
         X402_FACILITATOR_URL: `${payai}/${n}`, BASE_RPC_URL: `http://${LOOPBACK}:${rpc}/${n}`, ...o.settings,
+        ...(kind === 'rattle' ? { CHARTER_KEYS_SOCKET: join(root, `${n}`, 'keys.sock') } : {}),
         NODE_EXTRA_CA_CERTS: cert, TOWN_PORT: String(streetPort), TOWN_COINBASE: `${coinbase}/${n}`, TOWN_WEBSITE: website,
       };
-      let running: { child: ChildProcess; ended: Promise<unknown> } | undefined;
-      const door: Door = {
-        kind, url: `http://${LOOPBACK}:${port}`, dataDir,
-        async start() {
-          if (running) throw new Error('this door runs already');
-          const child = spawn(process.execPath, ['--import', 'tsx', fileURLToPath(new URL('./ts-door.ts', import.meta.url))], { env, stdio: ['pipe', 'pipe', 'pipe'], cwd: fileURLToPath(new URL('../..', import.meta.url)) });
-          const mine = { child, ended: once(child, 'close') };
-          running = mine;
-          children.add(mine);
-          let hasEnded = false;
-          void mine.ended.then(() => {
-            hasEnded = true;
-            children.delete(mine);
-            if (running === mine) running = undefined;
-          });
-          let said = '';
-          for (const from of [child.stdout, child.stderr]) from.on('data', (part: Buffer) => { said = (said + part.toString()).slice(-4000); });
-          for (const until = Date.now() + START_MS; !(await listens(port)); await sleep(50)) {
-            if (hasEnded) throw new Error(`the door ended: ${said}`);
-            if (Date.now() > until) throw new Error(`the door did not start: ${said}`);
-          }
-        },
-        async stop(how = 'SIGTERM') {
-          if (!running) return;
-          running.child.kill(how);
-          await running.ended;
-        },
+      if (kind === 'ts' && o.names) {
+        const own = await nameServer({ after: (end: () => unknown) => void others.push(end) } as never, (asked) => o.names!(asked, n, it) ?? (asked.name.endsWith('.example') ? { addresses: [LOOPBACK] } : { code: 3 }));
+        env.TOWN_NAMES = own.at;
+      }
+      const program = (start: () => Process, isUp: (it: Process) => Promise<void>): Pick<Door, 'start' | 'stop' | 'pid'> & { said(): string } => {
+        let running: Process | undefined;
+        let last: Process | undefined;
+        return {
+          async start() {
+            if (running) throw new Error('this one runs already');
+            const mine = (last = running = start());
+            children.add(mine);
+            void mine.ended.then(() => {
+              children.delete(mine);
+              if (running === mine) running = undefined;
+            });
+            await isUp(mine);
+          },
+          async stop(how) {
+            await running?.stop(how);
+          },
+          pid: () => running?.child.pid,
+          said: () => last?.said() ?? '',
+        };
       };
+      const inNode = (...args: string[]) => (): Process => begin(process.execPath, ['--import', 'tsx', fileURLToPath(new URL('./ts-door.ts', import.meta.url)), ...args], env, 'pipe');
+      const url = `http://${LOOPBACK}:${port}`;
+      let door: Door;
+      const typescript = program(inNode(), async (mine) => {
+        let hasEnded = false;
+        void mine.ended.then(() => { hasEnded = true; });
+        for (const until = Date.now() + START_MS; !(await listens(port)); await sleep(50)) {
+          if (hasEnded) throw new Error(`the door ended: ${mine.said()}`);
+          if (Date.now() > until) throw new Error(`the door did not start: ${mine.said()}`);
+        }
+      });
+      if (kind === 'ts') {
+        door = { kind, url, dataDir, ...typescript };
+      } else {
+        // The way out calls nobody but by TLS, and hosts on port 443. So this door finds the same street there, at an address that no other test has.
+        let at = '';
+        for (let tries = 0; ; tries++) {
+          at = `127.${1 + Math.floor(Math.random() * 254)}.${Math.floor(Math.random() * 256)}.${1 + Math.floor(Math.random() * 254)}`;
+          try {
+            await listen(createHttpsServer(wide, street) as unknown as Server, 443, at);
+            break;
+          } catch (e) {
+            if (tries === 5) throw e;
+          }
+        }
+        const front = async (answers: Answers, before: string): Promise<string> => `${LOOPBACK}:${await listen(createHttpsServer(tls, (req, res) => {
+          // Coinbase has its facilitator under this path.
+          req.url = `${before}${req.url!.replace(/^\/platform\/v2\/x402(?=\/)/, '')}`;
+          answers(req, res);
+        }) as unknown as Server)}`;
+        // Of a name that starts with `silent` it never says anything.
+        const names = await nameServer({ after: (end: () => unknown) => void others.push(end) } as never, (asked) => (door.namesAreAway || asked.name.startsWith('silent') ? 'silent' : o.names?.(asked, n, it) ?? (asked.name.endsWith('.example') ? { addresses: [at] } : { code: 3 })));
+        const out = await wayOut({
+          SSL_CERT_FILE: cert, CHARTER_OUT_PAYAI: `https://${await front(ofPayai, `/${n}`)}`, CHARTER_OUT_COINBASE: `https://${await front(ofCoinbase, `/${n}`)}`,
+          CHARTER_OUT_RPC: await front(ofBase, ''), CHARTER_OUT_RPC_PATH: `/${n}`,
+        });
+        children.add(out.process);
+        const keys = program(inNode('keys'), (mine) => saysIt(mine, 'charter-keys listening on ', START_MS));
+        const ofApi = await texts();
+        const own = program(() => {
+          const [first, ...rest] = [...(door.under ?? []), DOOR_PROGRAM, 'door', website, ofApi, door.outIsAway === true ? '1,1,1,1' : door.outIsAway || out.ports, '--test-names', names.at, '--test-hosts', '127.0.0.0/8', ...(door.args ?? [])];
+          return begin(first!, rest, env);
+        }, (mine) => saysIt(mine, 'charter-door listening on ', START_MS));
+        door = {
+          kind, url, dataDir, way: [out.ports, '', '--test-names', names.at, '--test-hosts', '127.0.0.0/8'], keys: { socket: env.CHARTER_KEYS_SOCKET!, ...keys }, other: typescript,
+          pid: own.pid, said: own.said, startAlone: own.start,
+          start: async () => {
+            // A test may have ended the door alone.
+            if (keys.pid() === undefined) await keys.start();
+            await own.start();
+          },
+          stop: async (how) => (await own.stop(how), await keys.stop(how)),
+        };
+      }
       it.doors.push(door);
     }
     await Promise.all(it.doors.map((door) => door.start()));

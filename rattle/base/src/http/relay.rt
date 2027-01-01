@@ -53,6 +53,8 @@ pub struct Waits {
     pub taken_ms: u64,
     /// How many bytes a second a client has to take of what `give` sends, on average since it began, beyond `taken_ms`.
     pub least_rate: u64,
+    /// For a client to take all of what `give` sends, however fast it goes. `u64::MAX`: as long as it is no slower than that.
+    pub all_ms: u64,
     /// Between two questions of whether this may go on.
     pub still_ms: u64,
 }
@@ -135,7 +137,7 @@ where
 }
 
 /// Sends a head and a body that is in memory, in pieces, and asks `still` in between, also when nothing is taken. False if the client left, took nothing for `taken_ms`, was
-/// slower than `least_rate`, or `still` said no: then the connection has to be closed.
+/// slower than `least_rate`, had not all of it after `all_ms`, or `still` said no: then the connection has to be closed.
 ///
 /// So a body is in memory for no longer than `taken_ms` and the time that it takes at that rate, however its client behaves, and one who is never slower than that gets all of it.
 #[unconfined]
@@ -181,6 +183,10 @@ where
         if first.len() > 0 && now > waits.taken_ms.saturating_add(earned) {
             return false;
         }
+        // Looked at after each piece, also one that was taken at once.
+        if (first.len() > 0 || rest.len() > 0) && now >= waits.all_ms {
+            return false;
+        }
         if now.saturating_sub(asked_at) >= waits.still_ms {
             asked_at = now;
             if !still() {
@@ -197,6 +203,17 @@ pub fn put(client: &TcpStream, bytes: &[u8], ms: u64) -> bool {
         Ok(until) => write_by(client, bytes, until).is_ok(),
         Err(_) => false,
     }
+}
+
+/// Whether the client has ended the connection, or its half of it. Nothing is read, so no byte of a next request is lost, and one that waits does not hide the end. False if Linux does not say.
+#[unconfined]
+pub fn has_left(client: &TcpStream) -> bool {
+    let Ok(epoll) = u32::try_from(linux::epoll_create1(0x80000)) else { return false; };
+    let mut side = Side { stream: client, waiting: Vec::new(), asked: 0, is_dead: false };
+    let events = if side.ask(epoll, ENDED, 0) { told(epoll, 0) } else { None };
+    // Nothing else has this descriptor.
+    unsafe { linux::close(epoll) };
+    events.is_some_and(|(it, _)| it & (ENDED | GONE) != 0)
 }
 
 /// Waits for the first bytes of the next request. False if the client left, or sent none for so long.

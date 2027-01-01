@@ -1,0 +1,76 @@
+//! Work that many ask for in the same moment, and that is done once: the first does it, and the others wait for what it gives. The door in TypeScript has a promise for that. No contract speaks of any of this.
+
+use std::sync::{Arc, Condvar, Mutex};
+
+/// What is being done now, by name.
+#[derive(Drop)]
+pub struct Flights<T: Drop> {
+    going: Mutex<Vec<(String, Arc<Flight<T>>)>>,
+}
+
+#[derive(Drop)]
+struct Flight<T: Drop> {
+    given: Mutex<Option<T>>,
+    is_there: Condvar,
+}
+
+impl<T: Clone + Drop> Flights<T> {
+    pub fn new() -> Flights<T> {
+        Flights { going: Mutex::new(Vec::new()) }
+    }
+
+    /// What `work` gives, or what it gives to one who came before and is not done yet. No lock is held while it runs. It has to have a limit of time of its own, since the others wait as long.
+    ///
+    /// Between a look at what is kept and this, another may have finished. So `work` looks again first.
+    #[unconfined]
+    pub fn run<F: FnOnce() -> T + Unconditional + Drop>(&self, name: &str, work: F) -> T {
+        let (flight, is_first) = self.join(name);
+        self.share(name, &flight, is_first, work)
+    }
+
+    #[unconfined]
+    fn share<F: FnOnce() -> T + Unconditional + Drop>(&self, name: &str, flight: &Flight<T>, is_first: bool, work: F) -> T {
+        if is_first {
+            let given = work();
+            *flight.given.lock() = Some(given.clone());
+            self.leave(name);
+            flight.is_there.notify_all();
+            return given;
+        }
+        loop {
+            let held = flight.given.lock();
+            if let Some(it) = &*held {
+                return it.clone();
+            }
+            // It is looked at anew, since a wait may also end for nothing.
+            drop(flight.is_there.wait(held));
+        }
+    }
+
+    /// The work of this name, and whether it is the caller's to do.
+    #[unconfined]
+    fn join(&self, name: &str) -> (Arc<Flight<T>>, bool) {
+        let mut going = self.going.lock();
+        for (one, flight) in going.iter() {
+            if one.as_str() == name {
+                return (flight.clone(), false);
+            }
+        }
+        let flight = Arc::new(Flight { given: Mutex::new(None), is_there: Condvar::new() });
+        going.push((name.to_string(), flight.clone()));
+        (flight, true)
+    }
+
+    #[unconfined]
+    fn leave(&self, name: &str) {
+        let mut going = self.going.lock();
+        let mut at: usize = 0;
+        while at < going.len() {
+            if going.get(at).is_some_and(|(one, _)| one.as_str() == name) {
+                let _ = going.swap_remove(at);
+            } else {
+                at = at.saturating_add(1);
+            }
+        }
+    }
+}

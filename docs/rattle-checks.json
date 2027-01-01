@@ -211,8 +211,8 @@
     "rule": "A host charges exactly one price more than before.",
     "state": "proved",
     "alwaysOn": true,
-    "spec": "rattle/host/specs/Charge.antt",
-    "source": "rattle/host/src/payment.rt",
+    "spec": "rattle/base/specs/Charge.antt",
+    "source": "rattle/base/src/x402/payment.rt",
     "says": "Rattle checked this rule: given the numbers it is sent, a new total is the old total plus one price, is the number that was signed, is within the channel's balance, and is more than the host has collected.",
     "doesNotSay": "It does not say that those numbers are true, or who signed. If the host has no record of the channel, the old total comes from the payment itself. Nor does it say that Rattle, a research preview, has no bugs."
   },
@@ -240,7 +240,7 @@
     "id": "host-tick-gate",
     "rule": "Only the door can pay a host.",
     "state": "rattle",
-    "source": "rattle/host/src/payment.rt",
+    "source": "rattle/base/src/x402/payment.rt",
     "says": "The host refuses a payment from any payer but the door, and settles no answer that did not succeed.",
     "doesNotSay": "Rattle has not checked this rule; the tests of the host are the only check."
   },

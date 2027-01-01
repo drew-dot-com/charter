@@ -1,0 +1,551 @@
+//! The questions of `charter-door ask` about the other records (stores.rt). `T` is `[store, [[name, ..], ..]]`: some steps in one change of a store, and what each gave. `t` is `[store, name, ..]`: one question about it, or one thing that is no
+//! step. The names are those of the methods in TypeScript, but that a new record comes with its id, and a time with each step that needs one.
+
+use std::io;
+
+use crate::ask::SHAPE;
+use crate::ask_records::{amount, each, given, maybe_n, maybe_s, n, own, s, text};
+use crate::base::json::Json;
+use crate::base::members::{Members, add, count, string, take};
+use crate::base::whole::Unsaved;
+use crate::stores::allowances::{self, Allowance, Allowances, NewAllowance, Signed};
+use crate::stores::bounties::{Bounties, Claim, NewClaim, Terms};
+use crate::stores::codes::{OptinCodes, Subject};
+use crate::stores::grants::{self, Grant, Grants, NewGrant, Web, strings};
+use crate::stores::log::{Contents, Entry};
+use crate::stores::papers::{self, Fund};
+use crate::stores::referrals::{self, Booking, Payouts, Referrals, Referrer};
+use crate::stores::shared::{self, Resident, Residents, WebBlocks};
+use crate::stores::{Refused, is_token, new_id};
+
+/// The stores of one data folder.
+#[derive(Drop)]
+pub struct Stores {
+    data_dir: String,
+    grants: Grants,
+    allowances: Allowances,
+    bounties: Bounties,
+    referrals: Referrals,
+    payouts: Payouts,
+    residents: Residents,
+    blocks: WebBlocks,
+    codes: OptinCodes,
+}
+
+/// Opens them, and gives what a start would log.
+#[unconfined]
+pub fn open(dir: &str) -> Result<(Stores, Option<String>), String> {
+    let (codes, note) = OptinCodes::open(dir)?;
+    Ok((Stores {
+        data_dir: dir.to_string(),
+        grants: Grants::open(dir)?,
+        referrals: Referrals::open(dir)?,
+        payouts: Payouts::open(dir),
+        allowances: Allowances::open(dir)?,
+        bounties: Bounties::open(dir)?,
+        residents: Residents::open(dir)?,
+        blocks: WebBlocks::open(dir),
+        codes,
+    }, note))
+}
+
+fn shape<T: Drop>() -> Result<T, String> {
+    Err(SHAPE.to_string())
+}
+
+/// The kind of an error of the disk, as `given` names it.
+fn unwritten(error: io::Error) -> String {
+    let it: Result<Json, Unsaved<String>> = Err(Unsaved::Unwritten(error));
+    match given(it) {
+        Err(why) => why,
+        Ok(_) => String::new(),
+    }
+}
+
+fn refused(it: Refused) -> String {
+    match it {
+        Refused::Unknown => "Unknown",
+        Refused::BadMove => "BadMove",
+    }.to_string()
+}
+
+fn entry<T: Entry>(it: Option<&T>) -> Json {
+    match it {
+        Some(it) => it.json().unwrap_or(Json::Null),
+        None => Json::Null,
+    }
+}
+
+fn entries<T: Entry>(items: &[T]) -> Json {
+    let mut out: Vec<Json> = Vec::new();
+    for it in items {
+        out.push(it.json().unwrap_or(Json::Null));
+    }
+    Json::Arr(out)
+}
+
+fn those<T: Entry>(items: Vec<&T>) -> Json {
+    let mut out: Vec<Json> = Vec::new();
+    for it in items {
+        out.push(it.json().unwrap_or(Json::Null));
+    }
+    Json::Arr(out)
+}
+
+fn members(v: &Json) -> Result<Members, String> {
+    match v {
+        Json::Obj(it) => Ok(it.clone()),
+        _ => shape(),
+    }
+}
+
+fn is_so(v: &Json) -> Result<bool, String> {
+    match v {
+        Json::Bool(it) => Ok(*it),
+        _ => shape(),
+    }
+}
+
+/// `T`.
+#[unconfined]
+pub fn change(items: &[Json], all: &Stores) -> Result<Json, String> {
+    let [Json::Str(store), Json::Arr(steps)] = items else { return shape(); };
+    let steps = steps.as_slice();
+    match store.as_str() {
+        "grants" => given(all.grants.change(|c| each(steps, |step| in_grants(c, step)))),
+        "allowances" => given(all.allowances.change(|c| each(steps, |step| in_allowances(c, step)))),
+        "bounties" => given(all.bounties.change(|c| each(steps, |step| in_bounties(c, step)))),
+        "referrals" => given(all.referrals.change(|c| each(steps, |step| in_referrals(c, step)))),
+        "residents" => given(all.residents.change(|c| each(steps, |step| in_residents(c, step)))),
+        _ => shape(),
+    }
+}
+
+/// `t`.
+#[unconfined]
+pub fn asked(items: &[Json], all: &Stores) -> Result<Json, String> {
+    let [Json::Str(store), question @ ..] = items else { return shape(); };
+    let dir = all.data_dir.as_str();
+    match store.as_str() {
+        "grants" => match question {
+            [Json::Str(name), now] if name.as_str() == "dropOldPitches" => match all.grants.drop_old_pitches(n(now)?) {
+                Ok(()) => Ok(Json::Null),
+                Err(error) => Err(unwritten(error)),
+            },
+            _ => all.grants.with(|c| of_grants(c, question)).map_err(unwritten)?,
+        },
+        "allowances" => match question {
+            [Json::Str(name)] if name.as_str() == "dropExpiredKeys" => match all.allowances.drop_expired_keys() {
+                Ok(()) => Ok(Json::Null),
+                Err(error) => Err(unwritten(error)),
+            },
+            _ => all.allowances.with(|c| of_allowances(c, question)).map_err(unwritten)?,
+        },
+        "bounties" => all.bounties.with(|c| of_bounties(c, question)).map_err(unwritten)?,
+        "referrals" => match question {
+            [Json::Str(name), address, limit] if name.as_str() == "sentTo" => sent_to(&all.payouts, s(address)?, n(limit)?),
+            _ => all.referrals.with(|c| of_referrals(c, question)),
+        },
+        "residents" => all.residents.with(|c| of_residents(c, question)).map_err(unwritten)?,
+        "blocks" => match question {
+            [Json::Str(name), home] if name.as_str() == "blocked" => match all.blocks.blocked(s(home)?) {
+                Ok(it) => Ok(Json::Bool(it)),
+                Err(error) => Err(unwritten(error)),
+            },
+            _ => shape(),
+        },
+        "codes" => of_codes(&all.codes, question),
+        "papers" => of_papers(dir, question),
+        "newId" => Ok(match new_id() {
+            Some(it) => Json::Str(it),
+            None => Json::Null,
+        }),
+        "isToken" => match question {
+            [token, hash] => Ok(Json::Bool(is_token(s(token)?, s(hash)?))),
+            _ => shape(),
+        },
+        _ => shape(),
+    }
+}
+
+// ---- The grants
+
+fn in_grants(c: &mut Contents<Grant>, step: &[Json]) -> Result<Json, String> {
+    let [Json::Str(name), args @ ..] = step else { return shape(); };
+    match (name.as_str(), args) {
+        ("add", [id, home, pitch, token, now]) => {
+            let mut from = members(pitch)?;
+            c.add(NewGrant {
+                grant_id: s(id)?.to_string(),
+                name: string(&mut from, "name")?.ok_or("name".to_string())?,
+                link: string(&mut from, "link")?,
+                image: string(&mut from, "image")?.ok_or("image".to_string())?,
+                ssh_keys: strings(&mut from, "sshKeys")?,
+                home_id: s(home)?.to_string(),
+                pitch: string(&mut from, "pitch")?.ok_or("pitch".to_string())?,
+                found_via: string(&mut from, "foundVia")?,
+            }, s(token)?, n(now)?);
+        }
+        ("update", [id, patch, now]) => {
+            let mut from = members(patch)?;
+            let state = match string(&mut from, "state")? {
+                Some(word) => Some(grants::state_of(word.as_str()).ok_or("state".to_string())?),
+                None => None,
+            };
+            let patch = grants::Patch {
+                state,
+                summary: string(&mut from, "summary")?,
+                reason: string(&mut from, "reason")?,
+                lease_id: string(&mut from, "leaseId")?,
+                paid_hours: match take(&mut from, "paidHours") {
+                    Some(v) => Some(n(&v)?),
+                    None => None,
+                },
+                is_renewed: match take(&mut from, "renewedByGrantee") {
+                    Some(v) => Some(is_so(&v)?),
+                    None => None,
+                },
+                decided_at: count(&mut from, "decidedAt")?,
+                said: Vec::new(),
+            };
+            c.update(s(id)?, patch, n(now)?).map_err(refused)?;
+        }
+        ("decline", []) => return Err("declined".to_string()),
+        _ => return shape(),
+    }
+    Ok(Json::Null)
+}
+
+fn of_grants(c: &Contents<Grant>, question: &[Json]) -> Result<Json, String> {
+    let [Json::Str(name), args @ ..] = question else { return shape(); };
+    Ok(match (name.as_str(), args) {
+        ("all", []) => entries(c.all()),
+        ("bytes", []) => amount(c.bytes() as u64),
+        ("get", [id]) => entry(c.get(s(id)?)),
+        ("queued", []) => those(c.queued()),
+        ("homeIdGranted", [home]) => Json::Bool(c.home_id_granted(s(home)?)),
+        ("homeIdPaid", [home]) => Json::Bool(c.home_id_paid(s(home)?)),
+        ("homeIdOnGrant", [home]) => Json::Bool(c.home_id_on_grant(s(home)?)),
+        ("grantWeb", [home]) => match c.grant_web(s(home)?) {
+            Some(Web::On) => text("on"),
+            Some(Web::Static) => text("static"),
+            None => Json::Null,
+        },
+        ("tokenOk", [id, token]) => Json::Bool(c.token_ok(s(id)?, s(token)?)),
+        _ => return shape(),
+    })
+}
+
+// ---- The allowances
+
+fn in_allowances(c: &mut Contents<Allowance>, step: &[Json]) -> Result<Json, String> {
+    let [Json::Str(name), args @ ..] = step else { return shape(); };
+    match (name.as_str(), args) {
+        ("add", [id, home, keys, image, tick, token, now]) => {
+            let mut from: Members = vec![("sshKeys".to_string(), keys.clone())];
+            c.add(NewAllowance {
+                allowance_id: s(id)?.to_string(),
+                home_id: s(home)?.to_string(),
+                ssh_keys: strings(&mut from, "sshKeys")?,
+                image: s(image)?.to_string(),
+                tick_micro: n(tick)?,
+            }, s(token)?, n(now)?);
+        }
+        ("update", [id, patch, now]) => {
+            let mut from = members(patch)?;
+            let state = match string(&mut from, "state")? {
+                Some(word) => Some(allowances::state_of(word.as_str()).ok_or("state".to_string())?),
+                None => None,
+            };
+            let patch = allowances::Patch {
+                state,
+                signed: match take(&mut from, "signed") {
+                    Some(v) => Some(Signed::of(v).ok_or("signed".to_string())?),
+                    None => None,
+                },
+                account: string(&mut from, "account")?,
+                reason: string(&mut from, "reason")?,
+                end_reason: string(&mut from, "endReason")?,
+                remaining_micro: string(&mut from, "remainingMicro")?,
+                period_ends_at: count(&mut from, "periodEndsAt")?,
+                credit_micro: string(&mut from, "creditMicro")?,
+                hours_paid: count(&mut from, "hoursPaid")?,
+                last_pull_tx: string(&mut from, "lastPullTx")?,
+                lease_id: string(&mut from, "leaseId")?,
+                said: Vec::new(),
+            };
+            c.update(s(id)?, patch, n(now)?).map_err(refused)?;
+        }
+        ("liveForHome", [home, now]) => return Ok(entry(c.live_for_home(s(home)?, n(now)?))),
+        ("claimedForHome", [home, now]) => return Ok(entry(c.claimed_for_home(s(home)?, n(now)?))),
+        ("expireWaitingForHome", [home, except, now]) => c.expire_waiting_for_home(s(home)?, s(except)?, n(now)?),
+        ("decline", []) => return Err("declined".to_string()),
+        _ => return shape(),
+    }
+    Ok(Json::Null)
+}
+
+fn of_allowances(c: &Contents<Allowance>, question: &[Json]) -> Result<Json, String> {
+    let [Json::Str(name), args @ ..] = question else { return shape(); };
+    Ok(match (name.as_str(), args) {
+        ("all", []) => entries(c.all()),
+        ("bytes", []) => amount(c.bytes() as u64),
+        ("get", [id]) => entry(c.get(s(id)?)),
+        ("permissionHolder", [account, salt]) => match c.permission_holder(s(account)?, s(salt)?) {
+            Some(it) => text(it),
+            None => Json::Null,
+        },
+        ("tokenOk", [id, token]) => Json::Bool(c.token_ok(s(id)?, s(token)?)),
+        _ => return shape(),
+    })
+}
+
+// ---- The bounties
+
+fn in_bounties(c: &mut Contents<Claim>, step: &[Json]) -> Result<Json, String> {
+    let [Json::Str(name), args @ ..] = step else { return shape(); };
+    match (name.as_str(), args) {
+        ("add", [id, bounty, claim, token, terms, now]) => {
+            let mut from = members(claim)?;
+            let terms = match terms {
+                Json::Null => None,
+                _ => {
+                    let mut it = members(terms)?;
+                    Some(Terms {
+                        period: count(&mut it, "period")?.ok_or("period".to_string())?,
+                        period_start: count(&mut it, "periodStart")?.ok_or("periodStart".to_string())?,
+                        pay_micro: string(&mut it, "payMicro")?.ok_or("payMicro".to_string())?,
+                        home_id: string(&mut it, "homeId")?.ok_or("homeId".to_string())?,
+                    })
+                }
+            };
+            c.add(NewClaim {
+                claim_id: s(id)?.to_string(),
+                bounty_id: s(bounty)?.to_string(),
+                payout_wallet: string(&mut from, "payoutWallet")?.ok_or("payoutWallet".to_string())?,
+                lease_id: string(&mut from, "leaseId")?.ok_or("leaseId".to_string())?,
+                report: string(&mut from, "report")?,
+                url: string(&mut from, "url")?,
+                tx_hash: string(&mut from, "txHash")?,
+                terms,
+            }, s(token)?, n(now)?);
+        }
+        ("decline", []) => return Err("declined".to_string()),
+        _ => return shape(),
+    }
+    Ok(Json::Null)
+}
+
+fn of_bounties(c: &Contents<Claim>, question: &[Json]) -> Result<Json, String> {
+    let [Json::Str(name), args @ ..] = question else { return shape(); };
+    Ok(match (name.as_str(), args) {
+        ("all", []) => entries(c.all()),
+        ("get", [id]) => entry(c.get(s(id)?)),
+        ("forBounty", [id]) => those(c.for_bounty(s(id)?)),
+        ("liveFor", [id]) => those(c.live_for(s(id)?)),
+        ("paidFor", [id]) => those(c.paid_for(s(id)?)),
+        ("tokenOk", [id, token]) => Json::Bool(c.token_ok(s(id)?, s(token)?)),
+        _ => return shape(),
+    })
+}
+
+// ---- The referrers
+
+fn in_referrals(c: &mut referrals::Contents, step: &[Json]) -> Result<Json, String> {
+    let [Json::Str(name), args @ ..] = step else { return shape(); };
+    match (name.as_str(), args) {
+        ("accrue", [address, micro, at]) => c.accrue(s(address)?, n(micro)?, n(at)?),
+        ("markPaid", [address, micro, id]) => c.mark_paid(s(address)?, n(micro)?, s(id)?),
+        ("hold", [address, reason]) => c.hold(s(address)?, s(reason)?),
+        ("release", [address]) => c.release(s(address)?),
+        ("bindHome", [home, address]) => return Ok(Json::Bool(c.bind_home(s(home)?, s(address)?))),
+        ("setHome", [home, address]) => c.set_home(s(home)?, maybe_s(address)?),
+        // The events of the key program, by their number.
+        ("book", [number, Json::Str(kind), args @ ..]) => {
+            let it = match (kind.as_str(), args) {
+                ("paid", [address, micro, id]) => Booking::Paid { address: s(address)?.to_string(), amount: n(micro)?, payout_id: s(id)?.to_string() },
+                ("held", [address, reason]) => Booking::Held { address: s(address)?.to_string(), reason: s(reason)?.to_string() },
+                ("released", [address]) => Booking::Released { address: s(address)?.to_string() },
+                ("homeBound", [home, address]) => Booking::HomeBound { home_id: s(home)?.to_string(), address: own(maybe_s(address)?) },
+                _ => return shape(),
+            };
+            return match c.book(n(number)?, it) {
+                Ok(is_new) => Ok(Json::Bool(is_new)),
+                Err(_) => Err("SecondEvent".to_string()),
+            };
+        }
+        ("decline", []) => return Err("declined".to_string()),
+        _ => return shape(),
+    }
+    Ok(Json::Null)
+}
+
+fn shown(it: &Referrer) -> Json {
+    let mut out: Members = Vec::new();
+    add(&mut out, "address", text(it.address.as_str()));
+    if let Some(Json::Obj(rest)) = referrals::referrer_json(it) {
+        for one in rest {
+            out.push(one);
+        }
+    }
+    Json::Obj(out)
+}
+
+fn of_referrals(c: &referrals::Contents, question: &[Json]) -> Result<Json, String> {
+    let [Json::Str(name), args @ ..] = question else { return shape(); };
+    Ok(match (name.as_str(), args) {
+        ("all", []) => {
+            let mut out: Vec<Json> = Vec::new();
+            for it in c.all() {
+                out.push(shown(it));
+            }
+            Json::Arr(out)
+        }
+        ("get", [address]) => match c.get(s(address)?) {
+            Some(it) => referrals::referrer_json(it).unwrap_or(Json::Null),
+            None => Json::Null,
+        },
+        ("owed", [address]) => Json::Str(c.owed(s(address)?).to_string()),
+        ("totalOwed", []) => Json::Str(c.total_owed().to_string()),
+        ("homeReferrer", [home]) => match c.home_referrer(s(home)?) {
+            Some(it) => text(it),
+            None => Json::Null,
+        },
+        ("booked", []) => amount(c.booked()),
+        _ => return shape(),
+    })
+}
+
+#[unconfined]
+fn sent_to(payouts: &Payouts, address: &str, limit: u64) -> Result<Json, String> {
+    let found = payouts.sent_to(address, usize::try_from(limit).unwrap_or(0)).map_err(unwritten)?;
+    let mut out: Vec<Json> = Vec::new();
+    for it in found {
+        out.push(Json::Arr(vec![
+            Json::Str(it.amount.clone()),
+            match &it.tx {
+                Some(tx) => text(tx.as_str()),
+                None => Json::Null,
+            },
+            amount(it.at),
+        ]));
+    }
+    Ok(Json::Arr(out))
+}
+
+// ---- The residents
+
+fn in_residents(c: &mut shared::Contents, step: &[Json]) -> Result<Json, String> {
+    let [Json::Str(name), args @ ..] = step else { return shape(); };
+    match (name.as_str(), args) {
+        ("put", [it]) => {
+            let mut from = members(it)?;
+            c.put(Resident {
+                home_id: string(&mut from, "homeId")?.ok_or("homeId".to_string())?,
+                lease_id: string(&mut from, "leaseId")?.ok_or("leaseId".to_string())?,
+                web: string(&mut from, "web")?.ok_or("web".to_string())?,
+                category: string(&mut from, "category")?.ok_or("category".to_string())?,
+                wallet: string(&mut from, "wallet")?.ok_or("wallet".to_string())?,
+                listed_at: count(&mut from, "listedAt")?.ok_or("listedAt".to_string())?,
+                self_paid_hours: count(&mut from, "selfPaidHours")?.unwrap_or(0),
+                card_seen_at: count(&mut from, "cardSeenAt")?,
+                card_failing_since: count(&mut from, "cardFailingSince")?,
+                other: Vec::new(),
+            });
+        }
+        ("remove", [home]) => return Ok(Json::Bool(c.remove(s(home)?))),
+        ("countTick", [lease, payer]) => c.count_tick(s(lease)?, maybe_s(payer)?),
+        ("cardOk", [home, at]) => c.card_ok(s(home)?, n(at)?),
+        ("cardFailed", [home, at]) => c.card_failed(s(home)?, n(at)?),
+        ("decline", []) => return Err("declined".to_string()),
+        _ => return shape(),
+    }
+    Ok(Json::Null)
+}
+
+fn resident(it: Option<&Resident>) -> Json {
+    match it {
+        Some(it) => shared::resident_json(it).unwrap_or(Json::Null),
+        None => Json::Null,
+    }
+}
+
+fn of_residents(c: &shared::Contents, question: &[Json]) -> Result<Json, String> {
+    let [Json::Str(name), args @ ..] = question else { return shape(); };
+    Ok(match (name.as_str(), args) {
+        ("all", []) => {
+            let mut out: Vec<Json> = Vec::new();
+            for it in c.all() {
+                out.push(resident(Some(it)));
+            }
+            Json::Arr(out)
+        }
+        ("get", [home]) => resident(c.get(s(home)?)),
+        ("byLease", [lease]) => resident(c.by_lease(s(lease)?)),
+        _ => return shape(),
+    })
+}
+
+// ---- The rest
+
+#[unconfined]
+fn of_codes(codes: &OptinCodes, question: &[Json]) -> Result<Json, String> {
+    let [Json::Str(name), Json::Str(kind), id, rest @ ..] = question else { return shape(); };
+    let kind = match kind.as_str() {
+        "lease" => Subject::Lease,
+        "grant" => Subject::Grant,
+        _ => return shape(),
+    };
+    match (name.as_str(), rest) {
+        ("isServed", []) => Ok(Json::Bool(codes.is_served(kind, s(id)?))),
+        ("note", [code]) => match codes.note(kind, s(id)?, s(code)?) {
+            Ok(()) => Ok(Json::Null),
+            Err(error) => Err(unwritten(error)),
+        },
+        _ => shape(),
+    }
+}
+
+#[unconfined]
+fn of_papers(dir: &str, question: &[Json]) -> Result<Json, String> {
+    let [Json::Str(name), args @ ..] = question else { return shape(); };
+    match (name.as_str(), args) {
+        ("storedPart", [lease, part]) => Ok(match papers::stored_part(dir, s(lease)?, n(part)?).map_err(unwritten)? {
+            Some(it) => papers::part_json(&it).unwrap_or(Json::Null),
+            None => Json::Null,
+        }),
+        ("storePart", [lease, part, answer]) => {
+            let Some(it) = papers::as_part(answer.clone(), n(part)?) else { return Err("bad_host_answer".to_string()); };
+            papers::store_part(dir, s(lease)?, &it).map_err(unwritten)?;
+            Ok(Json::Null)
+        }
+        ("storedReceipt", [lease]) => Ok(match papers::stored_receipt(dir, s(lease)?).map_err(unwritten)? {
+            Some(it) => match String::from_utf8(it) {
+                Ok(it) => Json::Str(it),
+                Err(_) => Json::Null,
+            },
+            None => Json::Null,
+        }),
+        ("storeReceipt", [lease, signed]) => {
+            papers::store_receipt(dir, s(lease)?, s(signed)?.as_bytes()).map_err(unwritten)?;
+            Ok(Json::Null)
+        }
+        ("storeFund", [address, balance, left, open, now]) => {
+            let it = Fund { address: s(address)?.to_string(), balance_micro: s(balance)?.to_string(), grants_left: n(left)?, open: is_so(open)? };
+            papers::store_fund(dir, &it, n(now)?).map_err(unwritten)?;
+            Ok(Json::Null)
+        }
+        ("fundPublic", [now]) => Ok(match papers::fund_public(dir, n(now)?) {
+            Some(it) => {
+                let mut out: Members = Vec::new();
+                add(&mut out, "address", text(it.address.as_str()));
+                add(&mut out, "balanceMicro", text(it.balance_micro.as_str()));
+                add(&mut out, "grantsLeft", amount(it.grants_left));
+                add(&mut out, "open", Json::Bool(it.open));
+                Json::Obj(out)
+            }
+            None => Json::Null,
+        }),
+        _ => shape(),
+    }
+}

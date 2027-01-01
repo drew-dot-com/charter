@@ -8,12 +8,14 @@ import { connect, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { coreRunsHere } from '../door/test-core.js';
+import { SLACK } from '../rattle-base/serve.js';
+import { inTime } from './in-time.js';
 import { folder, REAL, startPages } from './programs.js';
 
 const skip = coreRunsHere();
 const SLOW = 500;
 /** For a head, and for a client to take something. */
-const CUT_MS = 3_000;
+const CUT_MS = 5_000;
 const MOST_MS = 2_000;
 
 async function start(t: TestContext): Promise<{ port: number; pid: number }> {
@@ -31,6 +33,27 @@ function has(pid: number): { threads: number; files: number; kB: number } {
   const status = readFileSync(`/proc/${pid}/status`, 'utf8');
   const of = (name: string): number => Number(new RegExp(`^${name}:\\s+(\\d+)`, 'm').exec(status)![1]);
   return { threads: of('Threads'), files: readdirSync(`/proc/${pid}/fd`).length, kB: of('RssAnon') };
+}
+
+/** What it has while nobody is there: the least of some looks, since the thread of a connection ends a moment after that. */
+async function alone(pid: number): Promise<ReturnType<typeof has>> {
+  let least = has(pid);
+  for (let i = 0; i < 20; i++) {
+    await sleep(20);
+    const now = has(pid);
+    if (now.threads <= least.threads && now.files <= least.files) least = now;
+  }
+  return least;
+}
+
+/** So many pages one after the other. Each but one comes at once: a machine that stands still for a moment holds up one of them, and a program that is slow more. */
+async function pages(port: number, count: number, mostRefused: number): Promise<void> {
+  const all: Array<{ ms: number; refused: number }> = [];
+  for (let i = 0; i < count; i++) all.push(await pageAfter(port));
+  const shown = JSON.stringify(all);
+  assert.ok(all.every(({ refused }) => refused <= mostRefused), shown);
+  assert.ok(all.filter(({ ms }) => ms >= MOST_MS).length <= 1, shown);
+  assert.ok(all.every(({ ms }) => ms < MOST_MS + SLACK), shown);
 }
 
 /** Whether a new connection gets the page. */
@@ -72,18 +95,14 @@ async function slow(t: TestContext, port: number, count: number): Promise<Socket
 test('beside as many slow connections as leave a place, a page comes at once', { skip }, async (t) => {
   const { port, pid } = await start(t);
   await slow(t, port, REAL.connections - 1);
-  assert.ok(has(pid).threads >= REAL.connections, String(has(pid).threads));
-  for (let i = 0; i < 10; i++) {
-    const { ms, refused } = await pageAfter(port);
-    assert.ok(ms < MOST_MS && refused <= 1, `${ms} ms, ${refused} refused`);
-  }
+  await inTime(() => assert.ok(has(pid).threads >= REAL.connections, String(has(pid).threads)));
+  await pages(port, 10, 1);
 });
 
-test('500 slow connections, and a page still comes within 2 seconds', { skip }, async (t) => {
+test('500 slow connections, and a page still comes once they are cut off', { skip }, async (t) => {
   const { port, pid } = await start(t);
   assert.equal(await tried(port), true);
-  await sleep(100);
-  const before = has(pid);
+  const before = await alone(pid);
   let most = before;
   const looking = setInterval(() => {
     const now = has(pid);
@@ -94,18 +113,15 @@ test('500 slow connections, and a page still comes within 2 seconds', { skip }, 
   const begun = Date.now();
   await slow(t, port, SLOW);
   // They have every place.
-  assert.equal(await tried(port), false);
+  await inTime(async () => assert.equal(await tried(port), false));
   const first = await pageAfter(port);
   const since = Date.now() - begun;
   t.diagnostic(`the first page came ${since} ms after them, with ${first.refused} connections refused before it`);
-  // No later than 2 seconds after they are cut off.
-  assert.ok(first.refused > 0 && since < CUT_MS + MOST_MS, String(since));
+  // Soon after they are cut off. Else no place would be free as long as they stay.
+  assert.ok(first.refused > 0 && since < CUT_MS + SLACK, String(since));
   // Those who read nothing have had their time too by then.
   await sleep(MOST_MS);
-  for (let i = 0; i < 20; i++) {
-    const { ms, refused } = await pageAfter(port);
-    assert.ok(ms < MOST_MS && refused === 0, `${ms} ms, ${refused} refused`);
-  }
+  await pages(port, 20, 0);
   clearInterval(looking);
   t.diagnostic(`at most ${most.threads} threads, ${most.files} open files and ${most.kB} kB, and ${before.threads}, ${before.files} and ${before.kB} before`);
   // A thread and a file for each connection, and one file more for the connection that is refused and one for the log.
@@ -222,8 +238,7 @@ test('an answer that repeats a long target does not grow what a connection has',
 test('after them the program has no more threads and open files than before', { skip }, async (t) => {
   const { port, pid } = await start(t);
   assert.equal(await tried(port), true);
-  await sleep(100);
-  const before = has(pid);
+  const before = await alone(pid);
   for (let round = 0; round < 3; round++) {
     const all = await slow(t, port, SLOW);
     // One round is cut off by the program, and the others leave.

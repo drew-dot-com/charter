@@ -1,0 +1,128 @@
+# The way out of the door in Rattle (rattle/door/src/way_out.rt), which speaks plain HTTP to 127.0.0.1 only. Each site takes HTTP on a port of
+# 127.0.0.1 and passes it on over HTTPS, with the certificate checked. In the manner of deploy/egress/Caddyfile, which is that of a host.
+#
+#   CHARTER_OUT_PAYAI                   PayAI's facilitator, https://facilitator.payai.network unless it is set
+#   CHARTER_OUT_COINBASE                Coinbase's facilitator, https://api.cdp.coinbase.com unless it is set. The door writes the path
+#   CHARTER_OUT_RPC                     the RPC's host and port, such as rpc.example:443. No default
+#   CHARTER_OUT_RPC_PATH                the RPC's path, with its key, such as /v2/key. No default. Only letters, digits and . _ ~ / -
+#   CHARTER_OUT_HOSTS_PORT, CHARTER_OUT_PAYAI_PORT, CHARTER_OUT_COINBASE_PORT, CHARTER_OUT_RPC_PORT     3791, 3792, 3793 and 3794
+#   CHARTER_OUT_CONNECT_TIME, CHARTER_OUT_HANDSHAKE_TIME, CHARTER_OUT_WRITE_TIME     10s, 30s and 30s, below. Only tests set them
+#
+# Both parts of the RPC's address are secret, as either can hold the key. They are read when a call comes ({env.X}), and not
+# when this file is read ({$X}): then they are in no configuration, and in no error about one. Without them, or with a
+# path that has anything else in it, such as a query, each call to the RPC gets a 502 and goes nowhere.
+#
+# The first site goes wherever X-Charter-Address says, so nobody but the door may reach it. The door has checked that address.
+#
+# A certificate has to come from an authority that the machine trusts. Go, and so Caddy, takes that list from the file that
+# SSL_CERT_FILE names if it is set, which is how a test brings its own. There is no setting that leaves the check out.
+{
+	admin off
+	auto_https off
+	# Or Caddy writes what it runs to a file.
+	persist_config off
+	# There is no access log, since paths hold secrets. But Caddy also logs a call that failed, with the path that it came with
+	# and the address that it was for, so nothing of `http` is logged. The door sees a 502 without the header below.
+	log default {
+		exclude http
+	}
+}
+
+# Once, over HTTPS, as the door wrote it.
+(call) {
+	header_up -X-Forwarded-*
+	header_up -Via
+	# On each answer that came from the other side, in the place of any that it wrote itself. A 502 of Caddy's own has none, and
+	# that is how the door knows that there was no answer.
+	header_down X-Charter-Answered 1
+}
+
+(connection) {
+	# A connection for each call: Go sends some calls again if a connection that it kept turns out to be closed.
+	keepalive off
+	versions 1.1
+	# Else HTTPS_PROXY would send it to a proxy, which would see the address.
+	network_proxy none
+	# Else Go asks for gzip and unpacks it.
+	compression off
+	# The door takes no longer head of an answer.
+	max_response_header 16KiB
+	# When the door hangs up, Go ends a call that waits for an answer, but not a connection that is still being made, nor a write that the other side does not take. So a
+	# host that goes silent there would keep them here for good, beside the calls to the facilitators and the RPC. Each time is for that one step. The door's usual call to a host has 30 seconds, and the longest,
+	# a tick with a deposit, 60. In 10 seconds Linux asks for a connection four times.
+	dial_timeout {$CHARTER_OUT_CONNECT_TIME:10s}
+	tls_timeout {$CHARTER_OUT_HANDSHAKE_TIME:30s}
+	write_timeout {$CHARTER_OUT_WRITE_TIME:30s}
+}
+
+(service) {
+	import call
+	# The upstream's own name, without a port.
+	header_up Host {http.reverse_proxy.upstream.host}
+	transport http {
+		tls
+		import connection
+	}
+}
+
+# A host: the address that the door checked, with its port, and the name that its certificate has to be for.
+http://:{$CHARTER_OUT_HOSTS_PORT:3791} {
+	bind 127.0.0.1
+	@whole {
+		header X-Charter-Address *
+		header X-Charter-Name *
+	}
+	handle @whole {
+		reverse_proxy {
+			to {http.request.header.X-Charter-Address}
+			import call
+			header_up -X-Charter-Address
+			header_up -X-Charter-Name
+			# A host that changes to another protocol would keep the connection for as long as it likes, with nobody at this end. The door never
+			# asks for one.
+			@another status 101
+			handle_response @another {
+				respond 502
+			}
+			transport http {
+				tls
+				tls_server_name {http.request.header.X-Charter-Name}
+				import connection
+			}
+		}
+	}
+	handle {
+		respond 502
+	}
+}
+
+http://:{$CHARTER_OUT_PAYAI_PORT:3792} {
+	bind 127.0.0.1
+	reverse_proxy {$CHARTER_OUT_PAYAI:https://facilitator.payai.network} {
+		import service
+	}
+}
+
+http://:{$CHARTER_OUT_COINBASE_PORT:3793} {
+	bind 127.0.0.1
+	reverse_proxy {$CHARTER_OUT_COINBASE:https://api.cdp.coinbase.com} {
+		import service
+	}
+}
+
+http://:{$CHARTER_OUT_RPC_PORT:3794} {
+	bind 127.0.0.1
+	# Caddy would drop a query here, and write some characters in another way, so a key could go missing in silence. An
+	# expression sees the path as it is set, where `vars_regexp` first puts something in the place of each `{..}`.
+	@path expression `{env.CHARTER_OUT_RPC_PATH}.matches("^/[A-Za-z0-9._~/-]*$")`
+	handle @path {
+		# In the place of all that the caller wrote. The `?` drops the caller's own query, which would be sent on without it.
+		rewrite * {env.CHARTER_OUT_RPC_PATH}?
+		reverse_proxy {env.CHARTER_OUT_RPC} {
+			import service
+		}
+	}
+	handle {
+		respond 502
+	}
+}

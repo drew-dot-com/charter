@@ -1,0 +1,449 @@
+//! What the tools of `/mcp` show, as `JSON.stringify(.., null, 2)` writes it: any JSON as `JSON.parse` has it, and the results of jobs, shortened. `outputOf` of src/door/mcp.ts and `rattleView` of src/rattle-crate.ts.
+//!
+//! **All of it comes from a host.** Each text is written as a JSON string here, so whatever is in it stays inside of it. Lengths are counted in the units of UTF-16, and a text that is cut between the two halves of a pair ends with the one half, written as `\ud83d`, as there.
+//!
+//! No contract speaks of any of this: src/rattle-door/mcp.test.ts compares it with those functions.
+
+use crate::base::json::{self, Json, get};
+use crate::base::members::whole_pairs;
+use crate::bodies::values;
+use crate::jobs::units;
+use crate::routes::entries;
+
+/// The longest text that is shown of a stream, a page or a message.
+const LONGEST: usize = 20000;
+/// The most values in the output of a job. The other door takes any number.
+const MOST_VALUES: usize = 4096;
+
+/// A value whose texts, numbers and names are written already.
+#[derive(Drop, Clone)]
+pub enum View {
+    One(String),
+    List(Vec<View>),
+    Map(Vec<(String, View)>),
+}
+
+/// A text of parts, some of which may be half of a pair.
+#[derive(Drop)]
+enum Part<'a> {
+    Text(&'a str),
+    Half(u16),
+}
+
+fn written(parts: &[Part]) -> View {
+    let mut out: Vec<u8> = vec![b'"'];
+    for part in parts {
+        match part {
+            Part::Text(it) => {
+                let mut one: Vec<u8> = Vec::new();
+                json::write(&Json::Str((*it).to_string()), &mut one);
+                // Without the quotes.
+                let inner = one.strip_prefix(b"\"").and_then(|it| it.strip_suffix(b"\"")).unwrap_or(&[]);
+                out.extend_from_slice(inner);
+            }
+            Part::Half(it) => {
+                out.extend_from_slice(b"\\u");
+                for digit in [it / 4096, it / 256 % 16, it / 16 % 16, it % 16] {
+                    out.push(b"0123456789abcdef".get(digit as usize).copied().unwrap_or(b'0'));
+                }
+            }
+        }
+    }
+    out.push(b'"');
+    View::One(String::from_utf8(out).unwrap_or("\"\"".to_string()))
+}
+
+pub fn text(it: &str) -> View {
+    written(&[Part::Text(it)])
+}
+
+fn null() -> View {
+    View::One("null".to_string())
+}
+
+fn flag(it: bool) -> View {
+    View::One(if it { "true" } else { "false" }.to_string())
+}
+
+/// The first units of a text, and the rest.
+fn split(it: &str, at: usize) -> (Vec<Part<'_>>, Vec<Part<'_>>) {
+    let mut passed: usize = 0;
+    for (place, c) in it.char_indices() {
+        let next = passed.saturating_add(c.len_utf16());
+        if next > at {
+            let (before, after) = it.split_at_checked(place).unwrap_or((it, ""));
+            if passed == at {
+                return (vec![Part::Text(before)], vec![Part::Text(after)]);
+            }
+            let mut pair = [0u16; 2];
+            let _ = c.encode_utf16(&mut pair);
+            let [first, second] = pair;
+            let rest = after.strip_prefix(c).unwrap_or("");
+            return (vec![Part::Text(before), Part::Half(first)], vec![Part::Half(second), Part::Text(rest)]);
+        }
+        passed = next;
+    }
+    (vec![Part::Text(it)], Vec::new())
+}
+
+/// `cut` of mcp.ts: the start of a text, and how much more there is.
+fn cut(it: &str) -> View {
+    let length = units(it);
+    if length <= LONGEST {
+        return text(it);
+    }
+    let mut note = "\n[cut: ".to_string();
+    note.push_str(length.saturating_sub(LONGEST).to_string().as_str());
+    note.push_str(" more characters; the whole output is at /v1/leases/<leaseId>/output/<part>]");
+    let (mut parts, _) = split(it, LONGEST);
+    parts.push(Part::Text(note.as_str()));
+    written(parts.as_slice())
+}
+
+/// `ends` of rattle-crate.ts, after a text of the door's own: the start and the end of a text.
+fn ends(before: &str, it: &str) -> View {
+    let length = units(it);
+    let mut parts: Vec<Part> = vec![Part::Text(before)];
+    if length <= LONGEST {
+        parts.push(Part::Text(it));
+        return written(parts.as_slice());
+    }
+    let half = LONGEST / 2;
+    let mut note = "\n[cut: ".to_string();
+    note.push_str(length.saturating_sub(LONGEST).to_string().as_str());
+    note.push_str(" characters]\n");
+    parts.append(&mut split(it, half).0);
+    parts.push(Part::Text(note.as_str()));
+    parts.append(&mut split(it, length.saturating_sub(half)).1);
+    written(parts.as_slice())
+}
+
+/// A number as JavaScript writes it. None for one that is over all of its numbers.
+pub fn number(it: &str) -> Option<String> {
+    let value = it.parse::<f64>().ok()?;
+    if !value.is_finite() {
+        return None;
+    }
+    // The shortest digits that are this number, with no exponent.
+    let plain = value.to_string();
+    let (sign, plain) = match plain.strip_prefix("-") {
+        Some(rest) => ("-", rest),
+        None => ("", plain.as_str()),
+    };
+    let (whole, part) = plain.split_once('.').unwrap_or((plain, ""));
+    let (whole, part) = (whole.trim_start_matches('0'), part.trim_end_matches('0'));
+    if whole.len() == 0 && part.len() == 0 {
+        return Some("0".to_string());
+    }
+    let mut out = sign.to_string();
+    let zeros = part.len().saturating_sub(part.trim_start_matches('0').len());
+    if whole.len() <= 21 && (whole.len() > 0 || zeros < 6) {
+        out.push_str(if whole.len() == 0 { "0" } else { whole });
+        if part.len() > 0 {
+            out.push('.');
+            out.push_str(part);
+        }
+        return Some(out);
+    }
+    let (digits, exponent, mark) = if whole.len() > 0 {
+        (whole.trim_end_matches('0'), whole.len().saturating_sub(1), "e+")
+    } else {
+        (part.trim_start_matches('0'), zeros.saturating_add(1), "e-")
+    };
+    let (first, rest) = digits.split_at_checked(1).unwrap_or((digits, ""));
+    out.push_str(first);
+    if rest.len() > 0 {
+        out.push('.');
+        out.push_str(rest);
+    }
+    out.push_str(mark);
+    out.push_str(exponent.to_string().as_str());
+    Some(out)
+}
+
+/// `String(..)` of a number.
+fn number_text(it: &Json) -> Option<String> {
+    match it {
+        Json::Int(n) => Some(n.to_string()),
+        Json::Raw(it) => Some(number(it.as_str()).unwrap_or(if it.starts_with('-') { "-Infinity" } else { "Infinity" }.to_string())),
+        _ => None,
+    }
+}
+
+/// `String(..)` of what is no text.
+fn string_of(it: &Json) -> String {
+    match it {
+        Json::Null => String::new(),
+        Json::Bool(it) => if *it { "true" } else { "false" }.to_string(),
+        Json::Str(it) => it.clone(),
+        Json::Obj(_) => "[object Object]".to_string(),
+        Json::Arr(items) => {
+            let mut out = String::new();
+            for (n, item) in items.iter().enumerate() {
+                if n > 0 {
+                    out.push(',');
+                }
+                out.push_str(string_of(item).as_str());
+            }
+            out
+        }
+        _ => number_text(it).unwrap_or(String::new()),
+    }
+}
+
+fn cut_of(it: Option<&Json>) -> View {
+    match it {
+        None => text(""),
+        Some(Json::Str(it)) => cut(it.as_str()),
+        Some(it) => cut(string_of(it).as_str()),
+    }
+}
+
+/// Any JSON.
+pub fn view(it: &Json) -> View {
+    match it {
+        Json::Null => null(),
+        Json::Bool(it) => flag(*it),
+        Json::Int(n) => View::One(n.to_string()),
+        Json::Raw(it) => View::One(number(it.as_str()).unwrap_or("null".to_string())),
+        Json::Str(it) => text(it.as_str()),
+        Json::Arr(items) => {
+            let mut out: Vec<View> = Vec::new();
+            for item in items {
+                out.push(view(item));
+            }
+            View::List(out)
+        }
+        Json::Obj(members) => {
+            let mut out: Vec<(String, View)> = Vec::new();
+            for (name, value) in entries(members) {
+                put(&mut out, name, view(value));
+            }
+            View::Map(out)
+        }
+    }
+}
+
+/// Adds a member.
+pub fn put(out: &mut Vec<(String, View)>, name: &str, value: View) {
+    let View::One(name) = text(name) else { return; };
+    out.push((name, value));
+}
+
+/// With a line for each value, two spaces deeper in each list and object.
+pub fn pretty(it: &View) -> String {
+    let mut out = String::new();
+    push(&mut out, it, "\n");
+    out
+}
+
+/// `line` is the end of a line with the spaces of the next.
+fn push(out: &mut String, it: &View, line: &str) {
+    let mut deeper = line.to_string();
+    deeper.push_str("  ");
+    let mut is_first = true;
+    match it {
+        View::One(it) => out.push_str(it.as_str()),
+        View::List(items) => {
+            out.push('[');
+            for item in items {
+                out.push_str(if is_first { "" } else { "," });
+                is_first = false;
+                out.push_str(deeper.as_str());
+                push(out, item, deeper.as_str());
+            }
+            out.push_str(if is_first { "" } else { line });
+            out.push(']');
+        }
+        View::Map(members) => {
+            out.push('{');
+            for (name, value) in members {
+                out.push_str(if is_first { "" } else { "," });
+                is_first = false;
+                out.push_str(deeper.as_str());
+                out.push_str(name.as_str());
+                out.push_str(": ");
+                push(out, value, deeper.as_str());
+            }
+            out.push_str(if is_first { "" } else { line });
+            out.push('}');
+        }
+    }
+}
+
+// ---- The output of a job
+
+/// Whether JavaScript takes it for true.
+fn is_truthy(it: &Json) -> bool {
+    match it {
+        Json::Null | Json::Bool(false) | Json::Int(0) => false,
+        Json::Raw(it) => it.parse::<f64>().is_ok_and(|it| it != 0.0),
+        Json::Str(it) => it.len() > 0,
+        _ => true,
+    }
+}
+
+/// The whole output of a job, shortened by what it is: of a page the text, of a Rattle job its report, of a Python job its streams. What is no JSON, or has too many values, is one text.
+pub fn output(bytes: &[u8]) -> View {
+    let whole = String::from_utf8_lossy(bytes);
+    let read = if values(bytes) > MOST_VALUES { None } else { json::read(whole_pairs(whole.as_bytes()).as_slice()).ok() };
+    let Some(it) = read else {
+        let mut out: Vec<(String, View)> = Vec::new();
+        put(&mut out, "raw", cut(&*whole));
+        return View::Map(out);
+    };
+    if let Some(Json::Arr(pages)) = get(&it, "pages") {
+        let mut all: Vec<View> = Vec::new();
+        for page in pages {
+            all.push(page_of(page));
+        }
+        let mut out: Vec<(String, View)> = Vec::new();
+        put(&mut out, "pages", View::List(all));
+        return View::Map(out);
+    }
+    if let Some(it) = rattle(&it) {
+        return it;
+    }
+    let Json::Obj(members) = &it else { return view(&it); };
+    if get(&it, "stdout").is_none() && get(&it, "exitCode").is_none() {
+        return view(&it);
+    }
+    let mut out: Vec<(String, View)> = Vec::new();
+    for (name, value) in entries(members) {
+        if name != "stdout" && name != "stderr" {
+            put(&mut out, name, view(value));
+        }
+    }
+    put(&mut out, "stdout", cut_of(get(&it, "stdout")));
+    put(&mut out, "stderr", cut_of(get(&it, "stderr")));
+    View::Map(out)
+}
+
+fn page_of(page: &Json) -> View {
+    let mut out: Vec<(String, View)> = Vec::new();
+    if let Some(it) = get(page, "url") {
+        put(&mut out, "url", view(it));
+    }
+    if let Some(it) = get(page, "error").filter(|it| is_truthy(it)) {
+        put(&mut out, "error", view(it));
+    }
+    put(&mut out, "text", cut_of(get(page, "text")));
+    let is_taken = get(page, "jpegBase64").is_some_and(|it| is_truthy(it));
+    put(&mut out, "screenshot", text(if is_taken { "taken (not returned here; it is in the raw output part)" } else { "none" }));
+    View::Map(out)
+}
+
+/// `rattleView`: what a Rattle job says, read member by member, with whose word it is first. None for any other output.
+fn rattle(it: &Json) -> Option<View> {
+    let is = |name: &str| matches!(get(it, name), Some(Json::Bool(true)));
+    let (Some(Json::Str(kind)), Some(Json::Str(status)), Some(Json::Str(log))) = (get(it, "kind"), get(it, "status"), get(it, "log")) else { return None; };
+    if kind.as_str() != "rattle" || !matches!(status.as_str(), "proved" | "built" | "failed" | "timed_out") {
+        return None;
+    }
+    let (prove, built, proved) = (is("prove"), is("built"), is("proved"));
+    let reported = if status.as_str() == "timed_out" {
+        "Rattle gave no verdict: the build was stopped at its time limit"
+    } else if status.as_str() == "proved" && prove && proved && built {
+        "Rattle reported: proved"
+    } else if status.as_str() == "failed" || !built {
+        if prove { "Rattle reported: not proved. Its message says why" } else { "Rattle reported: not built. Its message says why" }
+    } else if !prove {
+        "Rattle built the crate without a proof, as asked"
+    } else {
+        "Rattle built the crate but reported no proof"
+    };
+    let seconds = match get(it, "seconds") {
+        Some(Json::Int(n)) => n.to_string(),
+        Some(Json::Raw(it)) => number(it.as_str()).unwrap_or("0".to_string()),
+        _ => "0".to_string(),
+    };
+    let program = match get(it, "programBytes").and_then(|it| number_text(it)) {
+        Some(mut it) => {
+            it.push_str(" bytes, x86-64 Linux (not returned here; it is base64 in the raw output parts)");
+            it
+        }
+        None => "none".to_string(),
+    };
+    let (ended, run) = run_of(get(it, "run"));
+    let mut out: Vec<(String, View)> = Vec::new();
+    put(&mut out, "reported", text(reported));
+    put(&mut out, "kind", text("rattle"));
+    put(&mut out, "status", text(status.as_str()));
+    put(&mut out, "prove", flag(prove));
+    put(&mut out, "built", flag(built));
+    put(&mut out, "proved", flag(proved));
+    put(&mut out, "seconds", View::One(seconds));
+    put(&mut out, "logTruncated", flag(is("logTruncated")));
+    put(&mut out, "axioms", match get(it, "axioms") {
+        Some(Json::Arr(items)) => axioms(items.as_slice()),
+        _ => null(),
+    });
+    put(&mut out, "log", ends("", log.as_str()));
+    put(&mut out, "program", text(program.as_str()));
+    put(&mut out, "ended", ended);
+    put(&mut out, "run", run);
+    Some(View::Map(out))
+}
+
+/// Whole axioms, as many as have room, and how many more there are.
+fn axioms(items: &[Json]) -> View {
+    let mut out: Vec<View> = Vec::new();
+    let (mut used, mut more, mut left): (usize, usize, usize) = (0, 0, 0);
+    for item in items {
+        let Json::Str(it) = item else { continue; };
+        let length = units(it.as_str());
+        used = used.saturating_add(length.max(1));
+        if used > LONGEST || more > 0 {
+            more = more.saturating_add(1);
+            left = left.saturating_add(length);
+        } else {
+            out.push(text(it.as_str()));
+        }
+    }
+    if more > 0 {
+        let mut note = "[cut: ".to_string();
+        note.push_str(more.to_string().as_str());
+        note.push_str(if more == 1 { " more axiom; " } else { " more axioms; " });
+        note.push_str(left.to_string().as_str());
+        note.push_str(" characters]");
+        out.push(text(note.as_str()));
+    }
+    View::List(out)
+}
+
+/// How the program ended, and its streams.
+fn run_of(it: Option<&Json>) -> (View, View) {
+    let none = || (text("the program was not run"), null());
+    let Some(it) = it else { return none(); };
+    let mut out: Vec<(String, View)> = Vec::new();
+    if let Some(Json::Str(error)) = get(it, "error") {
+        put(&mut out, "error", ends("", error.as_str()));
+        return (ends("the program could not be started: ", error.as_str()), View::Map(out));
+    }
+    let (Some(Json::Str(stdout)), Some(Json::Str(stderr))) = (get(it, "stdout"), get(it, "stderr")) else { return none(); };
+    let is = |name: &str| matches!(get(it, name), Some(Json::Bool(true)));
+    let code = match get(it, "exitCode") {
+        Some(Json::Int(n)) => Some(n.to_string()),
+        // `Number.isInteger`: one that is large has no part after its point.
+        Some(Json::Raw(it)) => number(it.as_str()).filter(|it| !it.contains('.') && !it.contains("e-") || it.contains("e+")),
+        _ => None,
+    };
+    let signal = match get(it, "signal") {
+        Some(Json::Str(it)) => Some(it.as_str()),
+        _ => None,
+    };
+    let ended = match (&code, signal) {
+        _ if is("timedOut") => text("the program was stopped at its time limit"),
+        (Some(code), _) => ends("the program exited with code ", code.as_str()),
+        (None, Some(signal)) => ends("the program was stopped by ", signal),
+        (None, None) => text("the program was stopped by a signal"),
+    };
+    put(&mut out, "exitCode", code.map_or(null(), |it| View::One(it)));
+    put(&mut out, "signal", signal.map_or(null(), |it| ends("", it)));
+    put(&mut out, "timedOut", flag(is("timedOut")));
+    put(&mut out, "stdout", ends("", stdout.as_str()));
+    put(&mut out, "stderr", ends("", stderr.as_str()));
+    put(&mut out, "stdoutTruncated", flag(is("stdoutTruncated")));
+    put(&mut out, "stderrTruncated", flag(is("stderrTruncated")));
+    (ended, View::Map(out))
+}

@@ -17,14 +17,14 @@ use crate::base::framed::{ERRORS, write_all};
 use crate::base::hmac::hmac_sha256;
 use crate::base::http::head::{Request, is_called};
 use crate::base::http::wide::Values;
-use crate::base::json::{self, Json};
+use crate::base::json::{self, Json, nibble};
 use crate::base::sha256::hex;
+use crate::config::Trust;
 use crate::dates;
 use crate::pages::decode;
 
-/// The name of the file in its folder. The old one has `.1` after it.
-const NAME: &str = "/requests-pages.jsonl";
-
+/// Rounds of decoding for a segment of a path, as in src/door/reqlog.ts.
+const MOST_DECODES: usize = 25;
 /// Characters of a path and of a user agent, as in src/door/reqlog.ts.
 const MOST_PATH: usize = 200;
 const MOST_AGENT: usize = 200;
@@ -60,6 +60,8 @@ pub struct Room {
 
 #[derive(Drop)]
 pub struct Log {
+    /// Who says how many lines were dropped.
+    who: &'static str,
     path: String,
     room: Room,
     waiting: Mutex<Waiting>,
@@ -77,6 +79,8 @@ struct Waiting {
     lines: usize,
     /// How many were dropped since that was last said.
     dropped: u64,
+    /// Lines were taken, and are on their way to the disk.
+    is_writing: bool,
 }
 
 /// Milliseconds since 1970. None if Linux does not say.
@@ -130,15 +134,22 @@ pub fn entry(request: &Request, status: u16, started: u64, ended: u64, visitor: 
     Json::Obj(members)
 }
 
-/// The address that the proxy in front saw, which it puts last, if there is one. Whoever is before it may have written the others.
-pub fn address_of(request: &Request) -> Option<&str> {
+/// The address of the client behind so many proxies: each puts the one that it saw last. Whoever is before them may have written the others. With fewer than that it is the first, as Express has it, and None is for the address of the connection.
+pub fn address_of(request: &Request, trust: Option<Trust>) -> Option<&str> {
+    let hops = match trust? {
+        Trust::All => u64::MAX,
+        Trust::Hops(n) => n,
+    };
+    let mut found = None;
+    let mut passed: u64 = 0;
     for one in given(request, ADDRESSES)?.rsplit(',') {
         let one = one.trim_matches(' ');
-        if one.len() > 0 {
-            return Some(one);
+        if one.len() > 0 && passed < hops {
+            found = Some(one);
+            passed = passed.saturating_add(1);
         }
     }
-    None
+    found
 }
 
 fn add(members: &mut Vec<(String, Json)>, name: &str, value: Json) {
@@ -167,7 +178,7 @@ fn path_of(request: &Request) -> &str {
     }
 }
 
-/// With `:id` for each segment that is an id, also when it is one only once it is decoded, since Express decodes it before a route reads it.
+/// With `:id` for each segment that is an id, also when it is one only once it is decoded, however often, or in capitals, since whoever reads the log could get the id from it.
 fn redacted(path: &str) -> String {
     let mut out = String::new();
     let mut is_first = true;
@@ -176,22 +187,62 @@ fn redacted(path: &str) -> String {
             out.push('/');
         }
         is_first = false;
-        let is_one = match decode(segment) {
-            Some(decoded) => is_id(decoded.as_str()),
-            None => is_id(segment),
-        };
-        out.push_str(if is_one { ":id" } else { segment });
+        out.push_str(if spells_id(segment) { ":id" } else { segment });
     }
     out
 }
 
-fn is_id(segment: &str) -> bool {
-    for &byte in segment.as_bytes() {
-        if !byte.is_ascii_digit() && !matches!(byte, b'a'..=b'f') {
-            return false;
+fn spells_id(segment: &str) -> bool {
+    // One that can still be decoded after so many rounds is taken for an id.
+    let Some(spelled) = fully_decoded(segment) else { return true; };
+    let mut run: usize = 0;
+    let mut longest: usize = 0;
+    for &byte in spelled.as_bytes() {
+        run = if byte.is_ascii_hexdigit() { run.saturating_add(1) } else { 0 };
+        if run > longest {
+            longest = run;
         }
     }
-    segment.len() >= 32
+    // With an escape in it that could not be decoded, an id beside that is enough.
+    longest >= 32 && (longest == spelled.len() || spelled.contains('%'))
+}
+
+/// The segment, decoded until it stays the same. None if that takes more than `MOST_DECODES` rounds: each costs the whole segment.
+fn fully_decoded(segment: &str) -> Option<String> {
+    let mut decoded = segment.to_string();
+    for _ in 0..MOST_DECODES {
+        let next = match decode(decoded.as_str()) {
+            Some(it) => it,
+            None => each_escape(decoded.as_str()),
+        };
+        if next.as_str() == decoded.as_str() {
+            return Some(decoded);
+        }
+        decoded = next;
+    }
+    None
+}
+
+/// With each escape that is one decoded by itself, to the character with this number, where the whole can't be decoded.
+fn each_escape(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('%') {
+        out.push_str(before);
+        rest = after;
+        match after.as_bytes() {
+            [high, low, ..] => match (nibble(*high), nibble(*low)) {
+                (Some(high), Some(low)) => {
+                    out.push(high.saturating_mul(16).saturating_add(low) as u8 as char);
+                    rest = after.split_at_checked(2).map(|(_, it)| it).unwrap_or("");
+                }
+                _ => out.push('%'),
+            },
+            _ => out.push('%'),
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 // ---- Headers
@@ -215,7 +266,7 @@ fn given<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
     None
 }
 
-fn value(request: &Request, values: &Values, name: &str, is_joined: bool) -> Option<String> {
+pub fn value(request: &Request, values: &Values, name: &str, is_joined: bool) -> Option<String> {
     let mut found: Option<String> = None;
     let mut place: usize = 0;
     for (one, narrow) in &request.headers {
@@ -406,12 +457,13 @@ fn is_forbidden(byte: u8) -> bool {
 // ---- The log
 
 impl Log {
-    /// It opens nothing yet.
-    pub fn new(folder: &str, room: Room) -> Log {
+    /// It opens nothing yet. The old file has `.1` after its name.
+    pub fn new(who: &'static str, folder: &str, name: &str, room: Room) -> Log {
         let mut path = folder.to_string();
-        path.push_str(NAME);
-        let waiting = Waiting { text: with_room(room.bytes), lines: 0, dropped: 0 };
-        Log { path, room, waiting: Mutex::new(waiting), came: Condvar::new(), secret: Mutex::new(None) }
+        path.push('/');
+        path.push_str(name);
+        let waiting = Waiting { text: with_room(room.bytes), lines: 0, dropped: 0, is_writing: false };
+        Log { who, path, room, waiting: Mutex::new(waiting), came: Condvar::new(), secret: Mutex::new(None) }
     }
 
     /// The code of an address for this day. None if there is no secret.
@@ -466,11 +518,13 @@ impl Log {
             }
             mem::swap(&mut waiting.text, &mut text);
             waiting.lines = 0;
+            waiting.is_writing = true;
             drop(waiting);
             let lost = self.write(text.as_slice());
             text.clear();
 
             let mut waiting = self.waiting.lock();
+            waiting.is_writing = false;
             waiting.dropped = waiting.dropped.saturating_add(lost);
             let dropped = waiting.dropped;
             let at = now().unwrap_or(0);
@@ -484,11 +538,18 @@ impl Log {
             waiting.dropped = 0;
             drop(waiting);
             said_at = Some(at);
-            let mut line = "charter-door pages: ".to_string();
+            let mut line = self.who.to_string();
+            line.push_str(": ");
             line.push_str(dropped.to_string().as_str());
             line.push_str(" lines of the request log were dropped\n");
             let _ = write_all(ERRORS, line.as_bytes());
         }
+    }
+
+    /// Whether a line still waits, or is on its way to the disk.
+    pub fn is_behind(&self) -> bool {
+        let waiting = self.waiting.lock();
+        waiting.lines > 0 || waiting.is_writing
     }
 
     /// Writes whole lines, and gives how many could not be.

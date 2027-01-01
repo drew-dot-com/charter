@@ -8,7 +8,7 @@ use std::fs;
 
 use crate::base::framed::{ERRORS, OUTPUT, write_all};
 use crate::base::signer::parse_address;
-use crate::channels::{self, Place};
+use crate::base::x402::channels::{self, Place};
 use crate::config;
 use crate::lease::{State, is_live};
 use crate::records::{Contents, Records};

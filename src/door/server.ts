@@ -256,7 +256,7 @@ export const RENTER_TERMS = {
 } as const;
 
 /** How `GET /v1/door` tells an agent to name a referral. */
-const REFERRAL_HOW =
+export const REFERRAL_HOW =
   'Add "referral": "<0x address on Base>" to POST /v1/rent. That address earns a share of every hour the renter pays for, paid in USDC on Base. Read GET /v1/referrals/<address>.';
 
 /** The lease's free-read budget is spent. */

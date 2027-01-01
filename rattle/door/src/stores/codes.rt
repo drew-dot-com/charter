@@ -1,0 +1,110 @@
+//! The codes by which a renter or a grantee agrees to be named: `optin-codes.jsonl`, as `OptinCodes` in src/door/optin-codes.ts has it. **The file has the hash of each code that the door has shown, and no code**; charter-social reads it. The code itself comes from
+//! the key program, which has the key.
+//!
+//! **A file that can't be read counts as an empty one**, which the start logs. That is TypeScript's rule. Nothing is lost by it: the same code is shown again, and its hash is added a second time.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::sync::Mutex;
+
+use crate::base::json::{self, Json};
+use crate::base::members::{Members, add, name, string};
+use crate::base::sha256::{hex, sha256};
+use crate::base::store;
+use crate::ledger::{look_lines, make_folder, path_of};
+
+pub const OPTIN_CODES: &str = "optin-codes.jsonl";
+
+#[derive(Clone, Copy)]
+pub enum Subject {
+    Lease,
+    Grant,
+}
+
+fn subject_name(it: Subject) -> &'static str {
+    match it {
+        Subject::Lease => "lease",
+        Subject::Grant => "grant",
+    }
+}
+
+#[derive(Drop)]
+pub struct OptinCodes {
+    held: Mutex<Held>,
+}
+
+#[derive(Drop)]
+struct Held {
+    path: String,
+    /// `kind:id` of each that is in the file.
+    served: BTreeMap<String, ()>,
+}
+
+fn key(kind: &str, id: &str) -> String {
+    let mut out = kind.to_string();
+    out.push(':');
+    out.push_str(id);
+    out
+}
+
+/// What charter-social compares a code with that somebody posted.
+pub fn optin_hash(code: &str) -> String {
+    hex(&sha256(code.trim().to_ascii_lowercase().as_bytes()))
+}
+
+impl OptinCodes {
+    /// The codes, and what is to be logged if the file could not be read.
+    #[unconfined]
+    pub fn open(data_dir: &str) -> Result<(OptinCodes, Option<String>), String> {
+        make_folder(data_dir)?;
+        let path = path_of(data_dir, OPTIN_CODES);
+        let mut served: BTreeMap<String, ()> = BTreeMap::new();
+        let mut note = None;
+        match store::load_bytes(path.as_str()) {
+            Ok(Some(bytes)) => {
+                for line in bytes.as_slice().split(|&byte| byte == b'\n') {
+                    if let Some((kind, id)) = subject_in(line) {
+                        let _ = served.insert(key(kind.as_str(), id.as_str()), ());
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(_) => note = Some("optin-codes.jsonl can't be read, and counts as empty".to_string()),
+        }
+        Ok((OptinCodes { held: Mutex::new(Held { path, served }) }, note))
+    }
+
+    /// Whether the hash of this one's code is in the file, so that nothing is to be written when it is shown.
+    pub fn is_served(&self, kind: Subject, id: &str) -> bool {
+        self.held.lock().served.get(key(subject_name(kind), id).as_str()).is_some()
+    }
+
+    /// Adds the hash of a code that is about to be shown, the first time. An error is to be logged, and the code is shown all the same: the next time it is tried again.
+    #[unconfined]
+    pub fn note(&self, kind: Subject, id: &str, code: &str) -> io::Result<()> {
+        let mut held = self.held.lock();
+        let subject = key(subject_name(kind), id);
+        if held.served.get(subject.as_str()).is_some() {
+            return Ok(());
+        }
+        let mut out: Members = Vec::new();
+        add(&mut out, "kind", name(subject_name(kind)));
+        add(&mut out, "id", name(id));
+        add(&mut out, "hash", name(optin_hash(code).as_str()));
+        store::append(held.path.as_str(), &Json::Obj(out))?;
+        let _ = held.served.insert(subject, ());
+        Ok(())
+    }
+}
+
+fn subject_in(line: &[u8]) -> Option<(String, String)> {
+    let Ok(Json::Obj(mut from)) = json::read(line) else { return None; };
+    let kind = string(&mut from, "kind").ok()??;
+    let id = string(&mut from, "id").ok()??;
+    Some((kind, id))
+}
+
+#[unconfined]
+pub fn look(data_dir: &str) -> Result<Option<Members>, String> {
+    look_lines(data_dir, OPTIN_CODES, |line| subject_in(line).is_some())
+}

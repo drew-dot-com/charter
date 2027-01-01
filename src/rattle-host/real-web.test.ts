@@ -1,12 +1,13 @@
 // A whole host with web names on a real Docker: a real home under gVisor, reached through the port that Docker publishes. The first test is what keeps it from everything
 // else on that machine (RealWebTown in real-town.ts), on a stand-in: no Docker, no device, no port.
-import { test } from 'node:test';
+import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, truncateSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { coreRunsHere } from '../door/test-core.js';
+import { aloneWithHomes } from '../rattle-base/serve.js';
 import { diskOf, homeEnv, idOf, identity } from './disks.js';
 import { fakeDocker, realSkip, type Asked, type Reply } from './fake-docker.js';
 import { MIB } from './real-disks.js';
@@ -14,6 +15,10 @@ import { RealWebTown, WEB_PORT } from './real-town.js';
 import { call, up, webHost } from './webs.js';
 
 const skip = coreRunsHere();
+const noWeb = skip || realSkip() || (process.env.CHARTER_REAL_WEB === '1' ? false : 'needs CHARTER_REAL_WEB=1, and the network of the machine');
+
+// The homes of every host are at the same ports, so runs with web servers in them take turns.
+before(async () => { if (!noWeb) await aloneWithHomes(); }, { timeout: 3_100_000 });
 const FOLDER = '/home/tenant/charter-public';
 
 test('a box gets the port of its web server on 127.0.0.1 and no other', { skip }, async (t) => {
@@ -59,7 +64,7 @@ test('a box gets the port of its web server on 127.0.0.1 and no other', { skip }
 });
 
 test('a real home at its web name: its own server, its published files, and a takedown that cuts a download', {
-  skip: skip || realSkip() || (process.env.CHARTER_REAL_WEB === '1' ? false : 'needs CHARTER_REAL_WEB=1, and the network of the machine'), timeout: 240_000,
+  skip: noWeb, timeout: 240_000,
 }, async (t) => {
   const m = await RealWebTown.start(t);
   const { w, port } = await webHost(t, 'ours', ['--test-gib', String(MIB * 2 ** 20)], { CHARTER_DATA_DIR: join(m.dir, 'data'), CHARTER_HOME_DIR: join(m.dir, 'homes'), CHARTER_RUNTIME: 'runsc' }, m);

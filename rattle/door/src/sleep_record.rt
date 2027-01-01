@@ -1,0 +1,211 @@
+//! The door's own record of when a home was surely asleep: src/door/sleep-record.ts, by the same names, with `parseSleep` and `nextWake` of src/sleep.ts. It counts only sleep that an honest host must have given, and nothing after a call whose
+//! answer was lost, until the host says that the home is asleep.
+//!
+//! No contract speaks of any of this: src/rattle-door/sleep.test.ts takes 100,000 histories through both.
+
+use crate::base::json::{Json, get};
+use crate::base::members::{Members, add};
+use crate::lease::Sleeping;
+use crate::offer::safe;
+use crate::offers::amount;
+
+/// How far the clock of a host may run ahead of the door's.
+const WAKE_SLACK_MS: u64 = 60000;
+/// For so long a call whose answer was lost may still reach the host.
+const SETTLE_MS: u64 = 120000;
+const MINUTE_MS: u64 = 60000;
+
+/// What an ask may name: src/sleep.ts.
+const LEAST_AHEAD_MS: u64 = 60000;
+const MOST_AHEAD_MS: u64 = 366 * 86400000;
+const LEAST_EVERY: u64 = 60;
+const MOST_EVERY: u64 = 44640;
+const LEAST_AWAKE: u64 = 5;
+
+/// When a home that is put to sleep wakes: never by itself, once, or again and again. The largest numbers that it takes are far under those that the ledger holds, so each ask that passes can be kept.
+#[derive(Clone, Copy)]
+pub struct Ask {
+    pub wake: Option<u64>,
+    /// Each so many minutes, for so many. Only with `wake`.
+    pub repeats: Option<(u64, u64)>,
+}
+
+/// The ask of a body, or None for one that is none. No body is one that names nothing.
+pub fn parse_sleep(body: Option<&Json>, now: u64) -> Option<Ask> {
+    let Some(body) = body else { return Some(Ask { wake: None, repeats: None }); };
+    let Json::Obj(members) = body else { return None; };
+    // A misspelt name would put the home to sleep with no wake.
+    if members.iter().any(|(name, _)| !matches!(name.as_str(), "wakeAt" | "everyMinutes" | "awakeMinutes")) {
+        return None;
+    }
+    let (every, awake) = (get(body, "everyMinutes"), get(body, "awakeMinutes"));
+    let Some(wake) = get(body, "wakeAt") else {
+        return if every.is_none() && awake.is_none() { Some(Ask { wake: None, repeats: None }) } else { None };
+    };
+    let wake = between(wake, now.saturating_add(LEAST_AHEAD_MS), now.saturating_add(MOST_AHEAD_MS))?;
+    let repeats = match (every, awake) {
+        (None, None) => None,
+        (Some(every), Some(awake)) => {
+            let every = between(every, LEAST_EVERY, MOST_EVERY)?;
+            Some((every, between(awake, LEAST_AWAKE, every.saturating_sub(1))?))
+        }
+        _ => return None,
+    };
+    Some(Ask { wake: Some(wake), repeats })
+}
+
+fn between(v: &Json, least: u64, most: u64) -> Option<u64> {
+    safe(v).filter(|n| *n >= least && *n <= most)
+}
+
+/// The next wake after `now` of a schedule in milliseconds. One that is still ahead is kept.
+fn next_wake(wake: u64, every: Option<u64>, now: u64) -> Option<u64> {
+    if wake > now {
+        return Some(wake);
+    }
+    let every = every?;
+    let gone = now.saturating_sub(wake).checked_div(every)?;
+    Some(wake.saturating_add(gone.saturating_add(1).saturating_mul(every)))
+}
+
+/// The first wake as it is counted: early by what the clocks may differ, and not before the sleep began.
+pub fn counted_wake(it: &Sleeping) -> Option<u64> {
+    let since = it.since?;
+    let early = it.wake?.saturating_sub(WAKE_SLACK_MS);
+    Some(if early < since { since } else { early })
+}
+
+/// How long the sleep being counted has lasted. `floor.rt` has the same sum, with a contract, for the paid time that is shown.
+pub fn stretch_at(it: &Sleeping, now: u64) -> u64 {
+    let Some(since) = it.since else { return 0; };
+    let wake = match counted_wake(it) {
+        Some(wake) if now > wake => wake,
+        _ => return now.saturating_sub(since),
+    };
+    let first = wake.saturating_sub(since);
+    let (Some(every), Some(awake)) = (it.every, it.awake) else { return first; };
+    if awake >= every {
+        return first;
+    }
+    let late = now.saturating_sub(wake);
+    let whole = late.checked_div(every).unwrap_or(0).saturating_mul(every.saturating_sub(awake));
+    first.saturating_add(whole).saturating_add(late.checked_rem(every).unwrap_or(0).saturating_sub(awake))
+}
+
+/// Whether the home is surely asleep now: until its first wake is due.
+pub fn surely_asleep(it: &Option<Sleeping>, now: u64) -> bool {
+    let Some(it) = it else { return false; };
+    match (it.since, counted_wake(it)) {
+        (None, _) => false,
+        (Some(since), None) => now >= since,
+        (Some(since), Some(wake)) => now >= since && now < wake,
+    }
+}
+
+pub fn is_on_schedule(it: &Sleeping) -> bool {
+    it.since.is_some() && it.every.is_some()
+}
+
+/// The record with nothing being counted any more: the home is told to wake, or a call is about to go out.
+pub fn stop_counting(record: &Option<Sleeping>, now: u64) -> Sleeping {
+    let slept = record.as_ref().map_or(0, |it| it.slept.saturating_add(stretch_at(it, now)));
+    Sleeping { slept, since: None, wake: None, every: None, awake: None, unsure: None, other: Vec::new() }
+}
+
+/// Before a call: whatever becomes of its answer, no sleep is counted that the call may have ended.
+pub fn calling(record: &Option<Sleeping>, now: u64) -> Sleeping {
+    let mut out = stop_counting(record, now);
+    out.unsure = Some(now);
+    out
+}
+
+/// A sleep that counts from now on, with its schedule in milliseconds.
+fn count(slept: u64, now: u64, wake: Option<u64>, repeats: Option<(u64, u64)>) -> Sleeping {
+    let (every, awake) = repeats.filter(|_| wake.is_some()).unzip();
+    Sleeping { slept, since: Some(now), wake, every, awake, unsure: None, other: Vec::new() }
+}
+
+fn in_ms(minutes: (u64, u64)) -> (u64, u64) {
+    (minutes.0.saturating_mul(MINUTE_MS), minutes.1.saturating_mul(MINUTE_MS))
+}
+
+/// The schedule that a host names, as far as it is one, in milliseconds.
+fn named(said: &Json) -> (Option<u64>, Option<(u64, u64)>) {
+    (time(said, "wakeAt"), time(said, "everyMinutes").zip(time(said, "awakeMinutes")).map(|it| in_ms(it)))
+}
+
+/// Whether the host names a wake that is due or nearly so: the home may wake at any moment.
+pub fn wake_is_due(said: &Json, now: u64) -> bool {
+    time(said, "wakeAt").is_some_and(|at| at <= now.saturating_add(WAKE_SLACK_MS))
+}
+
+/// The record that a sleep goes by. A home without one that slept before may have a schedule that only its host knows.
+pub fn before_of(before: Option<Sleeping>, is_first: bool, sent: u64) -> Option<Sleeping> {
+    if before.is_none() && !is_first { Some(calling(&None, sent)) } else { before }
+}
+
+/// The host said yes to a sleep, and `said` is the one that it names. `before` is the record before the call, which went out at `sent`. A call that asks for no wake keeps the schedule that the home has.
+pub fn fell_asleep(before: &Option<Sleeping>, sent: u64, now: u64, ask: Ask, said: &Json) -> Sleeping {
+    let slept = stop_counting(before, sent).slept;
+    if ask.wake.is_some() {
+        return count(slept, now, ask.wake, ask.repeats.map(|it| in_ms(it)));
+    }
+    let Some(it) = before else { return count(slept, now, None, None); };
+    if it.unsure.is_none() && surely_asleep(before, now) {
+        return it.clone();
+    }
+    if wake_is_due(said, now) {
+        return if it.unsure.is_none() { it.clone() } else { Sleeping { unsure: it.unsure, ..stop_counting(before, sent) } };
+    }
+    if it.unsure.is_some() {
+        let (wake, repeats) = named(said);
+        return count(slept, now, wake, repeats);
+    }
+    match (it.since, it.wake, it.every, it.awake) {
+        (Some(_), Some(wake), Some(every), Some(awake)) => count(slept, now, next_wake(wake, Some(every), now), Some((every, awake))),
+        _ => count(slept, now, None, None),
+    }
+}
+
+/// What a host that says the home is asleep adds to the record: `readAsleep`. None if nothing changes, which is so while the record is sure, or its last call may still reach the host.
+pub fn read_asleep(record: &Option<Sleeping>, now: u64, said: &Json) -> Option<Sleeping> {
+    if let Some(it) = record {
+        let unsure = it.unsure?;
+        if now < unsure.saturating_add(SETTLE_MS) {
+            return None;
+        }
+    }
+    let wake = time(said, "wakeAt");
+    // One that is due, or is no time, says nothing for sure.
+    if get(said, "wakeAt").is_some() && !wake.is_some_and(|at| at.saturating_sub(WAKE_SLACK_MS) > now) {
+        return None;
+    }
+    let slept = match record {
+        Some(it) => it.slept,
+        None => 0,
+    };
+    let (wake, repeats) = named(said);
+    Some(count(slept, now, wake, repeats))
+}
+
+/// A member that is a time: a whole number over 0.
+fn time(said: &Json, name: &str) -> Option<u64> {
+    let n = safe(get(said, name)?)?;
+    if n > 0 { Some(n) } else { None }
+}
+
+/// Adds the schedule of a home, as a lease shows it, with the next wake after `now`: `recordedSleep`.
+pub fn add_schedule(out: &mut Members, it: &Sleeping, now: u64) {
+    let Some(wake) = it.wake else { return; };
+    let repeats = match (it.every, it.awake) {
+        (Some(every), Some(awake)) => Some((every, awake)),
+        _ => None,
+    };
+    if let Some(next) = next_wake(wake, repeats.map(|(every, _)| every), now) {
+        add(out, "wakeAt", amount(next));
+    }
+    if let Some((every, awake)) = repeats {
+        add(out, "everyMinutes", amount(every.checked_div(MINUTE_MS).unwrap_or(0)));
+        add(out, "awakeMinutes", amount(awake.checked_div(MINUTE_MS).unwrap_or(0)));
+    }
+}

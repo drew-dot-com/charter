@@ -62,7 +62,8 @@ pub fn answer<'a>(files: &'a Files, rattle_page: bool, request: &Request) -> Ans
     given
 }
 
-fn chosen<'a>(files: &'a Files, rattle_page: bool, request: &Request, path: &str, query: Option<&str>) -> Answer<'a> {
+/// The same without what is said of all that is under /v1.
+pub fn chosen<'a>(files: &'a Files, rattle_page: bool, request: &Request, path: &str, query: Option<&str>) -> Answer<'a> {
     let method = request.method.as_str();
     // Also when the rows are hidden.
     if method == "OPTIONS" && is_route(path, CHECKS) {
@@ -116,7 +117,7 @@ fn chosen<'a>(files: &'a Files, rattle_page: bool, request: &Request, path: &str
     not_found()
 }
 
-fn is_under_v1(path: &str) -> bool {
+pub fn is_under_v1(path: &str) -> bool {
     let first = match path.strip_prefix("/") {
         Some(rest) => match rest.split_once('/') {
             Some((first, _)) => first,
@@ -127,7 +128,7 @@ fn is_under_v1(path: &str) -> bool {
     first.eq_ignore_ascii_case("v1")
 }
 
-fn add(headers: &mut Headers, name: &str, value: &str) {
+pub fn add(headers: &mut Headers, name: &str, value: &str) {
     headers.push((name.to_string(), value.to_string()));
 }
 
@@ -406,7 +407,7 @@ fn has_failed(request: &Request, etag: &str, seconds: i64) -> bool {
 }
 
 /// The package `fresh`: whether what the client has is still right. `If-None-Match` goes before the time, and a reload that wants no cache gets it all.
-fn is_fresh(request: &Request, etag: &str, seconds: Option<i64>) -> bool {
+pub fn is_fresh(request: &Request, etag: &str, seconds: Option<i64>) -> bool {
     let tags = value(request, b"if-none-match");
     let since = value(request, b"if-modified-since");
     if tags.is_none() && since.is_none() {

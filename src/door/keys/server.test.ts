@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { decodePaymentSignatureHeader } from '@x402/core/http';
 import { verifyDoorRequest } from '../../door-auth.js';
 import { CAPITAL_FILE } from '../capital.js';
+import { HOSTS_FILE } from '../hosts.js';
 import { optinCodeOf, optinKey } from '../optin-codes.js';
 import { offerFor, PRICE } from '../pay/test-host.js';
 import { PAYOUTS_FILE } from '../referral-payouts.js';
@@ -18,7 +19,8 @@ import { startKeys, type KeyProgram } from './server.js';
 import { ask, doorSide, HOST, KEY, LEASE, PAYER, SWEEP_TO, type DoorSide } from './test-door.js';
 import { privateKeyToAccount } from 'viem/accounts';
 import { CLAIM_KEY } from './test-door.js';
-import type { Next } from './calls.js';
+import { Desk, type Next } from './calls.js';
+import { SendTimeoutError } from '../../errors.js';
 
 const A = `0x${'a1'.repeat(20)}`;
 const B = `0x${'b2'.repeat(20)}`;
@@ -75,8 +77,63 @@ test('a tick is paid through the door, and the books say so', async (t) => {
   assert.deepEqual(kinds, ['send', 'send', 'done']);
   assert.deepEqual(done, { cost: '5000', result: { paidIntervals: 1, paidThrough: 1_800_000_000_000, duplicate: false } });
   const { body } = await ask(d.socket, 'GET', '/v1/books');
-  assert.deepEqual(body, { hosts: [{ hostId: HOST, deposited: '500000', charged: '5000', atRisk: '495000', waiting: false }], lastEvent: 1 });
+  assert.deepEqual(body, { hosts: [{ hostId: HOST, deposited: '500000', charged: '5000', atRisk: '495000', waiting: false }] });
+  assert.deepEqual((await ask(d.socket, 'GET', '/v1/events')).body, { last: 1 });
   assert.deepEqual(d.events().map((e) => [e.n, e.kind, e.host, e.amount]), [[1, 'deposit_signed', HOST, '500000']]);
+});
+
+test('the books have a row for each host with money, a channel or a wait, and for no other', async (t) => {
+  const [waits, dropped, fresh, early, left] = ['c1', 'c2', 'c3', 'c4', 'c5'].map((id) => id.repeat(32)) as [string, string, string, string, string];
+  const d = await side(t, (x) => {
+    Object.assign(x.env, { CHARTER_HOST_CAPITAL_CAP: '600000', CHARTER_PROBE_CAPITAL_CAP: '1' });
+    x.writeHosts([{ hostId: HOST }, { hostId: waits }, { hostId: dropped, state: 'dropped' }, { hostId: fresh, state: 'probing', proven: false }, { hostId: early, state: 'probing', proven: false }]);
+    // It had a channel, and is in no other record any more.
+    mkdirSync(join(x.data, 'host-channels', left), { recursive: true });
+  });
+  const none = { deposited: '0', charged: '0', atRisk: '0' };
+  const hosts = async () => ((await ask(d.socket, 'GET', '/v1/books')).body.hosts as Array<{ hostId: string }>).sort((a, b) => (a.hostId < b.hostId ? -1 : 1));
+  assert.deepEqual(await hosts(), [{ hostId: left, ...none, waiting: false }], 'with room for each proven host');
+  await d.tick({});
+  assert.deepEqual(await hosts(), [{ hostId: HOST, deposited: '500000', charged: '5000', atRisk: '495000', waiting: false }, { hostId: waits, ...none, waiting: true }, { hostId: left, ...none, waiting: false }]);
+  // One that is to be probed is asked for by itself, also if it never passed.
+  for (const [hostId, waiting] of [[HOST, false], [waits, true], [fresh, true]] as const) assert.deepEqual(await ask(d.socket, 'POST', '/v1/waits', { hostId }), { status: 200, body: { waiting } }, hostId);
+  assert.equal((await ask(d.socket, 'POST', '/v1/waits', { hostId: 'x' })).status, 400);
+});
+
+test('the books are as quick with many hosts', { timeout: 60_000 }, async (t) => {
+  const many = Array.from({ length: 5000 }, (_, i) => ({ hostId: i.toString(16).padStart(64, '0'), state: 'probing' as const, proven: false }));
+  const d = await side(t, (x) => x.writeHosts([{ hostId: HOST }, ...many]));
+  await d.tick({});
+  for (const [path, body] of [['/v1/events', { last: 1 }], ['/v1/books', { hosts: [{ hostId: HOST, deposited: '500000', charged: '5000', atRisk: '495000', waiting: false }] }]] as const) {
+    const began = Date.now();
+    assert.deepEqual((await ask(d.socket, 'GET', path)).body, body);
+    assert.ok(Date.now() - began < 1000, `${path}: ${Date.now() - began} ms`);
+  }
+});
+
+test('how far the events are is said also while the records do not read', async (t) => {
+  const d = await side(t);
+  await d.tick({});
+  writeFileSync(join(d.data, HOSTS_FILE), '{');
+  assert.deepEqual(await ask(d.socket, 'GET', '/v1/books'), { status: 503, body: { error: 'facts_unreadable' } });
+  assert.deepEqual(await ask(d.socket, 'GET', '/v1/events'), { status: 200, body: { last: 1 } });
+});
+
+test('a tick that is under way is busy, whatever the records say of it by now', async (t) => {
+  const d = await side(t);
+  const q = { hostId: HOST, leaseId: LEASE, index: 0, price: '5000' };
+  const first = (await d.post('/v1/ticks', q)).body as unknown as Next;
+  assert.ok('send' in first);
+  const busy = { status: 409, body: { error: 'busy' } };
+  d.writeLeases([{ leaseId: LEASE, stopped: true }]);
+  assert.deepEqual(await d.post('/v1/ticks', q), busy);
+  d.writeHosts([]);
+  d.writeLeases([]);
+  assert.deepEqual(await d.post('/v1/ticks', q), busy);
+  // Another tick is judged by the records, as before.
+  assert.deepEqual(await d.post('/v1/ticks', { ...q, index: 1 }), { status: 404, body: { error: 'unknown_host' } });
+  assert.deepEqual((await d.post(`/v1/ticks/${first.send.call}`, { status: 500, body: '{}' })).body, { done: { cost: '0', refused: 'host_error', status: 500 } });
+  assert.deepEqual(await d.post('/v1/ticks', q), { status: 404, body: { error: 'unknown_host' } });
 });
 
 test('an event is on the disk before the payment header leaves', async (t) => {
@@ -149,6 +206,56 @@ test('no report for 70 seconds, a closed socket, and lost: true each count as se
     assert.deepEqual(await d.tick({ index: 1 }), again.done, how);
     assert.equal(d.hostOf(HOST).signed, PRICE, how);
   }
+});
+
+test('a tick that has to begin by a time, and whose turn does not come by then, is refused with nothing signed', async (t) => {
+  const [second, third] = ['2'.repeat(32), '3'.repeat(32)];
+  const d = await side(t, (x) => x.writeLeases([LEASE, second, third].map((leaseId) => ({ leaseId }))));
+  const q = { hostId: HOST, index: 0, price: '5000' };
+  // The first one has its turn, whatever it takes after that.
+  const first = (await d.post('/v1/ticks', { ...q, leaseId: LEASE, beginBy: Date.now() + 300 })).body as unknown as Next;
+  assert.ok('send' in first);
+  const began = Date.now();
+  const refused = { status: 200, body: { done: { cost: '0', refused: 'not_checked' } } };
+  assert.deepEqual(await d.post('/v1/ticks', { ...q, leaseId: second, beginBy: began + 300 }), refused);
+  const took = Date.now() - began;
+  assert.ok(took >= 290 && took < 1500, `${took} ms`);
+  // One that says no time waits, as before.
+  const waits = d.post('/v1/ticks', { ...q, leaseId: third });
+  assert.equal(await Promise.race([waits, new Promise((r) => setTimeout(() => r('waits'), 400))]), 'waits');
+  let a = (await d.post(`/v1/ticks/${first.send.call}`, d.hostOf(HOST).answer(first.send.headers, first.send.body))).body as unknown as Next;
+  assert.ok('send' in a);
+  a = (await d.post(`/v1/ticks/${a.send.call}`, d.hostOf(HOST).answer(a.send.headers, a.send.body))).body as unknown as Next;
+  assert.ok('done' in a && a.done.result);
+  const next = (await waits).body as unknown as Next;
+  assert.ok('send' in next);
+  assert.ok('done' in ((await d.post(`/v1/ticks/${next.send.call}`, { status: 500, body: '{}' })).body as object));
+  assert.equal(d.hostOf(HOST).signed, PRICE, 'one voucher, the first one\'s');
+  // A time that is over, with nobody before it.
+  assert.deepEqual(await d.post('/v1/ticks', { ...q, leaseId: second, beginBy: Date.now() - 1 }), refused);
+  assert.deepEqual(await d.post('/v1/ticks', { ...q, leaseId: second, beginBy: 'soon' }), { status: 400, body: { error: 'bad_request' } });
+  // It was not paid, so it may be, and a time far away is no time that is over.
+  assert.equal((await d.tick({ leaseId: second, beginBy: Date.now() + 2 ** 40 })).cost, '5000');
+});
+
+test('a call that the door has in hand ends with its tick, not with the 70 seconds', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const desk = new Desk({ reportMs: 3000 });
+  let hasEnded = false;
+  const next = await desk.start({ hostId: HOST, url: 'https://a.example', leaseId: LEASE, index: 0, api: {
+    spent: () => 5000n,
+    // On Node 22 the signal of a request that was made of another is lost with the garbage, so the abort may never come. None is given here.
+    tick: async () => {
+      void desk.fetch(`https://a.example/v1/leases/${LEASE}/ticks`, { method: 'POST', body: '{"index":0}' }).catch(() => (hasEnded = true));
+      await new Promise((r) => setTimeout(r, 200));
+      throw new SendTimeoutError();
+    },
+  } });
+  assert.ok(next !== 'busy' && 'send' in next);
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(desk.open, 0);
+  assert.ok(hasEnded, 'what waits for the host\'s answer goes on, and writes down that there was none');
+  assert.deepEqual(await desk.report(next.send.call, { lost: true }), { done: { cost: '5000', refused: 'no_answer' } });
 });
 
 test('a report for another call, a second report, and one after the 70 seconds change nothing', async (t) => {

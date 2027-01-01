@@ -1,0 +1,99 @@
+//! The fixed texts of the API. Their one source is the code of the TypeScript door: scripts/door-texts.ts writes them to a folder when the image is built, and this reads them once, at the start.
+//!
+//! No contract speaks of any of this: src/rattle-door/reads.test.ts compares the answers of both doors.
+
+use std::fs::File;
+use std::io::Read;
+
+use crate::base::json::{self, Json};
+use crate::base::members::{Members, needed, object, string, take};
+use crate::bounties::{Board, read_board};
+use crate::mcp;
+
+/// The longest file.
+const LONGEST: u64 = 1048576;
+
+#[derive(Drop)]
+pub struct Texts {
+    /// /openapi.json, for a door with sleep off and for one with sleep on.
+    plain: OpenApi,
+    sleep: OpenApi,
+    /// What /v1/door says that every host has to keep to.
+    pub home_terms: Json,
+    pub referral_how: String,
+    /// What a 402 says of a tick, and of a rent (terms.rt).
+    pub tick: Needed,
+    pub rent: Needed,
+    /// The bounties, and what is said of all.
+    pub board: Board,
+    /// What `/mcp` says that is the same for each caller.
+    pub mcp: mcp::Texts,
+}
+
+/// What a 402 says beside the URL, the price and who is paid.
+#[derive(Drop)]
+pub struct Needed {
+    pub resource: Json,
+    pub extensions: Json,
+}
+
+/// The document around what a door puts in.
+#[derive(Drop)]
+pub struct OpenApi {
+    /// Up to where the operator's email goes, `,"email":".."`.
+    pub start: String,
+    /// From there to the price.
+    pub middle: String,
+    pub end: String,
+}
+
+impl Texts {
+    pub fn open_api(&self, can_sleep: bool) -> &OpenApi {
+        if can_sleep { &self.sleep } else { &self.plain }
+    }
+}
+
+/// The error says which file is wrong.
+#[unconfined]
+pub fn load(folder: &str) -> Result<Texts, String> {
+    let mut open_api = object(file(folder, "openapi.json")?, "openapi.json")?;
+    let mut terms = object(file(folder, "terms.json")?, "terms.json")?;
+    let mut required = object(file(folder, "required.json")?, "required.json")?;
+    Ok(Texts {
+        plain: pieces(&mut open_api, "plain")?,
+        sleep: pieces(&mut open_api, "sleep")?,
+        home_terms: needed(take(&mut terms, "homeTerms"), "terms.json")?,
+        referral_how: needed(string(&mut terms, "referralHow")?, "terms.json")?,
+        tick: needed_for(&mut required, "tick")?,
+        rent: needed_for(&mut required, "rent")?,
+        board: read_board(file(folder, "bounties.json")?)?,
+        mcp: mcp::read_texts(file(folder, "mcp.json")?)?,
+    })
+}
+
+#[unconfined]
+fn file(folder: &str, name: &str) -> Result<Json, String> {
+    let mut path = folder.to_string();
+    path.push('/');
+    path.push_str(name);
+    let mut bytes: Vec<u8> = Vec::new();
+    let is_read = match File::open(path.as_str()) {
+        Ok(file) => file.take(LONGEST).read_to_end(&mut bytes).is_ok(),
+        Err(_) => false,
+    };
+    match json::read(bytes.as_slice()) {
+        Ok(it) if is_read => Ok(it),
+        _ => Err(name.to_string()),
+    }
+}
+
+fn pieces(from: &mut Members, which: &str) -> Result<OpenApi, String> {
+    let Some(Json::Arr(items)) = take(from, which) else { return Err("openapi.json".to_string()); };
+    let [Json::Str(start), Json::Str(middle), Json::Str(end)] = items.as_slice() else { return Err("openapi.json".to_string()); };
+    Ok(OpenApi { start: start.clone(), middle: middle.clone(), end: end.clone() })
+}
+
+fn needed_for(from: &mut Members, which: &str) -> Result<Needed, String> {
+    let mut it = object(needed(take(from, which), "required.json")?, "required.json")?;
+    Ok(Needed { resource: needed(take(&mut it, "resource"), "required.json")?, extensions: needed(take(&mut it, "extensions"), "required.json")? })
+}

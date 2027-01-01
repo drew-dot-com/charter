@@ -9,6 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileRequestSink, REQUEST_LOG_MAX_BYTES, type RequestEntry } from '../door/reqlog.js';
 import { coreRunsHere, seeded } from '../door/test-core.js';
 import { ask, read, sent, written, type Asked } from './compare.js';
+import { inTime } from './in-time.js';
 import { folder, ran, startDoor, startPages, website, type Limits } from './programs.js';
 
 const skip = coreRunsHere();
@@ -75,10 +76,12 @@ test('the same 300 requests give the same lines in both logs', { skip }, async (
   const agent = (length: number): string => Array.from({ length }, () => String.fromCharCode(pick([() => 0x21 + below(0x5e), () => 0x20, () => 0x09, () => 0x80 + below(0x80)])())).join('');
   const paths = [
     () => pick(['/', '/robots.txt', '/agents', '/agents.html', '/llms.txt', '/fonts', '/nothing', '//a//b', '/v1/rattle-checks', '/%zz', '/%ff', '/a%2fb', '/"quoted"', '/back\\slash']),
-    () => `/v1/leases/${pick([ID, encoded(ID), hex(31), hex(32), hex(48), `${hex(32)}g`, encoded(hex(40)), `${ID}%2f`])}${pick(['', '/', '/ticks', '/output/2'])}`,
-    // The API answers 400 where a segment of its own can't be decoded. An id that is spelled in another way still is not here: Caddy sends nothing of the API to this
-    // program (caddy.test.ts), and what the door hides of those is the door's own rule.
-    () => `/x/${pick([`${hex(31)}%zz`, `%zz${hex(31)}`, `${hex(31)}%ff`])}`,
+    () => `/v1/leases/${pick([ID, encoded(ID), hex(31), hex(32), hex(48), `${hex(32)}g`, ID.toUpperCase(), encoded(hex(40)), `${ID}%2f`])}${pick(['', '/', '/ticks', '/output/2'])}`,
+    // Decoded again and again, up to 25 rounds and past them, an id and not one.
+    () => `/v1/leases/%${'25'.repeat(pick([1, 8, 22, 23, 24, 25, 60]))}61${pick([hex(31), hex(30), 'zz', hex(31).toUpperCase()])}${pick(['', '/ticks'])}`,
+    () => `/v1/leases/${pick(['%25%36%31', '%C3%A9'])}${hex(31)}`,
+    // With an escape that can't be decoded, the others are, and what is left of it does not hide an id beside it. The API answers 400 where a segment of its own can't be decoded.
+    () => `/x/${pick([`${ID}%zz`, `%zz${ID}`, `${ID}%ff`, `%2%35${ID}`, `%%36%31${hex(31)}`, `%61${hex(31)}%zz`, `%61${hex(30)}%zz`, `%zz${hex(31)}`, `%ff${hex(31)}`, `%2561${hex(31).toUpperCase()}%`, `g%zz${ID}g`, `g${ID}%67`, `%e9%zz${ID}`])}`,
     // Cut after an id was taken out, and not before.
     () => `/${'x'.repeat(150 + below(60))}/${pick([ID, encoded(ID), hex(300)])}/${'y'.repeat(below(60))}`,
   ];
@@ -276,7 +279,7 @@ test('a folder that can\'t be written does not change an answer', { skip: skip |
     assert.equal(await many(port, Array.from({ length: 50 }, () => robots())), 50);
     await sleep(100);
     // It says so, and not for each line.
-    assert.match(said(), /^charter-door pages: \d+ lines of the request log were dropped\n$/);
+    await inTime(() => assert.match(said(), /^charter-door pages: \d+ lines of the request log were dropped\n$/));
   }
   assert.deepEqual(readdirSync(dir), []);
 });
@@ -289,10 +292,13 @@ test('a full disk does not change an answer, and leaves no part of a line', { sk
   const ua: [string, string][] = [['User-Agent', 'u'.repeat(200)]];
   for (let i = 0; i < 4; i++) assert.equal(await many(port, Array.from({ length: 100 }, () => robots(ua))), 100);
   await sleep(100);
-  const text = readFileSync(file, 'utf8');
-  assert.ok(text.endsWith('\n') && text.length > 30_000, String(text.length));
+  const text = await inTime(() => {
+    const text = readFileSync(file, 'utf8');
+    assert.ok(text.endsWith('\n') && text.length > 30_000, String(text.length));
+    return text;
+  });
   for (const line of text.split('\n').slice(0, -1)) JSON.parse(line);
-  assert.match(said(), /lines of the request log were dropped/);
+  await inTime(() => assert.match(said(), /lines of the request log were dropped/));
   // With room again it goes on.
   writeFileSync(file, '');
   await ask(`127.0.0.1:${port}`, robots());
@@ -322,6 +328,7 @@ test('nobody waits for a disk that does not answer, and what waits for it is bou
   const reader = createReadStream(join(dir, LOG), 'utf8').on('data', (part) => { text += part; });
   for (let i = 0; i < 100 && !said(); i++) await sleep(20);
   await sleep(100);
+  await inTime(() => assert.equal(said(), `charter-door pages: ${all - (text.split('\n').length - 1)} lines of the request log were dropped\n`));
   // Had nobody opened it to write, its open would wait without end. This ends that.
   closeSync(openSync(join(dir, LOG), 'r+'));
   reader.destroy();

@@ -40,12 +40,13 @@ test('a proved row of charter-core names a kind, a setting and a spec file under
   }
 });
 
-test('a proved row of the host names a file of the host with its contract, and no kind or setting', () => {
+test('a proved row of the host names a file of the host or of its base with its contract, and no kind or setting', () => {
   assert.deepEqual(inHost.map((c) => c.id), ['host-charge', 'host-count', 'host-places']);
   for (const c of inHost) {
     assert.equal(c.kind, undefined, `${c.id} kind`);
     assert.equal(c.setting, undefined, `${c.id} setting`);
-    assert.ok(c.spec?.startsWith('rattle/host/'), `${c.id} spec`);
+    // The host's program is built of both folders.
+    assert.ok(['rattle/host/', 'rattle/base/'].some((folder) => c.spec?.startsWith(folder)), `${c.id} spec`);
     assert.ok(existsSync(new URL(c.spec!, root)), `${c.id}: ${c.spec}`);
   }
 });

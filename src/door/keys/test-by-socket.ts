@@ -47,6 +47,7 @@ function errorOf({ refused, status, cost }: Done, last: Said | undefined, hostId
     case 'unexpected_payment': return Object.assign(new HostError(402, 'unexpected_payment'), { cause: new real.UnexpectedPaymentError() });
     case 'voucher_kept': return Object.assign(new HostError(402, 'unexpected_payment'), { cause: new real.VoucherKeptError() });
     case 'sent_unchecked': return Object.assign(new HostError(402, 'unexpected_payment'), { cause: new SentUncheckedError() });
+    case 'cut_off':
     case 'no_answer': return Object.assign(new SendTimeoutError(), { cost: BigInt(cost) });
     case 'host_error': {
       const said = last && 'status' in last ? last : undefined;

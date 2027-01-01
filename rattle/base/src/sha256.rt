@@ -22,38 +22,78 @@ const START: [u32; 8] = [
 
 /// The digest of the bytes.
 pub fn sha256(bytes: &[u8]) -> [u8; 32] {
-    let mut state = START;
+    let mut it = Digest::new();
+    it.add(bytes);
+    it.end()
+}
+
+/// The digest of bytes that come in parts, of which it keeps no more than one block.
+#[derive(Drop)]
+pub struct Digest {
+    state: [u32; 8],
+    /// Of a block that is not whole yet.
+    rest: Vec<u8>,
+    /// How many came. Nobody has so many that it wraps.
+    length: u64,
+}
+
+impl Digest {
+    pub fn new() -> Digest {
+        Digest { state: START, rest: Vec::new(), length: 0 }
+    }
+
+    pub fn add(&mut self, bytes: &[u8]) {
+        self.length = self.length.wrapping_add(bytes.len() as u64);
+        let mut bytes = bytes;
+        if self.rest.len() > 0 {
+            let Some((first, after)) = bytes.split_at_checked(64usize.saturating_sub(self.rest.len())) else {
+                self.rest.extend_from_slice(bytes);
+                return;
+            };
+            self.rest.extend_from_slice(first);
+            self.state = blocks(self.state, self.rest.as_slice()).0;
+            self.rest.clear();
+            bytes = after;
+        }
+        let (state, after) = blocks(self.state, bytes);
+        self.state = state;
+        self.rest.extend_from_slice(after);
+    }
+
+    pub fn end(self) -> [u8; 32] {
+        // What is left, a one bit, zeros, and the length in bits, which ends a block.
+        let mut last: Vec<u8> = Vec::new();
+        last.extend_from_slice(self.rest.as_slice());
+        last.push(0x80);
+        while last.len() % 64 != 56 {
+            last.push(0);
+        }
+        last.extend_from_slice(&self.length.wrapping_mul(8).to_be_bytes());
+        let [a, b, c, d, e, f, g, h] = blocks(self.state, last.as_slice()).0;
+        let [a0, a1, a2, a3] = a.to_be_bytes();
+        let [b0, b1, b2, b3] = b.to_be_bytes();
+        let [c0, c1, c2, c3] = c.to_be_bytes();
+        let [d0, d1, d2, d3] = d.to_be_bytes();
+        let [e0, e1, e2, e3] = e.to_be_bytes();
+        let [f0, f1, f2, f3] = f.to_be_bytes();
+        let [g0, g1, g2, g3] = g.to_be_bytes();
+        let [h0, h1, h2, h3] = h.to_be_bytes();
+        [
+            a0, a1, a2, a3, b0, b1, b2, b3, c0, c1, c2, c3, d0, d1, d2, d3,
+            e0, e1, e2, e3, f0, f1, f2, f3, g0, g1, g2, g3, h0, h1, h2, h3,
+        ]
+    }
+}
+
+/// The state after all whole blocks of the bytes, and what is left of them.
+fn blocks(state: [u32; 8], bytes: &[u8]) -> ([u32; 8], &[u8]) {
+    let mut state = state;
     let mut rest = bytes;
     while let Some((block, after)) = rest.split_first_chunk::<64>() {
         state = compress(state, block);
         rest = after;
     }
-    // What is left, a one bit, zeros, and the length in bits, which ends a block. No slice is so long that it wraps.
-    let mut last: Vec<u8> = Vec::new();
-    last.extend_from_slice(rest);
-    last.push(0x80);
-    while last.len() % 64 != 56 {
-        last.push(0);
-    }
-    last.extend_from_slice(&(bytes.len() as u64).wrapping_mul(8).to_be_bytes());
-    let mut rest = last.as_slice();
-    while let Some((block, after)) = rest.split_first_chunk::<64>() {
-        state = compress(state, block);
-        rest = after;
-    }
-    let [a, b, c, d, e, f, g, h] = state;
-    let [a0, a1, a2, a3] = a.to_be_bytes();
-    let [b0, b1, b2, b3] = b.to_be_bytes();
-    let [c0, c1, c2, c3] = c.to_be_bytes();
-    let [d0, d1, d2, d3] = d.to_be_bytes();
-    let [e0, e1, e2, e3] = e.to_be_bytes();
-    let [f0, f1, f2, f3] = f.to_be_bytes();
-    let [g0, g1, g2, g3] = g.to_be_bytes();
-    let [h0, h1, h2, h3] = h.to_be_bytes();
-    [
-        a0, a1, a2, a3, b0, b1, b2, b3, c0, c1, c2, c3, d0, d1, d2, d3,
-        e0, e1, e2, e3, f0, f1, f2, f3, g0, g1, g2, g3, h0, h1, h2, h3,
-    ]
+    (state, rest)
 }
 
 /// The state after one more block.

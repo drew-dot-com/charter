@@ -1,0 +1,241 @@
+//! What the door asks of who pays it: the 402 of x402, as `realGate` of src/door/x402.ts has the library write it. The words of it are in the texts of the API (texts.rt), and here are the price, who is paid, and the lease.
+//!
+//! No contract speaks of it: src/rattle-door/terms.test.ts compares it with the library's, byte for byte.
+
+use crate::base::base64;
+use crate::base::http::server::Answer;
+use crate::base::json::{self, Json, get};
+use crate::base::members::{Members, add};
+use crate::base::signer::{Address, checksummed};
+use crate::base::x402::payment::{MAX_TIMEOUT, NETWORK, Payment, Terms, USDC, agrees, number, requirements, text};
+use crate::exact::Exact;
+use crate::texts::{Needed, Texts};
+
+/// What is paid for.
+#[derive(Clone, Copy)]
+pub enum Route<'a> {
+    /// `/v1/leases/:id/ticks`. The path as it came, with no query.
+    Tick(&'a str),
+    /// `/v1/rent`.
+    Rent,
+}
+
+/// Who is paid, and how.
+#[derive(Clone, Copy)]
+pub struct Payee<'a> {
+    /// The door's address, as it is to be written.
+    pub pay_to: &'a str,
+    /// Who may collect from a channel.
+    pub claim: Address,
+    /// Whether the facilitator takes `batch-settlement`. If not, only `exact` is offered.
+    pub has_batch: bool,
+}
+
+/// What one request has to be paid with.
+#[derive(Drop)]
+pub struct Offered {
+    resource: Json,
+    extensions: Json,
+    /// The entry of `accepts` for `exact`.
+    pub exact: Json,
+    /// For a payment on a channel. None if that is not offered.
+    pub channel: Option<Terms>,
+    is_exact_first: bool,
+}
+
+/// `url` is the whole URL of the request. None for a price of 0, or if `pay_to` is no address.
+pub fn offered(texts: &Texts, route: Route, payee: Payee, price: u64, url: &str) -> Option<Offered> {
+    let terms = Terms::new(None, payee.pay_to, payee.claim, price)?;
+    let (needed, extensions, is_exact_first) = match route {
+        Route::Tick(path) => {
+            let mut params: Members = Vec::new();
+            if let Some(id) = lease_in(path) {
+                add(&mut params, "id", Json::Str(id.to_string()));
+            }
+            // The library writes what the path has in its place.
+            (&texts.tick, with(&texts.tick.extensions, &["bazaar", "info", "input", "pathParams"], &Json::Obj(params)), false)
+        }
+        // A rent is one call, so a deposit would be too much for one who wants an hour, and Coinbase's catalog takes only what has `exact` first.
+        Route::Rent => (&texts.rent, texts.rent.extensions.clone(), true),
+    };
+    Some(Offered { resource: resource(needed, url), extensions, exact: exact(payee.pay_to, price), channel: if payee.has_batch { Some(terms) } else { None }, is_exact_first })
+}
+
+/// The id in `/v1/leases/<id>/ticks`, if the path is written just so.
+fn lease_in(path: &str) -> Option<&str> {
+    let id = path.strip_prefix("/v1/leases/")?.strip_suffix("/ticks")?;
+    if id.len() == 0 || id.contains('/') { None } else { Some(id) }
+}
+
+fn resource(needed: &Needed, url: &str) -> Json {
+    let mut out: Members = Vec::new();
+    add(&mut out, "url", Json::Str(url.to_string()));
+    if let Json::Obj(members) = &needed.resource {
+        for (name, value) in members {
+            add(&mut out, name.as_str(), value.clone());
+        }
+    }
+    Json::Obj(out)
+}
+
+fn exact(pay_to: &str, price: u64) -> Json {
+    let mut extra: Members = Vec::new();
+    add(&mut extra, "name", Json::Str("USD Coin".to_string()));
+    add(&mut extra, "version", Json::Str("2".to_string()));
+    let mut out: Members = Vec::new();
+    add(&mut out, "scheme", Json::Str("exact".to_string()));
+    add(&mut out, "network", Json::Str(NETWORK.to_string()));
+    add(&mut out, "amount", Json::Str(price.to_string()));
+    add(&mut out, "asset", Json::Str(checksummed(&USDC)));
+    add(&mut out, "payTo", Json::Str(pay_to.to_string()));
+    add(&mut out, "maxTimeoutSeconds", number(MAX_TIMEOUT));
+    add(&mut out, "extra", Json::Obj(extra));
+    Json::Obj(out)
+}
+
+/// The same value with another one at this place, which has to be there.
+fn with(v: &Json, place: &[&str], new: &Json) -> Json {
+    let Some((&first, rest)) = place.split_first() else { return new.clone(); };
+    let Json::Obj(members) = v else { return v.clone(); };
+    let mut out: Members = Vec::new();
+    for (name, value) in members {
+        add(&mut out, name.as_str(), if name.as_str() == first { with(value, rest, new) } else { value.clone() });
+    }
+    Json::Obj(out)
+}
+
+impl Offered {
+    /// What `PAYMENT-REQUIRED` says. `error` is why the payment was not taken, or `Payment required` if there was none.
+    pub fn required(&self, error: &str) -> Json {
+        let mut accepts: Vec<Json> = Vec::new();
+        accepts.push(self.exact.clone());
+        if let Some(terms) = &self.channel {
+            accepts.insert(if self.is_exact_first { 1 } else { 0 }, requirements(terms));
+        }
+        let mut out: Members = Vec::new();
+        add(&mut out, "x402Version", number(2));
+        add(&mut out, "error", Json::Str(error.to_string()));
+        add(&mut out, "resource", self.resource.clone());
+        add(&mut out, "accepts", Json::Arr(accepts));
+        add(&mut out, "extensions", self.extensions.clone());
+        Json::Obj(out)
+    }
+
+    /// The 402 with it.
+    pub fn answer(&self, error: &str) -> Answer {
+        self.answer_with(error, None)
+    }
+
+    /// The 402, with what the door has of the renter's channel if that is given: its state and its last voucher. The library adds the two to `extra` of the entry for channels.
+    pub fn answer_with(&self, error: &str, states: Option<(Json, Json)>) -> Answer {
+        let mut required = self.required(error);
+        if let (Some((state, voucher)), Json::Obj(members)) = (states, &mut required) {
+            for (name, value) in members.as_mut_slice() {
+                if name.as_str() == "accepts" && let Json::Arr(entries) = value {
+                    for entry in entries.as_mut_slice() {
+                        if text(entry, "scheme") != Some("exact") {
+                            add_states(entry, &state, &voucher);
+                        }
+                    }
+                }
+            }
+        }
+        let mut text: Vec<u8> = Vec::new();
+        json::write(&required, &mut text);
+        let mut answer = Answer::json(402, &Json::Obj(Vec::new()));
+        answer.headers.push(("PAYMENT-REQUIRED".to_string(), base64::encode(text.as_slice())));
+        answer.headers.push(("Cache-Control".to_string(), "no-store".to_string()));
+        answer
+    }
+
+    /// Why a payment is not one for this, as `error` of the 402, before anybody is asked: it accepts something else, or it changed what the door said beside it. None if it is.
+    pub fn refuses_exact(&self, payment: &Exact) -> Option<&'static str> {
+        self.refuses(&payment.whole, Some(&self.exact))
+    }
+
+    /// The same of one on a channel. What it pays there is for `judge`.
+    pub fn refuses_channel(&self, payment: &Payment) -> Option<&'static str> {
+        let wanted = self.channel.as_ref().map(|it| requirements(it));
+        self.refuses(&payment.whole, wanted.as_ref())
+    }
+
+    fn refuses(&self, whole: &Json, wanted: Option<&Json>) -> Option<&'static str> {
+        let is_for_this = match (get(whole, "accepted"), wanted) {
+            (Some(accepted), Some(wanted)) => agrees(accepted, wanted),
+            _ => false,
+        };
+        if !is_for_this {
+            return Some("No matching payment requirements");
+        }
+        if is_echo(get(whole, "extensions"), &self.extensions) { None } else { Some("extension_echo_mismatch") }
+    }
+}
+
+fn add_states(entry: &mut Json, state: &Json, voucher: &Json) {
+    let Json::Obj(members) = entry else { return; };
+    for (name, value) in members.as_mut_slice() {
+        if name.as_str() == "extra" && let Json::Obj(extra) = value {
+            add(extra, "channelState", state.clone());
+            add(extra, "voucherState", voucher.clone());
+        }
+    }
+}
+
+/// `validateExtensions` of the library: a client may leave them out, or say one that is not known. Of each that it repeats, `info` has all that the door said.
+fn is_echo(given: Option<&Json>, ours: &Json) -> bool {
+    let Some(Json::Obj(given)) = given else { return true; };
+    for (name, echoed) in given {
+        if let Some(it) = get(ours, name.as_str()) && !has_all(info(echoed), info(it)) {
+            return false;
+        }
+    }
+    true
+}
+
+fn info(it: &Json) -> &Json {
+    get(it, "info").unwrap_or(it)
+}
+
+/// Whether each member of what is wanted is there, and the same.
+fn has_all(v: &Json, wanted: &Json) -> bool {
+    let Json::Obj(members) = wanted else { return is_same(v, wanted); };
+    for (name, value) in members {
+        if !get(v, name.as_str()).is_some_and(|it| has_all(it, value)) {
+            return false;
+        }
+    }
+    matches!(v, Json::Obj(_))
+}
+
+/// Two values that JSON writes the same, but for the order of members.
+fn is_same(a: &Json, b: &Json) -> bool {
+    match (a, b) {
+        (Json::Null, Json::Null) => true,
+        (Json::Bool(a), Json::Bool(b)) => *a == *b,
+        (Json::Int(a), Json::Int(b)) => *a == *b,
+        (Json::Str(a), Json::Str(b)) | (Json::Raw(a), Json::Raw(b)) => a.as_str() == b.as_str(),
+        (Json::Arr(a), Json::Arr(b)) => {
+            if a.len() != b.len() {
+                return false;
+            }
+            for (a, b) in a.iter().zip(b.iter()) {
+                if !is_same(a, b) {
+                    return false;
+                }
+            }
+            true
+        }
+        (Json::Obj(a), Json::Obj(members)) => {
+            if a.len() != members.len() {
+                return false;
+            }
+            for (name, value) in a {
+                if !get(b, name.as_str()).is_some_and(|it| is_same(value, it)) {
+                    return false;
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}

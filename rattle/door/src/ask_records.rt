@@ -1,0 +1,524 @@
+//! The questions of `charter-door ask` about the settings (config.rt) and the records.
+
+use std::io::ErrorKind;
+use std::thread;
+use std::time::Instant;
+
+use crate::address::host_url;
+use crate::ask::SHAPE;
+use crate::ask_stores::{self, Stores};
+use crate::base::json::Json;
+use crate::base::members::{Members, add, number};
+use crate::base::whole::Unsaved;
+use crate::config::{self, Config, Mode, Recurring, Trust};
+use crate::base::sha256::sha256;
+use crate::lease::{self, LossKind, Sleeping};
+use crate::ledger::{self, Ledger, NewLease, NoLease, key_of};
+use crate::offer::{self, Form};
+use crate::offers::ranked;
+use crate::paid_time::Record;
+use crate::registry::{self, NoHost, Registry, state_name};
+use crate::sleep_record::{self as sleep, add_schedule};
+
+pub fn text(it: &str) -> Json {
+    Json::Str(it.to_string())
+}
+
+/// A number, as text: an amount may be over 2^53.
+pub fn amount(n: u64) -> Json {
+    Json::Str(n.to_string())
+}
+
+fn maybe(it: &Option<String>) -> Json {
+    match it {
+        Some(it) => text(it.as_str()),
+        None => Json::Null,
+    }
+}
+
+fn texts(list: &[String]) -> Json {
+    let mut out: Vec<Json> = Vec::new();
+    for it in list {
+        out.push(text(it.as_str()));
+    }
+    Json::Arr(out)
+}
+
+/// What becomes of the records of homes that sleep and wake, for `[[step, ..], ..]`, a list of steps for each home, which has no record before the first. For each step the record while the call is out, and after it, and what is read of that at the time of the step.
+pub fn histories(items: &[Json]) -> Result<Json, String> {
+    let mut out: Vec<Json> = Vec::new();
+    for item in items {
+        let Json::Arr(steps) = item else { return Err(SHAPE.to_string()); };
+        let mut record: Option<Sleeping> = None;
+        let mut seen: Vec<Json> = Vec::new();
+        for step in steps {
+            let Json::Arr(step) = step else { return Err(SHAPE.to_string()); };
+            let (out_now, now, said) = slept(&mut record, step.as_slice())?;
+            let mut schedule: Members = Vec::new();
+            if let Some(it) = &record {
+                add_schedule(&mut schedule, it, now);
+            }
+            seen.push(Json::Arr(vec![
+                of_record(&out_now), of_record(&record),
+                amount(record.as_ref().map_or(0, |it| sleep::stretch_at(it, now))),
+                // `floor.rt` has the same formula with its contract.
+                Json::Bool(record.as_ref().is_none_or(|it| Record::counts(it, now, sleep::stretch_at(it, now)))),
+                Json::Bool(sleep::surely_asleep(&record, now)),
+                Json::Bool(record.as_ref().is_some_and(|it| sleep::is_on_schedule(it))),
+                Json::Bool(sleep::wake_is_due(said, now)),
+                Json::Obj(schedule),
+            ]));
+        }
+        out.push(Json::Arr(seen));
+    }
+    Ok(Json::Arr(out))
+}
+
+fn of_record(it: &Option<Sleeping>) -> Json {
+    it.as_ref().and_then(|it| lease::sleeping_json(it)).unwrap_or(Json::Null)
+}
+
+/// One step: `["sleep", sent, now, whether it is the first, the body, what the host says, "yes", "no" or "lost"]`, `["wake", sent, now, "yes", "no" or "lost"]` or `["read", now, what the host says]`. It gives the record while the call was out.
+fn slept<'a>(record: &mut Option<Sleeping>, step: &'a [Json]) -> Result<(Option<Sleeping>, u64, &'a Json), String> {
+    let before = record.clone();
+    match step {
+        [Json::Str(kind), sent, now, Json::Bool(is_first), body, said, Json::Str(how)] if kind.as_str() == "sleep" => {
+            let (sent, now) = (n(sent)?, n(now)?);
+            let Some(ask) = sleep::parse_sleep(Some(body), sent) else { return Ok((None, now, said)); };
+            let calling = Some(sleep::calling(&before, sent));
+            *record = match how.as_str() {
+                "yes" => Some(sleep::fell_asleep(&sleep::before_of(before, *is_first, sent), sent, now, ask, said).kept()),
+                "no" => before,
+                _ => calling.clone(),
+            };
+            Ok((calling, now, said))
+        }
+        [Json::Str(kind), sent, now, Json::Str(how)] if kind.as_str() == "wake" => {
+            let (sent, now) = (n(sent)?, n(now)?);
+            let calling = Some(sleep::calling(&before, sent));
+            *record = match how.as_str() {
+                "yes" => Some(sleep::stop_counting(&before, sent)),
+                "no" => before,
+                _ => calling.clone(),
+            };
+            Ok((calling, now, &Json::Null))
+        }
+        [Json::Str(kind), now, said] if kind.as_str() == "read" => {
+            let now = n(now)?;
+            if let Some(next) = sleep::read_asleep(record, now, said) {
+                *record = Some(next.kept());
+            }
+            Ok((None, now, said))
+        }
+        _ => Err(SHAPE.to_string()),
+    }
+}
+
+/// The settings that some variables say, for `[[name, value], ..]`. The refusal is what is wrong with them.
+pub fn settings(items: &[Json]) -> Result<Json, String> {
+    let mut env: Vec<(String, String)> = Vec::new();
+    for item in items {
+        let Json::Arr(pair) = item else { return Err(SHAPE.to_string()); };
+        let [Json::Str(name), Json::Str(value)] = pair.as_slice() else { return Err(SHAPE.to_string()); };
+        env.push((name.clone(), value.clone()));
+    }
+    Ok(shown(&config::read(env.as_slice())?))
+}
+
+fn shown(c: &Config) -> Json {
+    let mut out: Members = Vec::new();
+    add(&mut out, "port", Json::Int(c.port as i64));
+    add(&mut out, "host", text(c.host.as_str()));
+    add(&mut out, "dataDir", text(c.data_dir.as_str()));
+    add(&mut out, "trust", match c.trust {
+        None => Json::Null,
+        Some(Trust::All) => Json::Bool(true),
+        Some(Trust::Hops(n)) => amount(n),
+    });
+    let f = &c.funding;
+    add(&mut out, "largeHosts", texts(f.large_hosts.as_slice()));
+    add(&mut out, "probesPerDay", amount(f.probes_per_day));
+    add(&mut out, "probeMaxTick", amount(f.probe_max_tick));
+    add(&mut out, "probeDeposit", amount(f.probe_deposit));
+    add(&mut out, "probeCap", amount(f.probe_cap));
+    add(&mut out, "hostDeposit", amount(f.host_deposit));
+    add(&mut out, "hostCap", amount(f.host_cap));
+    add(&mut out, "own", amount(f.own.len() as u64));
+    add(&mut out, "doorFee", amount(f.door_fee));
+    add(&mut out, "hostDailyLoss", amount(f.host_daily_loss));
+    add(&mut out, "depositTimeoutDailyCap", amount(f.deposit_timeout_daily_cap));
+    add(&mut out, "bountiesOpenAt", match c.bounties_open_at {
+        Some(at) => amount(at),
+        None => Json::Null,
+    });
+    let mut starts: Vec<Json> = Vec::new();
+    for (which, start) in c.recurring.as_slice() {
+        let mut pair: Vec<Json> = Vec::new();
+        pair.push(text(match which {
+            Recurring::NetworkWeek => "network-week",
+            Recurring::WeeklyFault => "weekly-fault",
+        }));
+        pair.push(amount(*start));
+        starts.push(Json::Arr(pair));
+    }
+    add(&mut out, "recurring", Json::Arr(starts));
+    add(&mut out, "firstParty", texts(c.first_party.as_slice()));
+    add(&mut out, "fundTokenFile", maybe(&c.fund_token_file));
+    add(&mut out, "allowTokenFile", maybe(&c.allow_token_file));
+    add(&mut out, "fundAddress", maybe(&c.fund_address));
+    add(&mut out, "allowAddress", maybe(&c.allow_address));
+    add(&mut out, "allowPageUrl", maybe(&c.allow_page_url));
+    add(&mut out, "bps", amount(c.referral.bps as u64));
+    add(&mut out, "minPayout", amount(c.referral.min_payout));
+    add(&mut out, "dailyCap", amount(c.referral.daily_cap));
+    add(&mut out, "keep", amount(c.referral.keep));
+    add(&mut out, "referralHosts", texts(c.referral.hosts.as_slice()));
+    add(&mut out, "socialHandle", maybe(&c.social_handle));
+    let mut modes: Vec<Json> = Vec::new();
+    for mode in [c.core.tick, c.core.ranges, c.core.deposit, c.core.timeout, c.core.referral, c.core.sweep, c.core.capital, c.core.floor] {
+        modes.push(text(match mode {
+            Mode::Off => "off",
+            Mode::Shadow => "shadow",
+            Mode::On => "on",
+        }));
+    }
+    add(&mut out, "core", Json::Arr(modes));
+    add(&mut out, "hasCoinbase", Json::Bool(c.has_coinbase));
+    add(&mut out, "facilitatorUrl", text(c.facilitator_url.as_str()));
+    add(&mut out, "rpcUrl", text(c.rpc_url.as_str()));
+    add(&mut out, "canSleep", Json::Bool(c.can_sleep));
+    add(&mut out, "contactEmail", maybe(&c.contact_email));
+    add(&mut out, "hasRequestLog", Json::Bool(c.has_request_log));
+    add(&mut out, "hasRattlePage", Json::Bool(c.has_rattle_page));
+    add(&mut out, "keysSocket", text(c.keys_socket.as_str()));
+    add(&mut out, "sweepTo", text(c.sweep_to.as_str()));
+    add(&mut out, "sweepKeep", amount(c.sweep_keep));
+    Json::Obj(out)
+}
+
+// ---- The records
+
+/// The stores of one data folder, which stay open from one question to the next.
+#[derive(Drop)]
+pub struct Books {
+    ledger: Ledger,
+    registry: Registry,
+    stores: Stores,
+}
+
+impl Books {
+    pub fn ledger(&self) -> &Ledger {
+        &self.ledger
+    }
+
+    pub fn registry(&self) -> &Registry {
+        &self.registry
+    }
+}
+
+/// Opens them, for `[folder, how many payments are kept, now]`, and gives what a start would log. The refusal is what a start would say.
+#[unconfined]
+pub fn open(items: &[Json]) -> Result<(Books, Json), String> {
+    let [Json::Str(dir), Json::Int(most), now] = items else { return Err(SHAPE.to_string()); };
+    let Ok(most) = usize::try_from(*most) else { return Err(SHAPE.to_string()); };
+    let (ledger, mut notes) = Ledger::open(dir.as_str(), most, n(now)?)?;
+    let registry = Registry::open(dir.as_str())?;
+    let (stores, note) = ask_stores::open(dir.as_str())?;
+    if let Some(note) = note {
+        notes.push(note);
+    }
+    Ok((Books { ledger, registry, stores }, texts(notes.as_slice())))
+}
+
+/// `l`: some steps in one change of the ledger, `[[name, ..], ..]`, and what each gave. `q`: one question about it, `[name, ..]`. `G` and `g`: the same for the registry. `T` and `t`: the same for the other stores (ask_stores.rt). `x`: `["tickTx", ..]`, `["ticksSettledIn", ..]` or `["alertLength"]`. `M`: the same hour booked by many
+/// threads at once, `[threads, times, lease, null]`, or with a time in place of the null an hour with its payment and a loss of 1, and how long it took in microseconds.
+#[unconfined]
+pub fn asked(operation: u8, items: &[Json], books: &Books) -> Result<Json, String> {
+    match operation {
+        b'l' => given(books.ledger.change(|c| each(items, |step| in_ledger(c, step)))),
+        b'q' => books.ledger.with(|c| of_ledger(c, items)),
+        b'G' => given(books.registry.change(|c| each(items, |step| in_registry(c, step)))),
+        b'g' => books.registry.with(|c| of_registry(c, items)),
+        b'R' => ranks(items, books),
+        b'T' => ask_stores::change(items, &books.stores),
+        b't' => ask_stores::asked(items, &books.stores),
+        b'x' => match items {
+            [Json::Str(name)] if name.as_str() == "alertLength" => Ok(match books.ledger.alert_length() {
+                Some(length) => amount(length as u64),
+                None => Json::Null,
+            }),
+            [Json::Str(name), id, tx, at] if name.as_str() == "tickTx" => {
+                books.ledger.tick_tx(s(id)?, s(tx)?, n(at)?);
+                Ok(Json::Null)
+            }
+            [Json::Str(name), id, from, to] if name.as_str() == "ticksSettledIn" => match books.ledger.ticks_settled_in(s(id)?, n(from)?, n(to)?) {
+                Some(it) => Ok(amount(it)),
+                None => Err("Unread".to_string()),
+            },
+            _ => Err(SHAPE.to_string()),
+        },
+        _ => at_once(items, books),
+    }
+}
+
+/// The ids of these offers in the order in which the door picks them, for `[[offer as the registry has it, ..], [host that waits, ..], is it for a home]`.
+#[unconfined]
+fn ranks(items: &[Json], books: &Books) -> Result<Json, String> {
+    let [Json::Arr(offers), Json::Arr(hosts), Json::Bool(is_home)] = items else { return Err(SHAPE.to_string()); };
+    let mut list: Vec<offer::Offer> = Vec::new();
+    for it in offers {
+        list.push(offer::read(it.clone(), Form::Registry)?);
+    }
+    let mut waiting: Vec<String> = Vec::new();
+    for it in hosts {
+        waiting.push(s(it)?.to_string());
+    }
+    let mut out: Vec<Json> = Vec::new();
+    for it in ranked(list.as_slice(), &books.registry, waiting.as_slice(), *is_home) {
+        let mut id = it.host_id;
+        id.push(':');
+        id.push_str(it.id.as_str());
+        out.push(Json::Str(id));
+    }
+    Ok(Json::Arr(out))
+}
+
+pub fn each<F: FnMut(&[Json]) -> Result<Json, String> + Unconditional + Drop>(items: &[Json], mut how: F) -> Result<Json, String> {
+    let mut out: Vec<Json> = Vec::new();
+    for item in items {
+        let Json::Arr(step) = item else { return Err(SHAPE.to_string()); };
+        out.push(how(step.as_slice())?);
+    }
+    Ok(Json::Arr(out))
+}
+
+pub fn given(it: Result<Json, Unsaved<String>>) -> Result<Json, String> {
+    match it {
+        Ok(v) => Ok(v),
+        Err(Unsaved::Declined(why)) => Err(why),
+        Err(Unsaved::Unwritten(error)) => Err(match error.kind() {
+            ErrorKind::StorageFull => "Unwritten StorageFull",
+            ErrorKind::PermissionDenied => "Unwritten PermissionDenied",
+            ErrorKind::IsADirectory => "Unwritten IsADirectory",
+            ErrorKind::InvalidInput => "Unwritten InvalidInput",
+            // A part of a line fitted on the disk.
+            ErrorKind::WriteZero => "Unwritten WriteZero",
+            _ => "Unwritten",
+        }.to_string()),
+    }
+}
+
+fn no_lease<T: Drop>(it: Result<T, NoLease>) -> Result<T, String> {
+    it.map_err(|_| "NoLease".to_string())
+}
+
+fn no_host<T: Drop>(it: Result<T, NoHost>) -> Result<T, String> {
+    it.map_err(|_| "NoHost".to_string())
+}
+
+/// A number of a question: a JSON number, or one in a text if it may be large.
+pub fn n(v: &Json) -> Result<u64, String> {
+    let it = match v {
+        Json::Int(n) => u64::try_from(*n).ok(),
+        Json::Str(it) => config::digits(it.as_str()),
+        _ => None,
+    };
+    it.ok_or(SHAPE.to_string())
+}
+
+pub fn maybe_n(v: &Json) -> Result<Option<u64>, String> {
+    match v {
+        Json::Null => Ok(None),
+        _ => Ok(Some(n(v)?)),
+    }
+}
+
+pub fn s(v: &Json) -> Result<&str, String> {
+    match v {
+        Json::Str(it) => Ok(it.as_str()),
+        _ => Err(SHAPE.to_string()),
+    }
+}
+
+pub fn maybe_s(v: &Json) -> Result<Option<&str>, String> {
+    match v {
+        Json::Null => Ok(None),
+        _ => Ok(Some(s(v)?)),
+    }
+}
+
+pub fn own(it: Option<&str>) -> Option<String> {
+    it.map(|it| it.to_string())
+}
+
+fn in_ledger(c: &mut ledger::Contents, step: &[Json]) -> Result<Json, String> {
+    let [Json::Str(name), args @ ..] = step else { return Err(SHAPE.to_string()); };
+    match (name.as_str(), args) {
+        ("open", [id, offer_id, at, offer, fee, home, image, referral]) => c.open(NewLease {
+            lease_id: s(id)?.to_string(),
+            offer_id: s(offer_id)?.to_string(),
+            created_at: n(at)?,
+            offer: offer::read(offer.clone(), Form::Ledger)?,
+            fee: maybe_n(fee)?,
+            home_id: own(maybe_s(home)?),
+            image: own(maybe_s(image)?),
+            referral: own(maybe_s(referral)?),
+        }),
+        ("hostTick", [id, at, until]) => no_lease(c.host_tick(s(id)?, n(at)?, maybe_n(until)?))?,
+        ("renterTick", [id, payer]) => no_lease(c.renter_tick(s(id)?, maybe_s(payer)?))?,
+        ("outcome", [id, word]) => return Ok(Json::Bool(no_lease(c.outcome(s(id)?, lease::outcome_of(s(word)?).ok_or(SHAPE.to_string())?))?)),
+        ("loss", [id, amount, kind, at, payer]) => no_lease(c.loss(s(id)?, n(amount)?, lease::kind_of(s(kind)?).ok_or(SHAPE.to_string())?, n(at)?, maybe_s(payer)?))?,
+        ("addUnpaid", [amount, at]) => c.add_unpaid(n(amount)?, n(at)?),
+        ("depositSigned", [host]) => c.deposit_signed(s(host)?),
+        ("depositLapsed", [host, at]) => c.deposit_lapsed(s(host)?, n(at)?),
+        ("countDepositTimeout", [host, at]) => return Ok(amount(c.count_deposit_timeout(s(host)?, n(at)?))),
+        ("hostClaimed", [host, amount, at, event, now]) => c.host_claimed(s(host)?, n(amount)?, n(at)?, maybe_n(event)?, n(now)?),
+        ("read", [id]) => no_lease(c.host_read(s(id)?))?,
+        ("addPayment", [key]) => return Ok(Json::Bool(c.add_payment(key_of(s(key)?.as_bytes()).ok_or(SHAPE.to_string())?))),
+        ("stop", [id]) => no_lease(c.stop(s(id)?))?,
+        ("markSlept", [id]) => return Ok(Json::Bool(no_lease(c.mark_slept(s(id)?))?)),
+        ("unmarkSlept", [id]) => no_lease(c.unmark_slept(s(id)?))?,
+        ("setSleeping", [id, Json::Null]) => no_lease(c.set_sleeping(s(id)?, None))?,
+        ("setSleeping", [id, it]) => no_lease(c.set_sleeping(s(id)?, Some(lease::read_sleeping(it.clone())?)))?,
+        // With another period, which may be over what a file holds.
+        ("setSleeping", [id, it, every]) => {
+            let mut it = lease::read_sleeping(it.clone())?;
+            it.every = Some(n(every)?);
+            no_lease(c.set_sleeping(s(id)?, Some(it)))?;
+        }
+        ("decline", []) => return Err("declined".to_string()),
+        _ => return Err(SHAPE.to_string()),
+    }
+    Ok(Json::Null)
+}
+
+fn of_ledger(c: &ledger::Contents, question: &[Json]) -> Result<Json, String> {
+    let [Json::Str(name), args @ ..] = question else { return Err(SHAPE.to_string()); };
+    Ok(match (name.as_str(), args) {
+        ("get", [id]) => match c.lease(s(id)?) {
+            Some(l) => lease::json(l).unwrap_or(Json::Null),
+            None => Json::Null,
+        },
+        ("all", []) => {
+            let mut out: Vec<Json> = Vec::new();
+            for l in c.leases() {
+                out.push(lease::json(l).unwrap_or(Json::Null));
+            }
+            Json::Arr(out)
+        }
+        ("homeHasPaidHour", [home]) => Json::Bool(c.home_has_paid_hour(s(home)?)),
+        ("hasPayment", [key]) => Json::Bool(c.has_payment(&key_of(s(key)?.as_bytes()).ok_or(SHAPE.to_string())?)),
+        ("payerHasLoss", [payer, now]) => Json::Bool(c.is_blocked(s(payer)?, n(now)?)),
+        ("unpaidToday", [now]) => amount(c.unpaid_today(n(now)?)),
+        ("hostLossToday", [host, now]) => amount(c.host_loss_today(s(host)?, n(now)?)),
+        ("depositTimeoutsToday", [host, now]) => amount(c.deposit_timeouts_today(s(host)?, n(now)?)),
+        ("depositTimeoutSpendToday", [now]) => amount(c.deposit_timeout_spend_today(n(now)?)),
+        _ => return Err(SHAPE.to_string()),
+    })
+}
+
+fn in_registry(c: &mut registry::Contents, step: &[Json]) -> Result<Json, String> {
+    let [Json::Str(name), args @ ..] = step else { return Err(SHAPE.to_string()); };
+    match (name.as_str(), args) {
+        ("register", [url, now]) => {
+            let Some(url) = host_url(s(url)?, &[]) else { return Ok(text("bad_url")); };
+            let Ok((id, state)) = c.register(&url, n(now)?) else { return Ok(text("full")); };
+            let mut out: Members = Vec::new();
+            add(&mut out, "hostId", Json::Str(id));
+            add(&mut out, "state", text(state_name(state)));
+            return Ok(Json::Obj(out));
+        }
+        ("setOffer", [id, offer, now]) => no_host(c.set_offer(s(id)?, offer::read(offer.clone(), Form::Registry)?, n(now)?))?,
+        ("probeResult", [id, Json::Bool(has_passed), now]) => no_host(c.probe_result(s(id)?, *has_passed, n(now)?))?,
+        ("leaseOpened", [id]) => no_host(c.lease_opened(s(id)?))?,
+        ("leaseFinished", [id, intervals]) => no_host(c.lease_finished(s(id)?, n(intervals)?))?,
+        ("leaseHostFailed", [id]) => no_host(c.lease_host_failed(s(id)?))?,
+        ("hide", [id]) => no_host(c.hide(s(id)?))?,
+        ("markHomeTested", [id]) => no_host(c.mark_home_tested(s(id)?))?,
+        ("setHomeHost", [home, host]) => c.set_home_host(s(home)?, s(host)?),
+        ("forget", [Json::Arr(ids), now]) => {
+            let mut wanted: Vec<String> = Vec::new();
+            for id in ids {
+                wanted.push(s(id)?.to_string());
+            }
+            return Ok(number(c.forget(wanted.as_slice(), n(now)?)).unwrap_or(Json::Null));
+        }
+        ("countFirstProbe", [now]) => c.count_first_probe(n(now)?),
+        ("decline", []) => return Err("declined".to_string()),
+        _ => return Err(SHAPE.to_string()),
+    }
+    Ok(Json::Null)
+}
+
+fn of_registry(c: &registry::Contents, question: &[Json]) -> Result<Json, String> {
+    let [Json::Str(name), args @ ..] = question else { return Err(SHAPE.to_string()); };
+    Ok(match (name.as_str(), args) {
+        ("get", [id]) => match c.host(s(id)?) {
+            Some(host) => registry::host_json(host).unwrap_or(Json::Null),
+            None => Json::Null,
+        },
+        ("all", []) => {
+            let mut out: Vec<Json> = Vec::new();
+            for host in c.hosts() {
+                out.push(registry::host_json(host).unwrap_or(Json::Null));
+            }
+            Json::Arr(out)
+        }
+        ("homeHost", [home]) => match c.home_host(s(home)?) {
+            Some(host) => text(host),
+            None => Json::Null,
+        },
+        ("firstProbesToday", [now]) => amount(c.first_probes_today(n(now)?)),
+        ("unheard", [now]) => texts(c.unheard(n(now)?).as_slice()),
+        ("dueProbes", [now, per_day]) => texts(c.due_probes(n(now)?, n(per_day)?).as_slice()),
+        _ => return Err(SHAPE.to_string()),
+    })
+}
+
+#[unconfined]
+fn at_once(items: &[Json], books: &Books) -> Result<Json, String> {
+    let [threads, times, id, at] = items else { return Err(SHAPE.to_string()); };
+    let (threads, times, id, at) = (n(threads)?, n(times)?, s(id)?, maybe_n(at)?);
+    let start = Instant::try_now().ok();
+    let mut has_failed = false;
+    let failed = &mut has_failed;
+    thread::scope(|scope| {
+        let mut running = Vec::new();
+        let mut count: u64 = 0;
+        while count < threads && count < 64 {
+            count += 1;
+            running.push(scope.spawn(move || {
+                let mut done: u64 = 0;
+                let mut is_good = true;
+                while done < times {
+                    done += 1;
+                    is_good = is_good && books.ledger.change(|c| {
+                        if let Some(at) = at {
+                            let mut text = at.to_string();
+                            for part in [count, done] {
+                                text.push(' ');
+                                text.push_str(part.to_string().as_str());
+                            }
+                            let _ = c.add_payment(sha256(text.as_bytes()));
+                            c.loss(id, 1, LossKind::SettleFailedTransient, at, None)?;
+                        }
+                        c.renter_tick(id, None)
+                    }).is_ok();
+                }
+                is_good
+            }));
+        }
+        for it in running {
+            if !it.join() {
+                *failed = true;
+            }
+        }
+    });
+    if has_failed {
+        return Err("a change failed".to_string());
+    }
+    match (start, Instant::try_now()) {
+        (Some(start), Ok(end)) => Ok(amount(u64::try_from(end.saturating_duration_since(start).as_micros()).unwrap_or(0))),
+        _ => Err("clock".to_string()),
+    }
+}

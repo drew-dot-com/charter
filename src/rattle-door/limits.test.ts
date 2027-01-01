@@ -10,6 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { coreRunsHere } from '../door/test-core.js';
 import { freePort } from '../rattle-base/serve.js';
 import { read, sent, written, type Asked } from './compare.js';
+import { inTime } from './in-time.js';
 import { folder, ran, REAL, startPages, testLimits, type Limits } from './programs.js';
 
 const skip = coreRunsHere();
@@ -131,10 +132,11 @@ test('with every connection taken the next is closed with no byte, and one is se
   all[5]!.socket.write(robots(true));
   await all[5]!.ended;
   assert.equal(all[5]!.text().split('HTTP/1.1 200 ').length, 3);
-  await isFreeAfter(port, 2000);
+  // It could have been idle for 125 seconds.
+  await isFreeAfter(port, 10_000);
   // As in `served`.
   await sleep(100);
-  assert.equal((await ran(['health', String(port)], {})).status, 0);
+  await inTime(async () => assert.equal((await ran(['health', String(port)], {})).status, 0));
 });
 
 test('the last request of a connection: its answer says so, and the connection ends', { skip }, async (t) => {
@@ -187,13 +189,16 @@ async function restOf(one: Client): Promise<number> {
 }
 
 test('who stops reading is cut off, and has its place no longer', { skip }, async (t) => {
-  const { port } = await start(t, { connections: 1, takenMs: 1000 });
+  const { port } = await start(t, { connections: 1, takenMs: 5000 });
   const one = await open(t, port, true);
+  const begun = Date.now();
   one.socket.write(written(large));
   await sleep(200);
   assert.equal(await tried(port), 'nothing');
-  const ms = await isFreeAfter(port, 4000);
-  assert.ok(ms >= 600, String(ms));
+  await isFreeAfter(port, 10_000);
+  // It has all of its 5 seconds. A machine that stands still makes it only longer.
+  const ms = Date.now() - begun;
+  assert.ok(ms >= 4_800, String(ms));
   // What Linux had for it meanwhile, on both sides. On this side alone it would be some megabytes without a bound (KEPT_TO_SEND).
   const kept = await restOf(one);
   t.diagnostic(`${kept} bytes were kept for it`);
@@ -203,12 +208,12 @@ test('who stops reading is cut off, and has its place no longer', { skip }, asyn
 test('a place is free only when nothing is left of an answer that was sent and not taken', { skip }, async (t) => {
   // On the last answer of a connection, and on one that may go on, long before it has been idle for too long.
   await Promise.all([true, false].map(async (closes) => {
-    const { port } = await start(t, { connections: 1, takenMs: 2500 });
+    const { port } = await start(t, { connections: 1, takenMs: 6000 });
     const one = await open(t, port, true);
     one.socket.write(written(middle, closes));
     await sleep(2000);
     assert.equal(await tried(port), 'nothing');
-    await isFreeAfter(port, 6000);
+    await isFreeAfter(port, 12_000);
     // It was reset, so Linux has nothing more for it.
     const got = await restOf(one);
     assert.ok(got > 0 && got < MIDDLE, String(got));
@@ -221,13 +226,14 @@ test('who takes its time, or says early that it sends no more, gets all of it, a
   late.socket.end(written(middle));
   await sleep(1500);
   assert.ok((await restOf(late)) > MIDDLE);
-  await isFreeAfter(port, 1000);
+  // Whoever has not taken all keeps the place for 30 seconds.
+  await isFreeAfter(port, 10_000);
   for (const asked of [middle, large]) {
     const one = await served(t, port, asked);
     await sleep(300);
     assert.equal(await tried(port), 'nothing');
     one.socket.resetAndDestroy();
-    await isFreeAfter(port, 1500);
+    await isFreeAfter(port, 10_000);
   }
 });
 

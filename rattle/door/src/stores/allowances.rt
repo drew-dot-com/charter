@@ -1,0 +1,520 @@
+//! The allowances: `allowances.jsonl`, as `AllowanceStore` in src/door/allowances.ts has it. A person lets Charter take the rent of a home from their wallet, up to an amount for each 30 days. The biller, a program of its own, takes it, and says
+//! through the door what it took. What a permission has to be, and who sees what, is not here. The amounts are texts, as they come: the door does not count with them.
+
+use std::collections::BTreeMap;
+use std::io;
+
+use super::grants::strings;
+use super::log::{self, Contents, Entry, Kind, Log};
+use super::order::Order;
+use super::{Refused, hash_of, is_token};
+use crate::base::json::Json;
+use crate::base::members::{Members, add, add_number, add_text, count, name, named, needed, number, object, string, take, text, texts};
+use crate::base::whole::Unsaved;
+use crate::ledger::shown;
+
+pub const ALLOWANCES: Kind = Kind { file: "allowances.jsonl", id: "allowanceId", is_shared: false };
+
+/// The members that this door knows.
+const NAMES: [&str; 19] = [
+    "allowanceId", "state", "homeId", "sshKeys", "image", "tickMicro", "tokenHash", "createdAt", "updatedAt", "hoursPaid", "signed", "account", "reason", "endReason", "remainingMicro", "periodEndsAt", "creditMicro", "lastPullTx", "leaseId",
+];
+/// Those of a new one, in their order.
+const FIRST: [&str; 10] = ["allowanceId", "state", "homeId", "sshKeys", "image", "tickMicro", "tokenHash", "createdAt", "updatedAt", "hoursPaid"];
+
+/// One that nobody approved expires so long after it was made.
+const EXPIRE_MS: u64 = 604800000;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Waiting,
+    Approved,
+    Active,
+    Short,
+    SpentForPeriod,
+    Stopping,
+    Refused,
+    Ended,
+    Expired,
+}
+
+const STATES: [(&str, State); 9] = [
+    ("waiting", State::Waiting),
+    ("approved", State::Approved),
+    ("active", State::Active),
+    ("short", State::Short),
+    ("spent_for_period", State::SpentForPeriod),
+    ("stopping", State::Stopping),
+    ("refused", State::Refused),
+    ("ended", State::Ended),
+    ("expired", State::Expired),
+];
+
+pub fn state_of(word: &str) -> Option<State> {
+    named(&STATES, word)
+}
+
+pub fn state_name(it: State) -> &'static str {
+    match it {
+        State::Waiting => "waiting",
+        State::Approved => "approved",
+        State::Active => "active",
+        State::Short => "short",
+        State::SpentForPeriod => "spent_for_period",
+        State::Stopping => "stopping",
+        State::Refused => "refused",
+        State::Ended => "ended",
+        State::Expired => "expired",
+    }
+}
+
+/// `ALLOWED_MOVES`, and to stay.
+fn may_move(from: State, to: State) -> bool {
+    from == to || match from {
+        State::Waiting => matches!(to, State::Approved | State::Expired),
+        State::Approved => matches!(to, State::Active | State::Refused | State::Stopping),
+        State::Active => matches!(to, State::Short | State::SpentForPeriod | State::Stopping | State::Ended),
+        State::Short => matches!(to, State::Active | State::SpentForPeriod | State::Stopping | State::Ended),
+        State::SpentForPeriod => matches!(to, State::Active | State::Short | State::Stopping | State::Ended),
+        State::Stopping => to == State::Ended,
+        _ => false,
+    }
+}
+
+/// `LIVE_STATES`.
+pub fn is_live(state: State) -> bool {
+    !matches!(state, State::Refused | State::Ended | State::Expired)
+}
+
+/// `CLAIMED_STATES`: money may move. A home may have one of these.
+pub fn is_claimed(state: State) -> bool {
+    is_live(state) && state != State::Waiting
+}
+
+/// What a wallet signed.
+#[derive(Drop, Clone)]
+pub struct Signed {
+    json: Json,
+    account: String,
+    salt: String,
+}
+
+impl Signed {
+    /// What came from outside: the members that TypeScript keeps, and no other, or None if one of them is missing or of another kind. What else it has to be is for the route.
+    pub fn of(json: Json) -> Option<Signed> {
+        let Json::Obj(mut from) = json else { return None; };
+        let Some(Json::Obj(mut signed)) = take(&mut from, "permission") else { return None; };
+        let mut permission: Members = Vec::new();
+        for (member, is_text) in [("account", true), ("spender", true), ("token", true), ("allowance", true), ("period", false), ("start", false), ("end", false), ("salt", true), ("extraData", true)] {
+            add(&mut permission, member, plain(&mut signed, member, is_text)?);
+        }
+        let mut out: Members = Vec::new();
+        add(&mut out, "signature", plain(&mut from, "signature", true)?);
+        add(&mut out, "chainId", plain(&mut from, "chainId", false)?);
+        add_text(&mut out, "permissionHash", &string(&mut from, "permissionHash").ok()?);
+        add(&mut out, "permission", Json::Obj(permission));
+        Signed::read(Json::Obj(out))
+    }
+
+    /// What is in the file, all of it. None if it has no `permission` with an account and a salt.
+    fn read(json: Json) -> Option<Signed> {
+        let Json::Obj(mut from) = json.clone() else { return None; };
+        let Some(Json::Obj(mut permission)) = take(&mut from, "permission") else { return None; };
+        let account = string(&mut permission, "account").ok()??;
+        let salt = string(&mut permission, "salt").ok()??;
+        Some(Signed { json, account, salt })
+    }
+
+    pub fn json(&self) -> &Json {
+        &self.json
+    }
+}
+
+/// A text, or a whole number.
+fn plain(from: &mut Members, member: &str, is_text: bool) -> Option<Json> {
+    if is_text {
+        return Some(Json::Str(string(from, member).ok()??));
+    }
+    number(count(from, member).ok()??)
+}
+
+#[derive(Drop, Clone)]
+pub struct Allowance {
+    pub allowance_id: String,
+    pub state: State,
+    pub home_id: String,
+    pub ssh_keys: Vec<String>,
+    pub image: String,
+    pub tick_micro: String,
+    pub token_hash: String,
+    pub created_at: u64,
+    pub updated_at: u64,
+    pub signed: Option<Signed>,
+    pub account: Option<String>,
+    pub reason: Option<String>,
+    /// `cancelled`, `stopped`, `home_gone` or `operator`.
+    pub end_reason: Option<String>,
+    pub remaining_micro: Option<String>,
+    pub period_ends_at: Option<u64>,
+    pub credit_micro: Option<String>,
+    /// What the biller says that it paid.
+    pub hours_paid: u64,
+    pub last_pull_tx: Option<String>,
+    pub lease_id: Option<String>,
+    pub other: Members,
+    order: Order,
+}
+
+#[derive(Drop)]
+pub struct NewAllowance {
+    pub allowance_id: String,
+    pub home_id: String,
+    pub ssh_keys: Vec<String>,
+    pub image: String,
+    pub tick_micro: u64,
+}
+
+/// What is None stays.
+#[derive(Drop)]
+pub struct Patch {
+    pub state: Option<State>,
+    pub signed: Option<Signed>,
+    pub account: Option<String>,
+    pub reason: Option<String>,
+    pub end_reason: Option<String>,
+    pub remaining_micro: Option<String>,
+    pub period_ends_at: Option<u64>,
+    pub credit_micro: Option<String>,
+    pub hours_paid: Option<u64>,
+    pub last_pull_tx: Option<String>,
+    pub lease_id: Option<String>,
+    /// The names of its members, in the order in which the biller said them. Only the order counts here.
+    pub said: Vec<String>,
+}
+
+impl Patch {
+    /// Only another state.
+    pub fn to(state: State) -> Patch {
+        let mut it = Patch::new();
+        it.state = Some(state);
+        it
+    }
+
+    /// Nothing.
+    pub fn new() -> Patch {
+        Patch {
+            state: None,
+            signed: None,
+            account: None,
+            reason: None,
+            end_reason: None,
+            remaining_micro: None,
+            period_ends_at: None,
+            credit_micro: None,
+            hours_paid: None,
+            last_pull_tx: None,
+            lease_id: None,
+            said: Vec::new(),
+        }
+    }
+}
+
+impl Entry for Allowance {
+    fn read(v: Json) -> Result<Allowance, String> {
+        let mut from = object(v, "form")?;
+        let order = Order::of(&NAMES, &from);
+        Ok(Allowance {
+            allowance_id: needed(string(&mut from, "allowanceId")?, "allowanceId")?,
+            state: needed(state_of(needed(string(&mut from, "state")?, "state")?.as_str()), "state")?,
+            home_id: needed(string(&mut from, "homeId")?, "homeId")?,
+            ssh_keys: strings(&mut from, "sshKeys")?,
+            image: needed(string(&mut from, "image")?, "image")?,
+            tick_micro: needed(string(&mut from, "tickMicro")?, "tickMicro")?,
+            token_hash: needed(string(&mut from, "tokenHash")?, "tokenHash")?,
+            created_at: needed(count(&mut from, "createdAt")?, "createdAt")?,
+            updated_at: needed(count(&mut from, "updatedAt")?, "updatedAt")?,
+            signed: match take(&mut from, "signed") {
+                Some(v) => Some(needed(Signed::read(v), "signed")?),
+                None => None,
+            },
+            account: string(&mut from, "account")?,
+            reason: string(&mut from, "reason")?,
+            end_reason: string(&mut from, "endReason")?,
+            remaining_micro: string(&mut from, "remainingMicro")?,
+            period_ends_at: count(&mut from, "periodEndsAt")?,
+            credit_micro: string(&mut from, "creditMicro")?,
+            hours_paid: needed(count(&mut from, "hoursPaid")?, "hoursPaid")?,
+            last_pull_tx: string(&mut from, "lastPullTx")?,
+            lease_id: string(&mut from, "leaseId")?,
+            other: from,
+            order,
+        })
+    }
+
+    fn json(&self) -> Option<Json> {
+        let mut out: Members = Vec::new();
+        add(&mut out, "allowanceId", text(&self.allowance_id));
+        add(&mut out, "state", name(state_name(self.state)));
+        add(&mut out, "homeId", text(&self.home_id));
+        add(&mut out, "sshKeys", texts(self.ssh_keys.as_slice()));
+        add(&mut out, "image", text(&self.image));
+        add(&mut out, "tickMicro", text(&self.tick_micro));
+        add(&mut out, "tokenHash", text(&self.token_hash));
+        add(&mut out, "createdAt", number(self.created_at)?);
+        add(&mut out, "updatedAt", number(self.updated_at)?);
+        add(&mut out, "hoursPaid", number(self.hours_paid)?);
+        if let Some(it) = &self.signed {
+            add(&mut out, "signed", it.json.clone());
+        }
+        add_text(&mut out, "account", &self.account);
+        add_text(&mut out, "reason", &self.reason);
+        add_text(&mut out, "endReason", &self.end_reason);
+        add_text(&mut out, "remainingMicro", &self.remaining_micro);
+        add_number(&mut out, "periodEndsAt", self.period_ends_at)?;
+        add_text(&mut out, "creditMicro", &self.credit_micro);
+        add_text(&mut out, "lastPullTx", &self.last_pull_tx);
+        add_text(&mut out, "leaseId", &self.lease_id);
+        Some(self.order.laid(&NAMES, out, &self.other))
+    }
+
+    fn id(&self) -> &str {
+        self.allowance_id.as_str()
+    }
+}
+
+/// One permission on the chain: its account in any case, and its salt in any spelling of the same number.
+fn permission_key(account: &str, salt: &str) -> (String, String) {
+    let salt = salt.to_ascii_lowercase();
+    let salt = match salt.strip_prefix("0x") {
+        Some(digits) if digits.len() > 0 => digits.trim_start_matches('0').to_string(),
+        _ => salt,
+    };
+    (account.to_ascii_lowercase(), salt)
+}
+
+/// `contents.all()` has every allowance and `contents.get(id)` one.
+impl Contents<Allowance> {
+    pub fn add(&mut self, new: NewAllowance, token: &str, now: u64) {
+        self.put(Allowance {
+            allowance_id: new.allowance_id,
+            state: State::Waiting,
+            home_id: new.home_id,
+            ssh_keys: new.ssh_keys,
+            image: new.image,
+            tick_micro: new.tick_micro.to_string(),
+            token_hash: hash_of(token),
+            created_at: now,
+            updated_at: now,
+            signed: None,
+            account: None,
+            reason: None,
+            end_reason: None,
+            remaining_micro: None,
+            period_ends_at: None,
+            credit_micro: None,
+            hours_paid: 0,
+            last_pull_tx: None,
+            lease_id: None,
+            other: Vec::new(),
+            order: Order::new(&NAMES, &FIRST),
+        });
+    }
+
+    /// The newest live allowance of the home, and first each of its waiting ones that is over 7 days old expires. So this is for `change`, which writes nothing if none did.
+    pub fn live_for_home(&mut self, home_id: &str, now: u64) -> Option<&Allowance> {
+        self.newest(home_id, now, is_live)
+    }
+
+    /// The same of those that were approved. Only these keep a home from another link: anybody who knows its public keys can ask for a waiting one.
+    pub fn claimed_for_home(&mut self, home_id: &str, now: u64) -> Option<&Allowance> {
+        self.newest(home_id, now, is_claimed)
+    }
+
+    fn newest<F: Fn(State) -> bool + Unconditional + Drop>(&mut self, home_id: &str, now: u64, which: F) -> Option<&Allowance> {
+        self.expire(home_id, now, |a| now.saturating_sub(a.created_at) > EXPIRE_MS);
+        let mut best: Option<&Allowance> = None;
+        for a in self.all() {
+            if a.home_id.as_str() != home_id || !which(a.state) {
+                continue;
+            }
+            let is_newer = match best {
+                Some(it) => a.created_at >= it.created_at,
+                None => true,
+            };
+            if is_newer {
+                best = Some(a);
+            }
+        }
+        best
+    }
+
+    /// Each waiting one that is over 7 days old expires, home by home, as if each home was asked for in the order in which they came.
+    pub fn expire_old(&mut self, now: u64) {
+        let mut homes: BTreeMap<String, usize> = BTreeMap::new();
+        let mut over: Vec<(usize, usize, String)> = Vec::new();
+        let mut at: usize = 0;
+        for a in self.all() {
+            let home = match homes.get(&a.home_id) {
+                Some(it) => *it,
+                None => {
+                    let _ = homes.insert(a.home_id.clone(), at);
+                    at
+                }
+            };
+            if a.state == State::Waiting && now.saturating_sub(a.created_at) > EXPIRE_MS {
+                over.push((home, at, a.allowance_id.clone()));
+            }
+            at = at.saturating_add(1);
+        }
+        over.sort();
+        for (_, _, id) in over {
+            let _ = self.update(id.as_str(), Patch::to(State::Expired), now);
+        }
+    }
+
+    /// Every other waiting allowance of the home expires: approval is the claim.
+    pub fn expire_waiting_for_home(&mut self, home_id: &str, except: &str, now: u64) {
+        self.expire(home_id, now, |a| a.allowance_id.as_str() != except);
+    }
+
+    fn expire<F: Fn(&Allowance) -> bool + Unconditional + Drop>(&mut self, home_id: &str, now: u64, which: F) {
+        let mut over: Vec<String> = Vec::new();
+        for a in self.all() {
+            if a.home_id.as_str() == home_id && a.state == State::Waiting && which(a) {
+                over.push(a.allowance_id.clone());
+            }
+        }
+        for id in over {
+            let _ = self.update(id.as_str(), Patch::to(State::Expired), now);
+        }
+    }
+
+    /// Whatever the patch says of the hours is written, also fewer than before, as in TypeScript: only the biller, which paid them, may say it.
+    pub fn update(&mut self, id: &str, patch: Patch, now: u64) -> Result<(), Refused> {
+        match (self.get(id), patch.state) {
+            (None, _) => return Err(Refused::Unknown),
+            (Some(a), Some(to)) if !may_move(a.state, to) => return Err(Refused::BadMove),
+            _ => {}
+        }
+        let Some(a) = self.edit(id) else { return Err(Refused::Unknown); };
+        if let Some(it) = patch.state {
+            a.state = it;
+        }
+        if patch.signed.is_some() {
+            a.signed = patch.signed;
+        }
+        if let Some(it) = patch.hours_paid {
+            a.hours_paid = it;
+        }
+        if patch.period_ends_at.is_some() {
+            a.period_ends_at = patch.period_ends_at;
+        }
+        for (new, old) in [
+            (patch.account, &mut a.account),
+            (patch.reason, &mut a.reason),
+            (patch.end_reason, &mut a.end_reason),
+            (patch.remaining_micro, &mut a.remaining_micro),
+            (patch.credit_micro, &mut a.credit_micro),
+            (patch.last_pull_tx, &mut a.last_pull_tx),
+            (patch.lease_id, &mut a.lease_id),
+        ] {
+            if new.is_some() {
+                *old = new;
+            }
+        }
+        a.updated_at = now;
+        for name in &patch.said {
+            a.order.add(&NAMES, name.as_str());
+        }
+        for (name, is_there) in [
+            ("signed", a.signed.is_some()), ("account", a.account.is_some()), ("reason", a.reason.is_some()), ("endReason", a.end_reason.is_some()), ("remainingMicro", a.remaining_micro.is_some()), ("periodEndsAt", a.period_ends_at.is_some()),
+            ("creditMicro", a.credit_micro.is_some()), ("lastPullTx", a.last_pull_tx.is_some()), ("leaseId", a.lease_id.is_some()),
+        ] {
+            if is_there {
+                a.order.add(&NAMES, name);
+            }
+        }
+        Ok(())
+    }
+
+    /// The allowance, in any state, that ever had a permission of this account and salt. One permission is good for one allowance.
+    pub fn permission_holder(&self, account: &str, salt: &str) -> Option<&str> {
+        let (account, salt) = permission_key(account, salt);
+        for a in self.all() {
+            if let Some(it) = &a.signed {
+                let (its_account, its_salt) = permission_key(it.account.as_str(), it.salt.as_str());
+                if its_account.as_str() == account.as_str() && its_salt.as_str() == salt.as_str() {
+                    return Some(a.allowance_id.as_str());
+                }
+            }
+        }
+        None
+    }
+
+    pub fn token_ok(&self, id: &str, token: &str) -> bool {
+        match self.get(id) {
+            Some(a) => is_token(token, a.token_hash.as_str()),
+            None => false,
+        }
+    }
+}
+
+#[derive(Drop)]
+pub struct Allowances(Log<Allowance>);
+
+impl Allowances {
+    /// As `Log::alert_length`.
+    pub fn alert_length(&self) -> Option<usize> {
+        self.0.alert_length()
+    }
+
+    #[unconfined]
+    pub fn open(data_dir: &str) -> Result<Allowances, String> {
+        Ok(Allowances(Log::open(data_dir, ALLOWANCES)?))
+    }
+
+    /// The file has one writer, so this is never an error.
+    #[unconfined]
+    pub fn with<R: Drop, F: FnOnce(&Contents<Allowance>) -> R + Unconditional + Drop>(&self, f: F) -> io::Result<R> {
+        self.0.with(f)
+    }
+
+    #[unconfined]
+    pub fn change<R: Drop, E: Drop, F: FnOnce(&mut Contents<Allowance>) -> Result<R, E> + Unconditional + Drop>(&self, f: F) -> Result<R, Unsaved<E>> {
+        self.0.change(f)
+    }
+
+    /// Takes the key lines out of each that expired, which nobody approved, and off the disk. The home's id stays. At the start and every hour. After an error all is as it was, so the next time makes up for it.
+    #[unconfined]
+    pub fn drop_expired_keys(&self) -> io::Result<()> {
+        self.0.change_whole(|c| {
+            let mut old: Vec<String> = Vec::new();
+            for a in c.all() {
+                if a.state == State::Expired && a.ssh_keys.len() > 0 {
+                    old.push(a.allowance_id.clone());
+                }
+            }
+            for id in old {
+                if let Some(a) = c.edit(id.as_str()) {
+                    a.ssh_keys = Vec::new();
+                }
+            }
+        })
+    }
+}
+
+#[unconfined]
+pub fn look(data_dir: &str) -> Result<Option<Members>, String> {
+    log::look(data_dir, ALLOWANCES, |all: &[Allowance]| {
+        let (mut waiting, mut claimed, mut hours): (u64, u64, u64) = (0, 0, 0);
+        for a in all {
+            hours = hours.saturating_add(a.hours_paid);
+            for (is_so, n) in [(a.state == State::Waiting, &mut waiting), (is_claimed(a.state), &mut claimed)] {
+                if is_so {
+                    *n = n.saturating_add(1);
+                }
+            }
+        }
+        shown(&[("waiting", waiting), ("claimed", claimed), ("hoursPaid", hours)])
+    })
+}

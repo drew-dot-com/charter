@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use crate::base::http::client::{CallBad, To, call};
 use crate::base::http::server::Answer;
 use crate::base::json::{self, Json};
-use crate::offer::add;
+use crate::base::members::add;
 
 pub const SOCKET: &str = "/var/run/docker.sock";
 

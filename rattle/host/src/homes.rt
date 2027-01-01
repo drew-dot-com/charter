@@ -17,7 +17,8 @@ use crate::disks::{self, Identity};
 use crate::docker::{self, DockerBad};
 use crate::kept::{HomeRecord, is_any_paid, is_removal_begun, was_paid};
 use crate::lease::{Door, HomeAccess, Web};
-use crate::records::{Contents, Records, Unsaved};
+use crate::base::whole::Unsaved;
+use crate::records::{Contents, Records};
 use crate::slots::allocate_port;
 
 /// The one of a host, whose homes are made and removed one after another: two at once would race for a disk, a device or a port.

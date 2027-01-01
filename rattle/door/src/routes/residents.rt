@@ -1,0 +1,305 @@
+//! `POST` and `DELETE /v1/leases/:id/listing`, and `GET /v1/residents`, of src/door/server.ts: a home lists itself with a wallet that paid for it and a card that it serves, and anybody may read who is listed. Who has the id of the lease may list and unlist.
+//!
+//! No contract speaks of any of this: src/rattle-door/residents.test.ts asks both doors.
+
+use std::collections::BTreeMap;
+use std::io;
+
+use crate::base::http::server::Answer;
+use crate::base::json::{Json, get};
+use crate::base::members::{Members, add, name, text};
+use crate::base::whole::Unsaved;
+use crate::config::is_address;
+use crate::door::{Door, tell};
+use crate::host_api::Bad;
+use crate::lease::Lease;
+use crate::limit::{HOUR_MS, Limit};
+use crate::offer::safe;
+use crate::offers::amount;
+use crate::paid_time::{Record, is_word};
+use crate::reqlog::now;
+use crate::residents::{CARD_PATH, Facts, MIN_PAID_HOURS, fetch_card, home_facts, home_web_origin, lease_live, parse_card};
+use crate::routes::leases::{failed, known};
+use crate::routes::{Asked, not_found, unwritten};
+use crate::seats::{CARDS, Seats};
+use crate::statuses::{has_place, read};
+use crate::stores::grants::Web;
+use crate::stores::shared::{RESIDENTS, Resident};
+
+/// Listings of one lease in an hour, also those that are refused.
+const LISTINGS: usize = 6;
+
+/// What these routes keep beside the records.
+#[derive(Drop)]
+pub struct Cards {
+    listings: Limit,
+    /// Those that wait for the card of a home, by the host that it is on.
+    seats: Seats,
+}
+
+impl Cards {
+    pub fn new() -> Cards {
+        Cards { listings: Limit::new(LISTINGS, HOUR_MS), seats: Seats::new(CARDS.0, CARDS.1) }
+    }
+}
+
+/// What is asked for, once the door has found nothing against it itself.
+#[derive(Drop)]
+struct Listing {
+    home_id: String,
+    category: String,
+    /// In lower case.
+    wallet: String,
+}
+
+fn refused(word: &str, hint: Option<&str>) -> Answer {
+    let mut out: Members = Vec::new();
+    add(&mut out, "error", name(word));
+    if let Some(hint) = hint {
+        add(&mut out, "hint", name(hint));
+    }
+    Answer::json(409, &Json::Obj(out))
+}
+
+/// Whether the home gets no web address, and whether that is only because it is on a grant that nobody renewed.
+#[unconfined]
+pub fn web_off(door: &Door, home_id: &str) -> io::Result<Option<bool>> {
+    if door.blocks.blocked(home_id)? {
+        return Ok(Some(false));
+    }
+    let is_static = door.grants.with(|all| matches!(all.grant_web(home_id), Some(Web::Static)))?;
+    Ok(if is_static { Some(true) } else { None })
+}
+
+/// All that needs no call, in the order of the other door.
+#[unconfined]
+fn judged(door: &Door, id: &str, body: Option<&Json>) -> Result<Listing, Answer> {
+    let bad = || Answer::error(400, "bad_request");
+    let Some(body) = body else { return Err(bad()); };
+    let (Some(Json::Str(wallet)), Some(Json::Str(category))) = (get(body, "wallet"), get(body, "category")) else { return Err(bad()); };
+    if !is_address(wallet.as_str()) || !matches!(category.as_str(), "inference" | "data" | "search" | "compute" | "agent" | "other") {
+        return Err(bad());
+    }
+    let wallet = wallet.to_ascii_lowercase();
+    let found = door.books.ledger.with(|books| {
+        let lease = books.lease(id)?;
+        let home_id = lease.home_id.clone().filter(|it| it.len() > 0);
+        let hours = home_id.as_ref().map_or(0, |it| home_facts(books.leases(), it.as_str()).paid_hours);
+        Some((home_id, hours, lease.payer.clone()))
+    });
+    let Some((home_id, hours, payer)) = found else { return Err(not_found()); };
+    let Some(home_id) = home_id else { return Err(refused("not_a_home", None)); };
+    match web_off(door, home_id.as_str()) {
+        Ok(None) => {}
+        Ok(Some(true)) => return Err(refused("no_web_address", Some("a grant home serves static files only until its grantee pays an hour from their own wallet"))),
+        Ok(Some(false)) => return Err(refused("no_web_address", None)),
+        Err(_) => return Err(Answer::error(500, "internal")),
+    }
+    if hours < MIN_PAID_HOURS {
+        let mut out: Members = Vec::new();
+        add(&mut out, "error", name("too_new"));
+        add(&mut out, "paidHours", amount(hours));
+        add(&mut out, "needed", amount(MIN_PAID_HOURS));
+        return Err(Answer::json(409, &Json::Obj(out)));
+    }
+    if payer.is_none_or(|it| it.to_ascii_lowercase() != wallet) {
+        return Err(refused("wallet_not_payer", Some("pay one hour from this wallet first: charter-x402 renew --once")));
+    }
+    Ok(Listing { home_id, category: category.clone(), wallet })
+}
+
+/// `POST /v1/leases/:id/listing`.
+#[unconfined]
+pub fn list(door: &Door, asked: &Asked) -> Answer {
+    let Some(id) = known(door, asked) else { return not_found(); };
+    let first = judged(door, id, asked.body.as_ref());
+    // Whoever has to wait has both places before it is counted. For a refusal none is needed.
+    let (mut seat, mut _card) = (None, None);
+    if first.is_ok() {
+        let host = door.books.ledger.with(|books| books.lease(id).and_then(|it| it.offer.offer()).map(|it| it.host_id.clone()));
+        _card = door.cards.seats.take(host.as_ref().map_or("", |it| it.as_str()));
+        if _card.is_none() || !has_place(door, id, &mut seat) {
+            return Answer::error(503, "capacity");
+        }
+    }
+    if !door.cards.listings.allows(id, asked.now) {
+        return Answer::error(429, "rate_limited");
+    }
+    if let Err(why) = first {
+        return why;
+    }
+    let given = match read(door, id, &mut seat) {
+        Ok(it) => it.lease(),
+        Err(why) => return failed(why),
+    };
+    drop(seat);
+    let record = door.books.ledger.with(|books| books.lease(id).and_then(|it| Record::of(it)));
+    let (Some(given), Some(record), Some(at)) = (given, record, now()) else { return failed(Bad::Unreachable); };
+    let shown = record.shown(given, at);
+    if !is_word(&shown, "state", "running") || !get(&shown, "paidThrough").and_then(|it| safe(it)).is_some_and(|it| it > at) {
+        return refused("not_running", None);
+    }
+    // The calls take long. So what was found before them is looked at again after each.
+    let it = match judged(door, id, asked.body.as_ref()) {
+        Ok(it) => it,
+        Err(why) => return why,
+    };
+    let url = get(&shown, "access").and_then(|it| get(it, "http")).and_then(|it| get(it, "url"));
+    // Only what the door made itself is kept, and never the host's text.
+    let web = match url {
+        Some(Json::Str(url)) => home_web_origin(url.as_str(), it.home_id.as_str()),
+        _ => None,
+    };
+    let Some(web) = web else { return refused("no_web_address", None); };
+    let Some(card) = fetch_card(door, web.as_str()) else { return Answer::error(422, "card_unreachable"); };
+    let Some(wallet) = parse_card(card.as_slice()) else { return Answer::error(422, "card_invalid"); };
+    if wallet != it.wallet {
+        return Answer::error(422, "card_wallet_mismatch");
+    }
+    let it = match judged(door, id, asked.body.as_ref()) {
+        Ok(it) => it,
+        Err(why) => return why,
+    };
+    let Some(at) = now() else { return Answer::error(500, "internal"); };
+    let done = door.residents.change(|all| {
+        // The same wallet keeps its start and its hours. Another begins anew.
+        let (listed_at, hours, other) = match all.get(it.home_id.as_str()) {
+            Some(last) if last.wallet == it.wallet => (last.listed_at, last.self_paid_hours, last.other.clone()),
+            _ => (at, 0, Vec::new()),
+        };
+        all.put(Resident {
+            home_id: it.home_id.clone(),
+            lease_id: id.to_string(),
+            web: web.clone(),
+            category: it.category.clone(),
+            wallet: it.wallet.clone(),
+            listed_at,
+            self_paid_hours: hours,
+            card_seen_at: Some(at),
+            card_failing_since: None,
+            other,
+        });
+        Ok::<(), ()>(())
+    });
+    if done.is_err() {
+        return unwritten(RESIDENTS);
+    }
+    let mut line = "resident listed: ".to_string();
+    line.push_str(web.as_str());
+    line.push_str(" (");
+    line.push_str(it.category.as_str());
+    line.push(')');
+    tell(line.as_str());
+    let mut out: Members = Vec::new();
+    add(&mut out, "listed", Json::Bool(true));
+    add(&mut out, "web", text(&web));
+    add(&mut out, "card", Json::Str(card_of(web.as_str())));
+    Answer::json(201, &Json::Obj(out))
+}
+
+fn card_of(web: &str) -> String {
+    let mut out = web.to_string();
+    out.push_str(CARD_PATH);
+    out
+}
+
+/// `DELETE /v1/leases/:id/listing`. The answer is the same if it was not listed.
+#[unconfined]
+pub fn unlist(door: &Door, asked: &Asked) -> Answer {
+    let Some(id) = known(door, asked) else { return not_found(); };
+    let home_id = door.books.ledger.with(|books| books.lease(id).and_then(|it| it.home_id.clone()));
+    if let Some(home_id) = home_id && home_id.len() > 0 {
+        let done = door.residents.change(|all| Ok::<bool, ()>(all.remove(home_id.as_str())));
+        if let Err(Unsaved::Unwritten(_)) = done {
+            return unwritten(RESIDENTS);
+        }
+    }
+    let mut out: Members = Vec::new();
+    add(&mut out, "listed", Json::Bool(false));
+    Answer::json(200, &Json::Obj(out))
+}
+
+/// Of the ledger, what is shown of a resident.
+#[derive(Drop)]
+struct Shown {
+    is_live: bool,
+    facts: Facts,
+    host_id: String,
+    payer: Option<String>,
+    /// None for a home that has slept: only its host knows its time.
+    paid_through: Option<u64>,
+}
+
+/// `GET /v1/residents`.
+#[unconfined]
+pub fn residents(door: &Door, asked: &Asked) -> Answer {
+    if !door.limits.gets.allows(asked.client.as_str(), asked.now) {
+        return Answer::error(429, "rate_limited");
+    }
+    let (Ok(all), Some(at)) = (door.residents.with(|it| it.all().to_vec()), now()) else { return Answer::error(500, "internal"); };
+    let shown = door.books.ledger.with(|books| {
+        // Once through the leases for all homes.
+        let mut homes: BTreeMap<&str, Facts> = BTreeMap::new();
+        for it in &all {
+            let _ = homes.insert(it.home_id.as_str(), Facts::none());
+        }
+        for lease in books.leases() {
+            if let Some(it) = lease.home_id.as_ref().and_then(|it| homes.get_mut(it.as_str())) {
+                it.add(lease);
+            }
+        }
+        let mut out: Vec<Option<Shown>> = Vec::new();
+        for it in &all {
+            let facts = homes.get(it.home_id.as_str()).copied().unwrap_or(Facts::none());
+            out.push(books.lease(it.lease_id.as_str()).map(|lease| shown_of(lease, facts, at)));
+        }
+        out
+    });
+    let mut rows: Vec<(u64, Json)> = Vec::new();
+    for (it, shown) in all.iter().zip(shown) {
+        let Some(shown) = shown.filter(|it| it.is_live) else { continue; };
+        match web_off(door, it.home_id.as_str()) {
+            Ok(None) => {}
+            Ok(Some(_)) => continue,
+            Err(_) => return Answer::error(500, "internal"),
+        }
+        rows.push((shown.facts.since, row(door, it, &shown)));
+    }
+    rows.sort_by_key(|(since, _)| *since);
+    let mut out: Vec<Json> = Vec::new();
+    for (_, row) in rows {
+        out.push(row);
+    }
+    Answer::json(200, &Json::Arr(out))
+}
+
+fn shown_of(lease: &Lease, facts: Facts, now: u64) -> Shown {
+    Shown {
+        is_live: lease_live(lease, now),
+        facts,
+        host_id: lease.offer_id.as_str().split_once(':').map_or(lease.offer_id.as_str(), |(it, _)| it).to_string(),
+        payer: lease.payer.clone(),
+        paid_through: lease.paid_through.filter(|_| !lease.has_slept),
+    }
+}
+
+fn row(door: &Door, it: &Resident, shown: &Shown) -> Json {
+    let is_first = |wallet: &str| door.config.first_party.iter().any(|it| it.as_str() == wallet);
+    let mut out: Members = Vec::new();
+    add(&mut out, "web", text(&it.web));
+    add(&mut out, "card", Json::Str(card_of(it.web.as_str())));
+    add(&mut out, "category", text(&it.category));
+    add(&mut out, "wallet", text(&it.wallet));
+    add(&mut out, "residentSince", amount(shown.facts.since));
+    add(&mut out, "paidHours", amount(shown.facts.paid_hours));
+    add(&mut out, "selfPaidHours", amount(it.self_paid_hours));
+    add(&mut out, "host", text(&shown.host_id));
+    add(&mut out, "firstParty", Json::Bool(is_first(it.wallet.as_str()) || shown.payer.as_ref().is_some_and(|it| is_first(it.to_ascii_lowercase().as_str()))));
+    if let Some(at) = shown.paid_through {
+        add(&mut out, "paidThrough", amount(at));
+    }
+    if let Some(at) = it.card_seen_at {
+        add(&mut out, "cardSeenAt", amount(at));
+    }
+    Json::Obj(out)
+}

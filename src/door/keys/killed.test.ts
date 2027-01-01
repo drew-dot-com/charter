@@ -101,10 +101,19 @@ test('killed at each step of a tick, then started again: no tick has two prices'
       }
       assert.ok(host.signed <= BigInt(nextIndex + 1) * PRICE, `${at}: signed ${host.signed} for ${nextIndex + 1} ticks`);
       if (host.vouchers.length === 0) {
-        // It was signed and counted, and nobody can say that it did not leave: no second one is signed while the first may still land.
-        assert.deepEqual(refused, ['capital_cap', 'capital_cap', 'capital_cap'], `${at}`);
+        // Its voucher was marked as sent, and nobody can say that it did not leave: the tick had no answer.
+        assert.deepEqual([refused, booked.get(nextIndex)], [['cut_off', 'cut_off', 'cut_off'], PRICE], `${at}`);
+        const other = { leaseId: '2'.repeat(32) };
+        d.writeLeases([{ leaseId: LEASE }, other]);
+        if (counted(d) === 0n) {
+          // Not even the deposit was signed.
+          assert.equal((await d.tick(other)).cost, String(PRICE), `${at}`);
+          return;
+        }
+        // It was signed and counted, so no second one is signed while the first may still land.
+        assert.equal((await d.tick(other)).refused, 'capital_cap', `${at}`);
         assert.equal(counted(d), DEPOSIT, `${at}`);
-        // Once it cannot land any more it is released, and the tick is paid.
+        // Once it cannot land any more it is released, and the next tick at the host is paid.
         const pin = join(d.data, 'host-channels', HOST, 'pin.json');
         const kept = JSON.parse(readFileSync(pin, 'utf8')) as { validBefore: number };
         await (await start()).paying.reap();
@@ -115,14 +124,17 @@ test('killed at each step of a tick, then started again: no tick has two prices'
         assert.equal(counted(d), DEPOSIT, `${at}: one round is not enough`);
         await paying.reap();
         assert.equal(counted(d), 0n, `${at}`);
-        assert.equal((await d.tick({ index: nextIndex })).cost, String(PRICE), `${at}`);
+        const paid = await d.tick(other);
+        assert.deepEqual([paid.cost, paid.refused], [String(PRICE), undefined], `${at}`);
         released++;
         return;
       }
+      // A voucher that did not leave any more counts as one that got no answer.
+      const unsent = refused[0] === 'cut_off' && host.signed < BigInt(nextIndex + 1) * PRICE ? PRICE : 0n;
       host.claim();
       await start();
       const told = readEvents(d.data).events.reduce((sum, e) => (e.kind === 'claimed_unbooked' ? sum + BigInt(e.amount) : sum), 0n);
-      assert.equal([...booked.values()].reduce((a, b) => a + b, 0n) + told, host.signed, `${at}: what the host can claim is booked, once`);
+      assert.equal([...booked.values()].reduce((a, b) => a + b, 0n) + told, host.signed + unsent, `${at}: what the host can claim is booked, once`);
       assert.ok(counted(d) >= host.deposits.reduce((a, b) => a + b, 0n), `${at}: every deposit that was sent is counted`);
     },
   });

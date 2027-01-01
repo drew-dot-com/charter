@@ -1,0 +1,270 @@
+//! What is under way with money, on the disk before it begins: two files in the data folder that this door alone writes. The TypeScript door does not know them, and leaves them as they are.
+//!
+//!     asked.jsonl      before the key program is asked for an hour: {n, at, leaseId, index, price, paidBefore}. Then {n, end: "booked", cost} or {n, end: "not_paid"}
+//!     settling.jsonl   before a renter's payment is settled: {n, at, leaseId, index, price, paidBefore, payer, scheme, payTo, from, nonce, value, validBefore, channelId, signed}, as many as there are. Then {n, end: "booked"}, "loss" or "own"
+//!
+//! A line of asked.jsonl stays open until that of settling.jsonl is there. So if the ledger has the host's yes, and neither the renter's part nor a line of settling.jsonl, the payment was never settled, and the price is the door's own.
+//!
+//! `paidBefore` is how many hours of this lease the ledger had as paid by the renter before this one. **The hour of an open line is in the ledger if that has more now**, whatever its index is: an hour that was the door's own is in none of them. If the lease has had
+//! later hours meanwhile, which only the TypeScript door can have sold, it has to have that many more (`is_booked` of ticks.rt).
+//!
+//! Amounts are texts of digits, in micro-USDC, as in the other records. A line with no end is something of which this door does not know what became of it. The door has one hour of a lease under way at a time, so a line is over
+//! too once there is a later one of its lease. **An end that is lost can make an hour count twice**: once later hours were the door's own, the ledger alone does not say any more that this one is in it. So an end that can't be written keeps the file from
+//! being written at all until it is written anew without that line, and no later hour begins before that. After a power cut the later lines say it (`Desk::open`).
+//!
+//! Each file is written anew with its open lines alone at a start, or later if the disk is full then, and once it is long. No contract speaks of any of this: src/rattle-door/ticks.test.ts tests it.
+
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::{self, ErrorKind, Write};
+use std::sync::Mutex;
+
+use crate::base::json::{self, Json};
+use crate::base::members::{Members, add, count, is_hex, number, string, take};
+use crate::base::store::{self, Span};
+use crate::base::whole::cannot;
+use crate::config::digits;
+use crate::ledger::{path_of, wrong};
+
+pub const ASKED: &str = "asked.jsonl";
+pub const SETTLING: &str = "settling.jsonl";
+
+/// Over this a file is written anew: some 3,000 hours.
+const LONG: usize = 1048576;
+
+/// A line with no end.
+#[derive(Drop, Clone)]
+pub struct Open {
+    pub n: u64,
+    pub lease_id: String,
+    pub index: u64,
+    /// What the host gets for the hour, in micro-USDC.
+    pub price: u64,
+    /// All of the line.
+    pub whole: Members,
+}
+
+#[derive(Drop)]
+pub struct Journal {
+    held: Mutex<Held>,
+}
+
+#[derive(Drop)]
+struct Held {
+    path: String,
+    last: u64,
+    open: Vec<Open>,
+    length: usize,
+    /// What a failed write may have left there.
+    left: Option<Span>,
+    /// It has more than its open lines, or an end is missing, and it is written anew before the next line.
+    is_behind: bool,
+    /// Of each lease in the file as the start found it, the highest index that it has a line for.
+    highest: BTreeMap<String, u64>,
+}
+
+impl Journal {
+    /// Reads the file, and writes nothing in it but the end of a torn last line: `tidy` comes later. One that is not there is empty. A line that is no JSON is a torn one, which nobody acted on. Any other that does not read stops the start.
+    #[unconfined]
+    pub fn open(data_dir: &str, name: &str) -> Result<Journal, String> {
+        let path = path_of(data_dir, name);
+        let Ok((lines, _)) = store::records(path.as_str()) else { return Err(cannot(name, "reading it failed")); };
+        // What the file has now, so that a write which fails is cut off there, and nothing before it.
+        let length = match fs::metadata(path.as_str()) {
+            Ok(it) => usize::try_from(it.len()).map_err(|_| cannot(name, "it is too long"))?,
+            Err(error) if error.kind() == ErrorKind::NotFound => 0,
+            Err(_) => return Err(cannot(name, "reading it failed")),
+        };
+        let (mut last, mut open, mut at): (u64, Vec<Open>, usize) = (0, Vec::new(), 0);
+        let mut highest: BTreeMap<String, u64> = BTreeMap::new();
+        let mut whole_length: usize = 0;
+        for line in lines {
+            at = at.saturating_add(1);
+            let bad = |member: &str| cannot(name, wrong("record", at, member).as_str());
+            let Json::Obj(whole) = line else { return Err(bad("form")); };
+            whole_length = whole_length.saturating_add(line_of(&whole).len());
+            let mut it = whole.clone();
+            let n = count(&mut it, "n").ok().flatten().ok_or(bad("n"))?;
+            if n > last {
+                last = n;
+            }
+            if take(&mut it, "end").is_some() {
+                open.retain(|one| one.n != n);
+                continue;
+            }
+            let lease_id = string(&mut it, "leaseId").ok().flatten().filter(|it| is_hex(it.as_str(), 32)).ok_or(bad("leaseId"))?;
+            let index = count(&mut it, "index").ok().flatten().ok_or(bad("index"))?;
+            let price = string(&mut it, "price").ok().flatten().and_then(|it| digits(it.as_str())).ok_or(bad("price"))?;
+            // An earlier one of the lease lost its end.
+            open.retain(|one: &Open| one.lease_id != lease_id);
+            if highest.get(&lease_id).is_none_or(|it| *it < index) {
+                let _ = highest.insert(lease_id.clone(), index);
+            }
+            open.push(Open { n, lease_id, index, price, whole });
+        }
+        // A torn line makes the length another too.
+        let is_behind = at > open.len() || whole_length != length;
+        Ok(Journal { held: Mutex::new(Held { path, last, open, length, left: None, is_behind, highest }) })
+    }
+
+    /// The last hour of this lease that the file had a line for as the start found it, whatever became of it.
+    #[unconfined]
+    pub fn highest(&self, lease_id: &str) -> Option<u64> {
+        self.held.lock().highest.get(lease_id).copied()
+    }
+
+    /// Writes the file anew with its open lines, if it has more. A start does it once it knows which are open. With a full disk that waits for the next line. Any other error stops the start.
+    #[unconfined]
+    pub fn tidy(&self, name: &str) -> Result<(), String> {
+        let mut held = self.held.lock();
+        held.highest = BTreeMap::new();
+        if !held.is_behind {
+            return Ok(());
+        }
+        match held.shorten() {
+            Err(error) if !store::is_full(&error) => Err(cannot(name, "writing it failed")),
+            _ => Ok(()),
+        }
+    }
+
+    /// The lines with no end, the oldest first.
+    #[unconfined]
+    pub fn left_open(&self) -> Vec<Open> {
+        self.held.lock().open.clone()
+    }
+
+    /// Adds a line for this hour, and gives its number once it is on the disk. After an error it is not there, and **nothing of what it says may begin**. `more` is asked for the rest of the line under the lock of the file, and may read the records.
+    #[unconfined]
+    pub fn begin<F: FnOnce() -> Members + Unconditional + Drop>(&self, at: u64, lease_id: &str, index: u64, price: u64, more: F) -> io::Result<u64> {
+        let mut held = self.held.lock();
+        let n = held.last.saturating_add(1);
+        let bad = || io::Error::from(ErrorKind::InvalidInput);
+        let mut whole: Members = Vec::new();
+        add(&mut whole, "n", number(n).ok_or(bad())?);
+        add(&mut whole, "at", number(at).ok_or(bad())?);
+        add(&mut whole, "leaseId", Json::Str(lease_id.to_string()));
+        add(&mut whole, "index", number(index).ok_or(bad())?);
+        add(&mut whole, "price", Json::Str(price.to_string()));
+        for it in more() {
+            whole.push(it);
+        }
+        held.write(&whole)?;
+        held.last = n;
+        held.open.push(Open { n, lease_id: lease_id.to_string(), index, price, whole });
+        Ok(n)
+    }
+
+    /// Notes how it ended. `cost` is what was booked for it, if the line is to say it.
+    #[unconfined]
+    pub fn end(&self, n: u64, end: &str, cost: Option<u64>) {
+        self.ends(n, end, cost, false);
+    }
+
+    /// The same, and waits for the disk. For the price of an hour that is the door's own spending: the ledger does not say of which hour it was, so a start that finds the line open counts it once more. That is rare, and no renter waits for it.
+    #[unconfined]
+    pub fn end_for_sure(&self, n: u64, end: &str, cost: Option<u64>) {
+        self.ends(n, end, cost, true);
+    }
+
+    #[unconfined]
+    fn ends(&self, n: u64, end: &str, cost: Option<u64>, is_sure: bool) {
+        let mut held = self.held.lock();
+        held.open.retain(|it| it.n != n);
+        let mut whole: Members = Vec::new();
+        let Some(number) = number(n) else { return; };
+        add(&mut whole, "n", number);
+        add(&mut whole, "end", Json::Str(end.to_string()));
+        if let Some(cost) = cost {
+            add(&mut whole, "cost", Json::Str(cost.to_string()));
+        }
+        if held.note(&whole, is_sure).is_err() {
+            held.is_behind = true;
+        }
+        if held.length > LONG {
+            let _ = held.shorten();
+        }
+    }
+}
+
+impl Journal {
+    /// Whether an end is missing in it, or it could not be written anew at the start.
+    #[unconfined]
+    pub fn is_behind(&self) -> bool {
+        self.held.lock().is_behind
+    }
+
+    /// Whether the file can be written: it is written anew, with its open lines.
+    #[unconfined]
+    pub fn is_writable(&self) -> bool {
+        self.held.lock().shorten().is_ok()
+    }
+}
+
+impl Held {
+    #[unconfined]
+    fn write(&mut self, whole: &Members) -> io::Result<()> {
+        if self.is_behind {
+            self.shorten()?;
+        }
+        if let Some(span) = self.left {
+            store::cut(self.path.as_str(), span)?;
+            self.left = None;
+        }
+        let text = line_of(whole);
+        match store::add_lines(self.path.as_str(), text.as_slice()) {
+            Ok(span) => {
+                self.length = span.to;
+                Ok(())
+            }
+            Err((error, span)) => {
+                if let Some(span) = span && store::cut(self.path.as_str(), span).is_err() {
+                    self.left = Some(span);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Adds a line, and waits for the disk only if `is_sure`: a paid hour would do so twice more. The file has a line already. If the power goes the line may be lost, and its hour is open again.
+    #[unconfined]
+    fn note(&mut self, whole: &Members, is_sure: bool) -> io::Result<()> {
+        if self.is_behind {
+            // The line that this ends is not in there any more.
+            return self.shorten();
+        }
+        if let Some(span) = self.left {
+            store::cut(self.path.as_str(), span)?;
+            self.left = None;
+        }
+        let text = line_of(whole);
+        let to = self.length.saturating_add(text.len());
+        let mut file = OpenOptions::new().append(true).open(self.path.as_str())?;
+        if !matches!(file.write(text.as_slice()), Ok(n) if n == text.len()) {
+            self.left = Some(Span { from: self.length, to });
+            return Err(io::Error::from(ErrorKind::WriteZero));
+        }
+        self.length = to;
+        if is_sure { file.sync_data() } else { Ok(()) }
+    }
+
+    /// Writes the file anew with its open lines. After an error it is as it was. The number of the next line may begin at 1 again after a start, since nobody else keeps one.
+    #[unconfined]
+    fn shorten(&mut self) -> io::Result<()> {
+        let mut text: Vec<u8> = Vec::new();
+        for it in self.open.as_slice() {
+            text.extend_from_slice(line_of(&it.whole).as_slice());
+        }
+        store::replace(self.path.as_str(), text.as_slice())?;
+        self.length = text.len();
+        self.left = None;
+        self.is_behind = false;
+        Ok(())
+    }
+}
+
+fn line_of(whole: &Members) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    json::write(&Json::Obj(whole.clone()), &mut out);
+    out.push(b'\n');
+    out
+}

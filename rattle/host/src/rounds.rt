@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, Builder};
 use std::time::Duration;
 
+use crate::base::members::is_hex;
 use crate::boxes::{self, BoxBad, BoxCode, code_name, container_name};
 use crate::disks;
 use crate::docker::{self, DockerBad};
@@ -19,8 +20,8 @@ use crate::host::{Host, Needs, Pending, STOP_AGAIN_MS, about, about_home, log};
 use crate::kept::is_sweep_due;
 use crate::lease::{Access, CloseReason, Lease, State, due, fix_tick_price, has_no_price, is_home, is_live, on_home_restarted, on_job_exit, web_off, web_static};
 use crate::leasing::PART;
-use crate::records::Unsaved;
-use crate::shapes::{is_hex, reason_name};
+use crate::base::whole::Unsaved;
+use crate::shapes::reason_name;
 use crate::sleep::{Phase, asleep, awake_ms_left, box_left, holds_box, wake_due, window_ended, woke_up};
 use crate::slots::is_home_held;
 

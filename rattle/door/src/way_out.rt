@@ -1,0 +1,271 @@
+//! The door's calls to others: to hosts, whose addresses strangers register, to the facilitators and to the RPC. All go through the Caddy of deploy/door-rattle/Caddyfile.out on this machine, which
+//! has the TLS that Rattle has not.
+//!
+//! For a host this looks its name up, and refuses it unless **every** address is public (address.rt). Then it gives Caddy the first of them and the name. Caddy connects to that address
+//! and checks the certificate for the name, so a name can't lead elsewhere after the check.
+//!
+//! Caddy marks each answer that came from the other side. One without the mark is Caddy's own, and says only that there was no answer.
+//!
+//! **After `NoAnswer`, `Redirect` and `TooLong` the other side may have acted.** Nothing here sends anything twice. No contract speaks of any of this:
+//! src/rattle-door/way-out.test.ts tests it, and the Caddyfile with it.
+
+use std::net::{IpAddr, SocketAddr};
+
+use crate::address::{HostUrl, Net, is_allowed, read_url};
+use crate::base::http::client::{CallBad, To, call};
+use crate::base::http::head::is_called;
+use crate::base::http::server::Answer;
+use crate::base::http::socket::after;
+use crate::names::{NameBad, Names, left_ms, resolve};
+pub use crate::names::Caller;
+
+/// The most time for a name, within that of the call.
+const NAME_MS: u64 = 10000;
+/// If a name leaves less than this of the time of a call, it is the name's fault that Caddy did not take it.
+const LEAST_MS: u64 = 500;
+/// The door's own fault.
+const OURS: OutBad = OutBad::NotSent { is_by_name: false };
+
+/// The three headers between the door and Caddy, in lower case, as `is_called` and the client have names.
+const ADDRESS: &str = "x-charter-address";
+const NAME: &str = "x-charter-name";
+const ANSWERED: &str = "x-charter-answered";
+
+/// Why there is no answer.
+#[derive(Clone, Copy)]
+pub enum OutBad {
+    /// The name has no address, or one that the door may not call. Nothing was sent. `safeFetch` says `bad_url` for the same. `is_forbidden`: it has one, and that is always the fault of the host. **Else it is not always its fault:** it is said too when the
+    /// name servers can't tell, or can't be reached.
+    NotAllowed { is_forbidden: bool },
+    /// Nothing was sent, for another reason. `is_by_name`: the name service did not answer in time, or too many wait for it. **A host can cause that**, for its name may be served by itself. Else it is the door's own: Caddy did not take the call, or it can't be written.
+    NotSent { is_by_name: bool },
+    /// There was no whole answer in time. **It may have acted.** Also when it was never reached: Caddy does not say which.
+    NoAnswer,
+    /// It answered with a redirect, which is not followed. It may have acted.
+    Redirect,
+    /// Its answer is over the limit. It may have acted.
+    TooLong,
+}
+
+/// Whose fault it is that nothing was sent.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Fault {
+    /// The door's own.
+    Door,
+    /// The host's name goes to an address that the door does not call.
+    Host,
+    /// The name was not found, or not in time. It may be the host, or the name service: `probe::judge` finds out.
+    Name,
+}
+
+impl OutBad {
+    /// None if something may have been sent.
+    pub fn fault(self) -> Option<Fault> {
+        match self {
+            OutBad::NotAllowed { is_forbidden: true } => Some(Fault::Host),
+            OutBad::NotAllowed { is_forbidden: false } | OutBad::NotSent { is_by_name: true } => Some(Fault::Name),
+            OutBad::NotSent { is_by_name: false } => Some(Fault::Door),
+            OutBad::NoAnswer | OutBad::Redirect | OutBad::TooLong => None,
+        }
+    }
+}
+
+/// What `find` found.
+#[derive(Clone, Copy)]
+pub enum Found {
+    /// The host is named by its address, so nobody was asked.
+    Address,
+    Named,
+    /// It has an address that the door may not call.
+    Forbidden,
+    /// The servers say that there is no such name, or that it has no address.
+    Missing,
+    /// They did not answer in time, or say that they don't know, or too many wait for them.
+    CantTell,
+}
+
+/// The ports of 127.0.0.1 where Caddy listens.
+#[derive(Clone, Copy)]
+pub struct Ports {
+    pub hosts: u16,
+    pub payai: u16,
+    pub coinbase: u16,
+    pub rpc: u16,
+}
+
+/// Who else is called. Their addresses are settings of Caddy, and the door does not know them.
+#[derive(Clone, Copy)]
+pub enum Service {
+    PayAi,
+    Coinbase,
+    /// Caddy puts its own path in the place of the one that it is given.
+    Rpc,
+}
+
+#[derive(Drop)]
+pub struct WayOut {
+    ports: Ports,
+    /// The operator's own addresses, which are refused too.
+    own: Vec<Net>,
+    names: Names,
+    /// Addresses of this machine that are let through all the same, for tests.
+    test_hosts: Option<Net>,
+}
+
+impl WayOut {
+    pub fn new(ports: Ports, own: Vec<Net>) -> WayOut {
+        WayOut { ports, own, names: Names::new(None), test_hosts: None }
+    }
+
+    /// One for tests, with its own name service, and hosts on this machine. None if either is not on this machine. **A door that others can reach may never have this.**
+    pub fn for_tests(ports: Ports, own: Vec<Net>, server: Option<SocketAddr>, hosts: Option<Net>) -> Option<WayOut> {
+        if let Some(server) = server && !server.ip().is_loopback() {
+            return None;
+        }
+        if let Some(hosts) = hosts && !hosts.is_loopback() {
+            return None;
+        }
+        Some(WayOut { ports, own, names: Names::new(server), test_hosts: hosts })
+    }
+
+    /// Another of the same, for one more door in `charter-door ask`.
+    pub fn again(&self) -> WayOut {
+        WayOut { ports: self.ports, own: self.own.clone(), names: self.names.again(), test_hosts: self.test_hosts }
+    }
+
+    fn allows(&self, ip: IpAddr) -> bool {
+        if let Some(hosts) = self.test_hosts && hosts.has(ip) {
+            return true;
+        }
+        is_allowed(ip, self.own.as_slice())
+    }
+
+    /// The URL of a host, or None if the door does not take it: `address::host_url` with this door's own addresses.
+    pub fn url(&self, text: &str) -> Option<HostUrl> {
+        let url = read_url(text)?;
+        match url.ip {
+            Some(ip) if !self.allows(ip) => None,
+            _ => Some(url),
+        }
+    }
+
+    /// What the name service says of a host's name, within `NAME_MS`.
+    #[unconfined]
+    pub fn find(&self, url: &HostUrl) -> Found {
+        self.find_within(url, NAME_MS)
+    }
+
+    #[unconfined]
+    pub fn find_within(&self, url: &HostUrl, ms: u64) -> Found {
+        if let Some(ip) = url.ip {
+            return if self.allows(ip) { Found::Address } else { Found::Forbidden };
+        }
+        match resolve(&self.names, Caller::Paid, url.host.as_str(), ms) {
+            Ok(all) if all.len() > 0 => if all.iter().all(|&ip| self.allows(ip)) { Found::Named } else { Found::Forbidden },
+            Ok(_) | Err(NameBad::NoAddress) => Found::Missing,
+            Err(_) => Found::CantTell,
+        }
+    }
+
+    /// The address to call.
+    #[unconfined]
+    fn address_of(&self, who: Caller, url: &HostUrl, ms: u64) -> Result<IpAddr, OutBad> {
+        if let Some(ip) = url.ip {
+            return if self.allows(ip) { Ok(ip) } else { Err(OutBad::NotAllowed { is_forbidden: true }) };
+        }
+        let found = match resolve(&self.names, who, url.host.as_str(), if ms < NAME_MS { ms } else { NAME_MS }) {
+            Ok(it) => it,
+            Err(NameBad::NoAddress | NameBad::CantTell) => return Err(OutBad::NotAllowed { is_forbidden: false }),
+            Err(NameBad::Late) | Err(NameBad::Busy) => return Err(OutBad::NotSent { is_by_name: true }),
+        };
+        for &ip in found.as_slice() {
+            if !self.allows(ip) {
+                return Err(OutBad::NotAllowed { is_forbidden: true });
+            }
+        }
+        match found.first() {
+            Some(&ip) => Ok(ip),
+            None => Err(OutBad::NotAllowed { is_forbidden: false }),
+        }
+    }
+}
+
+/// Sends one request to a host and gives its answer, whatever its status, but for a redirect. `ms` is for all of it, the name too. No lock may be held during this.
+///
+/// `path` may have a query. `headers` may have none that this or the client writes itself: `Host`, `Connection`, those of the length, and the three of Caddy.
+#[unconfined]
+pub fn ask(out: &WayOut, who: Caller, url: &HostUrl, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8], ms: u64, limit: usize) -> Result<Answer, OutBad> {
+    let Ok(until) = after(ms) else { return Err(OURS); };
+    if ms == 0 || has_ours(headers) {
+        return Err(OURS);
+    }
+    let address = SocketAddr::new(out.address_of(who, url, ms)?, url.port.unwrap_or(443)).to_string();
+    // Of an address in brackets the certificate has what is in them.
+    let name = url.host.as_str().trim_start_matches('[').trim_end_matches(']');
+    let mut all: Vec<(&str, &str)> = Vec::new();
+    all.push((ADDRESS, address.as_str()));
+    all.push((NAME, name));
+    all.extend_from_slice(headers);
+    let is_named = url.ip.is_none();
+    let Some(left) = left_ms(until) else { return Err(OutBad::NotSent { is_by_name: is_named }); };
+    match through(out.ports.hosts, url.authority().as_str(), method, path, all.as_slice(), body, left, limit) {
+        // The name took nearly all the time, so Caddy had none.
+        Err(OutBad::NotSent { .. }) if is_named && left < LEAST_MS && left < ms => Err(OutBad::NotSent { is_by_name: true }),
+        it => it,
+    }
+}
+
+/// The same for a facilitator or the RPC. Nothing is looked up here.
+#[unconfined]
+pub fn service(out: &WayOut, to: Service, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8], ms: u64, limit: usize) -> Result<Answer, OutBad> {
+    if has_ours(headers) {
+        return Err(OURS);
+    }
+    let port = match to {
+        Service::PayAi => out.ports.payai,
+        Service::Coinbase => out.ports.coinbase,
+        Service::Rpc => out.ports.rpc,
+    };
+    // Caddy writes the name that it calls in its place.
+    through(port, "localhost", method, path, headers, body, ms, limit)
+}
+
+fn has_ours(headers: &[(&str, &str)]) -> bool {
+    for (name, _) in headers {
+        for ours in [ADDRESS, NAME, ANSWERED] {
+            if is_called(name.as_bytes(), ours.as_bytes()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[unconfined]
+fn through(port: u16, host: &str, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8], ms: u64, limit: usize) -> Result<Answer, OutBad> {
+    let mut caddy = "127.0.0.1:".to_string();
+    caddy.push_str(port.to_string().as_str());
+    let mut answer = match call(To::Tcp(caddy.as_str()), host, method, path, headers, body, ms, limit) {
+        Ok(it) => it,
+        Err(CallBad::Connect) | Err(CallBad::NotSent) => return Err(OURS),
+        Err(CallBad::NoAnswer) | Err(CallBad::Head) | Err(CallBad::Body) => return Err(OutBad::NoAnswer),
+        Err(CallBad::Over) => return Err(OutBad::TooLong),
+    };
+    let mut is_theirs = false;
+    let mut kept: Vec<(String, String)> = Vec::new();
+    for (name, value) in answer.headers {
+        if name.as_str() == ANSWERED {
+            is_theirs = true;
+        } else {
+            kept.push((name, value));
+        }
+    }
+    if !is_theirs {
+        return Err(OutBad::NoAnswer);
+    }
+    if matches!(answer.status, 301 | 302 | 303 | 307 | 308) {
+        return Err(OutBad::Redirect);
+    }
+    answer.headers = kept;
+    Ok(answer)
+}

@@ -21,10 +21,10 @@ use std::sync::Mutex;
 use std::thread::Builder;
 
 use crate::base::json::{self, Json};
-use crate::base::store;
+use crate::base::whole::{Kept, Unsaved, cannot};
 use crate::kept::HomeRecord;
 use crate::lease::Lease;
-use crate::shapes::{Record, whole_pairs};
+use crate::shapes::Record;
 
 /// A file over this is warned of: 2 MiB.
 const LARGE: usize = 2097152;
@@ -35,15 +35,6 @@ const FULL: usize = 8388608;
 const MORE: usize = 1024;
 /// Between two warnings.
 const DAY_MS: u64 = 86400000;
-
-/// Why `change` saved nothing. The two are one error, so that a caller who writes `?` or `is_ok()` never takes a refusal for a success.
-#[derive(Drop)]
-pub enum Unsaved<E> {
-    /// The function gave this error of its own.
-    Declined(E),
-    /// The files could not be written.
-    Unwritten(io::Error),
-}
 
 /// What the two files hold, in their order. The fields are private, so that nothing can change but by a method that keeps what was there
 /// (`undo`).
@@ -302,13 +293,13 @@ impl Records {
 impl Held {
     #[unconfined]
     fn read(data_dir: &str, has_homes: bool) -> Result<Held, String> {
-        let (mut leases, items) = Kept::open(data_dir, "leases.json")?;
-        let contents = Contents { leases: listed(items, "leases.json")?, homes: Vec::new(), undo: Vec::new() };
+        let (mut leases, it) = Kept::open(data_dir, "leases.json")?;
+        let contents = Contents { leases: listed(it, "leases.json")?, homes: Vec::new(), undo: Vec::new() };
         leases.holds(written(contents.leases.as_slice(), 0));
         let mut held = Held { contents, leases, homes: None, warned_at: None };
         if has_homes {
-            let (mut homes, items) = Kept::open(data_dir, "homes.json")?;
-            held.contents.homes = listed(items, "homes.json")?;
+            let (mut homes, it) = Kept::open(data_dir, "homes.json")?;
+            held.contents.homes = listed(it, "homes.json")?;
             homes.holds(written(held.contents.homes.as_slice(), 0));
             held.homes = Some(homes);
         }
@@ -354,94 +345,13 @@ impl Held {
     }
 }
 
-/// One of the files.
-#[derive(Drop, Clone)]
-struct Kept {
-    path: String,
-    /// What it holds, as this host writes it. None after a write that failed, when it is not known.
-    text: Option<Vec<u8>>,
-    /// Its bytes, when it was last read or written.
-    length: usize,
-}
-
-impl Kept {
-    /// The file, and what it holds. The caller has to say so with `holds`, once it has read the records.
-    #[unconfined]
-    fn open(data_dir: &str, name: &str) -> Result<(Kept, Vec<Json>), String> {
-        let mut path = data_dir.trim_end_matches('/').to_string();
-        path.push('/');
-        path.push_str(name);
-        let held = match load(path.as_str()) {
-            Ok(held) => held,
-            Err(error) => return Err(cannot(name, match error.kind() {
-                ErrorKind::InvalidData => "it is not JSON",
-                ErrorKind::FileTooLarge => "it is over 64 MiB",
-                ErrorKind::PermissionDenied => "permission denied",
-                ErrorKind::IsADirectory => "it is a folder",
-                _ => "reading it failed",
-            })),
-        };
-        let items = match held {
-            None => Vec::new(),
-            Some(Json::Arr(items)) => items,
-            Some(_) => return Err(cannot(name, "it is not a list")),
-        };
-        Ok((Kept { path, text: None, length: 0 }, items))
-    }
-
-    /// A file that is not there counts as an empty list, and is not made before there is a record.
-    fn holds(&mut self, text: io::Result<Vec<u8>>) {
-        if let Ok(text) = text {
-            self.length = text.len();
-            self.text = Some(text);
-        }
-    }
-
-    /// Writes the file, unless it holds this already. After an error it holds what it did, if it could be put back.
-    #[unconfined]
-    fn replace(&mut self, next: Vec<u8>) -> io::Result<()> {
-        let before = std::mem::replace(&mut self.text, None);
-        if let Some(text) = &before {
-            if text.as_slice() == next.as_slice() {
-                self.text = before;
-                return Ok(());
-            }
-        }
-        if let Err(error) = store::replace(self.path.as_str(), next.as_slice()) {
-            // Only the last step of it can fail with the new file in place. That is rare, and to write the old one again does no harm.
-            if let Some(text) = before {
-                if store::replace(self.path.as_str(), text.as_slice()).is_ok() {
-                    self.text = Some(text);
-                }
-            }
-            return Err(error);
-        }
-        self.length = next.len();
-        self.text = Some(next);
-        Ok(())
-    }
-}
-
-/// As `store::load`, but that it takes half of a surrogate pair (`whole_pairs`).
-#[unconfined]
-fn load(path: &str) -> io::Result<Option<Json>> {
-    let Some(bytes) = store::load_bytes(path)? else { return Ok(None); };
-    match json::read(whole_pairs(bytes.as_slice()).as_slice()) {
-        Ok(v) => Ok(Some(v)),
-        Err(_) => Err(io::Error::from(ErrorKind::InvalidData)),
-    }
-}
-
-fn cannot(name: &str, why: &str) -> String {
-    let mut out = "can't read ".to_string();
-    out.push_str(name);
-    out.push_str(" in CHARTER_DATA_DIR: ");
-    out.push_str(why);
-    out
-}
-
 /// The records of a file. Of two with one id the last counts, in the place of the first, as in a `Map` of JavaScript.
-fn listed<T: Record + Drop>(items: Vec<Json>, file: &str) -> Result<Vec<T>, String> {
+fn listed<T: Record + Drop>(it: Option<Json>, file: &str) -> Result<Vec<T>, String> {
+    let items = match it {
+        None => Vec::new(),
+        Some(Json::Arr(items)) => items,
+        Some(_) => return Err(cannot(file, "it is not a list")),
+    };
     let mut out: Vec<T> = Vec::new();
     let mut places: BTreeMap<String, usize> = BTreeMap::new();
     let mut at: usize = 0;

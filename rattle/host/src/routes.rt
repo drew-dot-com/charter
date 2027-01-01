@@ -12,16 +12,17 @@ use crate::base::base64;
 use crate::base::http::head::{Request, cut};
 use crate::base::http::server::Answer;
 use crate::base::json::{self, Json};
+use crate::base::members::add;
 use crate::base::sha256::hex;
 use crate::base::signer::{Address, checksummed};
-use crate::channels::{self, Charged, Place, Record, Reservation, Trouble};
+use crate::base::x402::channels::{self, Charged, Place, Record, Reservation, Trouble};
+use crate::base::x402::facilitator::{self, Deposited, PayBad, at_port};
+use crate::base::x402::payment::{self, Kind, NETWORK, Numbers, Payment, Refusal, Terms, Verdict, Verified, channel_id, judge, requirements, write_id};
 use crate::config::Config;
-use crate::facilitator::{self, Deposited, PayBad};
 use crate::host::Host;
 use crate::lease::lease_tick_price;
 use crate::leasing;
-use crate::offer::{self, add, number};
-use crate::payment::{self, Kind, NETWORK, Numbers, Payment, Refusal, Terms, Verdict, Verified, channel_id, judge, requirements, write_id};
+use crate::offer::{self, number};
 
 /// How often a payment is judged when the channel's record changes under it.
 const TRIES: u8 = 3;
@@ -43,7 +44,7 @@ fn route<'a>(host: &Host, request: &'a Request, now: u64) -> Result<&'a [u8], An
     if is_get(request) {
         if path == b"/v1/health" {
             let mut members: Vec<(String, Json)> = Vec::new();
-            offer::add(&mut members, "ok", Json::Bool(true));
+            add(&mut members, "ok", Json::Bool(true));
             return Err(Answer::json(200, &Json::Obj(members)));
         }
         if path == b"/v1/offer" {
@@ -171,7 +172,7 @@ where
     requires take_back_drops { (call : _) → T-Drop.drop-allows call take_back panic → ⊥ }
     panics_only_if { ⊥ }
 {
-    let Some(terms) = Terms::new(door, c.pay_to.as_str(), c.claim_address, price) else { return internal(); };
+    let Some(terms) = Terms::new(Some(door), c.pay_to.as_str(), c.claim_address, price) else { return internal(); };
     let headers = request.headers.as_slice();
     let header = only(headers, b"payment-signature");
     // As `paymentIdOf` of src/x402/seller.ts: with both, two programs might each read another one.
@@ -196,7 +197,7 @@ where
     match charge(c, place, &reservation, &terms, &payment) {
         Ok((booked, deposited)) => {
             charged();
-            with_receipt(answer, &terms, &reservation.channel, booked, deposited)
+            with_receipt(answer, &door, &terms, &reservation.channel, booked, deposited)
         }
         Err(why) => {
             failed(&reservation.channel, why);
@@ -211,6 +212,7 @@ where
 #[unconfined]
 fn hold(c: &Config, place: &Place, terms: &Terms, request: &Request, payment: &Payment) -> Result<Reservation, Answer> {
     let id = channel_id(&payment.channel);
+    let port = c.egress_facilitator_port;
     let mut seen: Option<Verified> = None;
     let mut left = TRIES;
     while left > 0 {
@@ -226,10 +228,10 @@ fn hold(c: &Config, place: &Place, terms: &Terms, request: &Request, payment: &P
         let Some(now) = crate::now() else { return Err(internal()); };
         match judge(terms, payment, standing, seen, now) {
             Ok(Verdict::Charge(_)) => {}
-            Ok(Verdict::Ask) => match facilitator::verify(c.egress_facilitator_port, terms, payment) {
+            Ok(Verdict::Ask) => match facilitator::verify(&|path: &str, body: &[u8]| at_port(port, path, body), terms, payment) {
                 Ok(it) => seen = Some(it),
                 Err(PayBad::No(reason)) => return Err(wanted(request, reason.as_str(), requirements(terms))),
-                Err(PayBad::Failed(why)) => {
+                Err(PayBad::NotSent(why)) | Err(PayBad::Failed(why)) => {
                     failed(&id, why);
                     return Err(internal());
                 }
@@ -272,15 +274,16 @@ fn is_reserved(record: Option<&Record>, now: u64) -> bool {
 /// may be on the chain after it: it stays in the channel, and the facilitator sees it when it is asked about the next payment.
 #[unconfined]
 fn charge(c: &Config, place: &Place, reservation: &Reservation, terms: &Terms, payment: &Payment) -> Result<(Charged, Option<Deposited>), &'static str> {
+    let port = c.egress_facilitator_port;
     let deposited = match payment.kind {
         Kind::Voucher => None,
-        Kind::Deposit { .. } => match facilitator::settle(c.egress_facilitator_port, terms, payment) {
+        Kind::Deposit { .. } => match facilitator::settle(&|path: &str, body: &[u8]| at_port(port, path, body), terms, payment) {
             Ok(it) => Some(it),
             Err(PayBad::No(reason)) => {
                 failed(&reservation.channel, reason.as_str());
                 return Err("the facilitator did not settle the deposit");
             }
-            Err(PayBad::Failed(why)) => return Err(why),
+            Err(PayBad::NotSent(why)) | Err(PayBad::Failed(why)) => return Err(why),
         },
     };
     let settled = match &deposited {
@@ -450,13 +453,13 @@ fn channel_state(id: &[u8; 32], numbers: Numbers, charged: u64) -> Json {
 }
 
 /// What the lease answered, with the library's `PAYMENT-RESPONSE`: the door books a charge by this header alone.
-fn with_receipt(mut answer: Answer, terms: &Terms, id: &[u8; 32], charged: Charged, deposited: Option<Deposited>) -> Answer {
+fn with_receipt(mut answer: Answer, door: &Address, terms: &Terms, id: &[u8; 32], charged: Charged, deposited: Option<Deposited>) -> Answer {
     // The library writes the payer in lower case, but for a deposit as the facilitator does.
     let (payer, transaction, amount) = match deposited {
-        Some(it) => (checksummed(&terms.door), it.transaction, it.amount),
+        Some(it) => (checksummed(door), it.transaction, it.amount),
         None => {
             let mut payer = "0x".to_string();
-            payer.push_str(hex(&terms.door).as_str());
+            payer.push_str(hex(door).as_str());
             (payer, String::new(), Some(String::new()))
         }
     };

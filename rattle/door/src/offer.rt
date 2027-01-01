@@ -1,0 +1,461 @@
+//! What a host offers, as the records keep it: `Offer` of src/types.ts. In the ledger each price is a text, and in the registry `{ "$bigint": <text> }`, as `toJson` in
+//! src/door/hosts.ts writes a bigint. No contract speaks of any of this.
+
+use crate::base::json::Json;
+use crate::base::members::{Members, add, add_number, add_text, count, is_true, needed, number, object, string, take, text, texts, with_other};
+use crate::config::{digits, is_address, is_host_id};
+
+const BIGINT: &str = "$bigint";
+
+#[derive(Drop, Clone)]
+pub struct Offer {
+    pub id: String,
+    pub host_id: String,
+    /// As `HostUrl::text` writes it.
+    pub url: String,
+    /// `0x` and 40 hex digits in either case.
+    pub pay_to: String,
+    pub cpu: u64,
+    pub memory_mib: u64,
+    /// What a job that is no home gets, if that is something else.
+    pub job: Option<Size>,
+    pub interval_seconds: u64,
+    pub first_tick_grace_seconds: u64,
+    pub tick_price: Price,
+    pub open_price: Price,
+    pub status_price: Price,
+    pub images: Vec<String>,
+    pub hidden_host: bool,
+    pub hidden_egress: bool,
+    /// Milliseconds since 1970.
+    pub expires_at: u64,
+    pub home: Option<Home>,
+    /// What the host does with Rattle: `run`, `prove`.
+    pub rattle: Option<Vec<String>>,
+    /// Without the `@`.
+    pub x_handle: Option<String>,
+    /// Members this door does not know.
+    pub other: Members,
+}
+
+#[derive(Drop, Clone)]
+pub struct Size {
+    pub cpu: u64,
+    pub memory_mib: u64,
+    pub other: Members,
+}
+
+#[derive(Drop, Clone)]
+pub struct Home {
+    pub disk_gib: u64,
+    pub retention_days: u64,
+    pub short_retention_days: Option<u64>,
+    pub slots: u64,
+    pub free: Option<u64>,
+    pub is_root: bool,
+    pub has_http: bool,
+    pub has_static_web: bool,
+    pub sleep: Option<Sleep>,
+    pub other: Members,
+}
+
+#[derive(Drop, Clone)]
+pub struct Sleep {
+    pub hours_per_paid_hour: u64,
+    pub places: u64,
+    pub other: Members,
+}
+
+impl Offer {
+    /// The same without the members that this door does not know, at every level.
+    pub fn known(mut self) -> Offer {
+        self.other = Vec::new();
+        if let Some(job) = &mut self.job {
+            job.other = Vec::new();
+        }
+        if let Some(home) = &mut self.home {
+            home.other = Vec::new();
+            if let Some(sleep) = &mut home.sleep {
+                sleep.other = Vec::new();
+            }
+        }
+        self
+    }
+}
+
+/// Micro-USDC. A stranger's host may ask any price, and the registry of the TypeScript door keeps it. Here one of over 64 bits counts as the largest number, which is over every
+/// limit of the door, and is written back as it was read.
+#[derive(Drop, Clone)]
+pub struct Price {
+    micro: u64,
+    over: Option<String>,
+}
+
+impl Price {
+    pub fn of(micro: u64) -> Price {
+        Price { micro, over: None }
+    }
+
+    pub fn micro(&self) -> u64 {
+        self.micro
+    }
+
+    fn read(it: String) -> Option<Price> {
+        if it.len() == 0 {
+            return None;
+        }
+        for &byte in it.as_bytes() {
+            if !byte.is_ascii_digit() {
+                return None;
+            }
+        }
+        Some(match digits(it.as_str()) {
+            Some(micro) => Price::of(micro),
+            None => Price { micro: u64::MAX, over: Some(it) },
+        })
+    }
+
+    fn text(&self) -> String {
+        match &self.over {
+            Some(it) => it.clone(),
+            None => self.micro.to_string(),
+        }
+    }
+}
+
+/// How the prices of a file are written.
+#[derive(Clone, Copy)]
+pub enum Form {
+    Ledger,
+    Registry,
+}
+
+/// `Err` is the name of the member that is not what it has to be.
+pub fn read(v: Json, form: Form) -> Result<Offer, String> {
+    let mut from = object(v, "offer")?;
+    Ok(Offer {
+        id: needed(string(&mut from, "id")?, "offer.id")?,
+        host_id: needed(string(&mut from, "hostId")?, "offer.hostId")?,
+        url: needed(string(&mut from, "url")?, "offer.url")?,
+        pay_to: needed(string(&mut from, "payTo")?, "offer.payTo")?,
+        cpu: needed(count(&mut from, "cpu")?, "offer.cpu")?,
+        memory_mib: needed(count(&mut from, "memoryMiB")?, "offer.memoryMiB")?,
+        job: match take(&mut from, "job") {
+            None => None,
+            Some(v) => Some(read_size(v)?),
+        },
+        interval_seconds: needed(count(&mut from, "intervalSeconds")?, "offer.intervalSeconds")?,
+        first_tick_grace_seconds: needed(count(&mut from, "firstTickGraceSeconds")?, "offer.firstTickGraceSeconds")?,
+        tick_price: price(&mut from, "tickPrice", form)?,
+        open_price: price(&mut from, "openPrice", form)?,
+        status_price: price(&mut from, "statusPrice", form)?,
+        images: needed(strings(&mut from, "images")?, "offer.images")?,
+        hidden_host: flag(&mut from, "hiddenHost")?,
+        hidden_egress: flag(&mut from, "hiddenEgress")?,
+        expires_at: needed(count(&mut from, "expiresAt")?, "offer.expiresAt")?,
+        home: match take(&mut from, "home") {
+            None => None,
+            Some(v) => Some(read_home(v)?),
+        },
+        rattle: strings(&mut from, "rattle")?,
+        x_handle: string(&mut from, "xHandle")?,
+        other: from,
+    })
+}
+
+fn price(from: &mut Members, name: &str, form: Form) -> Result<Price, String> {
+    let it = match (take(from, name), form) {
+        (Some(Json::Str(it)), Form::Ledger) => Some(it),
+        (Some(Json::Obj(mut inner)), Form::Registry) => string(&mut inner, BIGINT)?,
+        _ => None,
+    };
+    needed(it.and_then(|it| Price::read(it)), name)
+}
+
+/// `true` or `false`, which has to be there.
+pub fn flag(from: &mut Members, name: &str) -> Result<bool, String> {
+    match take(from, name) {
+        Some(Json::Bool(it)) => Ok(it),
+        _ => Err(name.to_string()),
+    }
+}
+
+fn strings(from: &mut Members, name: &str) -> Result<Option<Vec<String>>, String> {
+    let items = match take(from, name) {
+        None => return Ok(None),
+        Some(Json::Arr(items)) => items,
+        Some(_) => return Err(name.to_string()),
+    };
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        let Json::Str(it) = item else { return Err(name.to_string()); };
+        out.push(it);
+    }
+    Ok(Some(out))
+}
+
+fn read_size(v: Json) -> Result<Size, String> {
+    let mut from = object(v, "offer.job")?;
+    Ok(Size { cpu: needed(count(&mut from, "cpu")?, "job.cpu")?, memory_mib: needed(count(&mut from, "memoryMiB")?, "job.memoryMiB")?, other: from })
+}
+
+fn read_home(v: Json) -> Result<Home, String> {
+    let mut from = object(v, "offer.home")?;
+    Ok(Home {
+        disk_gib: needed(count(&mut from, "diskGiB")?, "home.diskGiB")?,
+        retention_days: needed(count(&mut from, "retentionDays")?, "home.retentionDays")?,
+        short_retention_days: count(&mut from, "shortRetentionDays")?,
+        slots: needed(count(&mut from, "slots")?, "home.slots")?,
+        free: count(&mut from, "free")?,
+        is_root: is_true(&mut from, "root")?,
+        has_http: is_true(&mut from, "http")?,
+        has_static_web: is_true(&mut from, "staticWeb")?,
+        sleep: match take(&mut from, "sleep") {
+            None => None,
+            Some(v) => {
+                let mut from = object(v, "home.sleep")?;
+                Some(Sleep {
+                    hours_per_paid_hour: needed(count(&mut from, "hoursPerPaidHour")?, "sleep.hoursPerPaidHour")?,
+                    places: needed(count(&mut from, "places")?, "sleep.places")?,
+                    other: from,
+                })
+            }
+        },
+        other: from,
+    })
+}
+
+/// None if a number is over 2^53 - 1.
+pub fn json(it: &Offer, form: Form) -> Option<Json> {
+    let mut out: Members = Vec::new();
+    add(&mut out, "id", text(&it.id));
+    add(&mut out, "hostId", text(&it.host_id));
+    add(&mut out, "url", text(&it.url));
+    add(&mut out, "payTo", text(&it.pay_to));
+    add(&mut out, "cpu", number(it.cpu)?);
+    add(&mut out, "memoryMiB", number(it.memory_mib)?);
+    if let Some(job) = &it.job {
+        add(&mut out, "job", size_json(job)?);
+    }
+    add(&mut out, "intervalSeconds", number(it.interval_seconds)?);
+    add(&mut out, "firstTickGraceSeconds", number(it.first_tick_grace_seconds)?);
+    for (name, price) in [("tickPrice", &it.tick_price), ("openPrice", &it.open_price), ("statusPrice", &it.status_price)] {
+        let price = Json::Str(price.text());
+        add(&mut out, name, match form {
+            Form::Ledger => price,
+            Form::Registry => {
+                let mut inner: Members = Vec::new();
+                add(&mut inner, BIGINT, price);
+                Json::Obj(inner)
+            }
+        });
+    }
+    add(&mut out, "images", texts(it.images.as_slice()));
+    add(&mut out, "hiddenHost", Json::Bool(it.hidden_host));
+    add(&mut out, "hiddenEgress", Json::Bool(it.hidden_egress));
+    add(&mut out, "expiresAt", number(it.expires_at)?);
+    if let Some(home) = &it.home {
+        add(&mut out, "home", home_json(home)?);
+    }
+    if let Some(words) = &it.rattle {
+        add(&mut out, "rattle", texts(words.as_slice()));
+    }
+    add_text(&mut out, "xHandle", &it.x_handle);
+    Some(with_other(out, &it.other))
+}
+
+/// Its members are in the order in which `offerFromJson` makes them, since the answers show them.
+pub fn home_json(it: &Home) -> Option<Json> {
+    let mut out: Members = Vec::new();
+    add(&mut out, "diskGiB", number(it.disk_gib)?);
+    add(&mut out, "retentionDays", number(it.retention_days)?);
+    add(&mut out, "slots", number(it.slots)?);
+    add_number(&mut out, "shortRetentionDays", it.short_retention_days)?;
+    add_true(&mut out, "root", it.is_root);
+    add_true(&mut out, "http", it.has_http);
+    if let Some(sleep) = &it.sleep {
+        let mut inner: Members = Vec::new();
+        add(&mut inner, "hoursPerPaidHour", number(sleep.hours_per_paid_hour)?);
+        add(&mut inner, "places", number(sleep.places)?);
+        add(&mut out, "sleep", with_other(inner, &sleep.other));
+    }
+    add_true(&mut out, "staticWeb", it.has_static_web);
+    add_number(&mut out, "free", it.free)?;
+    Some(with_other(out, &it.other))
+}
+
+fn add_true(out: &mut Members, name: &str, is_so: bool) {
+    if is_so {
+        add(out, name, Json::Bool(true));
+    }
+}
+
+pub fn size_json(it: &Size) -> Option<Json> {
+    let mut out: Members = Vec::new();
+    add(&mut out, "cpu", number(it.cpu)?);
+    add(&mut out, "memoryMiB", number(it.memory_mib)?);
+    Some(with_other(out, &it.other))
+}
+
+// ---- As a host sends it
+
+/// The longest URL in an offer, and the longest interval, a day.
+const LONGEST_URL: usize = 2048;
+pub const LONGEST_INTERVAL: u64 = 86400;
+/// The largest whole number that JavaScript holds with none of its neighbours lost.
+const LARGEST: u64 = 9007199254740991;
+
+/// `offerFromJson` of src/offer.ts: the offer that a host sends, or None if it is none. Members that nobody knows are dropped.
+pub fn from_host(v: Json) -> Option<Offer> {
+    let Json::Obj(mut from) = v else { return None; };
+    let from = &mut from;
+    let id = wanted(from, "id")?;
+    let host_id = wanted(from, "hostId")?;
+    let url = wanted(from, "url")?;
+    let pay_to = wanted(from, "payTo")?;
+    if id.len() == 0 || !is_host_id(host_id.as_str()) || !is_http(url.as_str()) || !is_address(pay_to.as_str()) {
+        return None;
+    }
+    let expires_at = safe(&take(from, "expiresAt")?)?;
+    let tick_price = Price::read(wanted(from, "tickPrice")?)?;
+    if tick_price.micro == 0 {
+        return None;
+    }
+    let open_price = Price::read(wanted(from, "openPrice")?)?;
+    let status_price = Price::read(wanted(from, "statusPrice")?)?;
+    let (cpu, memory_mib) = (positive(from, "cpu")?, positive(from, "memoryMiB")?);
+    let interval_seconds = positive(from, "intervalSeconds")?;
+    let first_tick_grace_seconds = positive(from, "firstTickGraceSeconds")?;
+    if interval_seconds > LONGEST_INTERVAL {
+        return None;
+    }
+    let images = strings(from, "images").ok()??;
+    let hidden_host = flag(from, "hiddenHost").ok()?;
+    let hidden_egress = flag(from, "hiddenEgress").ok()?;
+    let job = match take(from, "job") {
+        None => None,
+        Some(Json::Obj(mut it)) => Some(Size { cpu: positive(&mut it, "cpu")?, memory_mib: positive(&mut it, "memoryMiB")?, other: Vec::new() }),
+        Some(_) => return None,
+    };
+    let home = match take(from, "home") {
+        None => None,
+        Some(Json::Obj(it)) => Some(home_from_host(it)?),
+        Some(_) => return None,
+    };
+    let rattle = strings(from, "rattle").ok()?;
+    if let Some(words) = &rattle && !matches!(words.as_slice(), [one] if is_support(one)) && !matches!(words.as_slice(), [one, two] if is_support(one) && is_support(two) && one != two) {
+        return None;
+    }
+    let x_handle = string(from, "xHandle").ok()?;
+    if let Some(it) = &x_handle && !is_handle(it.as_str()) {
+        return None;
+    }
+    Some(Offer {
+        id, host_id, url, pay_to, cpu, memory_mib, job, interval_seconds, first_tick_grace_seconds, tick_price, open_price, status_price, images, hidden_host, hidden_egress, expires_at, home, rattle, x_handle,
+        other: Vec::new(),
+    })
+}
+
+fn home_from_host(mut it: Members) -> Option<Home> {
+    let from = &mut it;
+    let (disk_gib, retention_days, slots) = (positive(from, "diskGiB")?, positive(from, "retentionDays")?, positive(from, "slots")?);
+    let short_retention_days = match take(from, "shortRetentionDays") {
+        None => None,
+        Some(v) => match safe(&v)? {
+            days if days > 0 && days <= retention_days => Some(days),
+            _ => return None,
+        },
+    };
+    let is_root = is_true(from, "root").ok()?;
+    let has_http = is_true(from, "http").ok()?;
+    let sleep = match take(from, "sleep") {
+        None => None,
+        Some(Json::Obj(mut it)) => Some(Sleep { hours_per_paid_hour: positive(&mut it, "hoursPerPaidHour")?, places: positive(&mut it, "places")?, other: Vec::new() }),
+        Some(_) => return None,
+    };
+    let has_static_web = is_true(from, "staticWeb").ok()?;
+    let free = match take(from, "free") {
+        None => None,
+        Some(v) => match safe(&v)? {
+            free if free <= slots => Some(free),
+            _ => return None,
+        },
+    };
+    Some(Home { disk_gib, retention_days, short_retention_days, slots, free, is_root, has_http, has_static_web, sleep, other: Vec::new() })
+}
+
+fn wanted(from: &mut Members, name: &str) -> Option<String> {
+    string(from, name).ok()?
+}
+
+fn positive(from: &mut Members, name: &str) -> Option<u64> {
+    let n = safe(&take(from, name)?)?;
+    if n > 0 { Some(n) } else { None }
+}
+
+/// A number that is `Number.isSafeInteger` and not under 0.
+pub fn safe(v: &Json) -> Option<u64> {
+    let n = whole(v)?;
+    if n <= LARGEST { Some(n) } else { None }
+}
+
+/// A whole number that is not under 0, however it is written: JavaScript takes `1e3` and `1000.0` for 1000. One over 64 bits is the largest.
+pub fn whole(v: &Json) -> Option<u64> {
+    let text = match v {
+        Json::Int(n) => return u64::try_from(*n).ok(),
+        Json::Raw(text) => text.as_str(),
+        _ => return None,
+    };
+    let (text, exponent) = match text.split_once(|c: char| c == 'e' || c == 'E') {
+        Some((text, exponent)) => (text, exponent),
+        None => (text, "0"),
+    };
+    let (text, is_negative) = match text.strip_prefix("-") {
+        Some(rest) => (rest, true),
+        None => (text, false),
+    };
+    let (before, after) = text.split_once('.').unwrap_or((text, ""));
+    let mut all = before.to_string();
+    all.push_str(after);
+    let all = all.as_str().trim_start_matches('0');
+    if all.len() == 0 {
+        return Some(0);
+    }
+    if is_negative {
+        return None;
+    }
+    // How many digits stand before the point, once the exponent has moved it.
+    let zeros = all.len().saturating_sub(all.trim_end_matches('0').len());
+    let (is_small, exponent) = match exponent.strip_prefix("-") {
+        Some(rest) => (true, rest),
+        None => (false, exponent.strip_prefix("+").unwrap_or(exponent)),
+    };
+    let exponent = usize::try_from(digits(exponent).unwrap_or(u64::MAX)).unwrap_or(usize::MAX);
+    let (more, fewer) = if is_small { (0, exponent.saturating_add(after.len())) } else { (exponent.saturating_sub(after.len()), after.len().saturating_sub(exponent)) };
+    if fewer > zeros {
+        return None;
+    }
+    let mut n = digits(all.split_at_checked(all.len().saturating_sub(fewer))?.0).unwrap_or(u64::MAX);
+    for _ in 0..(if more > 20 { 20 } else { more }) {
+        n = n.saturating_mul(10);
+    }
+    Some(n)
+}
+
+/// What `new URL` takes, as far as anybody sends it. Whether it is the host's own is looked at later.
+fn is_http(text: &str) -> bool {
+    let rest = match text.split_once("://") {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http") => rest,
+        _ => return false,
+    };
+    text.len() <= LONGEST_URL && rest.len() > 0 && !rest.contains(' ') && !rest.starts_with('/')
+}
+
+fn is_support(word: &String) -> bool {
+    matches!(word.as_str(), "run" | "prove")
+}
+
+/// The name of an account on X, without the `@`.
+fn is_handle(text: &str) -> bool {
+    text.len() >= 1 && text.len() <= 15 && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}

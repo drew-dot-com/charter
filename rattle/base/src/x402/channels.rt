@@ -16,10 +16,10 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::base::json::{self, Json, get};
+use crate::base::members::add;
 use crate::base::sha256::hex;
 use crate::base::store;
-use crate::offer::{add, number};
-use crate::payment::{self, Charge, Kind, Numbers, Payment, Refusal, Settled, Standing, Terms, Verdict, Verified, amount, brings, channel_id, charge, judge, parse_id, text, write_id};
+use crate::base::x402::payment::{self, Charge, Kind, Numbers, Payment, Refusal, Settled, Standing, Terms, Verdict, Verified, amount, brings, channel_id, charge, judge, number, parse_id, text, write_id};
 
 /// How long a call sleeps between two tries for a lock, which is what the library does.
 const PAUSE_MS: u64 = 10;
