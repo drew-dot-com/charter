@@ -1927,3 +1927,33 @@ test('a re-open whose rent challenge rose above the approved price after the lis
   assert.equal(r.door.homes.get(homeId)!.leaseId, leaseId, 'no lease was opened at the raised price');
   assert.equal(r.door.a(id).hoursPaid, 0);
 });
+
+test('a tick or re-open whose price rises past the credit held is capped at that credit, never paid from the pool', async () => {
+  // The lease reads 5000 and the credit held is exactly that; the person approved up to 7000, and the
+  // door asks 7000 by the time the call lands. Signing up to the approved price would spend 2000 the
+  // allowance never pulled, clamped out of its credit and borne by the biller's pool.
+  const r = rig();
+  const { id } = r.door.home();
+  r.state.entries[id] = { allowanceId: id, creditMicro: '5000' };
+  r.door.offer = { ...r.door.offer, tickPrice: '5000' };
+  r.door.onPay = (_path, _json, maxMicro) =>
+    maxMicro !== undefined && maxMicro < 7000n ? { status: 402, body: { error: 'payment_required' } } : { status: 200, body: { paidIntervals: 4, paidThrough: r.clock.t + HOUR }, paid: 7000n };
+  await r.run();
+  assert.equal(r.door.tickPays()[0]?.maxMicro, 5000n);
+  assert.equal(r.credit(id), '5000', 'nothing was spent past the credit held');
+  assert.equal(r.door.a(id).hoursPaid, 0);
+  assert.ok(!r.problems.some((p) => p.key === 'credit'));
+
+  const r2 = rig();
+  const two = r2.door.home({}, { state: 'closed' });
+  r2.state.entries[two.id] = { allowanceId: two.id, creditMicro: '5000' };
+  r2.door.offer = { ...r2.door.offer, tickPrice: '5000' };
+  r2.door.onPay = (_path, _json, maxMicro) =>
+    maxMicro !== undefined && maxMicro < 7000n
+      ? { status: 402, body: { error: 'payment_required' } }
+      : { status: 200, body: { leaseId: '99'.repeat(16), paidThrough: r2.clock.t + HOUR }, paid: 7000n };
+  await r2.run();
+  assert.equal(r2.door.pays[0]?.maxMicro, 5000n);
+  assert.equal(r2.credit(two.id), '5000', 'the re-open spent nothing past the credit held');
+  assert.ok(!r2.problems.some((p) => p.key === 'credit'));
+});

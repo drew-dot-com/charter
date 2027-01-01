@@ -768,7 +768,10 @@ class One {
     this.save();
     let a: Answer;
     try {
-      a = await this.d.door.pay(`/v1/leases/${leaseId}/ticks`, { index }, approved);
+      // Capped at the credit held as well as the approved price: the door prices the tick as its offers
+      // stand when the call lands, and a price that rose past the credit (pulled for the price read)
+      // must not be signed from the biller's pool, where spend() would clamp it out of this allowance.
+      a = await this.d.door.pay(`/v1/leases/${leaseId}/ticks`, { index }, approved < this.credit ? approved : this.credit);
     } catch (e) {
       this.e.nextReadAt = this.t + BACKOFF_MS;
       this.save();
@@ -838,10 +841,10 @@ class One {
     this.save();
     let a: Answer;
     try {
-      // Capped at the approved price, not just checked against the listing: the door prices the rent
-      // from its offers as they stand when the call lands, and a price that rose since the listing read
-      // must sign nothing of the person's credit.
-      a = await this.d.door.pay('/v1/rent', { offerId, home: { sshKeys: this.a.sshKeys, image: this.a.image } }, approved);
+      // Capped at the approved price and at the credit held, not just checked against the listing: the
+      // door prices the rent from its offers as they stand when the call lands, and a price that rose
+      // since the listing read must sign nothing past what this allowance pulled.
+      a = await this.d.door.pay('/v1/rent', { offerId, home: { sshKeys: this.a.sshKeys, image: this.a.image } }, approved < this.credit ? approved : this.credit);
     } catch (e) {
       this.e.nextReadAt = this.t + BACKOFF_MS;
       this.save();
