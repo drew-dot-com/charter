@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over a capital thorn in the charset name and refuses one in the value', 400, [
+    ['charsetÞ=utf-8, a capital thorn after the name', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charsetÞ=utf-8`] })],
+    ['Þcharset=latin1, a capital thorn before the name, still read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; Þcharset=latin1`] })],
+    ['charset=utfÞ8, a capital thorn inside the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utfÞ8`] })],
+    ['charset=Þutf-8, a capital thorn before the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=Þutf-8`] })],
+    ['charset=utf-8Þ, a capital thorn after the value, read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8Þ`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
