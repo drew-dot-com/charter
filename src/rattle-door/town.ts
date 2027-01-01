@@ -408,7 +408,9 @@ export async function town(o: { doors: Array<'ts' | 'rattle'>; hosts?: number; s
     servers.push(server);
     return (server.address() as AddressInfo).port;
   };
+  let isClosed = false;
   const close = async (): Promise<void> => {
+    isClosed = true;
     for (const it of children) await it.stop('SIGKILL');
     for (const end of others.splice(0)) await end();
     for (const server of servers.splice(0)) {
@@ -563,6 +565,8 @@ export async function town(o: { doors: Array<'ts' | 'rattle'>; hosts?: number; s
         return {
           async start() {
             if (running) throw new Error('this one runs already');
+            // One door failed to start while another was between its two programs.
+            if (isClosed) throw new Error('the town has ended');
             const mine = (last = running = start());
             children.add(mine);
             void mine.ended.then(() => {
