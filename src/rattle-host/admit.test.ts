@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express refuses a doubled equals after charset and passes over one before it', 400, [
+    ['charset==utf-8, two equals before the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset==utf-8`] })],
+    ['charset==latin1, two equals before latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset==latin1`] })],
+    ['charset===utf-8, three equals before the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset===utf-8`] })],
+    ['charset==, two equals and no value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset==`] })],
+    ['==charset=utf-8, two equals before the name, still read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; ==charset=utf-8`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
