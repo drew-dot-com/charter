@@ -196,15 +196,50 @@ export async function handleOptin(deps: LoopDeps, m: Mention, parsed: ParsedOpti
   if ('refused' in subject) return skip(subject.refused);
 
   let outcome: 'bound' | 'unbound' | string = '';
+  // The same mention read again after its reply was refused for now (paused, kill switch, spend cap):
+  // mentionTick holds the cursor before it, so it comes back. The binding already stands (or is already
+  // gone), Drew was already told, and only the fixed reply is still owed.
+  let again = false;
+  // Whether this mention's reply is still owed: a publish refusal was logged for it, and no reply since.
+  const replyOwed = (): boolean => {
+    let owed = false;
+    try {
+      for (const r of deps.state.get().log) {
+        if (r.id !== m.id) continue;
+        if (r.text.includes(': opt-in: publish: ')) owed = true;
+        else if (r.text.includes(': opt-in: replied')) owed = false;
+      }
+    } catch {
+      // best effort
+    }
+    return owed;
+  };
   try {
     deps.selfOptins.update((s) => {
       const cur = s[subject.section][subject.key];
       const mine = cur !== undefined && cur.handle.toLowerCase() === handle.toLowerCase();
       if (parsed.stop) {
-        if (!mine) return void (outcome = 'stop from a handle that is not opted in');
+        if (!mine) {
+          // An unbind leaves no binding to recognise the mention by; the log note it wrote does.
+          let noted = false;
+          try {
+            noted = replyOwed() && deps.state.get().log.some((r) => r.id === m.id && r.text.includes(': opt-in: unbound '));
+          } catch {
+            // best effort
+          }
+          if (!noted) return void (outcome = 'stop from a handle that is not opted in');
+          again = true;
+          outcome = 'unbound';
+          return;
+        }
         delete s[subject.section][subject.key];
         outcome = 'unbound';
       } else {
+        if (mine && cur.mentionId === m.id && replyOwed()) {
+          again = true;
+          outcome = 'bound';
+          return;
+        }
         if (mine) return void (outcome = 'already opted in');
         if (cur !== undefined) return void (outcome = 'already bound to another handle');
         s[subject.section][subject.key] = { handle, at: now, mentionId: m.id };
@@ -216,11 +251,17 @@ export async function handleOptin(deps: LoopDeps, m: Mention, parsed: ParsedOpti
   }
   if (outcome !== 'bound' && outcome !== 'unbound') return skip(outcome);
 
-  const who = `${NOUN[subject.section]} (${subject.key.slice(0, 10)})`;
-  note(`${outcome} @${handle} as ${who}`);
-  await tell(deps.tg, outcome === 'bound' ? `opt-in: @${handle} is now named as ${who}. To undo it, add the handle to blocklist.json.` : `opt-out: @${handle} is no longer named as ${who}.`);
+  if (!again) {
+    const who = `${NOUN[subject.section]} (${subject.key.slice(0, 10)})`;
+    note(`${outcome} @${handle} as ${who}`);
+    await tell(deps.tg, outcome === 'bound' ? `opt-in: @${handle} is now named as ${who}. To undo it, add the handle to blocklist.json.` : `opt-out: @${handle} is no longer named as ${who}.`);
+  }
 
   if (!m.conversationId) return 'silent';
   const result = await publish(deps, { kind: 'reply', key: `reply:${m.id}`, text: OPTIN_REPLY[outcome], replyTo: m.id, author: m.authorId, conversationId: m.conversationId });
-  return result === 'posted' || result === 'dry_run' ? 'replied' : 'silent';
+  if (result === 'posted' || result === 'dry_run') return (note('replied'), 'replied');
+  // Logged as replies.ts logs it, so mentionTick's refusedForNow holds the cursor before this mention
+  // while the refusal is one that lifts later, and the re-read above can still send the reply.
+  note(`publish: ${result}`);
+  return 'silent';
 }

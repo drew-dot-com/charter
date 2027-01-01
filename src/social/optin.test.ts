@@ -363,6 +363,36 @@ test('paused: the binding stands, Drew is told, and nothing is posted', async ()
   assert.ok(w.sent.some((t) => t.startsWith('opt-in: @Ada_X')));
 });
 
+test('paused, then unpaused: the same mention read again still gets its confirmation, once', async () => {
+  const w = world({ paused: true });
+  const m = mention({ text: w.door.codeFor('lease', 'L1') });
+  assert.equal(await handleMention(w.deps, m), 'silent');
+  assert.equal(w.posts.length, 0);
+  w.state.update((s) => void (s.paused = false));
+  assert.equal(await handleMention(w.deps, m), 'replied');
+  assert.equal(w.posts.length, 1);
+  assert.equal(w.posts[0]!.text, OPTIN_REPLY.bound);
+  assert.equal(w.sent.filter((t) => t.startsWith('opt-in: @Ada_X')).length, 1, 'Drew is told once, not once per read');
+  assert.equal(Object.keys(w.selfOptins.read().renters).length, 1);
+  // A third read of the same mention is an ordinary already-opted-in skip: no second reply.
+  assert.equal(await handleMention(w.deps, m), 'skipped');
+  assert.equal(w.posts.length, 1);
+});
+
+test('stop while paused, then unpaused: the same stop mention still gets its confirmation, once', async () => {
+  const w = world();
+  const code = w.door.codeFor('lease', 'L1');
+  assert.equal(await handleMention(w.deps, mention({ text: code })), 'replied');
+  const stop = mention({ id: 'm2', conversationId: 'c2', text: `${code} stop` });
+  w.state.update((s) => void (s.paused = true));
+  assert.equal(await handleMention(w.deps, stop), 'silent');
+  assert.deepEqual(w.selfOptins.read().renters, {}, 'the binding is gone at once, paused or not');
+  w.state.update((s) => void (s.paused = false));
+  assert.equal(await handleMention(w.deps, stop), 'replied');
+  assert.equal(w.posts.at(-1)!.text, OPTIN_REPLY.unbound);
+  assert.equal(w.sent.filter((t) => t.startsWith('opt-out: @Ada_X')).length, 1, 'Drew is told once, not once per read');
+});
+
 test('dry run: the binding is kept and the reply is only shown to Drew', async () => {
   const w = world({ dryRun: true });
   assert.equal(await handleMention(w.deps, mention({ text: w.door.codeFor('lease', 'L1') })), 'replied');
