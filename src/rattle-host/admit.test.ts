@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['JavaScript puts U+FFFD for bytes that are no UTF-8, in a key and in an array too', 400, [
+    ['a byte that is no UTF-8 in a key', 'yes', (now) => post(now, Buffer.from([0x7b, 0x22, 0xff, 0x22, 0x3a, 0x31, 0x7d]))],
+    ['an overlong UTF-8 pair in a string', 'yes', (now) => post(now, Buffer.concat([Buffer.from('{"a":"'), Buffer.from([0xc0, 0xaf]), Buffer.from('"}')]))],
+    ['a cut-short UTF-8 character in a string', 'yes', (now) => post(now, Buffer.concat([Buffer.from('{"a":"'), Buffer.from([0xe2, 0x82]), Buffer.from('"}')]))],
+    ['a lone continuation byte in a string', 'yes', (now) => post(now, Buffer.concat([Buffer.from('{"a":"'), Buffer.from([0x80]), Buffer.from('"}')]))],
+    ['a byte that is no UTF-8 in an array', 'yes', (now) => post(now, Buffer.from([0x5b, 0x22, 0xff, 0x22, 0x5d]))],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
