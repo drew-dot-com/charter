@@ -181,6 +181,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'fetch': {
         const { rest, flags } = parse(args, ['wait', 'referral']);
         if (rest.length < 1) throw new UsageError('fetch takes one to five URLs');
+        if (rest.some((u) => /\/(?:\.|%2e){1,2}(?:\/|$)/i.test(u.split(/[?#]/)[0]!))) throw new UsageError('fetch takes URLs naming the page itself, with no . or .. segment in the path');
         const wait = waitOf(flags);
         const referral = referralOf(flags);
         return ok(await io.actions().fetchPages(rest, wait, referral));
@@ -268,6 +269,7 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'pitch': {
         const { rest, flags } = parse(args, ['name', 'keys', 'pitch-file', 'image', 'link', 'found-via']);
         if (rest.length !== 0 || !flags.name || !flags.keys || !flags['pitch-file']) throw new UsageError('pitch takes --name, --keys <file> and --pitch-file <file>');
+        if (flags.link !== undefined && /\/(?:\.|%2e){1,2}(?:\/|$)/i.test(flags.link.split(/[?#]/)[0]!)) throw new UsageError('pitch --link takes a URL naming the page itself, with no . or .. segment in the path');
         const sshKeys = io
           .readFile(flags.keys)
           .split('\n')
