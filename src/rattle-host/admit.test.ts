@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express takes the first of four Content-Types beside a capitalised Content-Encoding sent four times, text/plain or charset=latin1', 400, [
+    ['a gzipped body, text/plain first, then application/json, charset=latin1 and charset=utf-16le, Content-Encoding: GZIP four times, signed as empty', 'yes', async (now) => ({ ...await post(now, A, { type: ['Content-Type: text/plain',JSON_TYPE,'Content-Type: application/json; charset=latin1','Content-Type: application/json; charset=utf-16le','Content-Encoding: GZIP','Content-Encoding: GZIP','Content-Encoding: GZIP','Content-Encoding: GZIP'], signed: { body: '' } }), body: gzipSync(A) })],
+    ['charset=latin1 first, then charset=utf-16le, text/plain and application/json, Content-Encoding: Identity four times', 415, (now) => post(now, A, { type: ['Content-Type: application/json; charset=latin1','Content-Type: application/json; charset=utf-16le','Content-Type: text/plain',JSON_TYPE,'Content-Encoding: Identity','Content-Encoding: Identity','Content-Encoding: Identity','Content-Encoding: Identity'] })],
+    ['a HEAD with application/json first, then charset=latin1, charset=utf-16le and text/plain, and Content-Encoding: DEFLATE four times, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: [JSON_TYPE,'Content-Type: application/json; charset=latin1','Content-Type: application/json; charset=utf-16le','Content-Type: text/plain','Content-Encoding: DEFLATE','Content-Encoding: DEFLATE','Content-Encoding: DEFLATE','Content-Encoding: DEFLATE'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
