@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express answers four different Content-Encodings 415 beside repeated JSON, and passes over them beside text/plain', 400, [
+    ['a gzipped body, application/json twice, Content-Encoding: gzip, deflate, br and zstd', 415, async (now) => ({ ...await post(now, A, { type: [JSON_TYPE,JSON_TYPE,'Content-Encoding: gzip','Content-Encoding: deflate','Content-Encoding: br','Content-Encoding: zstd'] }), body: gzipSync(A) })],
+    ['a zstd body, text/plain twice, Content-Encoding: zstd, br, deflate and gzip, signed as empty', 'yes', async (now) => ({ ...await post(now, A, { type: ['Content-Type: text/plain','Content-Type: text/plain','Content-Encoding: zstd','Content-Encoding: br','Content-Encoding: deflate','Content-Encoding: gzip'], signed: { body: '' } }), body: Buffer.from([40, 181, 47, 253, 32, 7, 57, 0, 0, 123, 34, 97, 34, 58, 49, 125]) })],
+    ['a HEAD with charset=latin1 twice and Content-Encoding: Gzip, Br, Zstd and Deflate, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Type: application/json; charset=latin1','Content-Type: application/json; charset=latin1','Content-Encoding: Gzip','Content-Encoding: Br','Content-Encoding: Zstd','Content-Encoding: Deflate'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
