@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express joins three Content-Encodings sent before three Content-Types and answers 415 beside JSON, passing over them beside text/plain', 400, [
+    ['Content-Encoding: gzip, deflate and br, then application/json three times over a gzipped body', 415, async (now) => ({ ...await post(now, A, { type: ['Content-Encoding: gzip','Content-Encoding: deflate','Content-Encoding: br',JSON_TYPE,JSON_TYPE,JSON_TYPE] }), body: gzipSync(A) })],
+    ['Content-Encoding: identity three times, then text/plain three times, signed as empty', 'yes', (now) => post(now, A, { type: ['Content-Encoding: identity','Content-Encoding: identity','Content-Encoding: identity','Content-Type: text/plain','Content-Type: text/plain','Content-Type: text/plain'], signed: { body: '' } })],
+    ['a HEAD with an unknown Content-Encoding three times, then charset=utf-16le three times, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Encoding: X','Content-Encoding: X','Content-Encoding: X','Content-Type: application/json; charset=utf-16le','Content-Type: application/json; charset=utf-16le','Content-Type: application/json; charset=utf-16le'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
