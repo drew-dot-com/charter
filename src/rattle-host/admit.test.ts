@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express answers both charsets sent twice each 415, whichever comes first, and passes over them on a HEAD', 400, [
+    ['charset=latin1 twice, then charset=utf-16le twice, Content-Encoding: identity twice', 415, (now) => post(now, A, { type: ['Content-Type: application/json; charset=latin1','Content-Type: application/json; charset=latin1','Content-Type: application/json; charset=utf-16le','Content-Type: application/json; charset=utf-16le','Content-Encoding: identity','Content-Encoding: identity'] })],
+    ['a gzipped body, charset=utf-16le twice, then charset=latin1 twice, Content-Encoding: gzip twice', 415, async (now) => ({ ...await post(now, wide, { type: ['Content-Type: application/json; charset=utf-16le','Content-Type: application/json; charset=utf-16le','Content-Type: application/json; charset=latin1','Content-Type: application/json; charset=latin1','Content-Encoding: gzip','Content-Encoding: gzip'] }), body: gzipSync(wide) })],
+    ['a HEAD with charset=latin1, charset=utf-16le, charset=latin1 and charset=utf-16le, and an unknown Content-Encoding twice, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Type: application/json; charset=latin1','Content-Type: application/json; charset=utf-16le','Content-Type: application/json; charset=latin1','Content-Type: application/json; charset=utf-16le','Content-Encoding: X','Content-Encoding: X'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
