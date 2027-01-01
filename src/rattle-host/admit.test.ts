@@ -187,6 +187,14 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express does not read a +json suffix media type, and hashes the empty text', 400, [
+    ['application/vnd.api+json', 401, (now) => post(now, A, { type: ['Content-Type: application/vnd.api+json'] })],
+    ['application/ld+json', 401, (now) => post(now, A, { type: ['Content-Type: application/ld+json'] })],
+    ['application/hal+json', 401, (now) => post(now, A, { type: ['Content-Type: application/hal+json'] })],
+    ['application/problem+json', 401, (now) => post(now, A, { type: ['Content-Type: application/problem+json'] })],
+    ['application/json-patch+json', 401, (now) => post(now, A, { type: ['Content-Type: application/json-patch+json'] })],
+    ['application/vnd.api+json, signed as empty', 'yes', (now) => post(now, A, { type: ['Content-Type: application/vnd.api+json'], signed: { body: '' } })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
