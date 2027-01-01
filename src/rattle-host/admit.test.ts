@@ -187,6 +187,12 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express reads a chunked body holding a byte order mark, torn bytes, half a surrogate or deep nesting', 400, [
+    ['a chunked body with a byte order mark', 'yes', async (now) => ({ ...await post(now, `\ufeff${A}`), isChunked: true })],
+    ['a chunked body that is not UTF-8', 'yes', (now) => post(now, torn).then((it) => ({ ...it, isChunked: true }))],
+    ['a chunked body with half of a surrogate pair', 'yes', async (now) => ({ ...await post(now, '{"a":"\\ud800"}'), isChunked: true })],
+    ['a chunked body of 65 arrays, one in another', 'yes', async (now) => ({ ...await post(now, '['.repeat(65) + ']'.repeat(65)), isChunked: true })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
