@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express trims space and tabs around the Content-Encoding value', 400, [
+    ['a tab before gzip in the Content-Encoding', 'yes', async (now) => ({ ...await post(now, A, { type: [JSON_TYPE, 'Content-Encoding:\tgzip'] }), body: gzipSync(A) })],
+    ['two spaces before gzip in the Content-Encoding', 'yes', async (now) => ({ ...await post(now, A, { type: [JSON_TYPE, 'Content-Encoding:  gzip'] }), body: gzipSync(A) })],
+    ['a space after gzip in the Content-Encoding', 'yes', async (now) => ({ ...await post(now, A, { type: [JSON_TYPE, 'Content-Encoding: gzip '] }), body: gzipSync(A) })],
+    ['tabs around identity in the Content-Encoding', 'yes', (now) => post(now, A, { type: [JSON_TYPE, 'Content-Encoding:\tidentity\t'] })],
+    ['space and a tab before an unknown Content-Encoding', 415, (now) => post(now, A, { type: [JSON_TYPE, 'Content-Encoding: \tx'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
