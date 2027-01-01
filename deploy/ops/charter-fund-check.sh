@@ -38,6 +38,15 @@ fi
 age=$(( $(date +%s) * 1000 - at ))
 list=$(jq -r '[.problems[] | "\(.key): \(.msg)"] | join("; ")' "$FILE" 2>/dev/null)
 
+# A health time well in the future (the clock stepped back after it was written, as a VM
+# resume or an NTP correction does) would keep age negative and hide a dead process for
+# that long past the stale limit. A second of it is the truncation of date +%s above.
+if [ "$age" -lt -60000 ]; then
+  msg="the fund's last cycle is $(( -age / 60000 )) minutes in the future: the clock stepped back, so its age cannot be told${list:+; problems: $list}"
+  echo "FAIL: $msg"
+  [ "$alert" = 1 ] && "$here/charter-alert.sh" fund fail "$title" "$msg"
+  exit 1
+fi
 if [ "$age" -gt "$STALE_MS" ]; then
   msg="the fund's last cycle was $(( age / 60000 )) minutes ago (docker logs charter-fund)${list:+; problems: $list}"
   echo "FAIL: $msg"
