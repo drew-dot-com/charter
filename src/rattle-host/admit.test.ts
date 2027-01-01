@@ -187,6 +187,12 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express unpacks zstd on a GET, in chunks, and around a byte order mark', 400, [
+    ['a GET with a zstd body', 'yes', async (now) => ({ ...await get(now, { headers: [JSON_TYPE, 'Content-Encoding: zstd'], body: A, signed: { body: A } }), body: Buffer.from([40, 181, 47, 253, 32, 7, 57, 0, 0, 123, 34, 97, 34, 58, 49, 125]) })],
+    ['a chunked zstd body', 'yes', async (now) => ({ ...await post(now, A, { type: [JSON_TYPE, 'Content-Encoding: zstd'] }), body: Buffer.from([40, 181, 47, 253, 32, 7, 57, 0, 0, 123, 34, 97, 34, 58, 49, 125]), isChunked: true })],
+    ['a zstd body with a byte order mark in it', 'yes', async (now) => ({ ...await post(now, `\ufeff${A}`, { type: [JSON_TYPE, 'Content-Encoding: zstd'] }), body: Buffer.from([40, 181, 47, 253, 32, 10, 81, 0, 0, 239, 187, 191, 123, 34, 97, 34, 58, 49, 125]) })],
+    ['a HEAD with Content-Encoding: zstd and no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Encoding: zstd'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
