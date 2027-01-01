@@ -187,6 +187,12 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over both headers three times in capitals on a HEAD, reads an empty gzipped body under them, and refuses them chunked and latin1-first on a GET with 415', 400, [
+    ['a HEAD with application/json three times and Content-Encoding: GZIP three times, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: [JSON_TYPE, JSON_TYPE, JSON_TYPE, 'Content-Encoding: GZIP', 'Content-Encoding: GZIP', 'Content-Encoding: GZIP'] })],
+    ['a chunked body, application/json three times, Content-Encoding: IDENTITY three times', 415, async (now) => ({ ...await post(now, A, { type: [JSON_TYPE, JSON_TYPE, JSON_TYPE, 'Content-Encoding: IDENTITY', 'Content-Encoding: IDENTITY', 'Content-Encoding: IDENTITY'] }), isChunked: true })],
+    ['an empty gzipped body, application/json three times, Content-Encoding: GZIP', 'yes', async (now) => ({ ...await post(now, '', { type: [JSON_TYPE, JSON_TYPE, JSON_TYPE, 'Content-Encoding: GZIP'] }), body: gzipSync('') })],
+    ['a GET with a gzipped body, charset=latin1 first, then application/json twice, Content-Encoding: GZIP', 415, async (now) => ({ ...await get(now, { headers: ['Content-Type: application/json; charset=latin1', JSON_TYPE, JSON_TYPE, 'Content-Encoding: GZIP'], body: A, signed: { body: A } }), body: gzipSync(A) })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
