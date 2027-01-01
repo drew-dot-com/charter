@@ -221,6 +221,15 @@ test('renew --from that is not the host\'s count pays nothing and exits 2', asyn
   assert.deepEqual(door.paid, []);
 });
 
+test('renew --from behind the count an allowance reached while it waited pays from that count', async () => {
+  const clock = { t: 1_000_000 };
+  let reads = 0;
+  const door = fakeDoor({ paidIntervals: 3, clock, paidBy: () => (++reads <= 2 ? 'allowance' : undefined) });
+  const r = await cli(['renew', '--lease', LEASE, '--from', '2', '--max-intervals', '1', '--json'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(door.paid, [{ index: 3 }]);
+});
+
 test('rent with no --offer opens on the door\'s first offer that runs the job, even when a later one is cheaper, and pays from tick 0', async () => {
   const clock = { t: 1_000_000 };
   const door = fakeDoor({

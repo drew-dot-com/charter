@@ -458,6 +458,7 @@ async function renewCommand(rest: string[], env: Env, d: CliDeps): Promise<numbe
   // from then on if nobody else does (an allowance that ended, say).
   const payer = (b: LeaseRead) => (b.paidBy === 'allowance' ? 'an allowance' : b.paidBy === 'grant' ? 'a grant' : undefined);
   let idle = payer(body);
+  const wasIdle = idle !== undefined;
   if (idle !== undefined) {
     d.err(`lease ${leaseId} is paid by ${idle}: renew pays nothing while it is, and reads the lease again when each tick comes due`);
     while ((idle = payer(body)) !== undefined) {
@@ -468,11 +469,16 @@ async function renewCommand(rest: string[], env: Env, d: CliDeps): Promise<numbe
     }
     if (body.lease?.state !== 'closed' && body.lease?.state !== 'done') d.err(`lease ${leaseId} is no longer paid by an allowance or a grant: renew pays it from here`);
   }
+  // A --from behind the count the allowance/grant reached while renew waited is already
+  // covered by that payer: paying from the current count is what the idle wait promises, not a
+  // mismatch. A --from ahead of the count still guards, as does one given with no idle wait.
+  const count = body.lease?.paidIntervals;
+  const effectiveFrom = wasIdle && from !== undefined && count !== undefined && count > from ? count : from;
   // A home never reaches done, so this runs until --max-intervals or the lease closes.
   let r: RunLeaseResult;
   try {
     r = await continueLease(doorHostApi(c), leaseOfferOf(offer), leaseId, {
-      ...(from !== undefined ? { from } : {}),
+      ...(effectiveFrom !== undefined ? { from: effectiveFrom } : {}),
       maxIntervals,
       now: d.now,
       sleep: d.sleep,
