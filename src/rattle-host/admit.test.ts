@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over a percent-encoded charset name and refuses a percent-encoded value', 400, [
+    ['char%73et=utf-8, the name percent-encoded', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; char%73et=utf-8`] })],
+    ['char%73et=latin1, still read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; char%73et=latin1`] })],
+    ['%63harset=latin1, the first letter percent-encoded', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; %63harset=latin1`] })],
+    ['charset=utf%2D8, the value percent-encoded', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf%2D8`] })],
+    ['charset=%75tf-8, the first letter of the value percent-encoded', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=%75tf-8`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
