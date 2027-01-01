@@ -187,6 +187,14 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express refuses a charset alias it does not support with 415', 400, [
+    ['charset=utf8', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf8`] })],
+    ['charset=ascii', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=ascii`] })],
+    ['charset=iso-8859-1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=iso-8859-1`] })],
+    ['charset=windows-1252', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=windows-1252`] })],
+    ['charset=shift_jis', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=shift_jis`] })],
+    ['charset=gbk', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=gbk`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
