@@ -6,6 +6,7 @@ import {
   downgradeForRedirect,
   stripContentHeaders,
   stripCrossOriginHeaders,
+  redirectTarget,
 } from './redirect.mjs';
 
 test('only 301/302/303/307/308 are followed, like fetch', () => {
@@ -53,4 +54,11 @@ test('a cross-origin hop drops Authorization and Cookie, a same-origin hop keeps
   assert.equal(stripCrossOriginHeaders(headers, 'https://api.example/dl', 'http://api.example/dl').authorization, undefined);
   assert.equal(stripCrossOriginHeaders(headers, 'https://api.example/dl', 'https://api.example:8443/dl').authorization, undefined);
   assert.deepEqual(headers.authorization, 'Bearer t', 'the original headers are not mutated');
+});
+
+test('redirectTarget resolves a Location, and a malformed one is null, not a throw', () => {
+  assert.equal(redirectTarget('/next', 'https://a.example/p'), 'https://a.example/next');
+  assert.equal(redirectTarget('https://b.example/x', 'https://a.example/p'), 'https://b.example/x');
+  assert.equal(redirectTarget('http://[invalid', 'https://a.example/p'), null);
+  assert.equal(redirectTarget('http://exa mple.com/', 'https://a.example/p'), null);
 });

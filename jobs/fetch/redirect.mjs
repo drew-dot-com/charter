@@ -8,6 +8,16 @@ export function shouldFollowRedirect(status) {
   return FOLLOWED_REDIRECT_STATUSES.has(status);
 }
 
+/** The absolute URL a Location header points at, or null when it does not parse: a server can
+ * send any bytes there, and an unguarded `new URL` throw would leave the route unanswered. */
+export function redirectTarget(location, from) {
+  try {
+    return new URL(location, from).href;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * True when a hop with this status must turn the request into a GET with no
  * body: 303 answering anything but GET/HEAD, and 301/302 answering a POST.
