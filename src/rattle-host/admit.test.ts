@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express takes the first of three Content-Types and unpacks a capitals-named encoding beside them', 400, [
+    ['application/json three times, gzipped, Content-Encoding: GZIP', 'yes', async (now) => ({ ...await post(now, A, { type: [JSON_TYPE, JSON_TYPE, JSON_TYPE, 'Content-Encoding: GZIP'] }), body: gzipSync(A) })],
+    ['charset=latin1 first, then application/json twice, Content-Encoding: IDENTITY', 415, (now) => post(now, A, { type: ['Content-Type: application/json; charset=latin1', JSON_TYPE, JSON_TYPE, 'Content-Encoding: IDENTITY'] })],
+    ['text/plain three times, an unknown Content-Encoding in capitals, signed as empty', 'yes', (now) => post(now, A, { type: ['Content-Type: text/plain', 'Content-Type: text/plain', 'Content-Type: text/plain', 'Content-Encoding: X'], signed: { body: '' } })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
