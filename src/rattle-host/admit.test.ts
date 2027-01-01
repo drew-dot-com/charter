@@ -4,7 +4,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { connect, type AddressInfo, type Socket } from 'node:net';
-import { gzipSync } from 'node:zlib';
+import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import express from 'express';
 import type { LocalAccount } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -186,6 +186,12 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=utf-16le', 'yes', (now) => post(now, wide, { type: [`${JSON_TYPE}; charset=utf-16le`] })],
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
+  ]],
+  ['Express unpacks capitals-named encodings and reads the refused text in them', 400, [
+    ['a gzipped body with a byte order mark in it, Content-Encoding: GZIP', 'yes', async (now) => ({ ...await post(now, `\ufeff${A}`, { type: [JSON_TYPE, 'Content-Encoding: GZIP'] }), body: gzipSync(`\ufeff${A}`) })],
+    ['a body that is not UTF-8, Content-Encoding: IDENTITY', 'yes', (now) => post(now, torn, { type: [JSON_TYPE, 'Content-Encoding: IDENTITY'] })],
+    ['a brotli body with half of a surrogate pair in it, Content-Encoding: BR', 'yes', async (now) => ({ ...await post(now, '{\"a\":\"\\\\ud800\"}', { type: [JSON_TYPE, 'Content-Encoding: BR'] }), body: brotliCompressSync('{\"a\":\"\\\\ud800\"}') })],
+    ['a deflated body of 65 arrays, Content-Encoding: Deflate', 'yes', async (now) => ({ ...await post(now, '['.repeat(65) + ']'.repeat(65), { type: [JSON_TYPE, 'Content-Encoding: Deflate'] }), body: deflateSync('['.repeat(65) + ']'.repeat(65)) })],
   ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
