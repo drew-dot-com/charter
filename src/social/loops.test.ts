@@ -268,6 +268,26 @@ test('a first listing of a host that is now dropped or hidden is marked seen, no
   assert.equal(t.x.posts.length, 1, 'only the listed host is posted');
 });
 
+test('a paused tick does not consume a host that is not listed yet: it is announced once listed after /resume', async () => {
+  const host = (id: string, state: string) => ({ hostId: id, url: 'https://h', state, registeredAt: NOW - HOUR, probes: { passed: 1, failed: 0, consecutiveFailed: 0, lastAt: NOW - 60_000 }, leases: { opened: 0, finished: 0, hostFailed: 0, consecutiveHostFailed: 0 }, intervalsPaid: 0, homeTested: false });
+  const t = setup({});
+  await eventTick(t.deps);
+  // The host is transiently hidden while posting is paused: the tick must leave its event unseen,
+  // not mark it seen for not being listed at a moment when nothing could have posted anyway.
+  t.write({ hosts: [host('H1', 'hidden')] });
+  t.state.update((s) => void (s.paused = true));
+  await eventTick(t.deps);
+  assert.equal(t.x.posts.length, 0);
+  assert.equal(t.model.prompts.length, 0, 'no Gemini call while paused');
+  assert.ok(!t.state.get().seen.includes('host:H1'), 'the event stays unseen while paused');
+
+  t.write({ hosts: [host('H1', 'listed')] });
+  t.state.update((s) => void (s.paused = false));
+  await eventTick(t.deps);
+  assert.equal(t.x.posts.length, 1, 'the listing is announced after resume');
+  assert.ok(t.state.get().seen.includes('host:H1'));
+});
+
 test('a host that passed a probe but is not listed now (probing, no state) is marked seen, not posted', async () => {
   const host = (id: string, state?: string) => ({ hostId: id, url: 'https://h', state, registeredAt: NOW - HOUR, probes: { passed: 1, failed: 0, consecutiveFailed: 0, lastAt: NOW - 60_000 }, leases: { opened: 0, finished: 0, hostFailed: 0, consecutiveHostFailed: 0 }, intervalsPaid: 0, homeTested: false });
   const t = setup({});

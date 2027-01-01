@@ -178,6 +178,12 @@ export async function eventTick(deps: LoopDeps): Promise<void> {
     return;
   }
 
+  // Paused, a dead kill switch or a cap leaves every event for later, including the ones the loop
+  // below would mark seen unposted (stale, host not listed now, folded, past the day's cap): a host
+  // only transiently hidden during a pause must still be announced once it is listed and posting
+  // resumes. The check inside the loop stays, for a block that starts mid-tick.
+  if (await blocked(deps, now)) return;
+
   const hostState = new Map(src.hosts.map((h) => [h.hostId, h.state]));
   const excludePayers = excludedPayers(deps);
   let offers: OfferLite[] | undefined;
