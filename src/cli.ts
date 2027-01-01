@@ -329,7 +329,7 @@ function jobOf(values: { urls?: string; python?: string; rattle?: string; unprov
     return homeJob(keys, values.image);
   }
   if (values.python !== undefined) {
-    const script = readFileSync(values.python, 'utf8');
+    const script = utf8File('--python', values.python);
     if (!isScript(script)) throw new UsageError(`--python must name a non-empty script of at most ${MAX_SCRIPT_BYTES} bytes`);
     return pythonJob(script);
   }
@@ -339,6 +339,16 @@ function jobOf(values: { urls?: string; python?: string; rattle?: string; unprov
     return rattleJob({ files, prove: !values.unproved });
   }
   return fetchJob(required(values.urls, '--urls').split(','));
+}
+
+/** A text file a flag names, decoded strictly: bytes that are not UTF-8 are refused, never silently replaced. */
+function utf8File(flag: string, file: string): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(file));
+  } catch (e) {
+    if (e instanceof TypeError) throw new Error(`${flag} ${file} is not UTF-8 text; nothing was opened, sent or paid`);
+    throw e;
+  }
 }
 
 /** Whether an offer runs the job: it lists the image and, for a Rattle job, its host also says it proves. A build with no proof is the same job. */
@@ -777,8 +787,9 @@ function doorCode(status: number, body: any): string {
 /** A text file a flag names (--keys, --pitch-file), or an error naming the flag and the failure code. */
 function readNamedFile(flag: string, file: string): string {
   try {
-    return readFileSync(file, 'utf8');
+    return utf8File(flag, file);
   } catch (e) {
+    if (e instanceof Error && e.message.includes('is not UTF-8 text')) throw e;
     throw new Error(`${flag} ${file} could not be read (${(e as NodeJS.ErrnoException).code ?? 'error'})`);
   }
 }

@@ -743,6 +743,17 @@ test('grant pitch refuses a malformed key file, an empty pitch and a non-https l
   }
 });
 
+test('a --pitch-file that is not UTF-8 is refused before any request, not sent with replacement characters', async () => {
+  const f = join(mkdtempSync(join(tmpdir(), 'charter-cli-')), 'pitch.txt');
+  writeFileSync(f, Buffer.from('caf\xe9 notes\n', 'latin1'));
+  const door = fakeDoor({ clock: { t: 0 } });
+  const r = await cli(['grant', 'pitch', '--name', 'Ada', '--keys', textFile('keys.pub', `${PUBKEY}\n`), '--pitch-file', f], {}, door);
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /--pitch-file .* is not UTF-8 text/);
+  assert.deepEqual(door.calls, [], 'no request');
+  assert.deepEqual(door.built, [], 'no client built');
+});
+
 test('grant pitch with a missing flag exits 2 with usage', async () => {
   for (const argv of [
     ['grant', 'pitch', '--keys', 'k.pub', '--pitch-file', 'p.txt'],
