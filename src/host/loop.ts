@@ -111,7 +111,7 @@ async function tryHome(deps: LoopDeps, what: string, f: () => Promise<void>): Pr
  * paid one's onion and keep its disk for the retention time. The server may open a new lease on the
  * same home as soon as the old one is written closed, so liveness is read again after every await.
  */
-async function releaseHome(deps: LoopDeps, l: Lease, now: number): Promise<void> {
+export async function releaseHome(deps: LoopDeps, l: Lease, now: number): Promise<void> {
   const homeId = l.homeId;
   if (!homeId) return;
   const heldElsewhere = () => liveHomeIds(deps).has(homeId);

@@ -545,6 +545,51 @@ test('a home counts inside maxLeases', async () => {
   }
 });
 
+test('a home whose container cannot be created at open is released at once, not held for the sweep', async () => {
+  const calls: string[] = [];
+  const homes = new HomeStore();
+  homes.put({ homeId: HOME_ID, port: 2222, createdAt: T0, paidOnce: false });
+  const t = await setup(
+    homeRunner(calls, {
+      create: async () => { throw new RunnerError('boot_failed', 'docker create'); },
+      stop: async (id) => void calls.push(`stop ${id}`),
+      retireHome: async (id) => void calls.push(`retireHome ${id}`),
+      removeHome: async (id) => void calls.push(`removeHome ${id}`),
+    }),
+    5, 1, homes,
+  );
+  try {
+    const r = await t.post(t.urls.open, '/open', { job: HOME });
+    assert.equal(r.body.state, 'closed');
+    assert.equal(r.body.closedReason, 'boot_failed');
+    assert.ok(calls.includes(`removeHome ${HOME_ID}`), 'never paid: the disk and port go now, not at the hourly sweep');
+    assert.equal(homes.get(HOME_ID), undefined);
+  } finally {
+    t.done();
+  }
+
+  // A returning home that paid before keeps its disk: only its onion is retired.
+  const calls2: string[] = [];
+  const homes2 = new HomeStore();
+  homes2.put({ homeId: HOME_ID, port: 2222, createdAt: T0, paidOnce: true, lastClosedAt: T0 });
+  const u = await setup(
+    homeRunner(calls2, {
+      create: async () => { throw new RunnerError('boot_failed', 'docker create'); },
+      retireHome: async (id) => void calls2.push(`retireHome ${id}`),
+      removeHome: async (id) => void calls2.push(`removeHome ${id}`),
+    }),
+    5, 1, homes2,
+  );
+  try {
+    const r = await u.post(u.urls.open, '/open', { job: HOME });
+    assert.equal(r.body.closedReason, 'boot_failed');
+    assert.ok(!calls2.includes(`removeHome ${HOME_ID}`), 'a paid home is kept for its retention');
+    assert.ok(homes2.get(HOME_ID));
+  } finally {
+    u.done();
+  }
+});
+
 test('a home whose container fails to start on tick 0 is closed boot_failed unpaid and removed: the 409 settles nothing', async () => {
   const calls: string[] = [];
   const homes = new HomeStore();

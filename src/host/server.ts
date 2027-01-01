@@ -5,7 +5,7 @@ import { isHome, isLive, LeaseError, newLease, onBootFailed, onBooted, onTick } 
 import { asleep, boxLeft, fallAsleep, holdsBox, parseSleep, reschedule, ticksNeeded, wakeDue, withoutInterval } from '../sleep.js';
 import type { CloseReason, JobSpec, Lease, Offer } from '../types.js';
 import { HomeError, type HomeStore } from './homes.js';
-import { closeAndStop, OUTPUT_PART_BYTES } from './loop.js';
+import { closeAndStop, OUTPUT_PART_BYTES, releaseHome } from './loop.js';
 import { RunnerError, type Runner } from './runner.js';
 import type { LeaseStore } from './store.js';
 import type { ServiceCore } from '../core/service.js';
@@ -104,6 +104,14 @@ export function openHandler(deps: HostDeps): express.RequestHandler {
       const closed = onBootFailed(cur);
       if (closed !== cur) store.put(closed);
       if (stop) await runner.stop(leaseId).catch(() => undefined);
+      // The disk may already exist (ensureHome ran before create): a home that never paid is removed
+      // now, as on a tick-0 start failure, not held with its port until the hourly sweep. A returning
+      // paid home keeps its disk (releaseHome tells them apart). Only when this call closed the lease:
+      // a boot timeout already released it in the window tick.
+      if (closed !== cur && isHome(closed)) {
+        const loopDeps = { store, runner, now, log: deps.log, ...(deps.homes ? { homes: deps.homes } : {}), ...(deps.published ? { published: deps.published } : {}) };
+        await releaseHome(loopDeps, closed, now());
+      }
       res.json({ leaseId, state: 'closed', closedReason: 'boot_failed', error });
     };
 
