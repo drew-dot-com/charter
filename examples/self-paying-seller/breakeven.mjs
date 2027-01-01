@@ -71,16 +71,44 @@ const fmt = (d) => `$${d.toFixed(USDC_DECIMALS)}`;
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2);
-  const opt = (name, dflt) => {
-    const i = args.indexOf(name);
-    return i === -1 ? dflt : args[i + 1];
-  };
-  const door = opt("--door", DOOR);
-  const price = opt("--price", "$0.002");
-  const defaults = [0, 3, 6, 12, 30];
-  const callRates = args.includes("--calls") ? args.slice(args.indexOf("--calls") + 1).filter((a) => /^\d+$/.test(a)).map(Number) : defaults;
-  const json = args.includes("--json");
-  let rent = opt("--rent", undefined);
+  // Both `--rent 0.012` and `--rent=0.012` (the form buyer.mjs next door takes).
+  // Anything unrecognised is refused: silently ignoring a mistyped or equals-form
+  // flag would print a table for the default price, or fetch live rent, instead
+  // of the numbers that were asked for.
+  const opts = {};
+  let callRates;
+  let json = false;
+  for (let i = 0; i < args.length; i++) {
+    const eq = args[i].indexOf("=");
+    const name = eq === -1 ? args[i] : args[i].slice(0, eq);
+    const inline = eq === -1 ? undefined : args[i].slice(eq + 1);
+    if (name === "--json" && inline === undefined) {
+      json = true;
+    } else if (name === "--calls") {
+      if (callRates !== undefined) throw new Error("--calls given more than once");
+      callRates = [];
+      if (inline !== undefined) {
+        for (const part of inline.split(",")) {
+          if (!/^\d+$/.test(part)) throw new Error(`--calls takes whole numbers, got ${inline}`);
+          callRates.push(Number(part));
+        }
+      } else {
+        while (i + 1 < args.length && /^\d+$/.test(args[i + 1])) callRates.push(Number(args[++i]));
+      }
+      if (callRates.length === 0) throw new Error("--calls needs at least one whole number");
+    } else if (["--door", "--price", "--rent"].includes(name)) {
+      if (opts[name] !== undefined) throw new Error(`${name} given more than once`);
+      const value = inline ?? args[++i];
+      if (value === undefined || value === "" || value.startsWith("--")) throw new Error(`${name} needs a value`);
+      opts[name] = value;
+    } else {
+      throw new Error(`unknown option ${args[i]} (usage: breakeven.mjs [--price $0.002] [--rent 0.012] [--calls 0 3 6] [--door URL] [--json])`);
+    }
+  }
+  const door = opts["--door"] ?? DOOR;
+  const price = opts["--price"] ?? "$0.002";
+  callRates ??= [0, 3, 6, 12, 30];
+  let rent = opts["--rent"];
   if (rent !== undefined) rent = parseRent(rent);
   let offer;
   if (rent === undefined) {
