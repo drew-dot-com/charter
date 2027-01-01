@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over an a with tilde in the charset name and refuses one in the value', 400, [
+    ['charsetã=utf-8, an a with tilde after the name', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charsetã=utf-8`] })],
+    ['ãcharset=latin1, an a with tilde before the name, still read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; ãcharset=latin1`] })],
+    ['charset=utfã8, an a with tilde inside the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utfã8`] })],
+    ['charset=ãutf-8, an a with tilde before the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=ãutf-8`] })],
+    ['charset=utf-8ã, an a with tilde after the value, read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8ã`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
