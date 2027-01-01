@@ -1,6 +1,6 @@
 // The grant fund's own record of what it paid. The door's grant log is the public mirror; this file is
 // what keeps the fund from paying twice, so a broken one stops the fund rather than starting it fresh.
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { GrantState } from '../door/grants.js';
 
@@ -143,11 +143,30 @@ export function loadState(file: string): FundState {
   return out;
 }
 
-/** Written whole to a tmp file (0600) and renamed over the old one, so a crash leaves one or the other. */
+/**
+ * Written whole to a tmp file (0600), fsynced, renamed over the old one, and the directory fsynced, so a
+ * save that has returned is on the disk: the paymaster saves its `opening`/`inflight` markers before it
+ * pays and relies on them surviving a crash, and a rename alone can roll back to the old state (or leave
+ * an empty file) when the machine loses power after the payment went out.
+ */
 export function saveState(file: string, s: FundState): void {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.tmp`;
-  writeFileSync(tmp, JSON.stringify(s), { mode: 0o600 });
-  chmodSync(tmp, 0o600);
+  const text = Buffer.from(JSON.stringify(s));
+  const fd = openSync(tmp, 'w', 0o600);
+  try {
+    let done = 0;
+    while (done < text.length) done += writeSync(fd, text, done, text.length - done);
+    chmodSync(tmp, 0o600);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
   renameSync(tmp, file);
+  const dir = openSync(dirname(file), 'r');
+  try {
+    fsyncSync(dir);
+  } finally {
+    closeSync(dir);
+  }
 }
