@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over a single graphic character introducer (U+0099) in the charset name and refuses one in the value', 400, [
+    ['charset\u0099=utf-8, a single graphic character introducer (U+0099) after the name', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset\u0099=utf-8`] })],
+    ['\u0099charset=latin1, a single graphic character introducer (U+0099) before the name, still read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; \u0099charset=latin1`] })],
+    ['charset=utf\u00998, a single graphic character introducer (U+0099) inside the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf\u00998`] })],
+    ['charset=\u0099utf-8, a single graphic character introducer (U+0099) before the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=\u0099utf-8`] })],
+    ['charset=utf-8\u0099, a single graphic character introducer (U+0099) after the value, read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8\u0099`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
