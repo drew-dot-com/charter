@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express takes the first of repeated Content-Types, text/plain or charset=latin1, and passes over or refuses the body', 400, [
+    ['text/plain first, then charset=latin1, signed as empty', 'yes', (now) => post(now, A, { type: ['Content-Type: text/plain', 'Content-Type: application/json; charset=latin1'], signed: { body: '' } })],
+    ['charset=latin1 first, then text/plain', 415, (now) => post(now, A, { type: ['Content-Type: application/json; charset=latin1', 'Content-Type: text/plain'] })],
+    ['a chunked body, text/plain first, then charset=latin1, signed as empty', 'yes', async (now) => ({ ...await post(now, A, { type: ['Content-Type: text/plain', 'Content-Type: application/json; charset=latin1'], signed: { body: '' } }), isChunked: true })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
