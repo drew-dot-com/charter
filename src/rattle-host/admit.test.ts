@@ -187,6 +187,12 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express unpacks a chunked gzipped body and reads the refused text in it', 400, [
+    ['a chunked gzipped body with a byte order mark in it', 'yes', async (now) => ({ ...await post(now, `\ufeff${A}`, { type: [JSON_TYPE, 'Content-Encoding: gzip'] }), body: gzipSync(`\ufeff${A}`), isChunked: true })],
+    ['a chunked gzipped body that is not UTF-8 in it', 'yes', async (now) => ({ ...await post(now, torn, { type: [JSON_TYPE, 'Content-Encoding: gzip'] }), body: gzipSync(torn), isChunked: true })],
+    ['a chunked gzipped body with half of a surrogate pair in it', 'yes', async (now) => ({ ...await post(now, '{\"a\":\"\\\\ud800\"}', { type: [JSON_TYPE, 'Content-Encoding: gzip'] }), body: gzipSync('{\"a\":\"\\\\ud800\"}'), isChunked: true })],
+    ['a chunked gzipped body of 65 arrays, one in another', 'yes', async (now) => ({ ...await post(now, '['.repeat(65) + ']'.repeat(65), { type: [JSON_TYPE, 'Content-Encoding: gzip'] }), body: gzipSync('['.repeat(65) + ']'.repeat(65)), isChunked: true })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
