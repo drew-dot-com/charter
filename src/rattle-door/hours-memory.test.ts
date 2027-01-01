@@ -13,7 +13,9 @@ test('32 paid ticks under way, 64 free reads and one look at the chain beside th
   const it = await withLeases([...Array.from({ length: 32 }, (_, n) => ({ k: n % hosts })), { k: hosts }], { hosts: hosts + 1, doors: ['rattle'], files: () => ({ 'asked.jsonl': '', 'settling.jsonl': '' }), settings: { CHARTER_HOST_DAILY_LOSS: '100000000' } });
   const door = it.doors[0]!;
   const mib = (name: string): number => Number(new RegExp(`^${name}:\\s+(\\d+) kB$`, 'm').exec(readFileSync(`/proc/${door.pid()}/status`, 'utf8'))![1]) / 1024;
-  const payments = await Promise.all(Array.from({ length: 33 }, async (_, n) => exact(await asks(it, n))));
+  // One after another: the door has 32 places for these requests (`PAID` in rattle/door/src/api.rt), and here are 33.
+  const payments: Array<Awaited<ReturnType<typeof exact>>> = [];
+  for (let n = 0; n < 33; n++) payments.push(await exact(await asks(it, n)));
   // One whose settlement is refused by nobody's fault, so it is looked for every 5 seconds. It will arrive in a block of 16 MiB.
   it.base.wide = 4;
   it.coinbase.settles = 'no';
