@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over an application program command (U+009F) in the charset name and refuses one in the value', 400, [
+    ['charset\u009f=utf-8, an application program command (U+009F) after the name', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset\u009f=utf-8`] })],
+    ['\u009fcharset=latin1, an application program command (U+009F) before the name, still read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; \u009fcharset=latin1`] })],
+    ['charset=utf\u009f8, an application program command (U+009F) inside the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf\u009f8`] })],
+    ['charset=\u009futf-8, an application program command (U+009F) before the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=\u009futf-8`] })],
+    ['charset=utf-8\u009f, an application program command (U+009F) after the value, read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8\u009f`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
