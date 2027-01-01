@@ -624,7 +624,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
       }
       if (background) {
         const r = await inHome(leaseId, who, (d, at) => startJob(d, at, command!, use));
-        return { ...r, state: 'running', next: `Call charter_home_exec with job "${r.job}" (and the same user) to see its output and exit code. To stop it, run: kill -- -${r.pid}. It ends if the home sleeps, restarts or runs out of paid time. Its output is kept in ~/.charter/jobs/${r.job} in the home until you delete it.` };
+        return { ...r, state: 'running', next: `Call charter_home_exec with job "${r.job}" (and the same user) to see its output and exit code. To stop it, run this in the home: d=~/.charter/jobs/${r.job}; read p when < "$d/pid"; if [ ! -f "$d/exit" ] && [ -n "$when" ] && [ "$(sed 's/.*) //' /proc/$p/stat 2>/dev/null | awk '$1 != "Z" { print $20 }')" = "$when" ]; then kill -- -$p; fi. That kills only while the job's own process still holds the pid: never kill the pid alone, as the home may have slept or restarted and given it to another process. It ends if the home sleeps, restarts or runs out of paid time. Its output is kept in ~/.charter/jobs/${r.job} in the home until you delete it.` };
       }
       const r = await inHome(leaseId, who, (d, at) => runCommand(d, at, command!, { ...use, ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}) }));
       return { ...r, ...(r.timedOut ? { next: 'The time limit ran out and the command was stopped. For longer work call again with background true.' } : {}) };

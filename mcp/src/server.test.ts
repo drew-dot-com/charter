@@ -904,6 +904,10 @@ test('an agent with only these tools rents a home with no key of its own, upload
     assert.match(slow.next, /background/);
     const bg = await ask('charter_home_exec', { leaseId: ID, command: 'sleep 1; echo later', background: true });
     assert.ok(bg.next.includes(bg.job));
+    // The stop instruction must re-check the job's pid file, never name a bare pid to kill:
+    // after a sleep or restart that pid may belong to another process.
+    assert.ok(bg.next.includes('read p when'));
+    assert.ok(!bg.next.includes(`kill -- -${bg.pid}`));
     assert.equal((await ask('charter_home_exec', { leaseId: ID, job: bg.job })).state, 'running');
     let end = { state: 'running' } as { state: string; exitCode?: number; stdout?: string };
     for (let i = 0; i < 60 && end.state === 'running'; i++) {
