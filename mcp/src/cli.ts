@@ -199,7 +199,8 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       }
       case 'exec': {
         const { rest, flags } = parse(args, ['timeout', 'job', ...HOME_FLAGS], ['background', 'root']);
-        const [leaseId, command] = rest;
+        const [leaseId, rawCommand] = rest;
+        const command = rawCommand?.replace(/^\uFEFF/, '');
         if (leaseId === undefined || rest.length > 2 || (command === undefined) === (flags.job === undefined)) throw new UsageError("exec takes a leaseId and one command in quotes, or a leaseId and --job <id>");
         if (flags.timeout !== undefined && !/^[1-9]\d{0,2}$/.test(flags.timeout)) throw new UsageError('--timeout takes a whole number of seconds, 1 to 240');
         const r = (await io.actions().homeExec(leaseId, {
