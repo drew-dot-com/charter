@@ -2932,6 +2932,30 @@ test('rent: naming a host that publishes no free home slot still lets the host a
   }
 });
 
+test('rent: a full large host alone does not answer busy for a home rent it is excluded from', async () => {
+  const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl you@host';
+  const terms = { diskGiB: 10, retentionDays: 30, slots: 2 };
+  const full: Offer = { ...OFFER, id: 'full', hostId: 'aa'.repeat(32), tickPrice: 5000n, images: ['charter-home'], home: { ...terms, free: 0 } };
+  const fullHost = fakeHost();
+  const dir = mkdtempSync(join(tmpdir(), 'door-free-slot-'));
+  const d = await start(fakeHost(), {
+    offers: async () => [full],
+    largeHosts: new Set([full.hostId]),
+    registry: listedRegistry(dir, [full.hostId]),
+    api: () => fullHost.api,
+  });
+  try {
+    const r = await d.post('/v1/rent', { home: { sshKeys: [key] } });
+    assert.equal(r.status, 404, 'a large host is never auto-picked for charter-home, so its fullness is not busy');
+    assert.deepEqual(await r.json(), { error: 'not_found' });
+    assert.deepEqual(fullHost.calls, [], 'nothing is opened');
+    assert.deepEqual(d.settled, [], 'nothing settles');
+    assert.deepEqual(d.gate, [], 'no payment is taken');
+  } finally {
+    d.close();
+  }
+});
+
 test('rent: a bad body, an unknown offer or an image the offer lacks is refused before the gate with no host call', async () => {
   const host = fakeHost();
   const d = await start(host);
