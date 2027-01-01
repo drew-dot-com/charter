@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express reads the body of a GET and takes the first Content-Type', 400, [
+    ['a GET with a body and application/json twice', 'yes', (now) => get(now, { headers: [JSON_TYPE, JSON_TYPE], body: A, signed: { body: A } })],
+    ['a GET with a body, application/json first and charset=latin1 second', 'yes', (now) => get(now, { headers: [JSON_TYPE, 'Content-Type: application/json; charset=latin1'], body: A, signed: { body: A } })],
+    ['a GET with a body and text/plain twice, signed as empty', 'yes', (now) => get(now, { headers: ['Content-Type: text/plain', 'Content-Type: text/plain'], body: A })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
