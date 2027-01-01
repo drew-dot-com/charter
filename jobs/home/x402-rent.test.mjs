@@ -141,7 +141,7 @@ import { mkdtempSync, mkdirSync as mkdir, readFileSync as readFile, statSync, wr
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { declareReceipt, fileToPin, listHome, main, RESIDENT_CATEGORIES, unlistHome, onlyPinataExact, pinFile, pinPrice, PINATA_402 } from './x402-rent.mjs';
+import { declareReceipt, fileToPin, listHome, main, RESIDENT_CATEGORIES, unlistHome, onlyPinataExact, pinFile, pinPrice, PINATA_402, FETCH_TIMEOUT_MS } from './x402-rent.mjs';
 
 const PINATA_PAYEE = '0xc900f41481B4F7C612AF9Ce3B1d16A7A1B6bd96E';
 const CID = 'bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy';
@@ -442,4 +442,18 @@ test('backup and restore are commands with flags of their own, refused by name w
   await assert.rejects(main(['backup', '--evry', '6h'], {}), /unknown option --evry/);
   await assert.rejects(main(['restore', '--from'], {}), /--from needs a value/);
   await assert.rejects(main(['restore', '--keep', '2'], {}), /unknown option --keep/);
+});
+
+test('a door call carries a timeout signal, so a stalled connection fails into the retry instead of hanging renew', async () => {
+  assert.ok(FETCH_TIMEOUT_MS > 0);
+  const inits = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => (inits.push(init), json(500, { error: 'x' }));
+  try {
+    assert.equal(await main(['status', '--lease', LEASE], { HOME: tmpdir() }), 1);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.equal(inits.length, 1);
+  assert.ok(inits[0]?.signal instanceof AbortSignal, 'the status read is time-limited');
 });

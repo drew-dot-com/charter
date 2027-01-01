@@ -39,6 +39,8 @@ const RETRY_MS = 60_000;
 const RETRY_MAX_MS = 10 * 60_000;
 /** The longest one sleep: the paid time is read again after it, so a tick paid by someone else is seen. */
 const NAP_MS = 10 * 60_000;
+/** One door call's limit: a connection that stalls must fail into renew's retry, not hold the loop past the paid time. */
+export const FETCH_TIMEOUT_MS = 30_000;
 
 /**
  * The payment policy: of what a 402 offers, only `exact` in USDC on Base, to the door's own payee, at no
@@ -359,8 +361,12 @@ export async function main(argv, env) {
   if (cmd === 'backup' || cmd === 'restore') return (await import('./home-backup.mjs')).main(cmd, f, env);
   const door = (f.door ?? env.CHARTER_DOOR_URL ?? DEFAULT_DOOR).replace(/\/$/, '');
   const log = (line) => console.log(`${utc(Date.now())} ${line}`);
+  // Every small call (the door's, a receipt, a listing, a payment leg) gets a fresh limit, so a stalled
+  // connection throws and renew retries instead of hanging while the paid time runs out. Pinata's upload
+  // keeps the plain fetch below: it carries the file itself and may legitimately take longer.
+  const timedFetch = (url, init = {}) => fetch(url, { ...init, signal: init.signal ?? AbortSignal.timeout(FETCH_TIMEOUT_MS) });
   const get = async (path) => {
-    const res = await fetch(`${door}${path}`);
+    const res = await timedFetch(`${door}${path}`);
     return { status: res.status, body: await body(res) };
   };
   const leaseOf = () => {
@@ -381,7 +387,7 @@ export async function main(argv, env) {
     }
     const leaseId = leaseOf();
     const wallet = (await account(env, true)).address;
-    const r = await listHome({ door, leaseId, category: f.category, wallet }, { fetch });
+    const r = await listHome({ door, leaseId, category: f.category, wallet }, { fetch: timedFetch });
     if (r.status === 201) {
       console.log(r.body?.web && r.body?.card ? `listed: ${r.body.web} (card at ${r.body.card})` : 'listed');
       return 0;
@@ -392,7 +398,7 @@ export async function main(argv, env) {
     return 1;
   }
   if (cmd === 'unlist') {
-    const r = await unlistHome({ door, leaseId: leaseOf() }, { fetch });
+    const r = await unlistHome({ door, leaseId: leaseOf() }, { fetch: timedFetch });
     if (r.status === 200) {
       console.log('unlisted');
       return 0;
@@ -432,7 +438,7 @@ export async function main(argv, env) {
       const { ExactEvmScheme } = await import('@x402/evm/exact/client');
       const { wrapFetchWithPaymentFromConfig } = await import('@x402/fetch');
       const paidFetchFor = (payTo, cap) =>
-        wrapFetchWithPaymentFromConfig(fetch, { schemes: [{ network: BASE, client: new ExactEvmScheme(acct) }], policies: [onlyPinataExact(payTo, cap)] });
+        wrapFetchWithPaymentFromConfig(timedFetch, { schemes: [{ network: BASE, client: new ExactEvmScheme(acct) }], policies: [onlyPinataExact(payTo, cap)] });
       log(`pinning ${path} (${bytes.length} bytes, sha256 ${sha256}) through Pinata, paid from ${acct.address}, at most ${usdc(max)} USDC`);
       const pinned = await pinFile({ bytes, name: basename(path), base: env.PINATA_402_URL?.trim() || PINATA_402, max }, { fetch, paidFetchFor, address: acct.address });
       cid = pinned.cid;
@@ -445,7 +451,7 @@ export async function main(argv, env) {
     }
     let got;
     try {
-      got = await declareReceipt({ door, leaseId, sha256, bytes: bytes.length, cid }, { fetch, saveDir });
+      got = await declareReceipt({ door, leaseId, sha256, bytes: bytes.length, cid }, { fetch: timedFetch, saveDir });
     } catch (e) {
       // The pin is paid and done either way: say so before the failure.
       if (cid) console.error(`charter-x402: the file is pinned (${cid}) but no receipt was signed. Ask again with: charter-x402 receipt ${path} --cid ${cid}`);
@@ -468,7 +474,7 @@ export async function main(argv, env) {
   }
   const { ExactEvmScheme } = await import('@x402/evm/exact/client');
   const { decodePaymentResponseHeader, wrapFetchWithPaymentFromConfig } = await import('@x402/fetch');
-  const paidFetch = wrapFetchWithPaymentFromConfig(fetch, {
+  const paidFetch = wrapFetchWithPaymentFromConfig(timedFetch, {
     schemes: [{ network: BASE, client: new ExactEvmScheme(acct) }],
     policies: [onlyDoorExact(info.body.payTo, maxTick)],
   });
