@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over a cancel character (U+0094) in the charset name and refuses one in the value', 400, [
+    ['charset\u0094=utf-8, a cancel character (U+0094) after the name', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset\u0094=utf-8`] })],
+    ['\u0094charset=latin1, a cancel character (U+0094) before the name, still read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; \u0094charset=latin1`] })],
+    ['charset=utf\u00948, a cancel character (U+0094) inside the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf\u00948`] })],
+    ['charset=\u0094utf-8, a cancel character (U+0094) before the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=\u0094utf-8`] })],
+    ['charset=utf-8\u0094, a cancel character (U+0094) after the value, read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8\u0094`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
