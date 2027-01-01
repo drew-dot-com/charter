@@ -73,10 +73,14 @@ export function mountSleep(app: express.Express, d: SleepRoutesDeps): void {
     }
   };
 
+  /** One sleep or wake call of a lease at a time: a second call reading the first's `calling` record as its
+   * `before` would put that back on a refusal, and the first, no longer newest, could not put its own back. */
+  const queues = new Map<string, Promise<void>>();
   const handle = (call: (api: HostApi, id: string, req: express.Request, res: express.Response) => Promise<Lease> | undefined): express.RequestHandler => async (req, res) => {
     const id = d.known(req, res);
     if (!id) return;
     if (!allow(id)) return void res.status(429).json({ error: 'rate_limited' });
+    const run = async (): Promise<void> => {
     try {
       const asked = call(d.api(id), id, req, res);
       if (!asked) return;
@@ -91,6 +95,14 @@ export function mountSleep(app: express.Express, d: SleepRoutesDeps): void {
       if (e.status !== 409 || !REFUSALS.has(e.error)) return void res.status(502).json({ error: 'bad_host_answer' });
       const n = (e.body as { ticksNeeded?: unknown } | null | undefined)?.ticksNeeded;
       res.status(409).json({ error: e.error, ...(Number.isSafeInteger(n) ? { ticksNeeded: n } : {}) });
+    }
+    };
+    const queued = (queues.get(id) ?? Promise.resolve()).then(run, run);
+    queues.set(id, queued);
+    try {
+      await queued;
+    } finally {
+      if (queues.get(id) === queued) queues.delete(id);
     }
   };
 

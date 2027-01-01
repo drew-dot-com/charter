@@ -205,6 +205,27 @@ test('a sleep the host refuses leaves no mark on the lease; one whose answer is 
   }
 });
 
+test('concurrent sleeps of one lease: two refusals leave no mark or record, and a refusal beside a success keeps the sleep', async () => {
+  const d = await rig({ api: (real) => ({ ...real, sleep: async (...a: Parameters<NonNullable<HostApi['sleep']>>) => {
+    await new Promise((r) => setTimeout(r, 50));
+    return real.sleep!(...a);
+  } }) });
+  try {
+    const id = await d.rent(3);
+    const far = { wakeAt: d.host.clock.t + 300 * HOUR };
+    const refused = await Promise.all([d.req('POST', `/v1/leases/${id}/sleep`, far), d.req('POST', `/v1/leases/${id}/sleep`, far)]);
+    assert.deepEqual(refused.map((r) => r.status), [409, 409]);
+    assert.equal(d.ledger.get(id)!.slept, undefined, 'neither refusal leaves the mark');
+    assert.equal(d.ledger.get(id)!.sleeping, undefined, 'neither refusal leaves a record');
+    const both = await Promise.all([d.req('POST', `/v1/leases/${id}/sleep`, {}), d.req('POST', `/v1/leases/${id}/sleep`, far)]);
+    assert.deepEqual(both.map((r) => r.status).sort(), [200, 409]);
+    assert.equal(d.ledger.get(id)!.slept, true);
+    assert.equal(d.ledger.get(id)!.sleeping?.since, d.host.clock.t, 'the sleep that succeeded stays recorded');
+  } finally {
+    d.close();
+  }
+});
+
 test('the door records each sleep: a refusal puts the record back, a wake ends it, and a restart keeps it', async () => {
   const d = await rig();
   try {
