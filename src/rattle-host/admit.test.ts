@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over refused text beside three different Content-Encodings and repeated text/plain, and answers it beside JSON repeated 415', 400, [
+    ['a body with a byte order mark, text/plain twice, Content-Encoding: gzip, br and zstd, signed as empty', 'yes', (now) => post(now, `\ufeff${A}`, { type: ['Content-Type: text/plain','Content-Type: text/plain','Content-Encoding: gzip','Content-Encoding: br','Content-Encoding: zstd'], signed: { body: '' } })],
+    ['a body that is not UTF-8, application/json twice, Content-Encoding: zstd, deflate and gzip', 415, (now) => post(now, torn, { type: [JSON_TYPE,JSON_TYPE,'Content-Encoding: zstd','Content-Encoding: deflate','Content-Encoding: gzip'] })],
+    ['a HEAD with charset=latin1 twice and Content-Encoding: br, gzip and deflate, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Type: application/json; charset=latin1','Content-Type: application/json; charset=latin1','Content-Encoding: br','Content-Encoding: gzip','Content-Encoding: deflate'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
