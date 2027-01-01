@@ -156,7 +156,7 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
   }
 
   /** Pay the next tick. A 409 means the lease ended or another payer just paid this index: read it, never retry blindly. */
-  const pay = async (): Promise<{ ended: RunLeaseResult } | { advanced: Lease } | { hostPaidThrough: boolean }> => {
+  const pay = async (): Promise<{ ended: RunLeaseResult } | { advanced: Lease } | { retry: true } | { hostPaidThrough: boolean }> => {
     const index = ticksSent++;
     const sentAt = now();
     const paidBefore = api.spent();
@@ -180,18 +180,34 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
       }
       return { hostPaidThrough: t.paidThrough !== undefined };
     } catch (e) {
-      if (e instanceof HostError && e.status === 409 && (e.error === 'lease_done' || e.error === 'not_running')) {
+      if (e instanceof HostError && e.status === 409 && (e.error === 'lease_done' || e.error === 'not_running' || e.error === 'stopped')) {
         const s = await settle();
         return { ended: result(s.lease, s.output ? { output: s.output } : {}) };
       }
-      if (e instanceof HostError && e.status === 409 && e.error === 'out_of_order' && races < opts.maxIntervals) {
+      // `busy`: another payer's tick for this index is in flight at the door, refused before payment
+      // admission, so nothing was signed. `duplicate`: the host already counted this index. Both are
+      // the same race as `out_of_order`, not a failure of this loop.
+      if (e instanceof HostError && e.status === 409 && (e.error === 'out_of_order' || e.error === 'busy' || e.error === 'duplicate') && races < opts.maxIntervals) {
         races++;
-        const s = await settle();
+        let s = await settle();
         if (s.finished) return { ended: result(s.lease, s.output ? { output: s.output } : {}) };
+        if (s.lease.paidIntervals <= index && e.error !== 'out_of_order') {
+          // The other tick is still landing (or the status read is stale): wait briefly and read again
+          // before deciding, rather than retrying blindly or giving up.
+          await sleep(1000);
+          s = await settle();
+          if (s.finished) return { ended: result(s.lease, s.output ? { output: s.output } : {}) };
+        }
         if (s.lease.paidIntervals > index) {
           ticksSent = s.lease.paidIntervals;
           paidUntil = awakeUntil(s.lease);
           return { advanced: s.lease };
+        }
+        if (e.error !== 'out_of_order') {
+          // Still not counted and nothing was charged for the refusal: send the same index again.
+          // The races cap above bounds this, so a host that stays busy cannot loop forever.
+          ticksSent = index;
+          return { retry: true };
         }
       }
       throw e;
@@ -251,6 +267,10 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
   let p = await pay();
   for (;;) {
     if ('ended' in p) return p.ended;
+    if ('retry' in p) {
+      p = await pay();
+      continue;
+    }
     if ('advanced' in p) {
       if (paidUntil === undefined) {
         emit({ kind: 'stopped', reason: 'no_paid_through' });

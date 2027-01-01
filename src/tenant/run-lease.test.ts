@@ -539,6 +539,70 @@ test('a 409 out_of_order race when another caller pays the due index right befor
   );
 });
 
+test('a 409 busy or duplicate race resyncs like out_of_order instead of aborting the loop', async () => {
+  const t0 = 3_500_000;
+  for (const error of ['busy', 'duplicate'] as const) {
+    let t = t0;
+    const sent: number[] = [];
+    let paidIntervals = 0;
+    let paidThrough = t0;
+    let raced = false;
+    const api: HostApi = {
+      open: async () => ({ leaseId: 'f'.repeat(32), state: 'awaiting_first_tick' }),
+      tick: async (_id, index) => {
+        sent.push(index);
+        if (index === 1 && !raced) {
+          // Another payer's tick for index 1 is in flight (busy) or already counted (duplicate):
+          // the door refuses this one unpaid, and the other tick lands before the status read.
+          raced = true;
+          paidIntervals = 2;
+          paidThrough += 30_000;
+          throw new HostError(409, error);
+        }
+        if (index !== paidIntervals) throw new HostError(409, 'out_of_order');
+        paidIntervals++;
+        paidThrough = Math.max(paidThrough, t) + 30_000;
+        return { paidIntervals, paidThrough, duplicate: false };
+      },
+      status: async (id) => ({ id, offerId: OFFER.id, job: JOB, state: 'running', createdAt: t0, paidIntervals, paidThrough }),
+      output: async () => Buffer.alloc(0),
+      outputPart: async () => { throw new Error('no output'); },
+      spent: () => BigInt(sent.filter((index) => index !== 1 || sent.indexOf(index) !== sent.lastIndexOf(index)).length) * 5000n,
+    };
+    const r = await runLease(api, OFFER, JOB, { maxIntervals: 2, now: () => t, sleep: async (ms) => void (t += ms) });
+    assert.deepEqual(sent, [0, 1, 2], error);
+    assert.equal(r.lease.paidIntervals, 3, error);
+  }
+
+  // A busy refusal whose tick has not landed yet: wait, re-read, then retry the same index once it is still next.
+  let t = t0;
+  const sent: number[] = [];
+  let paidIntervals = 0;
+  let paidThrough = t0;
+  let busied = false;
+  const api: HostApi = {
+    open: async () => ({ leaseId: 'a'.repeat(32), state: 'awaiting_first_tick' }),
+    tick: async (_id, index) => {
+      sent.push(index);
+      if (index === 0 && !busied) {
+        busied = true;
+        throw new HostError(409, 'busy');
+      }
+      if (index !== paidIntervals) throw new HostError(409, 'out_of_order');
+      paidIntervals++;
+      paidThrough = Math.max(paidThrough, t) + 30_000;
+      return { paidIntervals, paidThrough, duplicate: false };
+    },
+    status: async (id) => ({ id, offerId: OFFER.id, job: JOB, state: 'awaiting_first_tick', createdAt: t0, paidIntervals, paidThrough }),
+    output: async () => Buffer.alloc(0),
+    outputPart: async () => { throw new Error('no output'); },
+    spent: () => BigInt(Math.max(0, sent.length - 1)) * 5000n,
+  };
+  const r = await runLease(api, OFFER, JOB, { maxIntervals: 1, now: () => t, sleep: async (ms) => void (t += ms) });
+  assert.deepEqual(sent, [0, 0]);
+  assert.equal(r.lease.paidIntervals, 1);
+});
+
 test('a mid-run duplicate: true tick response resyncs ticksSent and paidUntil, and counts toward maxIntervals only when api.spent() advanced', async () => {
   // 1. Unpaid duplicate on a direct HostApi (another caller settled ticks 1 and 2 right before tick(1) landed;
   // this caller's spent() did not increase on the duplicate).
