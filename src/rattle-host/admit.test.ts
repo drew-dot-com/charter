@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over a character tabulation with justification (U+0089) in the charset name and refuses one in the value', 400, [
+    ['charset\u0089=utf-8, a character tabulation with justification (U+0089) after the name', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset\u0089=utf-8`] })],
+    ['\u0089charset=latin1, a character tabulation with justification (U+0089) before the name, still read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; \u0089charset=latin1`] })],
+    ['charset=utf\u00898, a character tabulation with justification (U+0089) inside the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf\u00898`] })],
+    ['charset=\u0089utf-8, a character tabulation with justification (U+0089) before the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=\u0089utf-8`] })],
+    ['charset=utf-8\u0089, a character tabulation with justification (U+0089) after the value, read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8\u0089`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
