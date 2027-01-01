@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over a string terminator (U+009C) in the charset name and refuses one in the value', 400, [
+    ['charset\u009c=utf-8, a string terminator (U+009C) after the name', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset\u009c=utf-8`] })],
+    ['\u009ccharset=latin1, a string terminator (U+009C) before the name, still read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; \u009ccharset=latin1`] })],
+    ['charset=utf\u009c8, a string terminator (U+009C) inside the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf\u009c8`] })],
+    ['charset=\u009cutf-8, a string terminator (U+009C) before the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=\u009cutf-8`] })],
+    ['charset=utf-8\u009c, a string terminator (U+009C) after the value, read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8\u009c`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
