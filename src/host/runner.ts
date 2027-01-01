@@ -1,6 +1,6 @@
 import { constants } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { access, chmod, lstat, mkdir, open, rename, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, lstat, mkdir, open, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Exec } from '../exec.js';
 import { FETCH_IMAGE, HOME_IMAGES, homeIdOf, MAX_RATTLE_BYTES, MAX_SCRIPT_BYTES, normalizeSshKeys, PYTHON_IMAGE, RATTLE_IMAGE } from '../jobs.js';
@@ -60,6 +60,12 @@ export interface Runner {
   /** Bytes of /out/result.json. */
   output(leaseId: string): Promise<Buffer>;
   /**
+   * What a job's /out folder holds in all, in bytes: every file under it, symlinks counted at their own size and
+   * never followed, and a folder of more entries than a job may leave answered as over MAX_OUT_BYTES. Optional:
+   * a runner without it leaves /out unbounded, as every runner did before this was counted.
+   */
+  outputUsage?(leaseId: string): Promise<number>;
+  /**
    * True when the container runs, false when docker says it is stopped or does not exist.
    * Rejects with `docker_unavailable` when docker gives no answer, so a caller never reads that as dead.
    */
@@ -83,6 +89,14 @@ export interface Runner {
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 /** Largest result.json the host will read back from a job. */
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
+/**
+ * The most a job may leave in /out in all: twice the largest result, so a result beside a scratch file fits. The
+ * per-file fsize cap alone does not bound this folder, which is a bind mount of the host's own disk: a script
+ * writing file after file at the cap fills the host. The window tick stops a job past this (loop.ts).
+ */
+export const MAX_OUT_BYTES = 16 * 1024 * 1024;
+/** The most entries a job may leave in /out; past it the folder is over the cap whatever the sizes say. */
+const MAX_OUT_ENTRIES = 8192;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** What homeIdOf yields; anything else could escape homesDir. */
 const HOME_ID = /^[0-9a-f]{16}$/;
@@ -498,6 +512,41 @@ export function dockerRunner(opts: {
       } finally {
         await handle?.close();
       }
+    },
+
+    async outputUsage(leaseId) {
+      containerName(leaseId);
+      const root = join(outRoot, leaseId);
+      let total = 0;
+      let entries = 0;
+      const stack = [root];
+      while (stack.length > 0) {
+        const dir = stack.pop()!;
+        let names: string[];
+        try {
+          names = await readdir(dir);
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue;
+          throw e;
+        }
+        for (const name of names) {
+          if (++entries > MAX_OUT_ENTRIES) return MAX_OUT_BYTES + 1;
+          const path = join(dir, name);
+          let st;
+          try {
+            st = await lstat(path);
+          } catch (e) {
+            if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue; // gone while counting: the job tidied up
+            throw e;
+          }
+          if (st.isDirectory()) stack.push(path);
+          else {
+            total += st.size;
+            if (total > MAX_OUT_BYTES) return total;
+          }
+        }
+      }
+      return total;
     },
 
     async alive(leaseId) {

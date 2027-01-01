@@ -891,3 +891,29 @@ test('a closing home is marked with the paid time of all its leases, and a short
     assert.deepEqual(await homeSweep({ store, runner: r, homes, now: () => now + kept }), [HOME_ID]);
   }
 });
+
+test('windowTick stops a running job that left more than /out may hold, as done with nothing to read back', async () => {
+  const store = new LeaseStore();
+  store.put(lease({ id: 'a', paidThrough: T0 + 30_000, bootedAt: T0 }));
+  store.put(lease({ id: 'b', paidThrough: T0 + 30_000, bootedAt: T0 }));
+  const { r, stops } = fakeRunner({
+    outputUsage: async (id) => (id === 'a' ? 16 * 1024 * 1024 + 1 : 1024),
+  });
+  await windowTick({ store, runner: r, now: () => T0 + 1000 });
+  assert.equal(store.get('a')!.state, 'done');
+  assert.equal(store.get('a')!.outputParts, 0);
+  assert.equal(store.get('b')!.state, 'running', 'a job inside the cap runs on');
+  assert.deepEqual(stops, ['a']);
+});
+
+test('windowTick leaves an exited job past the /out cap to its exit watch, so its result is still read', async () => {
+  const store = new LeaseStore();
+  store.put(lease({ id: 'a', paidThrough: T0 + 30_000, bootedAt: T0 }));
+  const { r, stops } = fakeRunner({
+    outputUsage: async () => 16 * 1024 * 1024 + 1,
+    alive: async () => false,
+  });
+  await windowTick({ store, runner: r, now: () => T0 + 1000 });
+  assert.equal(store.get('a')!.state, 'running', 'not marked done here: the exit watch reads the result first');
+  assert.deepEqual(stops, []);
+});

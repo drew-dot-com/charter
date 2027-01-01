@@ -4,7 +4,7 @@ import { access, mkdtemp, mkdir, readdir, readFile, writeFile, stat, symlink } f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Exec } from '../exec.js';
-import { dockerRunner, RunnerError, type HomeRunnerOpts } from './runner.js';
+import { dockerRunner, MAX_OUT_BYTES, RunnerError, type HomeRunnerOpts } from './runner.js';
 import { homeIdOf, homeJob, normalizeSshKeys } from '../jobs.js';
 import { HomeStore } from './homes.js';
 
@@ -1079,4 +1079,21 @@ test('with a job size, every job gets it and a home keeps the host size', async 
   await homes.create('l3', HOME);
   const a = calls.at(-1)!.args;
   assert.deepEqual([a[a.indexOf('--cpus') + 1], a[a.indexOf('--memory') + 1]], ['8', '16384m']);
+});
+
+test('outputUsage counts every file under /out in all, never following a symlink', async () => {
+  const { exec } = fake();
+  const root = await outRoot();
+  const r = dockerRunner({ exec, outRoot: root, allow: ['charter-job-python'] });
+  assert.equal(await r.outputUsage!('l1'), 0, 'no folder yet is nothing');
+  await mkdir(join(root, 'l1', 'sub'), { recursive: true });
+  await writeFile(join(root, 'l1', 'result.json'), 'x'.repeat(100));
+  await writeFile(join(root, 'l1', 'sub', 'scratch'), 'y'.repeat(50));
+  const outside = join(root, 'outside');
+  await writeFile(outside, 'z'.repeat(10_000));
+  await symlink(outside, join(root, 'l1', 'link'));
+  const usage = await r.outputUsage!('l1');
+  assert.ok(usage >= 150 && usage < 1000, `the symlink counts at its own size, not its target's: ${usage}`);
+  await writeFile(join(root, 'l1', 'big'), Buffer.alloc(MAX_OUT_BYTES));
+  assert.ok((await r.outputUsage!('l1')) > MAX_OUT_BYTES, 'many files at the per-file cap are over the total cap');
 });

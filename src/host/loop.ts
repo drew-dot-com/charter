@@ -2,7 +2,7 @@ import { due, isHome, isLive, onBootFailed, onHomeRestarted, onJobExit, webOff, 
 import { asleep, awakeMsLeft, boxLeft, holdsBox, wakeDue, windowEnded, wokeUp } from '../sleep.js';
 import type { Lease, SleepState } from '../types.js';
 import { isSweepDue, sweepDue, type HomeStore } from './homes.js';
-import { RunnerError, type Runner } from './runner.js';
+import { MAX_OUT_BYTES, RunnerError, type Runner } from './runner.js';
 import type { LeaseStore } from './store.js';
 
 /** Size of one output slice a status call returns. Here, not in server.ts, so this file imports nothing from it. */
@@ -374,6 +374,32 @@ export async function windowTick(deps: LoopDeps): Promise<void> {
       // A home's exit is not the end of its lease: no exit watch, only its onion and address.
       if (l.state === 'running' && l.startedAt !== undefined && !(await tendSleep(deps, l))) await tendHome(deps, l);
       continue;
+    }
+    // A job past what /out may hold in all is stopped as done with nothing to read back: the per-file cap does
+    // not bound the folder, and the folder is the host's disk. A job that has already exited is left to its
+    // exit watch, which reads its result before removing the box.
+    if (l.state === 'running' && l.startedAt !== undefined && deps.runner.outputUsage) {
+      let usage: number | undefined;
+      try {
+        usage = await deps.runner.outputUsage(id);
+      } catch (e) {
+        deps.log?.(`output usage for ${id} unreadable: ${String(e)}`);
+      }
+      if (usage !== undefined && usage > MAX_OUT_BYTES) {
+        let alive = false;
+        try {
+          alive = await deps.runner.alive(id);
+        } catch {
+          // No answer is not a running job to stop, and not a dead one either: judge it next tick.
+        }
+        const cur = deps.store.get(id);
+        if (alive && cur?.state === 'running' && !isHome(cur)) {
+          deps.log?.(`job ${id} left over ${MAX_OUT_BYTES} bytes in /out: stopped, nothing read back`);
+          deps.store.put(onJobExit(cur, 0));
+          await stop(deps, id);
+          continue;
+        }
+      }
     }
     // Only a started container is watched: `docker wait` on one that is only created returns at once.
     if (l.state === 'running' && l.startedAt !== undefined && !watched.has(id)) {
