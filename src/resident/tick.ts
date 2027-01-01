@@ -285,7 +285,9 @@ async function removedCheck(deps: ResidentDeps, log: (kind: LogRow['kind'], text
   const due = store
     .get()
     .sent.filter((r) => !r.checked && deps.now() - r.at > REMOVED_CHECK_AGE_MS)
-    .sort((a, b) => a.at - b.at)
+    // Oldest first, but a row whose check already failed waits behind rows never tried, so a post that
+    // keeps answering with an error cannot hold the five places every tick and starve the rows after it.
+    .sort((a, b) => (a.checkTriedAt ?? a.at) - (b.checkTriedAt ?? b.at) || a.at - b.at)
     .slice(0, REMOVED_CHECKS_PER_TICK);
   for (const row of due) {
     let alive: boolean;
@@ -293,8 +295,16 @@ async function removedCheck(deps: ResidentDeps, log: (kind: LogRow['kind'], text
       alive = await deps.mb.commentAlive(row.postId, row.replyId);
     } catch (e) {
       if (!(e instanceof MoltbookError)) throw e;
-      // Any other Moltbook error: this row waits for a later tick, and never stops the rows after it.
+      // Any other Moltbook error: this row waits for a later tick, behind rows never tried, and never
+      // stops the rows after it.
       if (e.status !== 404) {
+        try {
+          store.update((s) => {
+            for (const r of s.sent) if (r.replyId === row.replyId) r.checkTriedAt = deps.now();
+          });
+        } catch {
+          // Best effort: unstamped, the row is simply tried again next tick.
+        }
         log('error', `reply ${row.replyId}: removed check skipped: Moltbook ${e.message}`);
         continue;
       }

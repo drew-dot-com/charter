@@ -433,6 +433,28 @@ test('a live reply resets the removed streak; at most five rows are checked a ti
   assert.deepEqual(t.mb.calls.alive, ['r0', 'r1', 'r2', 'r3', 'r4', 'r5', 'r6']);
 });
 
+test('rows whose removed check keeps failing do not block the rows after them', async () => {
+  const t = setup({
+    activity: [],
+    alive: (id) => {
+      if (['r0', 'r1', 'r2', 'r3', 'r4'].includes(id)) throw new MoltbookError(403, '403 post is private');
+      return false;
+    },
+  });
+  t.store.update((s) => {
+    for (let i = 0; i < 7; i++) s.sent.push({ postId: 'p1', commentId: `c${i}`, replyId: `r${i}`, at: NOW - (20 - i) * 60_000, checked: false });
+  });
+  await t.tick();
+  assert.deepEqual(t.mb.calls.alive, ['r0', 'r1', 'r2', 'r3', 'r4']);
+  await t.next();
+  // The five failing rows wait behind the ones never tried: r5 and r6 are reached, and both removed halts.
+  assert.deepEqual(t.mb.calls.alive.slice(5, 7), ['r5', 'r6']);
+  const s = t.store.get();
+  assert.deepEqual(s.sent.filter((r) => r.checked).map((r) => r.replyId), ['r5', 'r6']);
+  assert.equal(s.removedStreak, 2);
+  assert.notEqual(s.haltedAt, undefined);
+});
+
 test('a dry run does not check for removed replies', async () => {
   const t = setup({ dryRun: true, activity: [] });
   t.store.update((s) => void s.sent.push({ postId: 'p1', commentId: 'cA', replyId: 'rA', at: NOW - DAY, checked: false }));

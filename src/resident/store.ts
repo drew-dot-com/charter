@@ -1,7 +1,15 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-export interface SentRow { postId: string; commentId: string; replyId: string; at: number; checked: boolean }
+export interface SentRow {
+  postId: string;
+  commentId: string;
+  replyId: string;
+  at: number;
+  checked: boolean;
+  /** When the removed check last tried this row and Moltbook answered with an error: it then waits behind rows never tried. */
+  checkTriedAt?: number;
+}
 
 /** A post the resident made on its own account. */
 export interface PostRow { topic: string; postId: string; at: number; checked: boolean }
@@ -145,7 +153,8 @@ const isStrs = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) =>
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const isNumMap = (v: unknown): v is Record<string, number> => isObj(v) && Object.values(v).every(isNum);
 const isSent = (v: unknown): v is SentRow =>
-  isObj(v) && typeof v.postId === 'string' && typeof v.commentId === 'string' && typeof v.replyId === 'string' && isNum(v.at) && typeof v.checked === 'boolean';
+  isObj(v) && typeof v.postId === 'string' && typeof v.commentId === 'string' && typeof v.replyId === 'string' && isNum(v.at) && typeof v.checked === 'boolean' &&
+  (v.checkTriedAt === undefined || isNum(v.checkTriedAt));
 
 const isPost = (v: unknown): v is PostRow => isObj(v) && typeof v.topic === 'string' && typeof v.postId === 'string' && isNum(v.at) && typeof v.checked === 'boolean';
 const isOutside = (v: unknown): v is OutsideRow =>
