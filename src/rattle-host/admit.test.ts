@@ -187,6 +187,12 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express reads a utf-16le body in chunks, on a GET, empty, and under three Content-Types', 400, [
+    ['a chunked utf-16le body', 'yes', async (now) => ({ ...await post(now, wide, { type: ['Content-Type: application/json; charset=utf-16le'] }), isChunked: true })],
+    ['a GET with a utf-16le body', 'yes', async (now) => ({ ...await get(now, { headers: ['Content-Type: application/json; charset=utf-16le'], body: A, signed: { body: wide.toString('utf8') } }), body: wide })],
+    ['an empty body, charset=utf-16le', 'yes', (now) => post(now, '', { type: ['Content-Type: application/json; charset=utf-16le'] })],
+    ['a utf-16le body, charset=utf-16le first, then application/json twice', 'yes', (now) => post(now, wide, { type: ['Content-Type: application/json; charset=utf-16le', JSON_TYPE, JSON_TYPE] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
