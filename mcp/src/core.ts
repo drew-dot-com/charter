@@ -389,7 +389,12 @@ export function sshHow(ssh: { host?: unknown; port?: unknown; user?: unknown }):
   return `Plain SSH: ssh -p ${port} tenant@${host}`;
 }
 
-const way = (a: { host?: unknown; port?: unknown; user?: unknown }) => ({ host: String(a.host), port: Number(a.port ?? 22), user: String(a.user ?? 'tenant'), how: sshHow(a) });
+const way = (a: { host?: unknown; port?: unknown; user?: unknown }) => {
+  const how = sshHow(a);
+  // A refused address is repeated nowhere in the view, not only in `how`: the raw fields are what an
+  // agent copies next, so they stay empty until the address is a valid login.
+  return how === BAD_SSH ? { host: '', port: 0, user: '', how } : { host: String(a.host), port: Number(a.port ?? 22), user: String(a.user ?? 'tenant'), how };
+};
 
 /**
  * A home's https address as a host publishes it (https://<name>, no userinfo, port or path), or undefined: a URL of

@@ -335,6 +335,7 @@ test('a lease view gives no ssh command for an address that is not a valid login
     assert.match(view.ssh!.how, /not a valid ssh login/, JSON.stringify(ssh));
     assert.ok(!view.ssh!.how.includes(String(ssh.host)), `no value repeated: ${JSON.stringify(ssh)}`);
     assert.ok(!view.ssh!.how.includes(String(ssh.port)), `no port repeated: ${JSON.stringify(ssh)}`);
+    assert.deepEqual({ host: view.ssh!.host, port: view.ssh!.port, user: view.ssh!.user }, { host: '', port: 0, user: '' }, `raw fields redacted: ${JSON.stringify(ssh)}`);
   }
   assert.equal(sshHow({ host: 'box.example.com', port: 22003, user: 'tenant' }), 'Plain SSH: ssh -p 22003 tenant@box.example.com');
   // A hex-looking label beside a real name is still a DNS name, not an inet_aton address.
