@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over a Content-Encoding when the type is not JSON, and hashes the empty text', 400, [
+    ['text/plain with Content-Encoding: gzip, signed as empty', 'yes', async (now) => ({ ...await post(now, A, { type: ['Content-Type: text/plain', 'Content-Encoding: gzip'], signed: { body: '' } }), body: gzipSync(A) })],
+    ['text/plain with a Content-Encoding that nobody knows, signed as empty', 'yes', (now) => post(now, A, { type: ['Content-Type: text/plain', 'Content-Encoding: x'], signed: { body: '' } })],
+    ['no Content-Type with a Content-Encoding that nobody knows, signed as empty', 'yes', (now) => post(now, A, { type: ['Content-Encoding: x'], signed: { body: '' } })],
+    ['a +json type with a Content-Encoding that nobody knows, signed as empty', 'yes', (now) => post(now, A, { type: ['Content-Type: application/vnd.api+json', 'Content-Encoding: x'], signed: { body: '' } })],
+    ['text/plain with a Content-Encoding that nobody knows', 401, (now) => post(now, A, { type: ['Content-Type: text/plain', 'Content-Encoding: x'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
