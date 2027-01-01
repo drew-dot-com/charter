@@ -187,6 +187,12 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express takes the utf-16le type first beside repeated Content-Types and unpacks a capitals-named encoding', 400, [
+    ['a utf-16le body, charset=utf-16le first, then application/json, Content-Encoding: IDENTITY', 'yes', (now) => post(now, wide, { type: ['Content-Type: application/json; charset=utf-16le', JSON_TYPE, 'Content-Encoding: IDENTITY'] })],
+    ['a gzipped utf-16le body, charset=utf-16le first, then application/json, Content-Encoding: GZIP', 'yes', async (now) => ({ ...await post(now, wide, { type: ['Content-Type: application/json; charset=utf-16le', JSON_TYPE, 'Content-Encoding: GZIP'] }), body: gzipSync(wide) })],
+    ['a gzipped utf-16le body, charset=utf-16le first, then application/json twice, Content-Encoding: GZIP', 'yes', async (now) => ({ ...await post(now, wide, { type: ['Content-Type: application/json; charset=utf-16le', JSON_TYPE, JSON_TYPE, 'Content-Encoding: GZIP'] }), body: gzipSync(wide) })],
+    ['a utf-16le body, charset=utf-16le first, then application/json twice, Content-Encoding: IDENTITY', 'yes', (now) => post(now, wide, { type: ['Content-Type: application/json; charset=utf-16le', JSON_TYPE, JSON_TYPE, 'Content-Encoding: IDENTITY'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
