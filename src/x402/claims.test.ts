@@ -159,6 +159,25 @@ test('startClaims: a refund claims as it goes, so a settle follows every refund 
   assert.ok(log.some((l) => l.startsWith('x402 settle after refund: nothing to settle')), log.join('|'));
 });
 
+test('startClaims: a settle after a refund that fails is tried again, so claimed funds do not wait for an unrelated claim', async () => {
+  let config: Parameters<ClaimManager['start']>[0] | undefined;
+  let settles = 0;
+  const m: ClaimManager = { ...silent, start: (c) => { config = c; }, settle: async () => { settles++; if (settles === 1) throw new Error('Settle failed: facilitator unreachable'); return { transaction: '0xs' }; } };
+  const timers: Array<() => void> = [];
+  const log: string[] = [];
+  startClaims(m, { log: (msg) => log.push(msg), idleMs: () => REFUND_IDLE_MS, schedule: (fn) => { timers.push(fn); return 0; } });
+  assert.ok(config);
+  config.onRefund!({ channel: '0xc1', transaction: '0xr1' });
+  timers[0]!();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(settles, 1);
+  assert.equal(timers.length, 2, 'the failed settle is scheduled again');
+  timers[1]!();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(settles, 2);
+  assert.ok(log.some((l) => l === 'x402 settled tx 0xs'), log.join('|'));
+});
+
 test('idleMsFor: 10 minutes with no leases or 30 s leases, twice the longest interval otherwise', () => {
   assert.equal(idleMsFor([]), REFUND_IDLE_MS);
   assert.equal(idleMsFor([30, 30]), REFUND_IDLE_MS);

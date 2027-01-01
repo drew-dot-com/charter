@@ -117,6 +117,27 @@ export function startClaims(
   const refundIdleMs = opts.refundIdleMs ?? idleMs;
   const overdue = opts.collectAtLeastMs === undefined ? undefined : overdueClaims(opts.collectAtLeastMs);
   let settleDue = false;
+  // A refund claims the channel's vouchers but settles nothing, and the manager's own settle job only
+  // runs after a claim round of its own, so a settle that fails here (the facilitator briefly down)
+  // would leave the claimed funds unsettled until some unrelated claim or an operator's settle.
+  // Try again each claim round until it lands; `nothing_to_settle` means there was nothing to move
+  // (a refund that claimed nothing, or a settle that already moved it), so that one ends it.
+  const settleAfterRefund = (delayMs: number): void => {
+    schedule(() => {
+      m.settle().then(
+        (s) => {
+          settleDue = false;
+          log(`x402 settled tx ${s.transaction}`);
+        },
+        (e: unknown) => {
+          const msg = String(e instanceof Error ? e.message : e).slice(0, 200);
+          log(`x402 settle after refund: ${msg}`);
+          if (msg.includes('nothing_to_settle')) settleDue = false;
+          else settleAfterRefund(CLAIM_INTERVAL_SECONDS * 1000);
+        },
+      );
+    }, delayMs);
+  };
   m.start({
     claimIntervalSecs: CLAIM_INTERVAL_SECONDS,
     settleIntervalSecs: CLAIM_INTERVAL_SECONDS,
@@ -133,13 +154,7 @@ export function startClaims(
       log(`x402 refunded ${r.channel} tx ${r.transaction}`);
       if (settleDue) return;
       settleDue = true;
-      schedule(() => {
-        settleDue = false;
-        m.settle().then(
-          (s) => log(`x402 settled tx ${s.transaction}`),
-          (e: unknown) => log(`x402 settle after refund: ${String(e instanceof Error ? e.message : e).slice(0, 200)}`),
-        );
-      }, SETTLE_AFTER_REFUND_MS);
+      settleAfterRefund(SETTLE_AFTER_REFUND_MS);
     },
     onError: (e) => log(`x402 claims: ${String(e instanceof Error ? e.message : e).slice(0, 200)}`),
   });
