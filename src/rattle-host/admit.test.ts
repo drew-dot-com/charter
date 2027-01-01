@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over a sharp s in the charset name and refuses one in the value', 400, [
+    ['charsetß=utf-8, a sharp s after the name', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charsetß=utf-8`] })],
+    ['ßcharset=latin1, a sharp s before the name, still read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; ßcharset=latin1`] })],
+    ['charset=utfß8, a sharp s inside the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utfß8`] })],
+    ['charset=ßutf-8, a sharp s before the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=ßutf-8`] })],
+    ['charset=utf-8ß, a sharp s after the value, read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8ß`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
