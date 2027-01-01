@@ -59,14 +59,35 @@ export interface ChannelOptions {
 
 const SCHEMES = ['batch-settlement', 'exact'] as const;
 
+/**
+ * The longest authorization window the page signs, in seconds. The door asks 300
+ * (MAX_TIMEOUT_SECONDS in src/x402/seller.ts); an authorization valid far longer could be held and
+ * settled long after the tick it was signed for, so a request asking for one is not the expected
+ * payment, whatever its amount and payee.
+ */
+const MAX_TIMEOUT_SECONDS = 3600;
+/**
+ * The longest batch-channel withdraw delay the page signs, in seconds. The door asks 3600
+ * (WITHDRAW_DELAY_SECONDS in src/x402/seller.ts), and the page promises the unused deposit back
+ * about two hours after the lease goes quiet; a far longer delay would lock the deposit away.
+ */
+const MAX_WITHDRAW_DELAY_SECONDS = 86_400;
+
 function matches(r: PaymentRequirements, e: ExpectedPayment): boolean {
+  const withdrawDelay = (r.extra as { withdrawDelay?: unknown } | undefined)?.withdrawDelay;
   return (
     (SCHEMES as readonly string[]).includes(r.scheme) &&
     r.network === e.network &&
     sameAddress(r.asset, e.asset) &&
     sameAddress(r.payTo, e.payTo) &&
     /^\d+$/.test(r.amount) &&
-    BigInt(r.amount) === e.amount
+    BigInt(r.amount) === e.amount &&
+    Number.isSafeInteger(r.maxTimeoutSeconds) &&
+    r.maxTimeoutSeconds > 0 &&
+    r.maxTimeoutSeconds <= MAX_TIMEOUT_SECONDS &&
+    (r.scheme !== 'batch-settlement' ||
+      withdrawDelay === undefined ||
+      (typeof withdrawDelay === 'number' && Number.isSafeInteger(withdrawDelay) && withdrawDelay >= 0 && withdrawDelay <= MAX_WITHDRAW_DELAY_SECONDS))
   );
 }
 

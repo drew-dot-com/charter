@@ -114,6 +114,7 @@ for (const [name, bad] of [
   ['a different network', { network: 'eip155:1' }],
   ['a different payTo', { payTo: '0x' + '3'.repeat(40) }],
   ['a different scheme', { scheme: 'upto' }],
+  ['a years-long authorization window', { maxTimeoutSeconds: 31_536_000 }],
 ] as const) {
   test(`the page signs nothing for a payment request with ${name}`, async () => {
     await with402([{ ...ACCEPT, ...bad }], async (url, paid) => {
@@ -230,4 +231,16 @@ test('batch: a batch entry with another amount or payTo is never signed, exact o
       assert.equal(paid(), 0);
     });
   }
+});
+
+test('batch: a years-long withdraw delay is never signed, so the deposit cannot be locked away', async () => {
+  const bad = { ...BATCH, extra: { ...BATCH.extra, withdrawDelay: 31_536_000 } };
+  await with402([bad], async (url, paid) => {
+    const store = memoryStore();
+    const methods: string[] = [];
+    const pay = payFetchFor(account.address, fakeWallet(methods), EXPECTED, fetch, { session: sessionSigner(account.address, store), storage: channelStorage(account.address, store), batch: true });
+    await assert.rejects(post(pay, url), (e: unknown) => isUnexpectedPayment(e));
+    assert.deepEqual(methods, []);
+    assert.equal(paid(), 0);
+  });
 });
