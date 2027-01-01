@@ -187,6 +187,12 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express refuses a Content-Encoding for a compressor it does not unpack with 415', 400, [
+    ['Content-Encoding: snappy', 415, (now) => post(now, A, { type: [JSON_TYPE, 'Content-Encoding: snappy'] })],
+    ['Content-Encoding: lz4', 415, (now) => post(now, A, { type: [JSON_TYPE, 'Content-Encoding: lz4'] })],
+    ['Content-Encoding: deflate64', 415, (now) => post(now, A, { type: [JSON_TYPE, 'Content-Encoding: deflate64'] })],
+    ['Content-Encoding: brotli, spelled out', 415, (now) => post(now, A, { type: [JSON_TYPE, 'Content-Encoding: brotli'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
