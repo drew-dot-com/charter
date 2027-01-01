@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express answers charset=latin1 under an encoding 415 in capitals, in chunks and on a GET', 400, [
+    ['charset=latin1, gzipped, Content-Encoding: GZIP', 415, async (now) => ({ ...await post(now, A, { type: ['Content-Type: application/json; charset=latin1', 'Content-Encoding: GZIP'] }), body: gzipSync(A) })],
+    ['a chunked gzipped body, charset=latin1', 415, async (now) => ({ ...await post(now, A, { type: ['Content-Type: application/json; charset=latin1', 'Content-Encoding: gzip'] }), body: gzipSync(A), isChunked: true })],
+    ['a GET with a gzipped body, charset=latin1', 415, async (now) => ({ ...await get(now, { headers: ['Content-Type: application/json; charset=latin1', 'Content-Encoding: gzip'], body: A, signed: { body: A } }), body: gzipSync(A) })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
