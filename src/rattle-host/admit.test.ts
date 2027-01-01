@@ -187,6 +187,12 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express unpacks zstd, also in capitals and on a GET', 400, [
+    ['Content-Encoding: zstd', 'yes', async (now) => ({ ...await post(now, A, { type: [JSON_TYPE, 'Content-Encoding: zstd'] }), body: Buffer.from([40, 181, 47, 253, 32, 7, 57, 0, 0, 123, 34, 97, 34, 58, 49, 125]) })],
+    ['Content-Encoding: ZSTD in capitals', 'yes', async (now) => ({ ...await post(now, A, { type: [JSON_TYPE, 'Content-Encoding: ZSTD'] }), body: Buffer.from([40, 181, 47, 253, 32, 7, 57, 0, 0, 123, 34, 97, 34, 58, 49, 125]) })],
+    ['an empty body under Content-Encoding: zstd', 'yes', async (now) => ({ ...await post(now, '', { type: [JSON_TYPE, 'Content-Encoding: zstd'] }), body: Buffer.from([40, 181, 47, 253, 32, 0, 1, 0, 0]) })],
+    ['a GET with Content-Encoding: zstd and no body', 'yes', (now) => get(now, { headers: ['Content-Encoding: zstd'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
