@@ -48,16 +48,17 @@ export function priceMicro(price: string): number {
   return micro;
 }
 
-/** True when some home offer has two or more free homes, so a run never takes the last one. */
-export async function homeFree(door: string, fetcher: typeof fetch = fetch): Promise<boolean> {
+/** True when some home offer that can serve the run has two or more free homes, so a run never takes the last one.
+ * A root run is served only by an offer whose home takes a root login. */
+export async function homeFree(door: string, as: 'tenant' | 'root', fetcher: typeof fetch = fetch): Promise<boolean> {
   try {
     const res = await fetcher(`${door}/v1/offers`, { signal: AbortSignal.timeout(20_000) });
     if (!res.ok) return false;
     const offers: unknown = await res.json();
     if (!Array.isArray(offers)) return false;
     return offers.some((o) => {
-      const home = (o as { home?: { free?: unknown } } | null)?.home;
-      return typeof home?.free === 'number' && home.free >= 2;
+      const home = (o as { home?: { free?: unknown; root?: unknown } } | null)?.home;
+      return typeof home?.free === 'number' && home.free >= 2 && (as !== 'root' || home.root === true);
     });
   } catch {
     return false;
@@ -101,7 +102,7 @@ async function serve(env: NodeJS.ProcessEnv): Promise<void> {
   };
 
   const handler = fitHandler({
-    store, payments, run, homeFree: () => homeFree(door),
+    store, payments, run, homeFree: (as) => homeFree(door, as),
     cardFile: env.FIT_CARD_FILE?.trim() || join(charter, 'resident', 'card.json'),
     aboutFile: env.FIT_ABOUT_FILE?.trim() || join(charter, 'resident', 'config', 'resident-facts.md'),
     priceMicro: priceMicro(price), now: Date.now, log,

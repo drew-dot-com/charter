@@ -16,6 +16,7 @@ async function start(over: { homeFree?: boolean; settle?: () => Promise<Settled>
   writeFileSync(join(dir, 'facts.md'), 'facts\n');
   const store = new FitStore();
   const ran: FitJob[] = [];
+  const asked: string[] = [];
   let settles = 0;
   const payments: Payments = {
     check: async (req) =>
@@ -24,7 +25,7 @@ async function start(over: { homeFree?: boolean; settle?: () => Promise<Settled>
         : { kind: 'reject', answer: { status: 402, headers: { 'payment-required': 'terms' }, body: {} } },
   };
   const handler = fitHandler({
-    store, payments, run: (j) => void ran.push(j), homeFree: async () => over.homeFree ?? true,
+    store, payments, run: (j) => void ran.push(j), homeFree: async (as) => (asked.push(as), over.homeFree ?? true),
     cardFile: join(dir, 'card.json'), aboutFile: join(dir, 'facts.md'), priceMicro: 50_000, now: () => Date.UTC(2026, 11, 13, 12), log: () => {},
   });
   const server = createServer((req, res) => void handler(req, res));
@@ -32,7 +33,7 @@ async function start(over: { homeFree?: boolean; settle?: () => Promise<Settled>
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const post = (path: string, body: unknown, paid = false): Promise<Response> =>
     fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json', ...(paid ? { 'payment-signature': 'good' } : {}) }, body: typeof body === 'string' ? body : JSON.stringify(body) });
-  return { base, post, store, ran, settles: () => settles, close: () => new Promise<void>((r) => server.close(() => r())) };
+  return { base, post, store, ran, asked, settles: () => settles, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
 test('the card, the facts page and the info read are free; anything else is 404', async () => {
@@ -67,6 +68,7 @@ test('an unpaid call with a good body gets the 402; a paid one is taken, settled
     assert.equal(body.script, undefined);
     assert.equal(s.ran.length, 1);
     assert.equal(s.ran[0]!.as, 'root');
+    assert.deepEqual(s.asked, ['tenant', 'root']);
     assert.equal(s.store.get(body.id, Date.UTC(2026, 11, 13, 12))!.tx, '0xtx');
     // The result read, while running and once done.
     assert.equal(((await (await fetch(s.base + body.result)).json()) as { status: string }).status, 'running');
