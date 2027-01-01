@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express answers charset=latin1 repeated 415 on a GET and in chunks, and passes over it on a HEAD', 400, [
+    ['a GET with a body, charset=latin1 twice, Content-Encoding: identity twice', 415, (now) => get(now, { headers: ['Content-Type: application/json; charset=latin1', 'Content-Type: application/json; charset=latin1', 'Content-Encoding: identity', 'Content-Encoding: identity'], body: A, signed: { body: A } })],
+    ['a chunked gzipped body, charset=latin1 twice, Content-Encoding: gzip twice', 415, async (now) => ({ ...await post(now, A, { type: ['Content-Type: application/json; charset=latin1', 'Content-Type: application/json; charset=latin1', 'Content-Encoding: gzip', 'Content-Encoding: gzip'] }), body: gzipSync(A), isChunked: true })],
+    ['a HEAD with charset=latin1 twice and an unknown Content-Encoding three times, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Type: application/json; charset=latin1', 'Content-Type: application/json; charset=latin1', 'Content-Encoding: X', 'Content-Encoding: X', 'Content-Encoding: X'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
