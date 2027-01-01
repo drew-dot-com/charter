@@ -49,3 +49,22 @@ export function stripCrossOriginHeaders(headers, from, to) {
   }
   return out;
 }
+
+/**
+ * True when a subframe navigation ended at a different URL than it started:
+ * fulfilling the final body answers the original request, so the frame keeps
+ * the pre-redirect URL and origin -- relative assets resolve against the
+ * wrong host and the target's script runs as the redirecting origin. The
+ * frame must navigate to the final URL itself instead. Only a final GET can
+ * be re-navigated; a replayed 307/308 body would be lost, so those keep the
+ * fulfilled body.
+ */
+export function shouldRenavigateSubframe({ isSubframe, method, from, to }) {
+  return Boolean(isSubframe) && String(method ?? 'GET').toUpperCase() === 'GET' && from !== to;
+}
+
+/** A minimal page that sends its frame to `next` (already guard-checked). */
+export function subframeRedirectHtml(next) {
+  const target = JSON.stringify(String(next)).replace(/</g, '\\u003c');
+  return `<!doctype html><script>location.replace(${target})</script>`;
+}

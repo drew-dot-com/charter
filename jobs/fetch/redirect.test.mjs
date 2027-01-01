@@ -54,3 +54,21 @@ test('a cross-origin hop drops Authorization and Cookie, a same-origin hop keeps
   assert.equal(stripCrossOriginHeaders(headers, 'https://api.example/dl', 'https://api.example:8443/dl').authorization, undefined);
   assert.deepEqual(headers.authorization, 'Bearer t', 'the original headers are not mutated');
 });
+
+test('a redirected subframe GET re-navigates, other requests keep the fulfilled body', async () => {
+  const { shouldRenavigateSubframe } = await import('./redirect.mjs');
+  const base = { isSubframe: true, method: 'GET', from: 'https://embed.example/widget', to: 'https://cdn.example/app/page.html' };
+  assert.equal(shouldRenavigateSubframe(base), true);
+  assert.equal(shouldRenavigateSubframe({ ...base, to: base.from }), false, 'no redirect, no re-navigation');
+  assert.equal(shouldRenavigateSubframe({ ...base, isSubframe: false }), false, 'main frame and subresources unchanged');
+  assert.equal(shouldRenavigateSubframe({ ...base, method: 'POST' }), false, 'a replayed 307/308 body would be lost');
+});
+
+test('the subframe redirect page navigates to the final URL and escapes it', async () => {
+  const { subframeRedirectHtml } = await import('./redirect.mjs');
+  assert.equal(
+    subframeRedirectHtml('https://cdn.example/app/page.html?x=1&y="2"'),
+    '<!doctype html><script>location.replace("https://cdn.example/app/page.html?x=1&y=\\"2\\"")</script>',
+  );
+  assert.ok(!subframeRedirectHtml('https://x.example/</script><script>alert(1)').includes('</script><script>'));
+});

@@ -6,7 +6,7 @@ import { chromium } from 'playwright';
 import { writeFile } from 'node:fs/promises';
 import { checkUrl } from './guard.mjs';
 import { chromiumArgs } from './launch.mjs';
-import { shouldFollowRedirect, downgradeForRedirect, stripContentHeaders, stripCrossOriginHeaders } from './redirect.mjs';
+import { shouldFollowRedirect, downgradeForRedirect, stripContentHeaders, stripCrossOriginHeaders, shouldRenavigateSubframe, subframeRedirectHtml } from './redirect.mjs';
 import { collectPages, loadPage } from './pages.mjs';
 
 const MAX_URLS = 5;
@@ -75,6 +75,7 @@ async function main() {
     await context.route('**/*', async (route) => {
       const request = route.request();
       const isMain = request.isNavigationRequest() && request.frame().parentFrame() === null;
+      const isSubframe = request.isNavigationRequest() && request.frame().parentFrame() !== null;
       let url = request.url();
       let method = request.method();
       let headers; // set once a hop downgrades to GET or crosses origin, with the headers that hop must not carry stripped
@@ -116,6 +117,13 @@ async function main() {
           }
           url = next;
           continue;
+        }
+        // A subframe that was redirected must end up at the final URL: fulfilling
+        // the body here would leave the frame at the pre-redirect URL/origin.
+        // Send it to the final (already guard-checked) URL; that navigation
+        // re-enters this handler and is fulfilled there.
+        if (shouldRenavigateSubframe({ isSubframe, method, from: request.url(), to: url })) {
+          return route.fulfill({ status: 200, contentType: 'text/html', body: subframeRedirectHtml(url) });
         }
         return route.fulfill({ response });
       }
