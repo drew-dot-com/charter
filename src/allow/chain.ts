@@ -21,11 +21,18 @@ export interface Chain {
   /**
    * `periodEndsAt`: when the current period ends and the next starts, epoch ms. `notYet`: the permission's start
    * is still ahead of this box's clock (wait for it; it is not expired). `isExpired`: its end has passed.
+   * With either, the other numbers are not from a period of the chain: `periodEndsAt` is the permission's own start or
+   * end and the sums are 0. Otherwise they are true for the block the answering node was at, which may be older than
+   * the block of an earlier reading.
    * Throws Unencodable when the permission cannot be encoded for the contract at all.
    */
   status(p: SignedPermission): Promise<{ isRevoked: boolean; isExpired: boolean; notYet: boolean; remainingMicro: bigint; periodSpentMicro: bigint; periodEndsAt: number }>;
   canPull(p: SignedPermission, micro: bigint): Promise<CanPull>;
-  pull(p: SignedPermission, micro: bigint): Promise<{ tx: string }>;
+  /**
+   * `periodEndsAt`: the end of the period the pull counts in, read at the block it was mined in and written as `status`
+   * writes it. When that cannot be read it throws a plain Error, never NotSent: the pull is one without an answer.
+   */
+  pull(p: SignedPermission, micro: bigint): Promise<{ tx: string; periodEndsAt: number }>;
   revoke(p: SignedPermission): Promise<{ tx: string }>;
   /** A USDC transfer from the spender. Throws NotSent when nothing left the spender's wallet. */
   refund(to: string, micro: bigint): Promise<{ tx: string }>;
@@ -122,11 +129,22 @@ export function receiptOrNotSent(hash: `0x${string}`, receipt: { transactionHash
 }
 
 const RECEIPT_MS = 120_000;
+/** The period of a pull is asked for this often, this far apart: the node asked may not have the pull's block yet. */
+const PERIOD_TRIES = 3;
+const PERIOD_RETRY_MS = 1000;
 const MANAGER = '0xf85210B21cC50302F477BA56686d2019dC9b67Ad';
 const MANAGER_ABI = parseAbi([
   'struct SpendPermission { address account; address spender; address token; uint160 allowance; uint48 period; uint48 start; uint48 end; uint256 salt; bytes extraData; }',
+  'struct PeriodSpend { uint48 start; uint48 end; uint160 spend; }',
   'function isRevoked(SpendPermission spendPermission) view returns (bool)',
+  'function getCurrentPeriod(SpendPermission spendPermission) view returns (PeriodSpend)',
 ]);
+
+/** The permission as the contract takes it. */
+function contractArgs(p: SignedPermission) {
+  const q = p.permission;
+  return [{ account: getAddress(q.account), spender: getAddress(q.spender), token: getAddress(q.token), allowance: BigInt(q.allowance), period: q.period, start: q.start, end: q.end, salt: BigInt(q.salt), extraData: q.extraData as Hex }] as const;
+}
 
 /**
  * The permission is in force at `nowSec` (unix seconds): from its start until its end. Outside it the
@@ -167,7 +185,7 @@ export function baseChain(o: { key: `0x${string}`; rpcUrl: string }): Chain {
   };
 
   /** Signs before sending, so a failure before the broadcast is known to have sent nothing. */
-  const send = async (c: Call): Promise<string> => {
+  const send = async (c: Call): Promise<{ tx: string; block: bigint }> => {
     let raw: Hex;
     try {
       const req = await wallet.prepareTransactionRequest({ account: me, chain: base, to: c.to, data: withBuilderCode(c.data), value: c.value ?? 0n });
@@ -197,7 +215,20 @@ export function baseChain(o: { key: `0x${string}`; rpcUrl: string }): Chain {
     // An incomplete RPC receipt cannot establish that retrying is safe.
     if (r.status !== 'success' && r.status !== 'reverted') throw new Error(`transaction ${hash} has unknown receipt status`);
     receiptOrNotSent(hash, r);
-    return hash;
+    return { tx: hash, block: r.blockNumber };
+  };
+
+  /** When the permission's period at `block` ends, as getPermissionStatus counts it: the second after the contract's `end`. */
+  const periodEndsAtBlock = async (p: SignedPermission, block: bigint): Promise<number> => {
+    for (let n = 1; ; n++) {
+      try {
+        const period = await pub.readContract({ address: MANAGER, abi: MANAGER_ABI, functionName: 'getCurrentPeriod', args: contractArgs(p), blockNumber: block });
+        return (period.end + 1) * 1000;
+      } catch (e) {
+        if (n === PERIOD_TRIES) throw new Error(`mined, but its period could not be read at block ${block}: ${clean(e)}`);
+        await new Promise((r) => setTimeout(r, PERIOD_RETRY_MS));
+      }
+    }
   };
 
   /** The revert data of a failed eth_call, or undefined when the call failed for another reason (the RPC). */
@@ -221,8 +252,7 @@ export function baseChain(o: { key: `0x${string}`; rpcUrl: string }): Chain {
         const nowSec = Math.floor(Date.now() / 1000);
         if (!inForce(p, nowSec)) {
           const q = p.permission;
-          const sp = { account: getAddress(q.account), spender: getAddress(q.spender), token: getAddress(q.token), allowance: BigInt(q.allowance), period: q.period, start: q.start, end: q.end, salt: BigInt(q.salt), extraData: q.extraData as Hex };
-          const isRevoked = await pub.readContract({ address: MANAGER, abi: MANAGER_ABI, functionName: 'isRevoked', args: [sp] });
+          const isRevoked = await pub.readContract({ address: MANAGER, abi: MANAGER_ABI, functionName: 'isRevoked', args: contractArgs(p) });
           // Before its start (a signer's clock ahead of this box's): not yet in force, so wait; after its end: expired.
           const notYet = nowSec < q.start;
           return { isRevoked, isExpired: !notYet, notYet, remainingMicro: 0n, periodSpentMicro: 0n, periodEndsAt: (notYet ? q.start : q.end) * 1000 };
@@ -273,21 +303,23 @@ export function baseChain(o: { key: `0x${string}`; rpcUrl: string }): Chain {
       guard(async () => {
         // The spend pays the spender itself, so no recipient (a recipient adds a transfer to oneself).
         const calls = (await prepareSpendCallData(p, micro, undefined, opts)) as Call[];
-        let tx = '';
-        for (const c of calls) tx = await send(c);
-        return { tx };
+        let sent: { tx: string; block: bigint } | undefined;
+        for (const c of calls) sent = await send(c);
+        if (!sent) throw new NotSent('not sent: no call was prepared');
+        // The last call is the spend. Its block says which period it counts in, whatever was read before it was sent.
+        return { tx: sent.tx, periodEndsAt: await periodEndsAtBlock(p, sent.block) };
       }),
 
     revoke: (p) =>
       guard(async () => {
         const c = (await prepareRevokeCallData(p)) as Call;
-        return { tx: await send(c) };
+        return { tx: (await send(c)).tx };
       }),
 
     refund: (to, micro) =>
       guard(async () => {
         const data = encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [to as Hex, micro] });
-        return { tx: await send({ to: BASE_USDC, data }) };
+        return { tx: (await send({ to: BASE_USDC, data })).tx };
       }),
 
     usdc: (addr) => guard(() => pub.readContract({ address: BASE_USDC, abi: erc20Abi, functionName: 'balanceOf', args: [addr as Hex] })),
