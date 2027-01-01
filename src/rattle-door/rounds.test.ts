@@ -350,19 +350,21 @@ test('the hourly look at residents asks whether the lease is live, and the one a
   assert.match(said(it), new RegExp(`charter-door: resident ${homeOf(0)} unlisted: its lease or web name ended`));
 });
 
-test('old pitches go before the door listens and at each round', { skip, timeout: 120_000 }, async () => {
+test('old pitches go before the door listens and at each round', { skip, timeout: 600_000 }, async () => {
   const began = Date.now();
+  let margin = 0;
   const it = await rounds({ pitches: 700 }, () => {
-    // The second gets old only once the door runs: what came before this, which was a start of the same door and more, took longer than its next start will.
+    // The second gets old only once the door runs: what came before this, which was a start of the same door and more, should take longer than its next start.
     const now = Date.now();
     const old = now - PITCH_KEEP_MS;
-    return { 'fund-public.json': openFund(), [GRANTS]: lines([grantOf(0, {}, old - 1), grantOf(1, {}, old + Math.max(5_000, now - began)), grantOf(2)]) };
+    margin = Math.max(5_000, now - began);
+    return { 'fund-public.json': openFund(), [GRANTS]: lines([grantOf(0, {}, old - 1), grantOf(1, {}, old + margin), grantOf(2)]) };
   });
   const door = it.doors[0]!;
   await door.start();
   const text = (): string => readFileSync(join(door.dataDir, GRANTS), 'utf8');
   assert.deepEqual([0, 1, 2].map((n) => text().includes(`Pitch ${n}`)), [false, true, true]);
-  await until(() => !text().includes('Pitch 1'), 'the round');
+  await until(() => !text().includes('Pitch 1'), 'the round', margin + 30_000);
   assert.ok(text().includes('Pitch 2'));
 });
 
