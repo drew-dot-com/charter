@@ -2,6 +2,20 @@
 // Playwright) so it can be tested, like launch.mjs.
 
 /**
+ * Classify a request's navigation for the route handler: 'main' for the top-level
+ * navigation of the page being fetched, 'popup' for any other page's top-level
+ * navigation (a window.open/target=_blank main frame looks exactly like the main
+ * one until its page is checked), and null for everything else (subresources and
+ * subframe navigations, which the guard still checks hop by hop).
+ */
+export function topLevelNavigation(request, navigatingPage) {
+  if (!request.isNavigationRequest()) return null;
+  const frame = request.frame();
+  if (frame.parentFrame() !== null) return null;
+  return frame.page() === navigatingPage ? 'main' : 'popup';
+}
+
+/**
  * One entry per URL, in order: what `fetchOne(url)` returns for a page that loaded, or
  * `{ url, error, text: '' }` for one that did not (a navigation timeout, a blocked host, a
  * screenshot that failed). A page that fails never takes the pages that loaded with it: the

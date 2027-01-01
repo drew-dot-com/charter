@@ -7,7 +7,7 @@ import { writeFile } from 'node:fs/promises';
 import { checkUrl } from './guard.mjs';
 import { chromiumArgs } from './launch.mjs';
 import { shouldFollowRedirect, downgradeForRedirect, stripContentHeaders, stripCrossOriginHeaders } from './redirect.mjs';
-import { collectPages, loadPage } from './pages.mjs';
+import { collectPages, loadPage, topLevelNavigation } from './pages.mjs';
 
 const MAX_URLS = 5;
 const MAX_TEXT_BYTES = 32 * 1024;
@@ -72,9 +72,16 @@ async function main() {
 
     let blockedNavigation; // host that stopped the top-level navigation
     let pendingRedirect; // next hop of a top-level redirect, followed by navigate()
+    let navigatingPage; // the page navigate() is loading; popups are not it
     await context.route('**/*', async (route) => {
       const request = route.request();
-      const isMain = request.isNavigationRequest() && request.frame().parentFrame() === null;
+      // A popup's main frame is a top-level navigation too, but it is not the page
+      // being fetched: Playwright launches Chromium with popup blocking disabled, so
+      // a fetched page can open one without a gesture. Its redirect or blocked host
+      // must not steer or fail the paid result, and nothing here needs it loaded.
+      const navigation = topLevelNavigation(request, navigatingPage);
+      if (navigation === 'popup') return route.abort('blockedbyclient');
+      const isMain = navigation === 'main';
       let url = request.url();
       let method = request.method();
       let headers; // set once a hop downgrades to GET or crosses origin, with the headers that hop must not carry stripped
@@ -130,24 +137,34 @@ async function main() {
     });
 
     async function navigate(page, start) {
-      let url = start;
-      for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-        blockedNavigation = undefined;
-        pendingRedirect = undefined;
-        try {
-          await page.goto(url, { waitUntil: 'load', timeout: NAV_TIMEOUT_MS });
-        } catch (err) {
-          if (!blockedNavigation && !pendingRedirect) throw err;
+      navigatingPage = page;
+      try {
+        let url = start;
+        for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+          blockedNavigation = undefined;
+          pendingRedirect = undefined;
+          try {
+            await page.goto(url, { waitUntil: 'load', timeout: NAV_TIMEOUT_MS });
+          } catch (err) {
+            if (!blockedNavigation && !pendingRedirect) throw err;
+          }
+          if (blockedNavigation) throw new Error(`blocked host: ${blockedNavigation}`);
+          if (!pendingRedirect) return;
+          url = pendingRedirect;
         }
-        if (blockedNavigation) throw new Error(`blocked host: ${blockedNavigation}`);
-        if (!pendingRedirect) return;
-        url = pendingRedirect;
+        throw new Error('too many redirects');
+      } finally {
+        if (navigatingPage === page) navigatingPage = undefined;
       }
-      throw new Error('too many redirects');
     }
 
     const pages = await collectPages(urls, async (url) => {
       const page = await context.newPage();
+      // Close popups the fetched page opens: left open, one outlives its URL and
+      // keeps loading (and spending the job's time) beside the next page.
+      page.on('popup', (popup) => {
+        popup.close().catch(() => {});
+      });
       return loadPage(page, async () => {
         await navigate(page, url);
         const jpeg = await page.screenshot({ type: 'jpeg', quality: 60 });

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { collectPages, loadPage } from './pages.mjs';
+import { collectPages, loadPage, topLevelNavigation } from './pages.mjs';
 
 test('a page that fails is an error entry; the pages around it still come back', async () => {
   const pages = await collectPages(
@@ -15,6 +15,20 @@ test('a page that fails is an error entry; the pages around it still come back',
     { url: 'https://bad.example/', error: 'page.goto: Timeout 30000ms exceeded', text: '' },
     { url: 'https://good2.example/', text: 'text of https://good2.example/', jpegBase64: 'AAAA' },
   ]);
+});
+
+test("only the fetched page's top-level navigation is main; a popup's is not", () => {
+  const mainPage = {};
+  const popupPage = {};
+  const request = (page, { navigation = true, parent = null } = {}) => ({
+    isNavigationRequest: () => navigation,
+    frame: () => ({ parentFrame: () => parent, page: () => page }),
+  });
+  assert.equal(topLevelNavigation(request(mainPage), mainPage), 'main');
+  assert.equal(topLevelNavigation(request(popupPage), mainPage), 'popup');
+  assert.equal(topLevelNavigation(request(popupPage), undefined), 'popup');
+  assert.equal(topLevelNavigation(request(mainPage, { parent: {} }), mainPage), null);
+  assert.equal(topLevelNavigation(request(mainPage, { navigation: false }), mainPage), null);
 });
 
 test('every page failing still returns one error entry per URL, capped', async () => {
