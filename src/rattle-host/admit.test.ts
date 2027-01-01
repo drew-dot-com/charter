@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express answers a zstd Content-Encoding sent twice 415 beside repeated JSON, and passes over it on a HEAD', 400, [
+    ['a zstd body, application/json twice, Content-Encoding: zstd twice', 415, async (now) => ({ ...await post(now, A, { type: [JSON_TYPE,JSON_TYPE,'Content-Encoding: zstd','Content-Encoding: zstd'] }), body: Buffer.from([40, 181, 47, 253, 32, 7, 57, 0, 0, 123, 34, 97, 34, 58, 49, 125]) })],
+    ['a zstd body, application/json first, then text/plain, Content-Encoding: ZSTD twice', 415, async (now) => ({ ...await post(now, A, { type: [JSON_TYPE,'Content-Type: text/plain','Content-Encoding: ZSTD','Content-Encoding: ZSTD'] }), body: Buffer.from([40, 181, 47, 253, 32, 7, 57, 0, 0, 123, 34, 97, 34, 58, 49, 125]) })],
+    ['a HEAD with application/json twice and Content-Encoding: zstd twice, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: [JSON_TYPE,JSON_TYPE,'Content-Encoding: zstd','Content-Encoding: zstd'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
