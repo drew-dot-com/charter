@@ -214,12 +214,14 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
       case 'put': {
         const { rest, flags } = parse(args, HOME_FLAGS, ['executable', 'root']);
         if (rest.length !== 3) throw new UsageError('put takes a leaseId, one file (or - for stdin) and its path in the home');
+        if (rest[1]!.startsWith('~') && rest[1] !== '~' && !rest[1]!.startsWith('~/')) throw new UsageError('put takes a local file as its path here; ~user is not expanded, name the file by its full path');
         const from = rest[1] === '-' ? { content: await io.readStdin() } : { localPath: rest[1]! };
         return ok(await io.actions().homePut(rest[0]!, { path: rest[2]!, ...from, ...(flags.executable ? { executable: true } : {}), ...homeOpts(flags) }));
       }
       case 'get': {
         const { rest, flags } = parse(args, HOME_FLAGS, ['overwrite', 'root']);
         if (rest.length !== 2 && rest.length !== 3) throw new UsageError('get takes a leaseId, a path in the home and, to save it, a file here');
+        if (rest[2] !== undefined && rest[2].startsWith('~') && rest[2] !== '~' && !rest[2].startsWith('~/')) throw new UsageError('get takes a local file as its path here; ~user is not expanded, name the file by its full path');
         return ok(await io.actions().homeGet(rest[0]!, { path: rest[1]!, ...(rest[2] !== undefined ? { localPath: rest[2] } : {}), ...(flags.overwrite ? { overwrite: true } : {}), ...homeOpts(flags) }));
       }
       case 'lease': {
