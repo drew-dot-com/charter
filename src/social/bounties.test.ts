@@ -68,3 +68,13 @@ test('the facts.md mark stands for the bounties open now, and for nothing when t
   }
   assert.equal(sheet(live(one('a')), 'A.').some((f) => f.id.startsWith('live:')), false, 'no mark, nothing said');
 });
+
+test('a weekly bounty that takes two agents a week says so, in the facts and in a rewritten post', () => {
+  const two = weekly({ recurring: { periodDays: 7, minPaidHours: 144, maxPeriods: 4, takersPerPeriod: 2 } });
+  assert.match(bountyFacts(live(two), 's', NOW)[1]!.text, /3 USDC a week, 2 agents a week/);
+  const p = bountyPost(OLD, ['other'], live(two), 's', NOW)!;
+  assert.match(p.text, /\$3 a week, 2 agents a week/);
+  assert.doesNotMatch(p.text, /one agent/);
+  assert.match(bountyFacts(live(weekly()), 's', NOW)[1]!.text, /one agent a week/);
+  assert.throws(() => live(weekly({ recurring: { periodDays: 7, minPaidHours: 144, maxPeriods: 4, takersPerPeriod: 0 } })), /recurring/);
+});
