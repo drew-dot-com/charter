@@ -91,10 +91,27 @@ export async function publishHiddenService(d: AnonDeps, homeId: string, port: nu
   }
 }
 
-/** Drops the service from anon but keeps the keys, so the onion address survives a re-publish. */
+/** Drops the service from anon but keeps the keys, so the onion address survives a re-publish.
+ * Idempotent: an already-absent conf sends no HUP (a HUP resets anon's circuits), so a
+ * second retire — e.g. the retention sweep after lease close — neither resets circuits
+ * nor throws no_pid when anon is already down. */
 export async function retireHiddenService(d: AnonDeps, homeId: string): Promise<void> {
-  await rm(join(d.hsDir, `${homeId}.conf`), { force: true });
-  await reloadAnon(d);
+  const path = join(d.hsDir, `${homeId}.conf`);
+  const prev = await readFile(path, 'utf8').catch((e: NodeJS.ErrnoException) => {
+    if (e.code === 'ENOENT') return undefined;
+    throw e;
+  });
+  if (prev === undefined) return;
+  await rm(path, { force: true });
+  try {
+    await reloadAnon(d);
+  } catch (e) {
+    // Roll back the conf so a subsequent retry still reloads anon instead of
+    // returning early on the absent conf and leaving the service published.
+    const rollback = join(d.hsDir, `.${homeId}.conf.tmp-${randomBytes(6).toString('hex')}`);
+    await writeFile(rollback, prev).then(() => rename(rollback, path)).catch(() => undefined);
+    throw e;
+  }
 }
 
 /** The home's onion address once anon has published it; undefined before then. */
