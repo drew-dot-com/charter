@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over a padding character (U+0080) in the charset name and refuses one in the value', 400, [
+    ['charset\u0080=utf-8, a padding character (U+0080) after the name', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset\u0080=utf-8`] })],
+    ['\u0080charset=latin1, a padding character (U+0080) before the name, still read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; \u0080charset=latin1`] })],
+    ['charset=utf\u00808, a padding character (U+0080) inside the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf\u00808`] })],
+    ['charset=\u0080utf-8, a padding character (U+0080) before the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=\u0080utf-8`] })],
+    ['charset=utf-8\u0080, a padding character (U+0080) after the value, read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8\u0080`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
