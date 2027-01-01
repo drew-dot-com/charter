@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express refuses repeated Content-Encodings over refused text in chunks and on a GET with 415', 400, [
+    ['a chunked gzipped body with a byte order mark in it, Content-Encoding: gzip three times', 415, async (now) => ({ ...await post(now, `\ufeff${A}`, { type: [JSON_TYPE, 'Content-Encoding: gzip', 'Content-Encoding: gzip', 'Content-Encoding: gzip'] }), body: gzipSync(`\ufeff${A}`), isChunked: true })],
+    ['a GET with a body that is not UTF-8, Content-Encoding: identity three times', 415, async (now) => ({ ...await get(now, { headers: [JSON_TYPE, 'Content-Encoding: identity', 'Content-Encoding: identity', 'Content-Encoding: identity'], body: A, signed: { body: torn.toString('utf8') } }), body: torn })],
+    ['a chunked body of 65 arrays, an unknown Content-Encoding twice', 415, async (now) => ({ ...await post(now, '['.repeat(65) + ']'.repeat(65), { type: [JSON_TYPE, 'Content-Encoding: x', 'Content-Encoding: x'] }), isChunked: true })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
