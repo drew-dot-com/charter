@@ -100,8 +100,8 @@ export function resolveRefundCommand(dir: string, id: string, outcome: Outcome):
 
 /**
  * Applies the operator's refund findings to the state, saves it, then removes what it applied from the file
- * (re-read, so a command written meanwhile survives). `sent`: the refund landed, so the credit is 0 and the
- * end can complete. `unsent`: it did not, so the next cycle refunds again. `abandon` (an allowance whose end
+ * (re-read, so a command written meanwhile survives). `sent`: the refund landed, so that amount leaves the credit (credit booked since, e.g. a late pull, stays
+ * for `finish` to refund) and the end can complete. `unsent`: it did not, so the next cycle refunds again. `abandon` (an allowance whose end
  * is decided, refund in flight or not): the credit is written off to `abandonedMicro` and the end becomes
  * `ended` / `operator`, which the next cycle posts with no refund. Saved before removed: a crash between the
  * two applies them again, and a second pass changes nothing.
@@ -130,8 +130,12 @@ function applyResolutions(dir: string, state: AllowState, problem: (key: string,
       problem('resolve', `resolve-refund ${res[id]} for ${id.slice(0, 8)} ignored: that allowance has no refund in flight`);
       continue;
     }
+    const refunded = BigInt(e.refundInFlight.micro);
     delete e.refundInFlight;
-    if (res[id] === 'sent') e.creditMicro = '0';
+    if (res[id] === 'sent') {
+      const credit = BigInt(e.creditMicro);
+      e.creditMicro = (credit > refunded ? credit - refunded : 0n).toString();
+    }
   }
   saveState(join(dir, 'state.json'), state);
   const left = readResolutions(dir);

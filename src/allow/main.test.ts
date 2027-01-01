@@ -115,6 +115,20 @@ test('resolve-refund sent clears refundInFlight and zeroes the credit, so the en
   assert.deepEqual(readResolutions(d), {});
 });
 
+test('resolve-refund sent keeps credit booked after the refund was sent, for finish to refund', async () => {
+  const d = dir();
+  const id = hex();
+  const s = emptyState();
+  // A pull given up as lost landed during the manual resolve window and booked 120000 on top of the 5000 refunded.
+  s.entries[id] = entry(id, { creditMicro: '125000', refundInFlight: { to: ADDRESS, micro: '5000', at: 1 }, ending: { state: 'ended', endReason: 'stopped' } });
+  saveState(join(d, 'state.json'), s);
+  resolveRefundCommand(d, id, 'sent');
+  await once(d, loadState(join(d, 'state.json'))).run();
+  const saved = loadState(join(d, 'state.json')).entries[id];
+  assert.equal(saved.creditMicro, '120000');
+  assert.equal(saved.refundInFlight, undefined);
+});
+
 test('resolve-refund unsent clears refundInFlight and keeps the credit so the next cycle refunds again', async () => {
   const d = dir();
   const id = hex();
