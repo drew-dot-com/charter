@@ -198,6 +198,18 @@ test('a reply reserves its conversation and counters before the X call, and keep
   assert.equal(s.spendUsdToday, 0, 'a failed call is not spend');
 });
 
+test('a definite X refusal gives a reply reservation back; an ambiguous one keeps it', async () => {
+  const refused = setup({ fail: new XError('X POST /2/tweets failed with 429', 429) });
+  assert.equal(await publish(refused.deps, reply(1)), 'failed');
+  assert.deepEqual(refused.state.get().repliedConversations, []);
+  assert.equal(refused.state.get().repliesToday, 0);
+  assert.equal(refused.state.get().authorRepliesToday.a1, 0);
+  const ambiguous = setup({ fail: new XError('X POST /2/tweets failed with 503', 503) });
+  assert.equal(await publish(ambiguous.deps, reply(1)), 'failed');
+  assert.deepEqual(ambiguous.state.get().repliedConversations, ['c1']);
+  assert.equal(ambiguous.state.get().repliesToday, 1);
+});
+
 test('a reply into a reserved conversation, a 21st reply and a third reply to one author are refused', async () => {
   const { deps, x, state } = setup({ cap: 100 });
   assert.equal(await publish(deps, reply(1, 'a1', 'c1')), 'posted');

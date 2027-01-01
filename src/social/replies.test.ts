@@ -230,6 +230,15 @@ test('a reply reserves its conversation before posting', async () => {
   assert.match(state.get().log.at(-1)?.text ?? '', /conversation/);
 });
 
+test('a definite publish refusal is retried next tick, not skipped past', async () => {
+  const model = fakeModel({ label: { label: 'question' }, write: { candidates: [ANSWER] }, check: sourced });
+  const { deps, x, state } = loop({ model, fail: new XError('X POST /2/tweets failed with 429', 429) });
+  assert.equal(await handleMention(deps, mention()), 'retry');
+  assert.deepEqual(state.get().repliedConversations, []);
+  assert.equal(await handleMention({ ...deps, x: fakeX() }, mention()), 'replied');
+  assert.equal(x.posts.length, 0, 'the retry posts through the fresh fake, once');
+});
+
 test('a pre-filtered mention is skipped before any model call', async () => {
   const model = fakeModel({});
   const { deps, x } = loop({ model });

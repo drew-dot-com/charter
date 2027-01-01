@@ -167,10 +167,19 @@ export async function publish(deps: PublishDeps, item: PublishItem): Promise<Pub
       state.update((s) => {
         tries = (s.attempts[item.key] ?? 0) + 1;
         s.attempts[item.key] = tries;
-        // Undo the reservation on the same UTC day; a reply's conversation and counters stay taken.
+        // Undo the reservation on the same UTC day. A reply's conversation and counters stay taken
+        // when the outcome is ambiguous (5xx, network: X may have created it), but a definite
+        // refusal (429 or another 4xx) created nothing, so they are given back for the retry.
         if (s.day === day) {
           s.spendUsdToday = Math.max(0, s.spendUsdToday - cost);
           if (item.kind === 'event') s.postsToday = Math.max(0, s.postsToday - 1);
+          if (isReply && e instanceof XError && e.status >= 400 && e.status < 500) {
+            const at = s.repliedConversations.indexOf(item.conversationId!);
+            if (at >= 0) s.repliedConversations.splice(at, 1);
+            s.repliesToday = Math.max(0, s.repliesToday - 1);
+            const author = item.author!;
+            s.authorRepliesToday[author] = Math.max(0, (s.authorRepliesToday[author] ?? 0) - 1);
+          }
         }
         s.log.push({ at: now, kind: 'error', text: `${item.key}: ${status}: ${msg(e)}` });
       });

@@ -256,5 +256,14 @@ export async function handleMention(deps: LoopDeps, m: Mention): Promise<'replie
     conversationId: m.conversationId,
   });
   if (result === 'posted' || result === 'dry_run') return 'replied';
+  // A definite X refusal (429/4xx) created nothing and publish gave the conversation back:
+  // read this mention again next tick, until MAX_ATTEMPTS, instead of advancing past it.
+  if (result === 'failed') {
+    const s = deps.state.get();
+    if ((s.attempts[key] ?? 0) < MAX_ATTEMPTS && !s.repliedConversations.includes(m.conversationId)) {
+      log(deps, { at: now, kind: 'error', text: `mention ${m.id}: publish failed, will retry` });
+      return 'retry';
+    }
+  }
   return skip('skipped', `publish: ${result}`);
 }
