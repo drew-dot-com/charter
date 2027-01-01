@@ -119,6 +119,12 @@ new; mkdir -p "$T/bin-no6"
 for c in bash sed grep basename mkdir touch cat mv rm awk; do ln -s "$(command -v "$c")" "$T/bin-no6/$c"; done
 ln -s "$T/bin/fakeipt" "$T/bin-no6/iptables"; printf 'fe80::1 eth0\n' > "$T/if_inet6"
 if PATH="$T/bin-no6" CHARTER_JOB_INET6_FILE="$T/if_inet6" bash "$script" >/dev/null 2>&1; then echo "  FAIL: no ip6tables on IPv6 host exited 0"; fails=$((fails+1)); fi
+# The real file is procfs, whose st_size is 0 however much it holds: a size
+# test would skip the refusal above. Where this host has IPv6, the script
+# must refuse with no override at all.
+if grep -q . /proc/net/if_inet6 2>/dev/null; then
+  if PATH="$T/bin-no6" bash "$script" >/dev/null 2>&1; then echo "  FAIL: no ip6tables on this IPv6 host (procfs) exited 0"; fails=$((fails+1)); fi
+fi
 : > "$T/if_inet6"
 PATH="$T/bin-no6" CHARTER_JOB_INET6_FILE="$T/if_inet6" bash "$script" >/dev/null || { echo "  FAIL: no ip6tables and no IPv6 refused"; fails=$((fails+1)); }
 

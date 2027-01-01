@@ -176,10 +176,12 @@ if command -v ip6tables >/dev/null 2>&1; then
   ordered ip6tables INPUT \
     "-i $br -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT" \
     "-i $br -j DROP"
-elif [ -s "${CHARTER_JOB_INET6_FILE:-/proc/net/if_inet6}" ]; then
+elif [ -n "$(cat "${CHARTER_JOB_INET6_FILE:-/proc/net/if_inet6}" 2>/dev/null)" ]; then
   # Fail closed: the host has IPv6 but nothing here can drop it, so jobs
   # could still connect to a private/metadata IPv6 address. RequiredBy
-  # keeps docker down until ip6tables is installed.
+  # keeps docker down until ip6tables is installed. The file's contents are
+  # read, not its size: procfs reports st_size 0 however much it holds, so
+  # a -s test here would always take the skip branch below.
   echo "charter-job-net: no ip6tables on a host with IPv6, refusing (install ip6tables, or disable IPv6)" >&2
   exit 1
 else
