@@ -13,6 +13,7 @@ import {
   holdOpenIntents,
   payoutOnce,
   resultOfReceipt,
+  simulationRevertResult,
   waitWhile,
   type PayoutDeps,
   type SendResult,
@@ -259,6 +260,14 @@ test('reverted: failed line, held, still owed, the next run does not pay it', as
   assert.match(r.alerts[0], /^referral /);
   await payoutOnce(r.d);
   assert.equal(r.sends.length, 1);
+});
+
+test('a simulation revert on the sender side is not_sent, so the referrer is not held', () => {
+  // Nothing was broadcast: a short wallet (host deposits leave it mid-run) or a USDC pause is retried next run.
+  assert.equal(simulationRevertResult('ERC20: transfer amount exceeds balance').status, 'not_sent');
+  assert.equal(simulationRevertResult('Pausable: paused').status, 'not_sent');
+  // A recipient-side revert still holds the address for the operator.
+  assert.equal(simulationRevertResult('FiatTokenV2: account is blacklisted').status, 'reverted');
 });
 
 test('not_sent: failed line, not held, the next run pays it', async () => {

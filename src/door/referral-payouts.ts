@@ -412,6 +412,35 @@ export async function waitWhile(busy: () => boolean, maxMs: number, sleep: (ms: 
 
 const ERC20 = parseAbi(['function transfer(address to, uint256 amount) returns (bool)']);
 
+/**
+ * What a failed transfer simulation means. Nothing was broadcast, so a revert whose reason is on the sender's side
+ * or global — the wallet is short (host channel deposits leave the same wallet while a run is in flight, so the
+ * balance can fall after it was read) or USDC is paused — is `not_sent`: the payout stays owed and is retried next
+ * run, and the referrer is not held. Any other revert (e.g. a blacklisted account) keeps `reverted`, which holds
+ * the address for the operator, as does a transaction that was sent and reverted on chain.
+ */
+export function simulationSendResult(e: unknown): SendResult {
+  let reverted: ContractFunctionRevertedError | undefined;
+  if (e instanceof BaseError) {
+    e.walk((x) => {
+      if (x instanceof ContractFunctionRevertedError) reverted = x;
+      return reverted !== undefined;
+    });
+  }
+  if (!reverted) return { status: 'not_sent', reason: errorReason(e) };
+  const text = [reverted.reason, reverted.data?.errorName, ...(reverted.data?.args ?? []).map(String), errorReason(e)].join(' ');
+  return simulationRevertResult(text);
+}
+
+/** The classification above, by the revert's reason text alone. */
+export function simulationRevertResult(text: string): SendResult {
+  if (/transfer amount exceeds balance|insufficient balance|exceeds balance/i.test(text)) {
+    return { status: 'not_sent', reason: 'simulation reverted: the wallet balance is too low for this payout' };
+  }
+  if (/paused/i.test(text)) return { status: 'not_sent', reason: 'simulation reverted: USDC transfers are paused' };
+  return { status: 'reverted' };
+}
+
 /** One USDC transfer on Base from the door payer key, telling "reverted" apart from "could not find out". */
 export function baseReferralSend(rpcUrl: string, key: `0x${string}`): ReferralSend {
   const transport = http(rpcUrl);
@@ -423,8 +452,7 @@ export function baseReferralSend(rpcUrl: string, key: `0x${string}`): ReferralSe
     try {
       ({ request } = await pub.simulateContract({ account, address: BASE_USDC, abi: ERC20, functionName: 'transfer', args: [to, amount] }));
     } catch (e) {
-      const reverted = e instanceof BaseError && e.walk((x) => x instanceof ContractFunctionRevertedError) !== null;
-      return reverted ? { status: 'reverted' } : { status: 'not_sent', reason: errorReason(e) };
+      return simulationSendResult(e);
     }
     let hash: `0x${string}`;
     try {
