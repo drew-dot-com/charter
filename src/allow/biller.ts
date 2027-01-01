@@ -380,7 +380,7 @@ class One {
 
   /**
    * A record of the permission's own start or end with nothing booked may come from the clock, not from a period of the
-   * chain (state files before `behindSince`). No reading can be compared with that, so it is dropped: `book` then takes
+   * chain. No reading can be compared with that, so it is dropped: `book` then takes
    * what the period shows as booked already.
    */
   private dropClockRecord(st: Status): void {
@@ -440,7 +440,7 @@ class One {
     } else if (st.periodSpentMicro < micro) {
       this.problem(
         'pull',
-        `allowance ${this.id}: a pull of ${micro} micro-USDC sent at ${new Date(f.at).toISOString()} got no answer and the permission's period has reset since; if it landed before the reset the chain's period spend cannot show it. Drew: look for that spend from ${this.p.permission.account}; if it landed, stop the container (docker compose stop charter-allow), add it to this allowance's creditMicro in data/state.json, then start it again (docs/ops.md, Allowances).`,
+        `allowance ${this.id}: a pull of ${micro} micro-USDC sent at ${new Date(f.at).toISOString()} got no answer and the permission's period has reset since (at ${new Date(f.periodEndsAt!).toISOString()}). Drew: look for that spend from ${this.p.permission.account}. Landed BEFORE the reset: stop the container (docker compose stop charter-allow), add it to this allowance's creditMicro in data/state.json, start it again. Landed AFTER the reset, or not at all: do nothing, one after it is booked by itself (docs/ops.md, Allowances).`,
       );
     }
     delete e.pullInFlight;

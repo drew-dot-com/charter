@@ -550,7 +550,7 @@ test('a pull lost across a period reset is not guessed at', async () => {
   const { id } = r.door.home();
   r.state.entries[id] = { allowanceId: id, creditMicro: '0', pullInFlight: { micro: '168000', at: T0 - 60_000, periodEndsAt: T0 - 1 }, periodSpentSeen: '5000000' };
   await r.run();
-  assert.ok(r.problems.some((p) => /period has reset/.test(p.msg)));
+  assert.ok(r.problems.some((p) => /period has reset since \(at 2026-11-24T11:59:59\.999Z\).*BEFORE the reset.*AFTER the reset/.test(p.msg)));
   assert.equal(r.state.entries[id]?.pullInFlight, undefined);
 });
 
@@ -2084,6 +2084,25 @@ test('a pull mined after the period changed is booked to the new period', async 
   assert.deepEqual([r.door.a(r.id).periodEndsAt, r.door.a(r.id).remainingMicro], [P2, '5040000']);
   await r.run();
   assert.equal(r.credit(r.id), '161000');
+});
+
+test('a pull mined in a period before the one on record is not booked there, and the next reading settles it', async () => {
+  const r = booked();
+  r.e.creditMicro = '0';
+  r.read(P2, 0n);
+  r.door.leases.get(r.leaseId)!.paidThrough = T0;
+  const pull = r.chain.pull.bind(r.chain);
+  r.chain.pull = async (p, micro) => ({ ...(await pull(p, micro)), periodEndsAt: P1 });
+  await r.run();
+  assert.equal(r.credit(r.id), '0');
+  assert.deepEqual(r.e.periodPulled, { periodEndsAt: P2, micro: '0' });
+  assert.equal(r.e.pullInFlight?.micro, '168000');
+  assert.equal(r.door.pays.length, 0);
+  assert.ok(r.problems.some((p) => /before the one on record/.test(p.msg)));
+  await r.run();
+  assert.equal(r.e.pullInFlight, undefined);
+  assert.equal(r.credit(r.id), '161000');
+  assert.deepEqual(r.chain.sends(), ['pull:168000']);
 });
 
 test('a pull without an answer is settled once when the next reading is older', async () => {

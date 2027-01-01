@@ -1250,7 +1250,9 @@ hand. `abandon` only applies to an allowance whose end is already decided (stop 
 cycle and would overwrite the edit. `docker compose -f deploy/allow/docker-compose.yml stop charter-allow`,
 copy `data/state.json` aside, edit, check it parses (`jq . data/state.json`), then `start`. Two problems
 ask for this, both key `pull`. A pull lost across a period reset ("the permission's period has reset
-since"): if Basescan shows the pull landed, add its amount to that allowance's `creditMicro`. A pull lost
+since"; the alert gives the time of the reset): if Basescan shows the pull landed BEFORE the reset, add its
+amount to that allowance's `creditMicro`. If it landed after the reset, add nothing: the biller books that one
+by itself. A pull lost
 across the permission's end ("the permission has expired since"): the allowance is held, not ended, until
 this is done — if Basescan shows the pull landed, add its amount to `creditMicro`, and delete the entry's
 `pullInFlight` and `periodSpentSeen` either way; the next cycle then ends it and refunds the credit.
@@ -1273,8 +1275,9 @@ address: send ETH on Base to that address. About 0.0005 ETH lasts on the order o
   readings catch up, and it then goes on by itself. Check that the Base RPC node is at the newest block and that the
   box's clock is right (`timedatectl`). If both are right and it stays: stop the container, copy `data/state.json`
   aside, and compare the entry's `periodPulled.periodEndsAt` with the period's end on chain. If the recorded one is
-  later and the entry has no `pullInFlight`, delete `periodPulled` and start again: what the period shows by then is
-  taken as booked.
+  later and the entry has no `pullInFlight`, delete `periodPulled` and start again. Do this only when the node is at
+  the newest block and the clock is right, so that the next reading is of the true current period: what that period
+  shows by then is taken as booked.
 - `tick`, `open`: a tick or re-open got no answer and its lease cannot be read. It is kept for an hour (or
   until an end is pending), then booked as spent: the person bears at most that one tick.
 - `allowance`: one allowance could not be acted on this cycle; the message names it. "carries the same
