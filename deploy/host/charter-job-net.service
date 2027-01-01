@@ -16,6 +16,9 @@
 # Ordered before docker, so the rules are in place before any container
 # runs; RequiredBy keeps docker down if it fails (fail closed). The rules
 # match on the bridge's name, so no bridge need exist yet.
+# Never restart it: stopping or restarting it stops or restarts docker and every
+# container, homes too. To apply the rules again, run
+# /usr/local/bin/charter-job-net.sh with the settings of this unit, if it has any.
 [Unit]
 Description=Charter job bridge: no private or metadata egress from docker0
 DefaultDependencies=no
