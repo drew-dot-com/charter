@@ -159,6 +159,25 @@ test('startClaims: a refund claims as it goes, so a settle follows every refund 
   assert.ok(log.some((l) => l.startsWith('x402 settle after refund: nothing to settle')), log.join('|'));
 });
 
+test('startClaims claims once at boot, not only after the first interval', async () => {
+  // The manager's start only arms interval timers: a channel due at boot (quiet past the withdraw
+  // deadline branch) must be claimed by the boot round, before its payer can finalize a withdrawal.
+  const due = channel({ lastRequestTimestamp: NOW - 50 * 60_000 });
+  let picked: Channel[] | undefined;
+  const log: string[] = [];
+  const m: ClaimManager = {
+    ...silent,
+    claim: async (opts) => {
+      picked = opts?.selectClaimChannels?.([due], { now: NOW } as Parameters<NonNullable<typeof opts.selectClaimChannels>>[1]);
+      return [{ vouchers: 1, transaction: '0xboot' }];
+    },
+  };
+  startClaims(m, { log: (msg) => log.push(msg), idleMs: () => idleMsFor([3600]), schedule: () => 0 });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(picked, [due]);
+  assert.deepEqual(log, ['x402 claimed 1 vouchers tx 0xboot']);
+});
+
 test('idleMsFor: 10 minutes with no leases or 30 s leases, twice the longest interval otherwise', () => {
   assert.equal(idleMsFor([]), REFUND_IDLE_MS);
   assert.equal(idleMsFor([30, 30]), REFUND_IDLE_MS);

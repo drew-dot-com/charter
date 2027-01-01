@@ -99,6 +99,12 @@ const SETTLE_AFTER_REFUND_MS = 5_000;
  * the channel's vouchers in the same transaction but settles nothing, so a settle follows each refund round.
  * Claims wait `idleMs`, but no longer than `collectAtLeastMs` when it is given; refunds wait `refundIdleMs`
  * (default `idleMs`). Errors are logged, never thrown.
+ *
+ * One claim round also runs at once, here: the manager's `start` only arms its interval timers, so its first
+ * round is a full CLAIM_INTERVAL_SECONDS after boot. A channel already due when the process (re)starts — quiet
+ * past the deadline branch of selectClaimable, its payer's withdraw delay nearly out — would otherwise wait
+ * that whole interval, and a process restarted more often than the interval would never claim at all, while
+ * the payer finalizes the withdrawal and takes back vouchers the door already paid a host for.
  */
 export function startClaims(
   m: ClaimManager,
@@ -117,15 +123,16 @@ export function startClaims(
   const refundIdleMs = opts.refundIdleMs ?? idleMs;
   const overdue = opts.collectAtLeastMs === undefined ? undefined : overdueClaims(opts.collectAtLeastMs);
   let settleDue = false;
+  const selectClaimChannels = (channels: Channel[], ctx: { now: number }): Channel[] => {
+    const claimable = selectClaimable(channels, ctx.now, idleMs());
+    // A channel picked both ways is claimed once.
+    return overdue ? [...new Set([...claimable, ...overdue(channels, ctx.now)])] : claimable;
+  };
   m.start({
     claimIntervalSecs: CLAIM_INTERVAL_SECONDS,
     settleIntervalSecs: CLAIM_INTERVAL_SECONDS,
     refundIntervalSecs: REFUND_INTERVAL_SECONDS,
-    selectClaimChannels: (channels, ctx) => {
-      const claimable = selectClaimable(channels, ctx.now, idleMs());
-      // A channel picked both ways is claimed once.
-      return overdue ? [...new Set([...claimable, ...overdue(channels, ctx.now)])] : claimable;
-    },
+    selectClaimChannels,
     selectRefundChannels: (channels, ctx) => selectRefundable(channels, ctx.now, refundIdleMs()),
     onClaim: (r) => log(`x402 claimed ${r.vouchers} vouchers tx ${r.transaction}`),
     onSettle: (r) => log(`x402 settled tx ${r.transaction}`),
@@ -143,6 +150,15 @@ export function startClaims(
     },
     onError: (e) => log(`x402 claims: ${String(e instanceof Error ? e.message : e).slice(0, 200)}`),
   });
+  // The boot round (see above). A failed batch still reports the batches that went out, as the timer's does.
+  void m.claim({ selectClaimChannels }).then(
+    (claims) => claims.forEach((r) => log(`x402 claimed ${r.vouchers} vouchers tx ${r.transaction}`)),
+    (e: unknown) => {
+      const done = (e as { results?: Array<{ vouchers: number; transaction: string }> } | null)?.results ?? [];
+      done.forEach((r) => log(`x402 claimed ${r.vouchers} vouchers tx ${r.transaction}`));
+      log(`x402 claims: ${String(e instanceof Error ? e.message : e).slice(0, 200)}`);
+    },
+  );
 }
 
 export const X402_USAGE = 'usage: charter-door x402 status | claim | settle | refund';
