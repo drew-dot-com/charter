@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { solveChallenge } from './verify.js';
+import { SOLVE_WINDOW_MS, solveChallenge } from './verify.js';
 import type { Model } from '../social/model.js';
 
 interface Call { model: string; prompt: string; system?: string }
@@ -109,4 +109,32 @@ test('a thrown model call is tried again, but only SOLVE_TRIES times', async () 
   calls = 0;
   assert.deepEqual(await solveChallenge(model(99), 'w', 'c', 'x', none), { noAnswer: 'a model call failed' });
   assert.equal(calls, 3);
+});
+
+test('a first model that answers past the solve window does not start the second', async () => {
+  let clock = 1_000_000;
+  const calls: string[] = [];
+  const slowFirst: Model = {
+    async json<T>(model: string): Promise<T> {
+      calls.push(model);
+      if (model === 'w') clock += SOLVE_WINDOW_MS + 1;
+      return { answer: 15 } as T;
+    },
+  };
+  const none = async (): Promise<void> => undefined;
+  assert.deepEqual(await solveChallenge(slowFirst, 'w', 'c', TEXT, none, () => clock), { noAnswer: 'out of time to ask the second model' });
+  assert.deepEqual(calls, ['w'], 'the second model is never started');
+
+  // At exactly the window the second model may still start, as with a retry.
+  clock = 1_000_000;
+  calls.length = 0;
+  const justInTime: Model = {
+    async json<T>(model: string): Promise<T> {
+      calls.push(model);
+      if (model === 'w') clock += SOLVE_WINDOW_MS;
+      return { answer: 15 } as T;
+    },
+  };
+  assert.deepEqual(await solveChallenge(justInTime, 'w', 'c', TEXT, none, () => clock), { answer: '15.00' });
+  assert.deepEqual(calls, ['w', 'c']);
 });

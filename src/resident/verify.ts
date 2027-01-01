@@ -20,16 +20,18 @@ function prompt(challengeText: string): string {
 /** Tries per model. A lost challenge hides the text for good, and its five minutes leave room for a model's bad moment. */
 export const SOLVE_TRIES = 3;
 /** No new try starts past this, so an answer still reaches Moltbook in time. */
-const SOLVE_WINDOW_MS = 150_000;
+export const SOLVE_WINDOW_MS = 150_000;
 const realSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 /** `ask`, again after a thrown call. A spent budget is not tried again. */
-async function askAgain(model: Model, name: string, text: string, sleep: (ms: number) => Promise<void>, start: number): Promise<number | undefined> {
+async function askAgain(model: Model, name: string, text: string, sleep: (ms: number) => Promise<void>, start: number, now: () => number): Promise<number | undefined> {
   for (let i = 1; ; i++) {
+    // A retry after the pause must not start past the window either.
+    if (i > 1 && now() - start > SOLVE_WINDOW_MS) throw new Error('out of time to try again');
     try {
       return await ask(model, name, text);
     } catch (e) {
-      if (i >= SOLVE_TRIES || e instanceof GeminiCapError || Date.now() - start > SOLVE_WINDOW_MS) throw e;
+      if (i >= SOLVE_TRIES || e instanceof GeminiCapError || now() - start > SOLVE_WINDOW_MS) throw e;
       await sleep(i * 1000);
     }
   }
@@ -55,13 +57,17 @@ export async function solveChallenge(
   checkModel: string,
   challengeText: string,
   sleep: (ms: number) => Promise<void> = realSleep,
+  now: () => number = Date.now,
 ): Promise<{ answer: string } | { noAnswer: string }> {
-  const start = Date.now();
+  const start = now();
   let first: number | undefined;
   let second: number | undefined;
   try {
-    first = await askAgain(model, writeModel, challengeText, sleep, start);
-    second = await askAgain(model, checkModel, challengeText, sleep, start);
+    first = await askAgain(model, writeModel, challengeText, sleep, start, now);
+    // A slow first model must not start the second past the window: its answer could land after the
+    // challenge itself has expired, and a right answer then still counts as a failed challenge.
+    if (now() - start > SOLVE_WINDOW_MS) return { noAnswer: 'out of time to ask the second model' };
+    second = await askAgain(model, checkModel, challengeText, sleep, start, now);
   } catch (e) {
     return { noAnswer: 'a model call failed' };
   }
