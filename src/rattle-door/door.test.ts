@@ -10,10 +10,10 @@ import { fileURLToPath } from 'node:url';
 import { campaignSink, type CampaignRow } from '../door/campaign.js';
 import type { RequestEntry } from '../door/reqlog.js';
 import { coreRunsHere, seeded } from '../door/test-core.js';
-import { caddy, freePort, SLACK } from '../rattle-base/serve.js';
+import { caddy, freePort } from '../rattle-base/serve.js';
 import { askJson } from './ask.js';
 import { ask, read, sent, written, type Asked } from './compare.js';
-import { inTime } from './in-time.js';
+import { inTime, quickly } from './in-time.js';
 import { DOOR_PROGRAM, folder, ran, REAL, stopFirst, testLimits, texts, website } from './programs.js';
 import { town } from './town.js';
 import { begin, DOOR_CONNECTIONS, least, saysIt, startWhole, type Process } from './whole.js';
@@ -244,13 +244,15 @@ test('on SIGTERM it takes no more, answers what came, writes its log, and ends w
   assert.deepEqual(log.map(({ m, p, s }) => [m, p, s]), [['GET', '/robots.txt', 200], ['GET', '/robots.txt', 503], ['POST', '/v1/leases/:id/ticks', 503], ['POST', '/v1/nothing', 404]]);
 
   // One that only keeps its connection does not hold it up.
-  const next = await startWhole(t, small(t));
-  await client(t, next.port, written(robots, false));
-  await sleep(100);
-  const begun = Date.now();
-  assert.equal(await next.end(), 0);
-  // It would wait for 75 seconds, and is killed after 5.
-  assert.ok(Date.now() - begun < SLACK, String(Date.now() - begun));
+  const { ms } = await quickly(1_000, async () => {
+    const next = await startWhole(t, small(t));
+    await client(t, next.port, written(robots, false));
+    await sleep(100);
+    const begun = Date.now();
+    assert.equal(await next.end(), 0);
+    return { ms: Date.now() - begun };
+  });
+  assert.ok(ms < 1_000, String(ms));
 });
 
 // ---- Its places

@@ -206,13 +206,13 @@ test('an hour that another wallet pays does not count for the one that is listed
   const told: unknown[] = [];
   for (const door of [0, 1]) {
     for (const n of [0, 1]) assert.equal((await sendTo(it, door, n, 24, await exact(wanted[n]!))).status, 200);
-    // The other door books an hour right after its answer.
-    await sleep(500);
-    const hours = await inTime(() => {
+    const look = (): number[] => {
       const now = inFile(it, door).map(({ selfPaidHours }) => selfPaidHours);
       assert.deepEqual(now, [3, 4]);
       return now;
-    });
+    };
+    // The other door books an hour right after its answer, and this one before it.
+    const hours = door === 0 ? await sleep(500).then(() => inTime(look)) : look();
     for (const n of [0, 1]) assert.equal((await tell(it, door, lists(n))).status, 201);
     told.push([hours, inFile(it, door).map(({ wallet, selfPaidHours, listedAt }) => [wallet, selfPaidHours, listedAt >= began]).sort()]);
   }

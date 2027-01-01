@@ -191,11 +191,14 @@ async function restOf(one: Client): Promise<number> {
 test('who stops reading is cut off, and has its place no longer', { skip }, async (t) => {
   const { port } = await start(t, { connections: 1, takenMs: 5000 });
   const one = await open(t, port, true);
+  const begun = Date.now();
   one.socket.write(written(large));
   await sleep(200);
   assert.equal(await tried(port), 'nothing');
-  const ms = await isFreeAfter(port, 10_000);
-  assert.ok(ms >= 600, String(ms));
+  await isFreeAfter(port, 10_000);
+  // It has all of its 5 seconds. A machine that stands still makes it only longer.
+  const ms = Date.now() - begun;
+  assert.ok(ms >= 4_800, String(ms));
   // What Linux had for it meanwhile, on both sides. On this side alone it would be some megabytes without a bound (KEPT_TO_SEND).
   const kept = await restOf(one);
   t.diagnostic(`${kept} bytes were kept for it`);

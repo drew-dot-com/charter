@@ -8,6 +8,7 @@ import { SLEEP_CALLS_PER_HOUR } from '../door/sleep-routes.js';
 import { seeded } from '../door/test-core.js';
 import { parseSleep, wokeUp } from '../sleep.js';
 import type { Lease, SleepState } from '../types.js';
+import { SLACK } from '../rattle-base/serve.js';
 import { askJson } from './ask.js';
 import { sameAnswers, type Sent } from './both.js';
 import { HOUR, idOf, leaseIn, paid, asks, exact, isPaid, keysBetween, sendTo, withLeases as withAny, type Opened } from './hours.js';
@@ -367,8 +368,8 @@ test('a host that says nothing to a sleep takes 4 places, and all such hosts 16:
   const it = await withLeases(Array.from({ length: 42 }, (_, n) => ({ k: Math.min(4, Math.floor(n / 10)), ticks: 3 })), { hosts: 5, doors: ['rattle'] });
   for (const k of [0, 1, 2, 3]) for (let i = 0; i < 40; i++) it.hosts[k]!.next('hang', (call) => isSleep(call) || isWake(call));
   const began = Date.now();
-  const out: Array<{ n: number; status: number; ms: number }> = [];
-  const send = (from: number, to: number): Array<Promise<void>> => Array.from({ length: to - from }, async (_, i) => { const n = from + i; const { status } = await tell(it, 0, n % 2 ? wakes(n) : sleeps(n)); out.push({ n, status, ms: Date.now() - began }); });
+  const out: Array<{ n: number; status: number; ms: number; took: number }> = [];
+  const send = (from: number, to: number): Array<Promise<void>> => Array.from({ length: to - from }, async (_, i) => { const [n, sent] = [from + i, Date.now()]; const { status } = await tell(it, 0, n % 2 ? wakes(n) : sleeps(n)); out.push({ n, status, ms: Date.now() - began, took: Date.now() - sent }); });
   const first = send(0, 10);
   await sleep(1500);
   await inTime(() => assert.deepEqual([out.length, out.every(({ status }) => status === 503)], [6, true]));
@@ -376,6 +377,8 @@ test('a host that says nothing to a sleep takes 4 places, and all such hosts 16:
   const second = send(10, 40);
   await sleep(1500);
   await inTime(() => assert.deepEqual([out.length, out.every(({ status }) => status === 503)], [24, true]));
+  // At once, and not after a while in a queue.
+  assert.ok(out.every(({ took }) => took < SLACK), JSON.stringify(out));
   // One that was not asked for has no mark.
   for (const { n } of out) assert.deepEqual([leaseIn(it, n, 0).slept, recordIn(it, n, 0)], [undefined, undefined]);
   assert.equal((await tell(it, 0, sleeps(41))).status, 503);

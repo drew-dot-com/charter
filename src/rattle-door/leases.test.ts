@@ -331,9 +331,9 @@ test('the code of a lease is asked for once, and again after the key program has
   isSilent = false;
   payer = `0x${'5'.repeat(40)}`;
   const before = asked['/v1/who'] ?? 0;
-  for (const until = Date.now() + 20_000; (asked['/v1/who'] ?? 0) === before && Date.now() < until; await sleep(20));
-  await sleep(300);
-  await inTime(async () => assert.equal((await read()).code, `code-5555-${idOf(0)}`));
+  // Once it asks for the second time, it has taken in what it was told at the first. Then no read gives the old code.
+  await inTime(() => assert.ok((asked['/v1/who'] ?? 0) >= before + 2), 40_000);
+  assert.equal((await read()).code, `code-5555-${idOf(0)}`);
 });
 
 test('an id that no lease has is not found, in any form of the path', { skip, timeout: 120_000 }, async () => {

@@ -53,6 +53,7 @@ async function pages(port: number, count: number, mostRefused: number): Promise<
   const shown = JSON.stringify(all);
   assert.ok(all.every(({ refused }) => refused <= mostRefused), shown);
   assert.ok(all.filter(({ ms }) => ms >= MOST_MS).length <= 1, shown);
+  assert.ok(all.every(({ ms }) => ms < MOST_MS + SLACK), shown);
 }
 
 /** Whether a new connection gets the page. */

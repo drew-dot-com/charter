@@ -23,6 +23,8 @@ after(() => rmSync(logs, { recursive: true, force: true }));
  * that was the host's 175 seconds after the start. A read that waited for a host that says nothing would take 30. A machine that stands still, or a disk that takes seconds for one write, stays far below.
  */
 const READ_MS = 15_000;
+/** One that takes longer than this is slow. A machine or a disk that stands still makes some so, and a read that waits by design, as for the door's next look after 5 seconds, is so most times. */
+const SLOW_MS = 2_000;
 /** The longest that a line was open while pages and reads were asked. */
 let longest = 0;
 
@@ -132,18 +134,28 @@ async function killedAt(one: Case): Promise<string | null> {
     }
   }
   const asked = Date.now();
-  for (const until = Date.now() + 420_000; openIn(it, 'asked').length + openIn(it, 'settling').length > 0; await sleep(500)) {
+  const isOpen = (): boolean => openIn(it, 'asked').length + openIn(it, 'settling').length > 0;
+  // Each has a count of its own, so that the quick ones of one don't hide the slow ones of the other.
+  const reads = ['/', `/v1/leases/${idOf(0)}`].map((path) => ({ path, count: 0, slow: [] as number[] }));
+  for (const until = Date.now() + 420_000; isOpen(); await sleep(500)) {
     // Pages and free reads never wait for it.
-    for (const path of ['/', `/v1/leases/${idOf(0)}`]) {
+    // A slow one is asked again at once, up to twice. So also a case whose line is open for a few reads only has enough of them: after a stall the next is quick, and one that waits by design is slow three times.
+    for (const read of reads) for (let tries = 0; tries < 3; tries++) {
+      const { path } = read;
       const began = performance.now();
       const { status } = await fetch(`${mine.url}${path}`, { headers: { 'x-forwarded-for': `10.7.0.${Math.floor(Math.random() * 250)}` } });
       const ms = Math.round(performance.now() - began);
       assert.equal(status, 200, `${one.name}: ${path} got ${status} while a line was open`);
       assert.ok(ms < READ_MS, `${one.name}: ${path} took ${ms} ms while a line was open`);
+      read.count++;
+      if (ms < SLOW_MS) break;
+      read.slow.push(ms);
+      if (!isOpen()) break;
     }
     assert.ok(Date.now() < until, `${one.name}: a line stays open: ${JSON.stringify([openIn(it, 'asked'), openIn(it, 'settling')])}`);
   }
   longest = Math.max(longest, Date.now() - asked);
+  for (const { path, count, slow } of reads) assert.ok(slow.length <= 2 + count / 10, `${one.name}: ${slow.length} of ${count} reads of ${path} were slow while a line was open: ${slow.join(', ')} ms`);
   const took = Math.round((Date.now() - began) / 1000);
   await sleep(300);
   const now = standing(it);

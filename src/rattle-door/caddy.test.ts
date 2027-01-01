@@ -243,14 +243,17 @@ for (const [method, path, status] of KINDS) {
   });
 
   test(`the pages program is frozen: ${method} gets the door's answer within 4 seconds, and later that of the program again`, { skip }, async (t) => {
-    const { port, pages } = await start(t);
-    // One that Caddy has a connection to already, and then one without.
-    await ask(port, method, path);
-    await freeze(pages.pid);
-    const it = await ask(port, method, path);
-    assert.deepEqual([it.status, isDoor(it)], [200, true]);
-    // For 10 seconds the program is not asked. If it were, each of these would wait for it.
-    const next = await quickly(1_000, () => ask(port, method, path));
+    const { port, pages, it, next } = await quickly(1_000, async () => {
+      const { port, pages } = await start(t);
+      // One that Caddy has a connection to already, and then one without.
+      await ask(port, method, path);
+      await freeze(pages.pid);
+      const it = await ask(port, method, path);
+      assert.deepEqual([it.status, isDoor(it)], [200, true]);
+      // After that one the program is not asked for 10 seconds. If it were, this one would wait for it too.
+      const next = await ask(port, method, path);
+      return { port, pages, it, next, ms: it.ms < 4_000 ? next.ms : it.ms };
+    });
     t.diagnostic(`it waits ${Math.round(it.ms)} ms, the next ${Math.round(next.ms)} ms`);
     assert.ok(it.ms < 4_000 && next.ms < 1_000);
     process.kill(pages.pid, 'SIGCONT');

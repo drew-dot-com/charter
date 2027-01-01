@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { HOSTS_FILE, hostIdOf } from '../door/hosts.js';
 import type { Lease } from '../types.js';
+import { SLACK } from '../rattle-base/serve.js';
 import type { Sent } from './both.js';
 import { idOf, leaseIn, withLeases, type Opened } from './hours.js';
 import { inTime } from './in-time.js';
@@ -40,11 +41,18 @@ const home = (k: number, host: object = {}): Opened => ({ k, ticks: 3, host: { s
 const job = (k: number): Opened => ({ k, ticks: 1, more: { homeId: undefined, image: 'charter-job-fetch' }, host: { homeId: undefined, state: 'done', outputParts: 1 } as Partial<Lease> });
 const times = <T>(n: number, f: (i: number) => T): T[] => Array.from({ length: n }, (_, i) => f(i));
 
-/** Sends them all to the door, 10 ms after each other, so that they do not fill its 64 places for a moment, and says of each what came, as soon as it does. */
-function sending(it: Town, all: Sent[]): { said: Array<[number, string]>; done: Promise<unknown>; waiting(): number } {
+/** Sends them all to the door, 10 ms after each other, so that they do not fill its 64 places for a moment, and says of each what came, as soon as it does, and how long the slowest of those took that were told `busy`. */
+function sending(it: Town, all: Sent[]): { said: Array<[number, string]>; done: Promise<unknown>; waiting(): number; slowest(): number } {
   const said: Array<[number, string]> = [];
-  const done = Promise.all(all.map(async (sent, i) => { await sleep(i * 10); const { status, body } = await tell(it, 0, from(sent)); said.push([status, body]); }));
-  return { said, done, waiting: () => all.length - said.length };
+  let slowest = 0;
+  const done = Promise.all(all.map(async (sent, i) => {
+    await sleep(i * 10);
+    const began = Date.now();
+    const { status, body } = await tell(it, 0, from(sent));
+    said.push([status, body]);
+    if (JSON.stringify([status, body]) === JSON.stringify(BUSY)) slowest = Math.max(slowest, Date.now() - began);
+  }));
+  return { said, done, waiting: () => all.length - said.length, slowest: () => slowest };
 }
 const hang = (it: Town, k: number, when: (call: Call) => boolean = () => true): void => { for (let i = 0; i < 300; i++) it.hosts[k]!.next('hang', when); };
 /** The answers, each within 3 seconds. */
@@ -68,6 +76,8 @@ test('a host that hangs on the status holds 8 requests, declared receipts, reads
     const some = sending(it, sent);
     await sleep(2000);
     await inTime(() => assert.deepEqual([some.waiting(), some.said.filter((one) => JSON.stringify(one) !== JSON.stringify(BUSY))], [8, []]));
+    // At once, and not after a while in a queue.
+    assert.ok(some.slowest() < SLACK, `${some.slowest()} ms`);
     // What needs no host, what another host is asked for, and what the door knows already.
     assert.deepEqual(await soon(it, [get('/v1/hosts'), get('/v1/grants'), reads(OVER), part(OVER), reads(OLD), wants(OVER), reads(other), declares(other), sleeps(other), wakes(other)]), Array(10).fill(200));
     return some;

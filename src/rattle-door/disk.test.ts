@@ -57,12 +57,17 @@ test('the disk is full at each part of a paid hour: nobody pays for nothing, pag
   const goesOn = async (): Promise<void> => {
     for (const path of ['/', '/v1/hosts', get(`/v1/leases/${idOf(4)}`).path]) {
       // One that waited for room would wait each time, since there is none until the test makes some.
+      let slowest = 0;
       const { ms } = await quickly(2000, async () => {
         const began = performance.now();
         assert.equal((await fetch(`${url}${path}`)).status, 200, path);
-        return { ms: performance.now() - began };
+        const ms = performance.now() - began;
+        slowest = Math.max(slowest, ms);
+        return { ms };
       });
       assert.ok(ms < 2000, `${path}: ${ms} ms`);
+      // Also the first did not wait for something: a host or the key program would have 10 seconds or more.
+      assert.ok(slowest < 10_000, `${path}: ${slowest} ms`);
     }
   };
 

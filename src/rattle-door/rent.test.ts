@@ -250,9 +250,10 @@ test('one home rented by two payers at once: its host opens it once, and the oth
   for (const door of [0, 1]) {
     const all = await Promise.all([await exact(required), await exact(required, POOR)].map((payment) => rentAt(it, door, home(0), payment)));
     assert.deepEqual(words(all), [[200, undefined], [409, 'home_in_use']]);
-    // The TypeScript door writes the hour after its answer.
-    if (door === 0) await sleep(1000);
-    await inTime(() => assert.deepEqual([settles(it, door), ledgerOf(it, door).map((l) => l.ticksPaidByRenter).sort()], [1, [0, 1]]));
+    const look = (): void => assert.deepEqual([settles(it, door), ledgerOf(it, door).map((l) => l.ticksPaidByRenter).sort()], [1, [0, 1]]);
+    // The TypeScript door writes the hour after its answer, and the Rattle door before it.
+    if (door === 0) await sleep(1000).then(() => inTime(look));
+    else look();
     assert.match(all.find(({ status }) => status === 409)!.body.leaseId, /^[0-9a-f]{32}$/);
   }
 });
@@ -340,7 +341,12 @@ test('a renter who goes away in the middle holds up neither themselves nor the l
   await assert.rejects(first);
   for (const until = Date.now() + 10_000; ledgerOf(it, 0)[0]?.ticksPaidByRenter !== 1; await sleep(50)) assert.ok(Date.now() < until);
   await sleep(200);
-  await inTime(async () => assert.equal((await rentAt(it, 0, FETCH, await exact(required))).status, 200));
+  // Signed once. Until the first rent has let go of its payer, which it does right after the hour is in the ledger, the answer is `busy` and the payment stays good. One that was used gets `payment_reused`, so a try that took the money is seen.
+  const payment = await exact(required);
+  let second = await rentAt(it, 0, FETCH, payment);
+  for (const until = Date.now() + 10_000; second.status === 409 && second.body.error === 'busy' && Date.now() < until; await sleep(100)) second = await rentAt(it, 0, FETCH, payment);
+  assert.deepEqual([second.status, second.body.error], [200, undefined]);
+  assert.deepEqual([opens(it, 0), paidCalls(it, 0), settles(it, 0), ledgerOf(it, 0).map((l) => l.ticksPaidByRenter)], [2, 2, 2, [1, 1]]);
   const { leaseId } = ledgerOf(it, 0)[0]!;
   assert.equal((await fetch(`${it.doors[0]!.url}/v1/leases/${leaseId}/ticks`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"index":1}' })).status, 402);
 });
