@@ -411,14 +411,18 @@ export async function town(o: { doors: Array<'ts' | 'rattle'>; hosts?: number; s
   let isClosed = false;
   const close = async (): Promise<void> => {
     isClosed = true;
-    for (const it of children) await it.stop('SIGKILL');
-    for (const end of others.splice(0)) await end();
-    for (const server of servers.splice(0)) {
+    // One that fails keeps none of the others open. The first error is told when all is done.
+    const errors: unknown[] = [];
+    const ends = async (end: () => unknown): Promise<void> => { try { await end(); } catch (e) { errors.push(e); } };
+    for (const it of children) await ends(() => it.stop('SIGKILL'));
+    for (const end of others.splice(0)) await ends(end);
+    for (const server of servers.splice(0)) await ends(async () => {
       server.closeAllConnections();
       server.close();
       await once(server, 'close');
-    }
-    rmSync(root, { recursive: true, force: true });
+    });
+    await ends(() => rmSync(root, { recursive: true, force: true }));
+    if (errors.length > 0) throw errors[0];
   };
 
   try {
@@ -641,7 +645,8 @@ export async function town(o: { doors: Array<'ts' | 'rattle'>; hosts?: number; s
     await Promise.all(it.doors.map((door) => door.start()));
     return it;
   } catch (e) {
-    await close();
+    // Why it did not start is what counts.
+    await close().catch(() => {});
     throw e;
   }
 }

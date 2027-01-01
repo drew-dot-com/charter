@@ -31,7 +31,7 @@ export interface Process {
   child: ChildProcess;
   /** What it wrote so far, to both. */
   said: () => string;
-  /** Its status, or null if a signal ended it. */
+  /** Its status, or null if a signal ended it or it could not be started. */
   ended: Promise<number | null>;
   /** Ends it, by SIGKILL if the first did not do it in time. */
   stop(how?: 'SIGTERM' | 'SIGKILL'): Promise<number | null>;
@@ -42,7 +42,12 @@ export function begin(program: string, args: string[], env: Record<string, strin
   const child = spawn(program, args, { env, stdio: [stdin, 'pipe', 'pipe'], cwd: REPO });
   let text = '';
   for (const from of [child.stdout!, child.stderr!]) from.setEncoding('utf8').on('data', (part: string) => { text = (text + part).slice(-65_536); });
-  const ended = once(child, 'close').then(([status]) => status as number | null);
+  const ended = once(child, 'close').then(([status]) => status as number | null, (e: unknown) => {
+    if (child.pid !== undefined) throw e;
+    // There is no such program, for one. Who waits for its words is told so, and there is nothing to stop.
+    text += String(e);
+    return null;
+  });
   /** strace ends with the program that it started, and leaves it behind when it is ended itself. */
   const signal = (how: 'SIGTERM' | 'SIGKILL'): void => {
     if (program !== 'strace') return void child.kill(how);
