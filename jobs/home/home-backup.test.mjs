@@ -630,6 +630,14 @@ test('clearing away an earlier restore removes a link itself, and leaves what it
   assert.deepEqual(readdirSync(b.home).filter((n) => n.startsWith('.charter-restore')), []);
 });
 
+test('a bad --every or --keep is wrong use (exit 2), not a failure', async () => {
+  for (const flags of [{ every: '6' }, { every: '1m' }, { keep: '0' }, { keep: 'two' }]) {
+    const lines = [];
+    assert.equal(await main('backup', flags, {}, { log: (l) => lines.push(l) }), 2, JSON.stringify(flags));
+    assert.match(lines.join('\n'), /--(every|keep)/);
+  }
+});
+
 test('the command outside a home says it runs in one, before it reads any settings', async (t) => {
   const lines = [];
   const code = await main('backup', {}, {}, { log: (l) => lines.push(l), bin: join(tmp(t), 'none') });

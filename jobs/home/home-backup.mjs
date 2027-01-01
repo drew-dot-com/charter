@@ -582,6 +582,18 @@ export function takeLock(file) {
 export async function main(cmd, flags, env, { log: say = console.log, bin = RESTIC } = {}) {
   let secrets = [];
   const log = (line) => say(`${new Date().toISOString().slice(0, 19)}Z ${hideSecrets(line, secrets)}`);
+  // Wrong use is exit 2 (the header above), not a failure: a bad --every/--keep must not escape
+  // as a throw the caller reports as exit 1.
+  let every;
+  let keep;
+  try {
+    every = flags.every === undefined ? undefined : parseEvery(flags.every);
+    keep = flags.keep === undefined ? undefined : Number(flags.keep);
+    if (keep !== undefined && !(Number.isSafeInteger(keep) && keep > 0)) throw new Error('--keep must be a positive whole number');
+  } catch (e) {
+    log(e.message);
+    return 2;
+  }
   if (!existsSync(bin)) {
     log(`${cmd} runs inside a Charter home: there is no ${bin} here. A home opened before this was added gets it when it next wakes or is opened again.`);
     return 1;
@@ -589,9 +601,6 @@ export async function main(cmd, flags, env, { log: say = console.log, bin = REST
   const uid = process.getuid();
   const { folders, missing } = homeFolders(uid, env);
   const stateDir = join(TENANT_HOME, '.charter', 'backup');
-  const every = flags.every === undefined ? undefined : parseEvery(flags.every);
-  const keep = flags.keep === undefined ? undefined : Number(flags.keep);
-  if (keep !== undefined && !(Number.isSafeInteger(keep) && keep > 0)) throw new Error('--keep must be a positive whole number');
 
   const lock = join(tmpdir(), 'charter-backup.lock');
   let child;
