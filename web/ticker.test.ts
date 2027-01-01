@@ -139,6 +139,22 @@ test('out_of_order resyncs to the door index and waits for a status; after three
   assert.equal(s.halt?.retry, false);
 });
 
+test('a stale status trailing a resync does not lift the hold; the fresh one does', async () => {
+  // Another payer bought the first interval just before this page: its tick 0 is refused
+  // out_of_order with expected 1, and the poll that follows still reads the door's cached
+  // pre-payment status. Lifting the hold on that read would post index 1 a whole interval early.
+  const s = started();
+  await runTick(s, rig([err(409, 'out_of_order', { expected: 1 })]).deps);
+  assert.equal(s.nextIndex, 1);
+  assert.equal(s.holdTicks, true);
+  applyStatus(s, lease({ state: 'awaiting_first_tick', paidIntervals: 0 }));
+  assert.equal(s.holdTicks, true, 'the stale read trails the resync and lifts nothing');
+  assert.equal(shouldTick(s, 100_000), false);
+  applyStatus(s, lease({ state: 'running', paidIntervals: 1, paidThrough: 130_000 }));
+  assert.equal(s.holdTicks, false, 'a status at least as new as the next tick lifts the hold');
+  assert.equal(shouldTick(s, 100_000), false, 'and the next tick still waits for its time');
+});
+
 test('a paid tick ends a run of resyncs', async () => {
   const s = started();
   await runTick(s, rig([err(409, 'out_of_order', { expected: 0 })]).deps);

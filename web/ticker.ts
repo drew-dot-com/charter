@@ -69,11 +69,16 @@ function merge(local: Lease | undefined, polled: Lease): Lease {
   return { ...state, paidIntervals: paid.paidIntervals, paidThrough: paid.paidThrough };
 }
 
-/** A status read arrived. It lifts the hold on ticks; it does not clear a halt. */
+/**
+ * A status read arrived. It lifts the hold on ticks only once it is at least as new as the next tick:
+ * a stale read (the door caches for a few seconds) that still trails a resync's expected index says
+ * nothing about the interval another payer just bought, and lifting the hold on it would post that
+ * next index a whole interval early. A final read always lifts it. It does not clear a halt.
+ */
 export function applyStatus(s: TickState, polled: Lease): void {
   s.lease = merge(s.lease, polled);
   s.nextIndex = Math.max(s.nextIndex, s.lease.paidIntervals);
-  s.holdTicks = false;
+  if (isFinal(polled) || polled.paidIntervals >= s.nextIndex) s.holdTicks = false;
 }
 
 /** The renter pressed "Try again". A fresh status is still needed before the next tick. */
