@@ -372,13 +372,22 @@ class One {
     );
   }
 
-  /** The change of the permission's period within PERIOD_EDGE_MS of `at`, if there is one; its start is no change. */
-  private changeNear(at: number): number | undefined {
-    const first = this.p.permission.start * 1000;
+  /** The change of the permission's period nearest to `at`: its start, or whole periods after it. */
+  private change(at: number): number {
+    const start = this.p.permission.start * 1000;
     const period = this.p.permission.period * 1000;
-    const n = Math.round((at - first) / period);
-    const change = first + n * period;
-    return n > 0 && Math.abs(at - change) < PERIOD_EDGE_MS ? change : undefined;
+    return start + Math.round((at - start) / period) * period;
+  }
+
+  /**
+   * A pull without an answer that no later reading can show if it landed before `reset`. Said once, as its record goes, so
+   * under a key of its own: no other problem replaces it in health.json, and charter-allow-check.sh alerts on it by itself.
+   */
+  private lost(f: NonNullable<AllowEntry['pullInFlight']>, how: string, reset: number): void {
+    this.problem(
+      `pull_lost:${short(this.id)}`,
+      `allowance ${this.id}: a pull of ${f.micro} micro-USDC sent at ${new Date(f.at).toISOString()} got no answer ${how} (at ${new Date(reset).toISOString()}). Drew: look for that spend from ${this.p.permission.account}. Landed BEFORE the reset: stop the container (docker compose stop charter-allow), add it to this allowance's creditMicro in data/state.json, start it again; if the allowance has ended, send the amount back to that account by hand instead. Landed AFTER the reset, or not at all: do nothing, one after it is booked by itself (docs/ops.md, Allowances).`,
+    );
   }
 
   private caughtUp(): void {
@@ -436,6 +445,9 @@ class One {
     // Ending here would refund the credit without the pull and leave the hand edit the alert asks for
     // nothing to act on, the allowance already ended.
     if (!inPeriod(st)) return;
+    // Booked already by an earlier cycle that stopped before it cleared the pull: never to be said as lost.
+    const pp = e.periodPulled;
+    const onRecord = f !== undefined && pp !== undefined && pp.periodEndsAt === f.periodEndsAt && BigInt(pp.micro) - BigInt(e.periodSpentSeen ?? '0') >= BigInt(f.micro);
     this.book(st);
     if (!f) return;
 
@@ -447,18 +459,11 @@ class One {
       if (st.periodSpentMicro - seen < micro && this.t - f.at < PULL_SETTLE_MS) return;
       // Landed (booked above) or given up: if it lands later, the period's spend books it then. One that landed before
       // this period began never shows in it: said, when it was sent so close to the change that this can be.
-      const reset = this.changeNear(f.at);
-      if (st.periodSpentMicro - seen < micro && reset !== undefined) {
-        this.problem(
-          'pull',
-          `allowance ${this.id}: a pull of ${micro} micro-USDC sent at ${new Date(f.at).toISOString()} got no answer, is not in this period's spend and is given up; it was sent close to the period reset (at ${new Date(reset).toISOString()}). Drew: look for that spend from ${this.p.permission.account}. Landed BEFORE the reset: stop the container (docker compose stop charter-allow), add it to this allowance's creditMicro in data/state.json, start it again. Landed AFTER the reset, or not at all: do nothing, one after it is booked by itself (docs/ops.md, Allowances).`,
-        );
-      }
-    } else if (st.periodSpentMicro < micro) {
-      this.problem(
-        'pull',
-        `allowance ${this.id}: a pull of ${micro} micro-USDC sent at ${new Date(f.at).toISOString()} got no answer and the permission's period has reset since (at ${new Date(f.periodEndsAt!).toISOString()}). Drew: look for that spend from ${this.p.permission.account}. Landed BEFORE the reset: stop the container (docker compose stop charter-allow), add it to this allowance's creditMicro in data/state.json, start it again. Landed AFTER the reset, or not at all: do nothing, one after it is booked by itself (docs/ops.md, Allowances).`,
-      );
+      const reset = this.change(f.at);
+      const near = reset > this.p.permission.start * 1000 && Math.abs(f.at - reset) < PERIOD_EDGE_MS;
+      if (st.periodSpentMicro - seen < micro && near && !onRecord) this.lost(f, "and is given up, not in this period's spend; it was sent close to the period reset", reset);
+    } else if (st.periodSpentMicro < micro && !onRecord) {
+      this.lost(f, "and the permission's period has reset since", this.change(f.periodEndsAt!));
     }
     delete e.pullInFlight;
     delete e.periodSpentSeen;
@@ -808,7 +813,8 @@ class One {
     if (this.d.now() >= st.periodEndsAt - PERIOD_EDGE_MS) return false;
     // Saved before the send: if the answer is lost, the period's spend settles it next cycle.
     this.e.pullInFlight = { micro: need.toString(), at: this.t, periodEndsAt: st.periodEndsAt };
-    this.e.periodSpentSeen = st.periodSpentMicro.toString();
+    // What is on record for this period, which a late reading does not show yet.
+    this.e.periodSpentSeen = this.e.periodPulled?.micro ?? st.periodSpentMicro.toString();
     this.save();
     let tx: string;
     let periodEndsAt: number;

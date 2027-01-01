@@ -13,6 +13,7 @@ import { ALLOWED_MOVES, LIVE_STATES, type AllowanceState, type SignedPermission 
 import type { Answer, DoorClient } from '../fund/door-client.js';
 import { BEHIND_PROBLEM_MS, billablePrice, cycle, IN_FLIGHT_GIVE_UP_MS, IN_FLIGHT_LAND_MS, LAPSE_END_MS, pullNeed, SHORT_RETRY_MS, type BillerDeps } from './biller.js';
 import { checkEncodable, inForce, judgeRevert, NotSent, Unencodable, type Chain } from './chain.js';
+import { PROBLEM_MS, runOnce } from './main.js';
 import { loadState, saveState, type AllowState } from './state.js';
 
 const HOUR = 3_600_000;
@@ -561,9 +562,12 @@ test('a pull that never landed is waited for, then not counted', async () => {
 test('a pull lost across a period reset is not guessed at', async () => {
   const r = rig();
   const { id } = r.door.home();
-  r.state.entries[id] = { allowanceId: id, creditMicro: '0', pullInFlight: { micro: '168000', at: T0 - 60_000, periodEndsAt: T0 - 1 }, periodSpentSeen: '5000000' };
+  r.state.entries[id] = { allowanceId: id, creditMicro: '0', pullInFlight: { micro: '168000', at: T0 - 7 * 60_000, periodEndsAt: T0 - 59_000 }, periodSpentSeen: '5000000' };
+  // The second period began a minute ago; a period's end is answered a second after that (chain.ts).
+  r.door.a(id).signed.permission.start = (T0 - 60_000) / 1000 - 2_592_000;
   await r.run();
-  assert.ok(r.problems.some((p) => /period has reset since \(at 2026-11-24T11:59:59\.999Z\).*BEFORE the reset.*AFTER the reset/.test(p.msg)));
+  const p = r.problems.find((x) => x.key === `pull_lost:${id.slice(0, 8)}`);
+  assert.match(p?.msg ?? '', /period has reset since \(at 2026-11-24T11:59:00\.000Z\).*BEFORE the reset.*allowance has ended.*by hand.*AFTER the reset/);
   assert.equal(r.state.entries[id]?.pullInFlight, undefined);
 });
 
@@ -2147,8 +2151,71 @@ test('a pull without an answer, sent as the period changed and never seen, is sa
   r.clock.t += 10 * 60_000;
   await r.run();
   assert.equal(r.e.pullInFlight, undefined);
-  assert.deepEqual(r.problems.map((p) => p.key), ['pull']);
-  assert.match(r.problems[0]!.msg, /period reset \(at 2026-11-24T11:59:00\.000Z\).*BEFORE the reset.*AFTER the reset/);
+  assert.deepEqual(r.problems.map((p) => p.key), [`pull_lost:${r.id.slice(0, 8)}`]);
+  assert.match(r.problems[0]!.msg, /period reset \(at 2026-11-24T11:59:00\.000Z\).*BEFORE the reset.*allowance has ended.*by hand.*AFTER the reset/);
+});
+
+test('health.json keeps a lost pull for an hour, whatever the pulls after it say', async () => {
+  const r = minedBefore();
+  r.door.a(r.id).signed.permission.start = (T0 - 60_000) / 1000 - 2_592_000;
+  const dir = mkdtempSync(join(tmpdir(), 'allow-'));
+  const once = async (after: number) => {
+    r.clock.t += after;
+    await runOnce({ dir, state: r.state, door: r.door, chain: r.chain, address: SPENDER, now: () => r.clock.t, log: () => {} });
+    const { problems } = JSON.parse(readFileSync(join(dir, 'health.json'), 'utf8')) as { problems: { key: string; msg: string; at: number }[] };
+    return new Map(problems.map((p) => [p.key, p]));
+  };
+  const key = `pull_lost:${r.id.slice(0, 8)}`;
+  r.chain.pullLostAnswer = true;
+  assert.equal((await once(0)).has(key), false);
+  // Given up, and the next pull of the same cycle has no answer either.
+  r.chain.pullPending = true;
+  const said = (await once(10 * 60_000)).get(key);
+  assert.match(said?.msg ?? '', /is given up/);
+  assert.equal(r.e.pullInFlight?.at, r.clock.t);
+  for (let n = 1; n <= 9; n++) {
+    const now = await once(60_000);
+    assert.match(now.get('pull')?.msg ?? '', /not on chain yet/);
+    assert.deepEqual(now.get(key), said);
+  }
+  r.chain.pullPending = false;
+  r.chain.canPullAnswer = { ok: false, why: 'short', detail: 'x' };
+  assert.equal((await once(PROBLEM_MS - 9 * 60_000)).has(key), true);
+  assert.equal((await once(60_000)).has(key), false);
+});
+
+for (const [name, periodEndsAt, spent] of [['the same period', P1, 168_000n], ['the next period', P2, 0n]] as const) {
+  test(`a pull that is on record already is not said to be lost, read in ${name}`, async () => {
+    const r = booked();
+    r.door.a(r.id).signed.permission.start = (T0 - 60_000) / 1000 - 2_592_000;
+    // As a stop between the save of the credit and the save that clears the pull leaves it.
+    r.e.creditMicro = '329000';
+    r.e.periodPulled = { periodEndsAt: P1, micro: '336000' };
+    r.e.pullInFlight = { micro: '168000', at: T0, periodEndsAt: P1 };
+    r.e.periodSpentSeen = '168000';
+    r.read(periodEndsAt, spent);
+    r.clock.t += 10 * 60_000;
+    await r.run();
+    assert.equal(r.e.pullInFlight, undefined);
+    assert.equal(r.credit(r.id), '329000');
+    assert.deepEqual(r.problems, []);
+  });
+}
+
+test('a pull sent on a late reading of its period is measured from what is on record', async () => {
+  const r = booked();
+  r.e.creditMicro = '0';
+  r.chain.spent = 0n; // the node is behind the pull on record
+  r.chain.pullPending = true;
+  r.door.leases.get(r.leaseId)!.paidThrough = T0;
+  await r.run();
+  assert.equal(r.e.pullInFlight?.micro, '168000');
+  r.chain.spent = 168_000n; // it caught up: the pull on record, not the one sent now
+  r.clock.t += 60_000;
+  await r.run();
+  assert.equal(r.e.pullInFlight?.at, T0);
+  assert.deepEqual(r.chain.sends(), ['pull:168000']);
+  assert.equal(r.credit(r.id), '0');
 });
 
 for (const [when, start] of [['in the middle of a period', T0 / 1000 - 2_592_000 - 86_400], ["at the permission's own start", T0 / 1000 - 60]] as const) {
@@ -2241,6 +2308,8 @@ test('random orders of readings: what is credited is what was spent', async () =
     if (below(3) === 0) r.clock.t += (23 + below(2)) * MIN;
     const indexAt = (at: number) => Math.floor((at - T0) / PERIOD);
     const endOf = (at: number) => T0 + (indexAt(at) + 1) * PERIOD;
+    /** As chain.ts answers it: a second after the change. */
+    const answered = (at: number) => endOf(at) + 1000;
     const total = () => spends.reduce((n, s) => n + s.micro, 0n);
     r.chain.status = async () => {
       const at = fresh ? r.clock.t : Math.max(T0, r.clock.t - below(4) * MIN);
@@ -2256,7 +2325,7 @@ test('random orders of readings: what is credited is what was spent', async () =
         return { isRevoked, isExpired: expired, notYet, remainingMicro: 0n, periodSpentMicro: 0n, periodEndsAt: notYet ? 1000 : 281474976710655 * 1000 };
       }
       const spent = spends.filter((s) => s.at <= at && indexAt(s.at) === indexAt(at)).reduce((n, s) => n + s.micro, 0n);
-      return { isRevoked, isExpired: false, notYet: false, remainingMicro: allowance - spent, periodSpentMicro: spent, periodEndsAt: endOf(at) };
+      return { isRevoked, isExpired: false, notYet: false, remainingMicro: allowance - spent, periodSpentMicro: spent, periodEndsAt: answered(at) };
     };
     r.chain.pull = async (_p, micro) => {
       const sentIn = indexAt(r.clock.t);
@@ -2275,7 +2344,7 @@ test('random orders of readings: what is credited is what was spent', async () =
         seen.lost++;
         throw new Error('no answer');
       }
-      return { tx: '0xpull', periodEndsAt: endOf(mined) };
+      return { tx: '0xpull', periodEndsAt: answered(mined) };
     };
     r.chain.revoke = async () => {
       revokedAt = Math.min(revokedAt, r.clock.t);

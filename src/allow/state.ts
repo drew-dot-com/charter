@@ -16,7 +16,7 @@ export interface AllowEntry {
   allowanceId: string;
   /** USDC (decimal micro) pulled from the person's account and not yet paid out as ticks or refunded. */
   creditMicro: string;
-  /** The permission's spend this period when the in-flight pull was sent (decimal micro). */
+  /** What was booked of the permission's spend this period when the in-flight pull was sent (decimal micro). */
   periodSpentSeen?: string;
   /**
    * A pull sent whose answer has not come: saved before the send. The next status read settles it: if the

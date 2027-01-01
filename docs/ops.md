@@ -1219,6 +1219,8 @@ the home's hourly tick through the door, exactly as the grant fund does. Design:
 **Alerts.** `charter-allow-check.sh` (in `charter-ops-check.sh`) alerts under key `allow` when `problems` is
 not empty or `health.json` is older than 10 minutes (the process is down: `docker logs charter-allow`). Run
 it by hand: no argument prints the state and alerts nothing; `--alert` alerts. It alerts on the second failed check in a row (`ALLOW_FAIL_AFTER`, default 2), as the fund check does.
+A lost pull (`pull_lost:<first 8 of the allowanceId>`, below) is an alert of its own at the next check, also while `allow` is failing already. It is said
+once: it leaves `health.json` by itself after an hour and there is no all-clear, so do what it says from the message.
 
 **The commands.** From the box; each takes effect at the start of the next cycle (within a minute):
 
@@ -1249,11 +1251,11 @@ hand. `abandon` only applies to an allowance whose end is already decided (stop 
 **Editing state.json by hand.** Only with the container stopped: the running loop rewrites the file every
 cycle and would overwrite the edit. `docker compose -f deploy/allow/docker-compose.yml stop charter-allow`,
 copy `data/state.json` aside, edit, check it parses (`jq . data/state.json`), then `start`. Two problems
-ask for this, both key `pull`. A pull lost across a period reset ("the permission's period has reset
-since"; the alert gives the time of the reset): if Basescan shows the pull landed BEFORE the reset, add its
-amount to that allowance's `creditMicro`. If it landed after the reset, add nothing: the biller books that one
-by itself. The same goes for a pull given up that was sent close to a reset ("it was sent close to the period
-reset"). If the allowance has ended by then, send the amount back to the person's account by hand instead. A pull lost
+ask for this. A pull lost across a period reset (key `pull_lost:<first 8 of the allowanceId>`: "the permission's
+period has reset since", or "it was sent close to the period reset"; the alert gives the time of the reset): if
+Basescan shows the pull landed BEFORE the reset, add its amount to that allowance's `creditMicro`. If it landed
+after the reset, add nothing: the biller books that one by itself. If the allowance has ended by then, send the
+amount back to the person's account by hand instead. A pull lost (key `pull`)
 across the permission's end ("the permission has expired since"): the allowance is held, not ended, until
 this is done — if Basescan shows the pull landed, add its amount to `creditMicro`, and delete the entry's
 `pullInFlight` and `periodSpentSeen` either way; the next cycle then ends it and refunds the credit.
