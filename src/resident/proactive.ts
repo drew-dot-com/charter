@@ -438,6 +438,8 @@ export async function outsidePass(deps: ProactiveDeps, log: Log, onDraft?: (p: M
     }
     const draft = await draftOutside(deps, p, verdict, facts, files);
     if ('dropped' in draft) {
+      // A transient drop is no verdict on the post: let a later pass judge it again while it is still young.
+      if (draft.transient) store.update((x) => void (x.outsideSeen = x.outsideSeen.filter((id) => id !== p.id)));
       log('skip', `outside ${p.id}: ${draft.dropped}`);
       onDraft?.(p, verdict, `(dropped: ${draft.dropped})`);
       continue;
@@ -456,7 +458,11 @@ export async function outsidePass(deps: ProactiveDeps, log: Log, onDraft?: (p: M
     const r = await send(deps, `comment on ${p.id}`, () => mb.comment(p.id, undefined, draft.text), log);
     store.update((s) => {
       const row = s.outside.find((x) => x.postId === p.id);
-      if (r.result === 'later') s.outside = s.outside.filter((x) => x.postId !== p.id);
+      if (r.result === 'later') {
+        s.outside = s.outside.filter((x) => x.postId !== p.id);
+        // Not sent, so not seen either: the same post may be tried again once the wait is over.
+        s.outsideSeen = s.outsideSeen.filter((id) => id !== p.id);
+      }
       else if (r.result === 'live' && row) {
         row.commentId = r.id;
         // The reply loop's removal check covers it: two removed in a row stop everything.

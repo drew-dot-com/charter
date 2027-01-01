@@ -284,3 +284,25 @@ test('with the door down, the approved preview still shows the drafts that need 
   await draftCommand(r.deps, ['approved'], (line) => out.push(line));
   assert.match(out.join('\n'), /future waits until[^]*## future waits: the bounty list cannot be read[^]*## ready\nReady/);
 });
+
+test('an outside post not sent for a retryable reason is not marked seen', async () => {
+  const rateLimited = rig({ verdict: 'fact', feed: [mbPost()] });
+  quiet(rateLimited);
+  rateLimited.deps.mb.comment = async () => { throw new MoltbookError(429, 'x', 60); };
+  await rateLimited.tick();
+  assert.deepEqual(rateLimited.store.get().outside, []);
+  assert.equal(rateLimited.store.get().outsideSeen.includes('x1'), false, 'a 429 leaves the post for a later pass');
+
+  const transient = rig({ verdict: 'fact', feed: [mbPost()] });
+  quiet(transient);
+  const inner = transient.deps.model;
+  transient.deps.model = {
+    async json<T>(m: string, prompt: string, system?: string): Promise<T> {
+      if (system?.startsWith('You write')) throw new Error('model 503');
+      return inner.json<T>(m, prompt, system);
+    },
+  };
+  await transient.tick();
+  assert.equal(transient.commented.length, 0);
+  assert.equal(transient.store.get().outsideSeen.includes('x1'), false, 'a transient draft drop leaves the post for a later pass');
+});
