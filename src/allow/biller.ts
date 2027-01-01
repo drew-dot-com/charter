@@ -598,9 +598,24 @@ class One {
     }
     let closed = st.isRevoked || st.isExpired;
     if (!closed) {
+      // A revoke already sent whose reading has not caught up is not sent again: the reading is behind,
+      // and a second revoke only burns gas (or reverts) every cycle until the node catches up. Only a
+      // send older than the settle window is taken for dropped and tried once more.
+      if (this.e.revokeSentAt !== undefined && this.t - saneAt(this.e.revokeSentAt, this.t) < PULL_SETTLE_MS) return this.behind();
       // Revoked first (mined before this goes on), so nothing more can be spent; then whatever the chain
       // shows was spent is booked, so the refund is exactly what left the account and was not paid out.
-      await this.d.chain.revoke(this.p);
+      // The send is recorded before it goes, like every other send here.
+      this.e.revokeSentAt = this.t;
+      this.save();
+      try {
+        await this.d.chain.revoke(this.p);
+      } catch (e) {
+        if (e instanceof NotSent) {
+          delete this.e.revokeSentAt;
+          this.save();
+        }
+        throw e;
+      }
       closed = true;
       const after = await this.d.chain.status(this.p);
       // From before the revoke, or before what is on record: it may not show every pull. The end is recorded, so the

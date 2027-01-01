@@ -69,6 +69,13 @@ export interface AllowEntry {
   /** The end decided for this allowance; set before its refund and kept until the door takes it. */
   ending?: Ending;
   /**
+   * When a revoke was sent (epoch ms): saved before the send, like the other in-flight records. A reading
+   * that still shows the permission live after it is a node behind, not a reason to send the revoke again;
+   * only once it is older than the settle window is the send taken for dropped and tried once more.
+   * Cleared when the send certainly sent nothing (NotSent).
+   */
+  revokeSentAt?: number;
+  /**
    * Credit (decimal micro) Drew wrote off with `resolve-refund <id> abandon`: a refund that can never land
    * (a blacklisted account, the pool short). It stays in the biller's wallet for Drew to settle by hand.
    */
@@ -97,7 +104,7 @@ function check(s: unknown): string | undefined {
     if (!isObj(e) || e.allowanceId !== id) return `entry ${id}`;
     if (!isMicro(e.creditMicro)) return `entry ${id} creditMicro`;
     if (e.periodSpentSeen !== undefined && !isMicro(e.periodSpentSeen)) return `entry ${id} periodSpentSeen`;
-    if (![e.lapsedSince, e.nextTryAt, e.nextReadAt, e.nextReadAttemptAt, e.busySince, e.behindSince].every(optTime)) return `entry ${id} times`;
+    if (![e.lapsedSince, e.nextTryAt, e.nextReadAt, e.nextReadAttemptAt, e.busySince, e.behindSince, e.revokeSentAt].every(optTime)) return `entry ${id} times`;
     const p = e.pullInFlight;
     if (p !== undefined && !(isObj(p) && isMicro(p.micro) && isTime(p.at) && optTime(p.periodEndsAt))) return `entry ${id} pullInFlight`;
     const t = e.tickInFlight;
