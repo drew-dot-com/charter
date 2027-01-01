@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over an i with circumflex in the charset name and refuses one in the value', 400, [
+    ['charsetî=utf-8, an i with circumflex after the name', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charsetî=utf-8`] })],
+    ['îcharset=latin1, an i with circumflex before the name, still read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; îcharset=latin1`] })],
+    ['charset=utfî8, an i with circumflex inside the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utfî8`] })],
+    ['charset=îutf-8, an i with circumflex before the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=îutf-8`] })],
+    ['charset=utf-8î, an i with circumflex after the value, read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8î`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
