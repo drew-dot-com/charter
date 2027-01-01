@@ -386,6 +386,10 @@ test('a paid tick keeps its channel config on disk, so the door can withdraw the
     assert.equal(payer.chargedNow(HOST_ID), 2n * PRICE, 'the synchronous read the allocator uses');
     assert.equal(payer.chargedNow(HOST_ID), await payer.charged(HOST_ID));
     assert.equal(t.payerFor().chargedNow('cd'.repeat(32)), 0n, 'a host with no channel has charged nothing');
+    // A voucher sent with no answer is still owed to the host: channels() counts it in charged, so the
+    // reaper's free amount never includes a tick the host may yet claim.
+    writeFileSync(join(t.channelDir, HOST_ID, 'unanswered.json'), JSON.stringify({ [askChannelId()]: String(3n * PRICE) }));
+    assert.equal((await payer.channels(HOST_ID))[0]!.charged, 3n * PRICE);
   } finally {
     t.done();
   }

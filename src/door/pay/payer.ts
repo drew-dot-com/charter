@@ -752,12 +752,17 @@ export function doorPayer(o: {
         return [];
       }
       const storage = storageOf(hostId);
+      const unanswered = readUnanswered(dir);
       const out: DoorChannel[] = [];
       for (const f of files.sort()) {
         const channelId = f.slice(0, -'.json'.length) as `0x${string}`;
         const config = JSON.parse(await readFile(join(configDir(dir), f), 'utf8')) as ChannelConfig;
         const rec = await storage.get(channelId);
-        out.push({ channelId, config, balance: amountOf(rec?.balance), charged: amountOf(rec?.chargedCumulativeAmount) });
+        // A voucher sent with no answer is owed to the host just like an answered one (its tick was booked
+        // as spent), so it counts in `charged`: the reaper must not withdraw it out from under the host.
+        const owed = amountOf(unanswered[channelId]);
+        const charged = amountOf(rec?.chargedCumulativeAmount);
+        out.push({ channelId, config, balance: amountOf(rec?.balance), charged: owed > charged ? owed : charged });
       }
       return out;
     },
