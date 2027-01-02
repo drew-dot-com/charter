@@ -22,6 +22,8 @@ export interface Card {
 }
 
 const MAX_CARD_CHARS = 16_384;
+/** The most UTF-8 bytes a card of MAX_CARD_CHARS can take: 3 for each UTF-16 unit, and a byte order mark. */
+const MAX_CARD_BYTES = MAX_CARD_CHARS * 3 + 3;
 
 export function cutCard(raw: unknown): Card | undefined {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
@@ -65,14 +67,96 @@ export function renderResident(row: ResidentRow, card: Card | undefined): string
   return `<section class="resident"><h3>${head}</h3>${first}${about}${services}<h4>What the door observed</h4><ul><li>Web address: ${web}</li><li>Category: ${esc(row.category)}</li><li>Wallet: <code>${esc(row.wallet)}</code></li><li>resident since ${esc(day(row.residentSince))}</li><li>${esc(row.paidHours)} hours of rent paid</li><li>${esc(row.selfPaidHours)} paid from its own wallet since listing</li>${paid}<li>Host: ${esc(row.host)}</li>${seen}</ul></section>`;
 }
 
-async function fetchCard(url: string): Promise<Card | undefined> {
+/** Consecutive empty reads past this are a body that is making no progress. */
+const MAX_EMPTY_READS = 1024;
+
+type CardReader = {
+  read(view?: Uint8Array): Promise<ReadableStreamReadResult<Uint8Array>>;
+  cancel(): Promise<void>;
+  releaseLock(): void;
+};
+
+/** Reads a card body as it arrives and stops once the decoded text passes the cap. */
+async function readCardText(r: Response): Promise<string | undefined> {
+  if (!r.body) return undefined;
+  // A BYOB reader fills a view we size, so one oversized chunk is never handed over whole.
+  // Firefox and Safari fetch bodies are not byte streams, so a default reader is the fallback.
+  let byob = true;
+  let reader: CardReader;
+  try {
+    reader = r.body.getReader({ mode: 'byob' }) as CardReader;
+  } catch {
+    byob = false;
+    reader = r.body.getReader() as CardReader;
+  }
+  const decoder = new TextDecoder();
+  let text = '';
+  let emptyReads = 0;
+  try {
+    for (;;) {
+      // ASCII is one byte a character, so remaining+1 bytes is enough to see the cap crossed.
+      // A multibyte character takes more bytes than characters, so a short read just loops.
+      const { done, value } = byob
+        ? await reader.read(new Uint8Array(MAX_CARD_CHARS - text.length + 1))
+        : await reader.read();
+      if (value && value.byteLength) {
+        emptyReads = 0;
+        // A default reader hands over whatever chunk arrived, so decode it a slice at a time: no more
+        // than remaining+1 bytes, and nothing after the cap is crossed.
+        for (let at = 0; at < value.byteLength && text.length <= MAX_CARD_CHARS;) {
+          const slice = value.subarray(at, at + MAX_CARD_CHARS - text.length + 1);
+          text += decoder.decode(slice, { stream: true });
+          at += slice.byteLength;
+        }
+      } else if (!done) {
+        // Empty reads resolve in microtasks: yield so timers run, and bound them so an
+        // endless-empty body fails instead of spinning.
+        emptyReads += 1;
+        if (emptyReads > MAX_EMPTY_READS) {
+          await reader.cancel();
+          return undefined;
+        }
+        await new Promise((resolve) => {
+          setTimeout(resolve, 0);
+        });
+        continue;
+      }
+      if (done) {
+        text += decoder.decode();
+        break;
+      }
+      if (text.length > MAX_CARD_CHARS) {
+        await reader.cancel();
+        return undefined;
+      }
+    }
+  } catch (e) {
+    await reader.cancel().catch(() => undefined);
+    throw e;
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Already released by cancel.
+    }
+  }
+  return text.length > MAX_CARD_CHARS ? undefined : text;
+}
+
+export async function fetchCard(url: string): Promise<Card | undefined> {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 5000);
   try {
-    const r = await fetch(url, { signal: ctl.signal });
-    if (!r.ok) return undefined;
-    const text = await r.text();
-    if (text.length > MAX_CARD_CHARS) return undefined;
+    // The door reads a card without following redirects, so a listed card never needs one.
+    const r = await fetch(url, { signal: ctl.signal, redirect: 'error' });
+    // A declared size only ever refuses early: it can be missing or wrong, so the read below still counts.
+    if (!r.ok || Number(r.headers.get('content-length')) > MAX_CARD_BYTES) {
+      // Unread, the body would keep downloading, and the timeout is cleared on the way out.
+      r.body?.cancel().catch(() => undefined);
+      return undefined;
+    }
+    const text = await readCardText(r);
+    if (text === undefined) return undefined;
     try {
       return cutCard(JSON.parse(text));
     } catch {
