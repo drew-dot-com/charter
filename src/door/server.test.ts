@@ -13,18 +13,23 @@ import type { Lease, Micro, Offer } from '../types.js';
 import { DoorLedger, offerOfSnapshot, snapshotOffer } from './ledger.js';
 import { OPTIN_CODES_FILE, OptinCodes, optinCodeOf, optinHash, optinKey } from './optin-codes.js';
 import { DAILY_UNPAID_CAP, RENTER_TERMS, doorApp, readBudget, type DoorDeps } from './server.js';
+import type { TimeoutCore } from './core-shadow.js';
+import type { TimeoutAnswer } from './deposit-rule.js';
 import type { RequestEntry } from './reqlog.js';
 import { SendTimeoutError } from '../errors.js';
 import { hostHttpApp } from '../host/http.js';
 import type { Runner } from '../host/runner.js';
 import { LeaseStore } from '../host/store.js';
-import { CapitalCapError, DepositTimeoutError, doorPayer, httpHostApi, type DoorPayer } from './host-http.js';
+import { CapitalCapError, DepositTimeoutError, doorPayer, httpHostApi, TickAlreadyPaidError, type DoorPayer } from './host-http.js';
 import { homeIdOf, normalizeSshKeys } from '../jobs.js';
 import { HostQueue } from './host-queue.js';
 import { stubGate } from './x402.js';
 import { facilitatorOffersBatch, isPayerFault, MIN_WINDOW_SECONDS, paymentIdOf } from '../x402/seller.js';
 import { privateKeyToAccount } from 'viem/accounts';
 import { leaseRefOf, verifyReceipt, type SignedReceipt } from './receipts.js';
+import type { LateAnswer, LateQuestion } from './late-settle.js';
+import { REFERRALS_FILE, ReferralStore } from './referrals.js';
+import { RESIDENTS_FILE, ResidentStore } from './residents.js';
 
 
 const b64 = (o: unknown, pretty = false) => Buffer.from(JSON.stringify(o, null, pretty ? 2 : undefined)).toString('base64');
@@ -153,7 +158,8 @@ test('open, tick and status return the host state, and the ledger counts both si
 
     const tick = await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'x-test-payer': '0xabc' });
     assert.equal(tick.status, 200);
-    assert.deepEqual(await tick.json(), { paidIntervals: 1, paidThrough: 31_000, duplicate: false });
+    // The door opened it at 1_000_000 and one tick buys 30 s: the host's earlier time (31_000) is not shown.
+    assert.deepEqual(await tick.json(), { paidIntervals: 1, paidThrough: 1_030_000, duplicate: false });
     assert.deepEqual(d.settled, [{ leaseId: LEASE, price: 5000n }]);
     assert.ok(host.calls.includes('tick:0'));
 
@@ -262,6 +268,30 @@ test('a home body reaches the host and its access comes back through the door', 
     assert.equal(st.lease.homeId, '0123456789abcdef');
     assert.deepEqual(st.offer.home, { diskGiB: 10, retentionDays: 30, slots: 2, tested: false }, 'no tick paid: not yet a tested home');
     assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: ['not a key'] } })).status, 400);
+  } finally {
+    d.close();
+  }
+});
+
+test('the REST lease read repeats only a host-sent way in that checks out', async () => {
+  const home: Offer = { ...OFFER, images: ['charter-job-python', 'charter-home'], home: { diskGiB: 10, retentionDays: 30, slots: 2 } };
+  const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl you@host';
+  const onion = `${'a'.repeat(56)}.anyone`;
+  const access = {
+    ssh: { host: '127.0.0.1', port: 2222, user: 'tenant' },
+    onion: { host: onion, port: 22, user: 'tenant' },
+    http: { url: 'https://169.254.169.254', port: 8080 },
+  };
+  const host = fakeHost({
+    status: async () => lease({ job: { image: 'charter-home', args: { SSH_KEYS: key.split(' ').slice(0, 2).join(' ') } }, homeId: '0123456789abcdef', access }),
+  });
+  const d = await start(host, { offers: async () => [home] });
+  try {
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: [key] } })).status, 200);
+    const body = await (await d.get(`/v1/leases/${LEASE}`)).text();
+    const st = JSON.parse(body) as { lease: Lease };
+    assert.deepEqual(st.lease.access, { onion: { host: onion, port: 22, user: 'tenant' } });
+    assert.ok(!body.includes('127.0.0.1') && !body.includes('169.254.169.254'), 'a refused way in is not repeated anywhere in the answer');
   } finally {
     d.close();
   }
@@ -908,6 +938,310 @@ test('a failed settle records nothing', async () => {
   } finally {
     d.close();
   }
+});
+
+/** A `lateSettle` the test answers: the questions asked so far, and one answer for each. */
+function late() {
+  const asked: LateQuestion[] = [];
+  const open: Array<{ yes: (a: LateAnswer) => void; no: (e: Error) => void }> = [];
+  const turn = () => new Promise((r) => setTimeout(r, 5));
+  /** The question is asked just after the renter has its answer. */
+  const next = async () => {
+    for (let i = 0; i < 200 && open.length === 0; i++) await turn();
+    assert.ok(open.length > 0, 'a question was asked');
+    return open.shift()!;
+  };
+  return {
+    asked,
+    lateSettle: (q: LateQuestion) => new Promise<LateAnswer>((yes, no) => (asked.push(q), void open.push({ yes, no }))),
+    answer: async (a: LateAnswer) => ((await next()).yes(a), await turn()),
+    fail: async (e: Error) => ((await next()).no(e), await turn()),
+  };
+}
+const lostAnswer = { settle: () => { throw new Error('facilitator_timeout'); } };
+/** Runs `fn` with what the door logs kept, errors apart. */
+async function withLogs(fn: (said: string[], errors: string[]) => Promise<void>): Promise<void> {
+  const { log, error } = console;
+  const said: string[] = [];
+  const errors: string[] = [];
+  console.log = (...a: unknown[]) => void said.push(a.join(' '));
+  console.error = (...a: unknown[]) => void errors.push(a.join(' '));
+  try {
+    await fn(said, errors);
+  } finally {
+    console.log = log;
+    console.error = error;
+  }
+}
+
+test('late settle, paid: the hour is booked, no loss is, and the lease is not stopped', async () => {
+  await withLogs(async (said, errors) => {
+    const q = late();
+    let lost = true;
+    const d = await start(fakeHost(), { lateSettle: q.lateSettle, testHooks: { settle: () => { if (lost) throw new Error('facilitator_timeout'); } } });
+    try {
+      await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+      const r = await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'payment-signature': pay('0xf1', '0x01') });
+      assert.equal(r.status, 402, 'the renter is answered as before, with the question still open');
+      assert.deepEqual(await r.json(), { error: 'settlement_failed' });
+      await q.answer({ went: 'paid', tx: TICK_TX });
+      assert.deepEqual(q.asked, [{ payment: { kind: 'exact', from: pad('0xf1', 40), nonce: pad('0x01', 64), validAfter: 0, validBefore: 9999999999, value: 5000n } }]);
+      const rec = d.ledger.get(LEASE)!;
+      assert.equal(rec.ticksPaidByRenter, 1);
+      assert.equal(rec.payer, pad('0xf1', 40));
+      assert.equal(rec.losses, 0n);
+      assert.equal(rec.lossKind, undefined);
+      assert.equal(rec.stopped, false);
+      assert.equal(d.ledger.unpaidToday(d.clock.t), 0n);
+      assert.deepEqual(txLines(d), [{ leaseId: LEASE, tick: 1, tx: TICK_TX, at: d.clock.t }]);
+      assert.equal(said.length, 1, 'one line, when the question starts');
+      assert.match(said[0]!, /5000 micro-USDC/);
+      assert.ok(said[0]!.includes(leaseRefOf(LEASE)));
+      assert.ok(!said[0]!.includes(LEASE), 'never the lease id');
+      assert.deepEqual(errors, []);
+      lost = false;
+      assert.equal((await d.post(`/v1/leases/${LEASE}/ticks`, { index: 1 }, { 'payment-signature': pay('0xf1', '0x02') })).status, 200);
+      assert.equal(d.ledger.get(LEASE)!.ticksPaidByRenter, 2);
+    } finally {
+      d.close();
+    }
+  });
+});
+
+test('late settle, not_paid: a loss of kind settle_failed_transient, and the lease is stopped', async () => {
+  await withLogs(async (_said, errors) => {
+    const q = late();
+    const d = await start(fakeHost(), { lateSettle: q.lateSettle, testHooks: lostAnswer });
+    try {
+      await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+      await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'payment-signature': pay('0xf2', '0x01') });
+      assert.equal(d.ledger.get(LEASE)!.losses, 0n, 'nothing is booked while it is undecided');
+      await q.answer({ went: 'not_paid' });
+      const rec = d.ledger.get(LEASE)!;
+      assert.equal(rec.ticksPaidByRenter, 0);
+      assert.equal(rec.losses, 5000n);
+      assert.equal(rec.lossKind, 'settle_failed_transient');
+      assert.equal(rec.stopped, true);
+      assert.equal(d.ledger.payerHasLoss(pad('0xf2', 40), d.clock.t), false);
+      assert.deepEqual(txLines(d), []);
+      assert.deepEqual(errors, []);
+      const again = await d.post(`/v1/leases/${LEASE}/ticks`, { index: 1 }, { 'payment-signature': pay('0xf2', '0x02') });
+      assert.deepEqual([again.status, await again.json()], [409, { error: 'stopped' }]);
+    } finally {
+      d.close();
+    }
+  });
+});
+
+test('late settle, unknown or a question that fails: the same as not_paid, and an error is logged', async () => {
+  for (const end of [(q: ReturnType<typeof late>) => q.answer({ went: 'unknown', why: 'rpc down' }), (q: ReturnType<typeof late>) => q.fail(new Error('rpc down'))]) {
+    await withLogs(async (_said, errors) => {
+      const q = late();
+      const d = await start(fakeHost(), { lateSettle: q.lateSettle, testHooks: lostAnswer });
+      try {
+        await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+        await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'payment-signature': pay('0xf3', '0x01') });
+        await end(q);
+        const rec = d.ledger.get(LEASE)!;
+        assert.deepEqual([rec.ticksPaidByRenter, rec.losses, rec.lossKind, rec.stopped], [0, 5000n, 'settle_failed_transient', true]);
+        assert.equal(errors.length, 1);
+        assert.match(errors[0]!, /payment undecided.*: rpc down$/);
+        assert.ok(errors[0]!.includes(leaseRefOf(LEASE)) && !errors[0]!.includes(LEASE));
+      } finally {
+        d.close();
+      }
+    });
+  }
+});
+
+test('late settle: an hour that cannot be written is logged, and no loss is booked beside it', async () => {
+  await withLogs(async (_said, errors) => {
+    const q = late();
+    const d = await start(fakeHost(), { lateSettle: q.lateSettle, testHooks: lostAnswer });
+    try {
+      await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+      await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'payment-signature': pay('0xf4', '0x01') });
+      const renterTick = d.ledger.renterTick.bind(d.ledger);
+      // As a full disk does: the hour is counted, and writing it throws.
+      d.ledger.renterTick = (...a) => { renterTick(...a); throw new Error('ENOSPC'); };
+      await q.answer({ went: 'paid', tx: TICK_TX });
+      const rec = d.ledger.get(LEASE)!;
+      assert.deepEqual([rec.ticksPaidByRenter, rec.losses, rec.stopped], [1, 0n, false]);
+      assert.equal(errors.length, 1);
+      assert.match(errors[0]!, /ENOSPC/);
+    } finally {
+      d.close();
+    }
+  });
+});
+
+test('late settle: while undecided, a tick for that lease is 503 retry_later, and one for another lease is served', async () => {
+  await withLogs(async () => {
+    const q = late();
+    let lost = true;
+    const host = fakeHost({ open: counterOpen() });
+    const d = await start(host, { lateSettle: q.lateSettle, testHooks: { settle: () => { if (lost) throw new Error('facilitator_timeout'); } } });
+    try {
+      await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+      await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+      await d.post(`/v1/leases/${LEASE_1}/ticks`, { index: 0 }, { 'payment-signature': pay('0xf5', '0x01') });
+      lost = false;
+      host.calls.length = 0;
+      const next = pay('0xf5', '0x02');
+      const r = await d.post(`/v1/leases/${LEASE_1}/ticks`, { index: 1 }, { 'payment-signature': next });
+      assert.deepEqual([r.status, await r.json()], [503, { error: 'retry_later' }]);
+      assert.deepEqual(host.calls, [], 'the host is not asked');
+      const same = await d.post(`/v1/leases/${LEASE_1}/ticks`, { index: 0 }, { 'payment-signature': pay('0xf5', '0x03') });
+      assert.deepEqual([same.status, await same.json()], [409, { error: 'out_of_order', expected: 1 }]);
+      assert.equal((await d.post(`/v1/leases/${LEASE_2}/ticks`, { index: 0 }, { 'payment-signature': pay('0xf5', '0x04') })).status, 200);
+      await q.answer({ went: 'paid', tx: TICK_TX });
+      assert.equal((await d.post(`/v1/leases/${LEASE_1}/ticks`, { index: 1 }, { 'payment-signature': next })).status, 200, 'the refused payment was not spent');
+      assert.equal(d.ledger.get(LEASE_1)!.ticksPaidByRenter, 2);
+    } finally {
+      d.close();
+    }
+  });
+});
+
+test('late settle: a refusal that is the payer\'s fault asks nobody', async () => {
+  await withLogs(async (said) => {
+    const q = late();
+    const d = await start(fakeHost(), { lateSettle: q.lateSettle, testHooks: { settle: () => { throw new Error('invalid_exact_evm_signature'); } } });
+    try {
+      await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+      assert.equal((await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'payment-signature': pay('0xf6', '0x01') })).status, 402);
+      const rec = d.ledger.get(LEASE)!;
+      assert.deepEqual([rec.losses, rec.lossKind, rec.stopped], [5000n, 'settle_failed', true]);
+      assert.equal(d.ledger.payerHasLoss(pad('0xf6', 40), d.clock.t), true);
+      assert.deepEqual(q.asked, []);
+      assert.deepEqual(said, []);
+    } finally {
+      d.close();
+    }
+  });
+});
+
+test('late settle: a rent is asked about too', async () => {
+  await withLogs(async () => {
+    const q = late();
+    const d = await start(fakeHost(), { lateSettle: q.lateSettle, testHooks: lostAnswer });
+    try {
+      assert.equal((await d.post('/v1/rent', { offerId: OFFER_ID, urls: URLS }, { 'payment-signature': pay('0xf7', '0x01') })).status, 402);
+      const r = await d.post(`/v1/leases/${LEASE}/ticks`, { index: 1 }, { 'payment-signature': pay('0xf7', '0x02') });
+      assert.deepEqual([r.status, await r.json()], [503, { error: 'retry_later' }]);
+      await q.answer({ went: 'paid', tx: TICK_TX });
+      const rec = d.ledger.get(LEASE)!;
+      assert.deepEqual([rec.ticksPaidByRenter, rec.losses, rec.stopped], [1, 0n, false]);
+    } finally {
+      d.close();
+    }
+  });
+});
+
+test('late settle: a channel\'s voucher or deposit asks nobody, and is booked at once', async () => {
+  for (const type of ['voucher', 'deposit'] as const) {
+    await withLogs(async (said) => {
+      const q = late();
+      const d = await start(fakeHost(), { lateSettle: q.lateSettle, testHooks: lostAnswer });
+      try {
+        await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+        assert.equal((await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'payment-signature': voucher('0xf7', '5000', type) })).status, 402);
+        const rec = d.ledger.get(LEASE)!;
+        assert.deepEqual([rec.ticksPaidByRenter, rec.losses, rec.lossKind, rec.stopped], [0, 5000n, 'settle_failed_transient', true], type);
+        assert.deepEqual(q.asked, []);
+        assert.deepEqual(said, []);
+      } finally {
+        d.close();
+      }
+    });
+  }
+});
+
+test('late settle: undecided hours count toward the day\'s cap', async () => {
+  const dear: Offer = { ...OFFER, tickPrice: 50_000n };
+  const id = (n: number) => n.toString(16).padStart(32, '0');
+  /** Pays lease after lease, every settle lost, until the door says it is full; the hosts it paid by then. */
+  const fill = async (d: Awaited<ReturnType<typeof start>>, host: ReturnType<typeof fakeHost>): Promise<number> => {
+    for (let n = 1; n <= 20; n++) {
+      d.ledger.open({ leaseId: id(n), offerId: OFFER_ID, createdAt: d.clock.t, offer: snapshotOffer(dear) });
+      const r = await d.post(`/v1/leases/${id(n)}/ticks`, { index: 0 }, { 'payment-signature': pay('0xf9', `0x${n}`) });
+      if (r.status === 402) continue;
+      assert.deepEqual([r.status, await r.json()], [503, { error: 'capacity' }]);
+      return host.calls.filter((c) => c === 'tick:0').length;
+    }
+    return assert.fail('the cap was never reached');
+  };
+  await withLogs(async () => {
+    const plain = fakeHost();
+    const without = await start(plain, { offers: async () => [dear], testHooks: lostAnswer });
+    const host = fakeHost();
+    const q = late();
+    const d = await start(host, { offers: async () => [dear], lateSettle: q.lateSettle, testHooks: lostAnswer });
+    try {
+      const paid = await fill(without, plain);
+      assert.equal(paid, 10);
+      assert.equal(await fill(d, host), paid, 'as many hosts are paid as without lateSettle');
+      assert.equal(d.ledger.unpaidToday(d.clock.t), 0n);
+      const next = (n: number) => d.post(`/v1/leases/${id(11)}/ticks`, { index: 0 }, { 'payment-signature': pay('0xfa', `0x${n}`) });
+      // Full: only the next tick of a lease whose own payment is undecided is told to come back; all others hear of the cap first.
+      for (const [what, leaseId, index, error] of [
+        ['the pending lease', id(1), 1, 'retry_later'],
+        ['a wrong index on it', id(1), 0, 'capacity'],
+        ['an index too far on it', id(1), 2, 'capacity'],
+        ['no index on it', id(1), undefined, 'capacity'],
+        ['another lease', id(11), 0, 'capacity'],
+        ['an unknown lease', id(99), 0, 'capacity'],
+      ] as const) {
+        const r = await d.post(`/v1/leases/${leaseId}/ticks`, { index }, { 'payment-signature': pay('0xfb', '0x1') });
+        assert.deepEqual([r.status, await r.json()], [503, { error }], what);
+      }
+      assert.equal(host.calls.filter((c) => c.startsWith('tick:')).length, paid, 'and no host is paid');
+      // One is a loss: counted once, so the door is still full and no fuller.
+      await q.answer({ went: 'not_paid' });
+      assert.equal(d.ledger.unpaidToday(d.clock.t), 50_000n);
+      assert.equal((await next(1)).status, 503);
+      // One was paid: its room is back, for one hour.
+      await q.answer({ went: 'paid', tx: TICK_TX });
+      assert.equal((await next(2)).status, 402);
+      assert.equal((await d.post(`/v1/leases/${id(1)}/ticks`, { index: 1 }, { 'payment-signature': pay('0xfa', '0x3') })).status, 503);
+      // All the rest paid: only the one loss is left.
+      for (let n = 0; n < 9; n++) await q.answer({ went: 'paid', tx: TICK_TX });
+      assert.equal(d.ledger.unpaidToday(d.clock.t), 50_000n);
+      d.ledger.addUnpaid(DAILY_UNPAID_CAP - 50_001n, d.clock.t);
+      assert.equal((await d.post(`/v1/leases/${id(2)}/ticks`, { index: 1 }, { 'payment-signature': pay('0xfa', '0x4') })).status, 402, 'nothing else is counted: one micro-USDC of room is room');
+    } finally {
+      without.close();
+      d.close();
+    }
+  });
+});
+
+test('late settle: the referral\'s share and the resident\'s count follow a late yes once', async () => {
+  await withLogs(async () => {
+    const q = late();
+    const dir = mkdtempSync(join(tmpdir(), 'late-'));
+    const referrals = new ReferralStore(join(dir, REFERRALS_FILE));
+    const residents = new ResidentStore(join(dir, RESIDENTS_FILE));
+    const A = '0x' + '1a'.repeat(20);
+    const wallet = pad('0xf8', 40);
+    const d = await start(fakeHost(), {
+      lateSettle: q.lateSettle, testHooks: lostAnswer,
+      referrals: { store: referrals, bps: 1000, hosts: new Set([OFFER.hostId]) },
+      residents: { store: residents, fetchCard: async () => '', firstParty: new Set() },
+    });
+    try {
+      await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS, referral: A });
+      residents.put({ homeId: '0123456789abcdef', leaseId: LEASE, web: 'https://h.example', category: 'agent', wallet, listedAt: 1, selfPaidHours: 0 });
+      await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'payment-signature': pay('0xf8', '0x01') });
+      assert.equal(referrals.get(A)?.earned ?? 0n, 0n, 'nothing while undecided');
+      await q.answer({ went: 'paid', tx: TICK_TX });
+      assert.equal(referrals.get(A)!.earned, 500n);
+      assert.equal(referrals.get(A)!.hours, 1);
+      assert.equal(residents.byLease(LEASE)!.selfPaidHours, 1);
+    } finally {
+      d.close();
+    }
+  });
 });
 
 test('a tick on a lease whose cached status is done or closed is refused before the gate with zero host calls', async () => {
@@ -1612,6 +1946,116 @@ test('I5: past the door-wide deposit_timeout sub-cap, another host\'s first depo
   }
 });
 
+/** A kind 4 for the door's deps: `said` answers each question (true: the program gives the same), and every one is noted. */
+function timeoutCore(inCharge: boolean, said: (ours: TimeoutAnswer) => boolean | Promise<boolean> = (ours) => ours === 'ok') {
+  const asked: string[] = [];
+  const core: TimeoutCore = {
+    inCharge,
+    ask: (host, spent, lost, cap, ours) => void asked.push(`ask ${host.slice(0, 4)} ${spent} ${lost} ${cap} ${ours}`),
+    decide: async (host, spent, lost, cap, ours) => (asked.push(`decide ${host.slice(0, 4)} ${spent} ${lost} ${cap} ${ours}`), ours === 'ok' && (await said(ours))),
+  };
+  return { core, asked };
+}
+
+test('kind 4 in shadow: a deposit timeout is booked as before, and the program is told', async () => {
+  const host = fakeHost({ open: counterOpen() }, () => new DepositTimeoutError());
+  const k = timeoutCore(false, () => false);
+  const d = await start(host, { timeouts: k.core });
+  try {
+    await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    assert.equal((await d.post(`/v1/leases/${LEASE_1}/ticks`, { index: 0 }, { 'x-test-payer': '0xabc' })).status, 502);
+    assert.equal(d.ledger.get(LEASE_1)!.lossKind, 'deposit_timeout', 'the door\'s own rule decides');
+    assert.equal((await d.post(`/v1/leases/${LEASE_2}/ticks`, { index: 0 }, { 'x-test-payer': '0xabc' })).status, 502);
+    assert.equal(d.ledger.get(LEASE_2)!.lossKind, 'host_refused', 'a second of the day is the host\'s, and asks nothing');
+    assert.deepEqual(k.asked, [`ask ${OFFER.hostId.slice(0, 4)} 0 5000 100000 ok`]);
+  } finally {
+    d.close();
+  }
+});
+
+test('kind 4 in charge: on the program\'s yes a deposit timeout is the door\'s own wait, as before', async () => {
+  const host = fakeHost({ tick: async () => { throw new DepositTimeoutError(); } });
+  const k = timeoutCore(true);
+  const d = await start(host, { timeouts: k.core });
+  try {
+    await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    const r = await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'x-test-payer': '0xabc' });
+    assert.deepEqual([r.status, await r.json()], [502, { error: 'host_timeout' }]);
+    const rec = d.ledger.get(LEASE)!;
+    assert.deepEqual([rec.losses, rec.lossKind, rec.stopped], [5000n, 'deposit_timeout', true]);
+    assert.equal(d.ledger.depositTimeoutSpendToday(d.clock.t), 5000n);
+    assert.deepEqual(k.asked, [`decide ${OFFER.hostId.slice(0, 4)} 0 5000 100000 ok`]);
+  } finally {
+    d.close();
+  }
+});
+
+test('kind 4 in charge, no yes: not booked as lost, neither the door\'s wait nor the host\'s fault; door spend, and an alert', async () => {
+  const host = fakeHost({ tick: async () => { throw new DepositTimeoutError(); } });
+  const held: string[] = [];
+  const k = timeoutCore(true, () => (held.push('no'), false));
+  const d = await start(host, { timeouts: k.core, hostDailyLoss: 5000n });
+  try {
+    await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    const r = await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'x-test-payer': '0xabc' });
+    assert.deepEqual([r.status, await r.json()], [502, { error: 'host_timeout' }], 'the renter sees what it saw before');
+    const rec = d.ledger.get(LEASE)!;
+    assert.deepEqual([rec.losses, rec.lossKind, rec.stopped, rec.outcome], [0n, undefined, true, undefined], 'no loss booked; the lease stops as before');
+    assert.equal(d.ledger.depositTimeoutSpendToday(d.clock.t), 0n, 'nothing against the day\'s deposit timeout cap');
+    assert.equal(d.ledger.hostLossToday(OFFER.hostId, d.clock.t), 0n, 'nothing against the host');
+    assert.equal(d.registry.get(OFFER.hostId)!.state, 'listed');
+    assert.equal(d.registry.get(OFFER.hostId)!.leases.hostFailed, 0);
+    assert.equal(d.ledger.unpaidToday(d.clock.t), 5000n, 'the money it may have cost counts as the door\'s own spend, under the door\'s daily cap');
+    assert.deepEqual(held, ['no']);
+  } finally {
+    d.close();
+  }
+});
+
+test('kind 4 in charge: past the cap a deposit timeout is the host\'s, as before, and nothing is asked', async () => {
+  const host = fakeHost({ tick: async () => { throw new DepositTimeoutError(); } });
+  const k = timeoutCore(true);
+  const d = await start(host, { timeouts: k.core, depositTimeoutDailyCap: 4999n });
+  try {
+    await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    assert.equal((await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'x-test-payer': '0xabc' })).status, 502);
+    assert.equal(d.ledger.get(LEASE)!.lossKind, 'host_refused');
+    assert.deepEqual(k.asked, []);
+  } finally {
+    d.close();
+  }
+});
+
+test('kind 4 in charge: two hosts\' deposit timeouts at once cannot both pass the day\'s cap while the program is waited for', async () => {
+  const second = { ...OFFER, hostId: 'cd'.repeat(32) };
+  let opened = 0;
+  const leases = ['1', '2'].map((n) => n.padStart(32, '0'));
+  const ticks: Array<() => void> = [];
+  const host = fakeHost({
+    open: async (): Promise<OpenResult> => ({ leaseId: leases[opened++]!, state: 'awaiting_first_tick' }),
+    // Both ticks fail together, once both are in flight.
+    tick: () => new Promise<TickResult>((_, reject) => {
+      ticks.push(() => reject(new DepositTimeoutError()));
+      if (ticks.length === 2) for (const t of ticks) t();
+    }),
+  });
+  const k = timeoutCore(true, () => new Promise((r) => setTimeout(() => r(true), 100)));
+  const dir = mkdtempSync(join(tmpdir(), 'door-two-'));
+  const d = await start(host, { timeouts: k.core, depositTimeoutDailyCap: 5000n, offers: async () => [OFFER, second], registry: listedRegistry(dir, [OFFER.hostId, second.hostId]) });
+  try {
+    await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    await d.post('/v1/leases', { offerId: `${second.hostId}:${second.id}`, urls: URLS });
+    const both = await Promise.all(leases.map((l) => d.post(`/v1/leases/${l}/ticks`, { index: 0 }, { 'x-test-payer': '0xabc' })));
+    assert.deepEqual(both.map((r) => r.status), [502, 502]);
+    assert.deepEqual(leases.map((l) => d.ledger.get(l)!.lossKind).sort(), ['deposit_timeout', 'host_refused']);
+    assert.equal(d.ledger.depositTimeoutSpendToday(d.clock.t), 5000n, 'at the cap, not over it');
+    assert.equal(k.asked.filter((a) => a.startsWith('decide')).length, 1, 'the second saw the first\'s booking: no cap, nothing asked');
+  } finally {
+    d.close();
+  }
+});
+
 test('N3: a tick whose send timed out answers 502 host_timeout, books host_refused (it may have been paid) and stops the lease', async () => {
   const host = fakeHost({ tick: async () => { throw new SendTimeoutError(); } });
   const d = await start(host);
@@ -1626,6 +2070,66 @@ test('N3: a tick whose send timed out answers 502 host_timeout, books host_refus
     assert.equal(rec.stopped, true);
     assert.deepEqual(d.settled, []);
     assert.equal(d.ledger.payerHasLoss('0xabc', d.clock.t), false);
+  } finally {
+    d.close();
+  }
+});
+
+test('a tick that had its price before, and is booked, costs nothing more and stops the lease', async () => {
+  const timedOut = Object.assign(new SendTimeoutError(), { cost: 0n });
+  for (const error of [Object.assign(new HostError(402, 'already_paid'), { cause: new TickAlreadyPaidError() }), timedOut]) {
+    const d = await start(fakeHost({ tick: async () => { throw error; } }));
+    try {
+      await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+      const r = await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'x-test-payer': '0xabc' });
+      assert.equal(r.status, 502);
+      const rec = d.ledger.get(LEASE)!;
+      assert.equal(rec.losses ?? 0n, 0n);
+      assert.equal(rec.stopped, true);
+      assert.deepEqual(d.settled, []);
+    } finally {
+      d.close();
+    }
+  }
+});
+
+test('a tick is said to be booked once its cost is in the ledger, and not when the ledger cannot be written', async () => {
+  const counted: TickResult = { paidIntervals: 1, paidThrough: 2_000_000, duplicate: false };
+  const cases: Array<[name: string, tick: () => Promise<TickResult>, nextIndex: number, losses: Micro, stopped: boolean]> = [
+    ['counted', async () => counted, 1, 0n, false],
+    ['duplicate', async () => ({ ...counted, duplicate: true }), 0, 5000n, true],
+    ['refused', async () => { throw new HostError(500, 'boom'); }, 0, 5000n, true],
+    ['timed out', async () => { throw new SendTimeoutError(); }, 0, 5000n, true],
+    ['a deposit timed out', async () => { throw new DepositTimeoutError(); }, 0, 5000n, true],
+  ];
+  for (const inCharge of [false, true]) {
+    for (const [name, tick, nextIndex, losses, stopped] of cases) {
+      let spent = 0n;
+      const told: unknown[] = [];
+      const host = fakeHost({
+        tick: async () => { spent += 5000n; return await tick(); },
+        spent: () => spent,
+        booked: (id, index) => { const l = d.ledger.get(id)!; told.push([id, index, l.nextIndex, l.losses, l.stopped]); },
+      });
+      const timeouts = { inCharge, ask: () => {}, decide: async () => (await new Promise((r) => setTimeout(r, 20)), true) } as unknown as NonNullable<DoorDeps['timeouts']>;
+      const d = await start(host, { timeouts });
+      try {
+        await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+        await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'x-test-payer': '0xabc' });
+        assert.deepEqual(told, [[LEASE, 0, nextIndex, losses, stopped]], `${name}, ${inCharge}`);
+      } finally {
+        d.close();
+      }
+    }
+  }
+  let told = 0;
+  const host = fakeHost({ booked: () => void told++ }, new HostError(500, 'boom'));
+  const d = await start(host);
+  try {
+    await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    d.ledger.loss = () => { throw new Error('the disk is full'); };
+    assert.equal((await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'x-test-payer': '0xabc' })).status, 500);
+    assert.equal(told, 0);
   } finally {
     d.close();
   }
@@ -2136,7 +2640,7 @@ test('rent: one call opens the lease and pays tick 0; the ledger counts the open
     const body = (await r.json()) as Record<string, unknown>;
     assert.equal(body.leaseId, LEASE);
     assert.equal(body.paidIntervals, 1);
-    assert.equal(body.paidThrough, 31_000);
+    assert.equal(body.paidThrough, 1_030_000, 'what the tick bought, not the earlier time the host names');
     assert.deepEqual(body.next, { path: `/v1/leases/${LEASE}/ticks`, index: 1 });
     assert.equal((body.offer as { offerId: string }).offerId, OFFER_ID);
     assert.deepEqual(host.calls, ['open', 'tick:0'], 'no status read: a lease just opened cannot have finished');
@@ -2180,7 +2684,7 @@ test('rent and tick: a host tick answer cannot overwrite the door leaseId or sta
     assert.equal(body.leaseId, LEASE, "the door's leaseId, not the host's");
     assert.equal(body.state, 'running', "the door's state, not the host's closed");
     assert.equal(body.paidIntervals, 1);
-    assert.equal(body.paidThrough, 31_000);
+    assert.equal(body.paidThrough, 1_030_000, 'what the tick bought, not the earlier time the host names');
     assert.equal(body.duplicate, false);
     assert.deepEqual(body.next, { path: `/v1/leases/${LEASE}/ticks`, index: 1 });
     assert.equal((body.offer as { offerId: string }).offerId, OFFER_ID);
@@ -2188,13 +2692,13 @@ test('rent and tick: a host tick answer cannot overwrite the door leaseId or sta
     // The tick route answers the host body too: the same shaping keeps it to the tick fields.
     const t = await d.post(`/v1/leases/${LEASE}/ticks`, { index: 1 });
     assert.equal(t.status, 200);
-    assert.deepEqual(await t.json(), { paidIntervals: 2, paidThrough: 31_000, duplicate: false });
+    assert.deepEqual(await t.json(), { paidIntervals: 2, paidThrough: 1_060_000, duplicate: false });
   } finally {
     d.close();
   }
-  // Tick fields of the wrong type are not shown as the host sent them, and a non-boolean duplicate is no duplicate.
+  // A time of the wrong type is not shown as the host sent it: the hour was counted, and the door knows what it bought.
   const lying = fakeHost({
-    tick: async () => ({ paidIntervals: 'one', paidThrough: 'tomorrow', duplicate: 'no', leaseId: 'b'.repeat(32), state: 'closed' }) as unknown as TickResult,
+    tick: async () => ({ paidIntervals: 1, paidThrough: 'tomorrow', duplicate: false, leaseId: 'b'.repeat(32), state: 'closed' }) as unknown as TickResult,
   });
   const d2 = await start(lying);
   try {
@@ -2203,13 +2707,54 @@ test('rent and tick: a host tick answer cannot overwrite the door leaseId or sta
     const body = (await r.json()) as Record<string, unknown>;
     assert.equal(body.leaseId, LEASE);
     assert.equal(body.state, 'running');
-    assert.equal(body.paidIntervals, undefined);
-    assert.equal(body.paidThrough, undefined);
-    assert.equal(body.duplicate, false);
+    assert.equal(body.paidThrough, 1_030_000, 'what the tick bought, in place of a time that is no number');
   } finally {
     d2.close();
   }
 });
+
+/** What a host may answer 200 with that does not say it counted tick 0. */
+const NOT_COUNTED: Array<[string, unknown]> = [
+  ['an empty body', ''],
+  ['a page', '<html>OK</html>'],
+  ['null', null],
+  ['a list', []],
+  ['an empty object', {}],
+  ['an error', { error: 'internal' }],
+  ['a count that is no number', { paidIntervals: 'one', paidThrough: 31_000, duplicate: false }],
+  ['a count that is not whole', { paidIntervals: 1.5, paidThrough: 31_000, duplicate: false }],
+  ['a count without this tick', { paidIntervals: 0, paidThrough: 31_000, duplicate: false }],
+  ['no word on duplicate', { paidIntervals: 1, paidThrough: 31_000 }],
+  ['a duplicate that is no yes or no', { paidIntervals: 1, paidThrough: 31_000, duplicate: 'no' }],
+];
+
+for (const route of ['tick', 'rent'] as const) {
+  test(`${route}: a host that answers 200 without saying it counted the tick has not sold it: the renter is not charged, and the host answers for it`, async () => {
+    for (const [what, answer] of NOT_COUNTED) for (const took of [5000n, 0n]) {
+      const about = `${what}, ${took} taken`;
+      let spent = 0n;
+      const host = fakeHost({ tick: async () => ((spent += took), answer as TickResult), spent: () => spent });
+      const d = await start(host);
+      try {
+        if (route === 'tick') await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+        const r = route === 'tick'
+          ? await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'x-test-payer': '0xabc' })
+          : await d.post('/v1/rent', { offerId: OFFER_ID, urls: URLS }, { 'x-test-payer': '0xabc' });
+        assert.equal(r.status, 502, about);
+        assert.equal(((await r.json()) as { error: string }).error, 'bad_host_answer', about);
+        assert.deepEqual(d.settled, [], `${about}: the renter's payment does not settle`);
+        const rec = d.ledger.get(LEASE)!;
+        assert.deepEqual([rec.ticksPaidToHost, rec.ticksPaidByRenter], [0, 0], about);
+        assert.equal(rec.losses, took, about);
+        assert.equal(rec.lossKind, took > 0n ? 'host_refused' : undefined, about);
+        assert.equal(d.ledger.hostLossToday(OFFER.hostId, d.clock.t), took, about);
+        assert.equal(d.ledger.payerHasLoss('0xabc', d.clock.t), false, `${about}: not the renter's fault`);
+      } finally {
+        d.close();
+      }
+    }
+  });
+}
 
 test('rent: with no offerId the door picks the cheapest listed offer that carries the job image', async () => {
   const pricey: Offer = { ...OFFER, id: 'o2', tickPrice: 9000n };
@@ -2222,6 +2767,25 @@ test('rent: with no offerId the door picks the cheapest listed offer that carrie
     assert.deepEqual(d.settled, [{ leaseId: LEASE, price: 5000n }]);
   } finally {
     d.close();
+  }
+});
+
+test('rent: a large host is picked without an offerId for Rattle only, and by name for anything it runs', async () => {
+  const large: Offer = { ...OFFER, hostId: 'cd'.repeat(32), id: 'big', tickPrice: 300_000n, images: ['charter-job-fetch', 'charter-job-rattle'], rattle: ['prove'] };
+  const d = await start(fakeHost(), { offers: async () => [large], largeHosts: new Set([large.hostId]), registry: listedRegistry(mkdtempSync(join(tmpdir(), 'charter-large-')), [large.hostId]) });
+  try {
+    assert.equal((await d.post('/v1/rent', { urls: URLS })).status, 404);
+    assert.deepEqual(d.settled, []);
+    assert.equal((await d.post('/v1/rent', { rattle: { files: { 'src/main.rt': 'fn main() {}' } } })).status, 200);
+    assert.deepEqual(d.settled.map((s) => s.price), [300_000n]);
+  } finally {
+    d.close();
+  }
+  const d2 = await start(fakeHost(), { offers: async () => [large], largeHosts: new Set([large.hostId]), registry: listedRegistry(mkdtempSync(join(tmpdir(), 'charter-large-')), [large.hostId]) });
+  try {
+    assert.equal((await d2.post('/v1/rent', { offerId: `${large.hostId}:big`, urls: URLS })).status, 200);
+  } finally {
+    d2.close();
   }
 });
 
@@ -2383,6 +2947,7 @@ test('GET /openapi.json describes the paid rent route for x402 indexes, with the
     assert.equal(doc.info.title, 'Charter');
     assert.match(doc.info['x-guidance'], /POST \/v1\/rent/);
     assert.match(doc.info['x-guidance'], /\/v1\/leases\/\{leaseId\}\/ticks/);
+    assert.doesNotMatch(doc.info['x-guidance'], /home\.sleep/, 'sleep is off on this door');
     const rent = doc.paths['/v1/rent']!.post!;
     assert.deepEqual(rent['x-payment-info'], { price: { mode: 'fixed', currency: 'USD', amount: '0.005000' }, protocols: [{ x402: {} }] });
     assert.ok(rent.requestBody);
@@ -2471,7 +3036,7 @@ test('GET /openapi.json requires a job for POST /v1/leases and lists its errors'
     const post = doc.paths['/v1/leases']!.post!;
     const body = post.requestBody!.content['application/json'].schema;
     assert.ok(body.required!.includes('offerId'));
-    assert.deepEqual(body.oneOf, [{ required: ['python'] }, { required: ['urls'] }, { required: ['home'] }]);
+    assert.deepEqual(body.oneOf, [{ required: ['python'] }, { required: ['rattle'] }, { required: ['urls'] }, { required: ['home'] }]);
     for (const code of ['200', '400', '404', '409', '429', '502', '503']) assert.ok(post.responses[code], `POST /v1/leases documents ${code}`);
     const props = post.responses['200']!.content['application/json'].schema.properties!;
     for (const f of ['leaseId', 'state', 'closedReason', 'error', 'referral']) assert.ok(props[f], `leases 200 carries ${f}`);
@@ -2521,6 +3086,17 @@ test('a door given a request sink reports each request', async () => {
     assert.equal(got[0]?.p, '/openapi.json');
     assert.equal(got[0]?.s, 200);
     assert.equal(got[0]?.paid, false);
+  } finally {
+    d.close();
+  }
+});
+
+test('GET /moltbook sends a reader on to the agents page', async () => {
+  const d = await start(fakeHost());
+  try {
+    const r = await d.get('/moltbook');
+    assert.equal(r.redirected, true);
+    assert.equal(new URL(r.url).pathname, '/agents');
   } finally {
     d.close();
   }
@@ -2628,6 +3204,7 @@ test('a home re-open goes to the host that holds the home; home_host_gone while 
     const again = await d.post('/v1/rent', { home: { sshKeys: [KEY_A] } });
     assert.equal(again.status, 200);
     assert.equal(m.built.at(-1)!.hostId, H2);
+    d.clock.t += 61_000;
     const named = await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: [KEY_A] } });
     assert.equal(named.status, 200);
     assert.equal(m.built.at(-1)!.hostId, H2, 'naming an offer on another host does not move a home off its disk');
@@ -2653,6 +3230,7 @@ test('a home re-open goes to the host that holds the home; home_host_gone while 
     const fresh = await d.post('/v1/rent', { offerId: OFFER_ID, home: { sshKeys: [KEY_A] } });
     assert.equal(fresh.status, 200);
     assert.equal(m.built.at(-1)!.hostId, OFFER.hostId);
+    d.clock.t += 61_000;
     assert.equal(registry.homeHost(homeId), OFFER.hostId, 're-pinned to the host it opened on');
     const back = await d.post('/v1/rent', { home: { sshKeys: [KEY_A] } });
     assert.equal(back.status, 200);
@@ -3221,6 +3799,24 @@ test('a home is opened with WEB=0 when the door says it gets no web address, on 
   assert.deepEqual(await run(terms, true), { SSH_KEYS: key }, 'a host with no web names is sent nothing new');
 });
 
+test('a grant home is opened with WEB=static on a host that can serve it, WEB=0 on one that cannot, and WEB=0 when blocked', async () => {
+  const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl';
+  const terms = { diskGiB: 10, retentionDays: 7, slots: 6, http: true as const };
+  const run = async (home: Offer['home'], webStatic: boolean) => {
+    const host = fakeHost();
+    const d = await start(host, { offers: async () => [{ ...OFFER, images: ['charter-home'], home }], webOff: () => true, webStatic: () => webStatic });
+    try {
+      assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: [key] } })).status, 200);
+      return host.opened[0]!.args.WEB;
+    } finally {
+      await d.close();
+    }
+  };
+  assert.equal(await run({ ...terms, staticWeb: true }, true), 'static');
+  assert.equal(await run(terms, true), '0', 'an older host would refuse WEB=static');
+  assert.equal(await run({ ...terms, staticWeb: true }, false), '0', 'blocked');
+});
+
 test('output and receipt: a malformed host 200 part answers 502 bad_host_answer without poisoning disk or signing wrong bytes', async () => {
   const badAnswers: unknown[] = [
     '<html>maintenance</html>',
@@ -3301,5 +3897,27 @@ test('a home that already has a running lease answers 409 home_in_use before pay
     assert.equal(((await r.json()) as { error: string }).error, 'home_in_use');
   } finally {
     await d2.close();
+  }
+});
+
+test('POST /v1/leases takes a Rattle crate bigger than the other bodies may be, and only on a host that runs the job', async () => {
+  const prover: Offer = { ...OFFER, images: ['charter-job-rattle'], rattle: ['prove'], job: { cpu: 4, memoryMiB: 4096 } };
+  const host = fakeHost();
+  const d = await start(host, { offers: async () => [prover] });
+  const files = { 'src/main.rt': 'fn main() {}\n' + '// x\n'.repeat(9_000) };
+  try {
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, rattle: { files } })).status, 200);
+    assert.deepEqual(((await (await fetch(`${d.base}/v1/offers`)).json()) as { job?: unknown }[])[0]!.job, { cpu: 4, memoryMiB: 4096 });
+    assert.deepEqual(host.opened, [{ image: 'charter-job-rattle', args: { FILES: JSON.stringify(files), PROVE: '1' } }]);
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, rattle: { files: { ...files, 'BUILD.bazel': '' } } })).status, 400);
+    assert.equal((await d.post('/v1/hosts', { url: 'x'.repeat(40_000) })).status, 413);
+  } finally {
+    d.close();
+  }
+  const d2 = await start(fakeHost());
+  try {
+    assert.deepEqual(await (await d2.post('/v1/leases', { offerId: OFFER_ID, rattle: { files } })).json(), { error: 'image_not_offered' });
+  } finally {
+    d2.close();
   }
 });

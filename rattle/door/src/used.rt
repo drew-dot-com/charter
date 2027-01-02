@@ -1,0 +1,79 @@
+//! Which payments by `exact` were used, so that each is taken once: `claimed` and `hasPayment` of src/door/server.ts.
+//!
+//! The ledger has the keys of those that were verified, over a restart too, and forgets the oldest past 100,000 (`MOST_PAYMENTS`). Those that a request has in its hands now are here, in memory. What is promised of `take` is specs/Used.antt.
+//! That a caller asks it with the ledger's keys, under a lock, and that a key goes when its request ends is only tested: src/rattle-door/payments.test.ts.
+
+ghost { use Rattle.job.specs.Used as used };
+
+use std::sync::Mutex;
+
+use crate::base::whole::Unsaved;
+use crate::ledger::{Ledger, PaymentKey};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Taken {
+    New,
+    Used,
+}
+
+/// Takes a payment, unless its key is among those that are `kept` or `going`. Then it is the last of those that are going.
+#[total]
+pub fn take<K: PartialEq + Copy>(going: &mut Vec<K>, kept: &[K], key: K) -> Taken
+    ensures new { result ≡ types.New → used.IsNew K-PartialEq.eq kept.now going.old key × (going.new ≡ going.old ++ [ key ]) }
+    ensures used { result ≡ types.Used → going.new ≡ going.old }
+{
+    if kept.contains(&key) || going.as_slice().contains(&key) {
+        return Taken::Used;
+    }
+    going.push(key);
+    Taken::New
+}
+
+/// The payments that requests have in their hands.
+#[derive(Drop)]
+pub struct Used {
+    going: Mutex<Vec<PaymentKey>>,
+}
+
+/// A payment that this request has, and no other gets until it is dropped, or for good once it was kept.
+pub struct Held<'a> {
+    used: &'a Used,
+    key: PaymentKey,
+}
+
+impl Used {
+    pub fn new() -> Used {
+        Used { going: Mutex::new(Vec::new()) }
+    }
+
+    /// None for one that was used, or that another request has: `payment_reused`.
+    #[unconfined]
+    pub fn hold(&self, ledger: &Ledger, key: PaymentKey) -> Option<Held<'_>> {
+        let mut going = self.going.lock();
+        // Of the two locks this one is always taken first.
+        match ledger.with(|it| take(&mut going, it.payments(), key)) {
+            Taken::New => Some(Held { used: self, key }),
+            Taken::Used => None,
+        }
+    }
+}
+
+impl Held<'_> {
+    /// Notes it as used for good, on the disk. **Once the facilitator said that it is good, and before a host is paid or anybody settles it**, so that no restart makes it new. After an error nobody may do either.
+    #[unconfined]
+    pub fn keep(&self, ledger: &Ledger) -> Result<(), Unsaved<()>> {
+        let key = self.key;
+        ledger.change(|it| {
+            let _ = it.add_payment(key);
+            Ok(())
+        })
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        let mut going = self.used.going.lock();
+        let key = self.key;
+        going.retain(|it| *it != key);
+    }
+}

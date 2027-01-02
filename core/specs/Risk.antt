@@ -1,0 +1,24 @@
+-- Kind 11: what the door has at risk in its hosts' channels.
+--
+-- The door counts as at risk with a host what it has deposited there and not withdrawn, less what the host has charged
+-- (src/door/capital.ts). Its deposit caps are weighed against that total (kind 3, specs/Deposit.antt). It asks this for the
+-- two totals that kind 3 is sent: one for the host alone, and one for every host of its standing. A long list of hosts is
+-- asked in pieces, each with the total of the pieces before it.
+
+from RattleGenerated.Prelude use List, [], cond, ltb, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌
+from Rattle.job.types use Risk, RiskBig, Risked
+
+-- The hosts come as two numbers each: deposited1 charged1 deposited2 charged2 ... A host that has charged more than was
+-- deposited counts as nothing, never as less, so it hides no other host's risk.
+abbrev pub at_risk : List ℕ → ℕ
+at_risk [] = 0
+at_risk [ _ ] = 0
+at_risk (deposited ∷ charged ∷ rest) = (deposited - charged) + at_risk rest
+
+-- The total must be under 2^64, or the answer is RiskBig.
+abbrev pub decide_risk : (before : ℕ) (pairs : List ℕ) → Risked
+decide_risk before pairs = cond (ltb (before + at_risk pairs) (2 ^ 64)) (Risk (before + at_risk pairs)) RiskBig
+
+-- The rule itself: the total is exactly what was counted before and what is at risk with each of these hosts.
+abbrev pub Counts : (before : ℕ) (pairs : List ℕ) (total : ℕ) → Type 0
+Counts before pairs total = total ≡ before + at_risk pairs

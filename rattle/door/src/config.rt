@@ -1,0 +1,494 @@
+//! The settings, from the variables that the door in TypeScript reads too (`main` in src/door/main.ts), so that one env file serves both, and the key program.
+//! docs/env.md says what each is for.
+//!
+//! They are looked at in the order of the TypeScript door, so of two that are wrong both name the same one. **A key's file is only a name here, and nothing in this
+//! crate opens it.** What this door refuses and the other takes is in rattle/README.md, and `DIFFERENT` in src/rattle-door/config.test.ts has the same list. No contract
+//! speaks of any of this.
+
+use crate::address::Net;
+use crate::base::signer::parse_address;
+use crate::dates;
+
+/// Every setting of the door and of the key program. Any other name that starts with `CHARTER_` is refused, since it may be one with a slip in it.
+/// A new setting goes here and in `read`.
+const KNOWN: [&str; 48] = [
+    "CHARTER_ALLOW_ADDRESS", "CHARTER_ALLOW_PAGE_URL", "CHARTER_ALLOW_TOKEN_FILE", "CHARTER_BOUNTIES_OPEN_AT", "CHARTER_CDP_KEY_FILE", "CHARTER_CLAIM_KEY_FILE",
+    "CHARTER_CONTACT_EMAIL", "CHARTER_CORE", "CHARTER_CORE_CAPITAL", "CHARTER_CORE_DEPOSIT", "CHARTER_CORE_FLOOR", "CHARTER_CORE_RANGES", "CHARTER_CORE_REFERRAL",
+    "CHARTER_CORE_SWEEP", "CHARTER_CORE_TIMEOUT", "CHARTER_DATA_DIR", "CHARTER_DEPOSIT_TIMEOUT_DAILY_CAP", "CHARTER_DOOR_FEE", "CHARTER_DOOR_HOST",
+    "CHARTER_DOOR_PAYER_KEY_FILE", "CHARTER_DOOR_PORT", "CHARTER_DOOR_SELF_ADDRS", "CHARTER_DOOR_SLEEP", "CHARTER_DOOR_TRUST_PROXY", "CHARTER_FIRST_PARTY_PAYERS",
+    "CHARTER_FUND_ADDRESS", "CHARTER_FUND_TOKEN_FILE", "CHARTER_HOST_CAPITAL_CAP", "CHARTER_HOST_CHANNEL_DIR", "CHARTER_HOST_DAILY_LOSS", "CHARTER_HOST_DEPOSIT",
+    "CHARTER_KEYS_SOCKET", "CHARTER_LARGE_HOSTS", "CHARTER_PROBES_PER_DAY", "CHARTER_PROBE_CAPITAL_CAP", "CHARTER_PROBE_DEPOSIT", "CHARTER_PROBE_MAX_TICK",
+    "CHARTER_RATTLE_PAGE", "CHARTER_RECURRING_BOUNTIES", "CHARTER_REFERRAL_BPS", "CHARTER_REFERRAL_DAILY_CAP", "CHARTER_REFERRAL_HOSTS", "CHARTER_REFERRAL_KEEP",
+    "CHARTER_REFERRAL_MIN_PAYOUT", "CHARTER_REQUEST_LOG", "CHARTER_SOCIAL_X_HANDLE", "CHARTER_SWEEP_KEEP", "CHARTER_SWEEP_TO",
+];
+
+const FACILITATOR: &str = "X402_FACILITATOR_URL";
+const RPC: &str = "BASE_RPC_URL";
+
+/// The most a host of CHARTER_LARGE_HOSTS may charge for a tick, in micro-USDC, so the least that is deposited with it. `LARGE_MAX_TICK` in src/door/config.ts.
+pub const LARGE_MAX_TICK: u64 = 400000;
+const MOST_BPS: u16 = 5000;
+const DAY_MS: u64 = 86400000;
+
+/// All amounts are in micro-USDC.
+#[derive(Drop)]
+pub struct Config {
+    pub port: u16,
+    /// The address to listen on, as it was written.
+    pub host: String,
+    /// With no slash at its end.
+    pub data_dir: String,
+    /// Whose word is taken for the address of a client. None: the connection's own.
+    pub trust: Option<Trust>,
+    pub funding: Funding,
+    /// None: there are no bounties. Milliseconds since 1970.
+    pub bounties_open_at: Option<u64>,
+    /// The bounties that come back and are on, and when the first period of each starts.
+    pub recurring: Vec<(Recurring, u64)>,
+    /// Charter's own wallets, in lower case.
+    pub first_party: Vec<String>,
+    /// The files of the two words that the fund and the biller show. They are no keys.
+    pub fund_token_file: Option<String>,
+    pub allow_token_file: Option<String>,
+    /// In lower case.
+    pub fund_address: Option<String>,
+    pub allow_address: Option<String>,
+    pub allow_page_url: Option<String>,
+    pub referral: Referral,
+    /// Without the `@`.
+    pub social_handle: Option<String>,
+    pub core: Core,
+    /// The key program has a key for Coinbase's facilitator.
+    pub has_coinbase: bool,
+    /// The way out has these two in settings of its own (deploy/door-rattle/Caddyfile.out). No call here goes by them.
+    pub facilitator_url: String,
+    pub rpc_url: String,
+    pub can_sleep: bool,
+    pub contact_email: Option<String>,
+    pub has_request_log: bool,
+    pub has_rattle_page: bool,
+    /// The socket of the key program.
+    pub keys_socket: String,
+    /// What the key program sweeps, and where to: looked at here so that a wrong one stops this door too, as it stops the other.
+    pub sweep_to: String,
+    pub sweep_keep: u64,
+}
+
+#[derive(Clone, Copy)]
+pub enum Trust {
+    /// Every hop.
+    All,
+    /// This many proxies, 1 to 999.
+    Hops(u64),
+}
+
+#[derive(Drop)]
+pub struct Funding {
+    pub large_hosts: Vec<String>,
+    pub probes_per_day: u64,
+    pub probe_max_tick: u64,
+    pub probe_deposit: u64,
+    pub probe_cap: u64,
+    pub host_deposit: u64,
+    pub host_cap: u64,
+    /// The operator's own addresses, which no host may have.
+    pub own: Vec<Net>,
+    pub door_fee: u64,
+    pub host_daily_loss: u64,
+    pub deposit_timeout_daily_cap: u64,
+}
+
+#[derive(Drop)]
+pub struct Referral {
+    /// Of 10000. 0: there are no referrals.
+    pub bps: u16,
+    pub min_payout: u64,
+    pub daily_cap: u64,
+    pub keep: u64,
+    /// Each once.
+    pub hosts: Vec<String>,
+}
+
+#[derive(Clone, Copy)]
+pub enum Recurring {
+    NetworkWeek,
+    WeeklyFault,
+}
+
+/// What charter-core is for a rule. The door asks it kinds 4 and 13, and the key program the others.
+#[derive(Clone, Copy)]
+pub enum Mode {
+    Off,
+    Shadow,
+    On,
+}
+
+#[derive(Clone, Copy)]
+pub struct Core {
+    pub tick: Mode,
+    pub ranges: Mode,
+    pub deposit: Mode,
+    pub timeout: Mode,
+    pub referral: Mode,
+    pub sweep: Mode,
+    pub capital: Mode,
+    pub floor: Mode,
+}
+
+/// The settings that these variables say, or why not: the name of a setting, a space, and what is wrong. The text of a setting is never in it. Variables of other
+/// programs are passed over. A setting that is empty is as good as none.
+pub fn read(env: &[(String, String)]) -> Result<Config, String> {
+    look_over(env)?;
+
+    let port = match digits(needed(env, "CHARTER_DOOR_PORT")?).and_then(|n| u16::try_from(n).ok()) {
+        Some(port) if port > 0 => port,
+        _ => return Err(bad("CHARTER_DOOR_PORT", "must be a port number")),
+    };
+    let data_dir = folder("CHARTER_DATA_DIR", needed(env, "CHARTER_DATA_DIR")?)?.to_string();
+    let trust = trust(env)?;
+    let funding = funding(env)?;
+    let bounties_open_at = match value(env, "CHARTER_BOUNTIES_OPEN_AT") {
+        None => None,
+        Some(text) => match dates::read_iso(text) {
+            Some(at) => Some(at),
+            None => return Err(bad("CHARTER_BOUNTIES_OPEN_AT", "must be an ISO time, such as 2026-12-27T00:00:00Z")),
+        },
+    };
+    let recurring = recurring(env)?;
+    if recurring.len() > 0 && bounties_open_at.is_none() {
+        return Err(bad("CHARTER_RECURRING_BOUNTIES", "needs CHARTER_BOUNTIES_OPEN_AT: the bounty routes are off without it"));
+    }
+    let mut first_party: Vec<String> = Vec::new();
+    for it in words(env, "CHARTER_FIRST_PARTY_PAYERS") {
+        let it = it.to_ascii_lowercase();
+        if !is_address(it.as_str()) {
+            return Err(bad("CHARTER_FIRST_PARTY_PAYERS", "must be comma separated 0x addresses (40 hex characters)"));
+        }
+        push_new(&mut first_party, it);
+    }
+    let fund_token_file = owned(env, "CHARTER_FUND_TOKEN_FILE");
+    let fund_address = address(env, "CHARTER_FUND_ADDRESS")?;
+    let referral = referral(env)?;
+    if referral.bps > 0 && fund_token_file.is_some() && fund_address.is_none() {
+        return Err(bad("CHARTER_FUND_ADDRESS", "is required when CHARTER_REFERRAL_BPS is above 0 and the grant fund is on (CHARTER_FUND_TOKEN_FILE)"));
+    }
+    let allow_token_file = owned(env, "CHARTER_ALLOW_TOKEN_FILE");
+    let allow_address = address(env, "CHARTER_ALLOW_ADDRESS")?;
+    // Of the key program. Only that they are set is looked at.
+    let _ = needed(env, "CHARTER_DOOR_PAYER_KEY_FILE")?;
+    let social_handle = x_handle(env)?;
+    let core = Core {
+        tick: mode(env, "CHARTER_CORE")?,
+        ranges: mode(env, "CHARTER_CORE_RANGES")?,
+        deposit: mode(env, "CHARTER_CORE_DEPOSIT")?,
+        timeout: mode(env, "CHARTER_CORE_TIMEOUT")?,
+        referral: mode(env, "CHARTER_CORE_REFERRAL")?,
+        sweep: mode(env, "CHARTER_CORE_SWEEP")?,
+        capital: mode(env, "CHARTER_CORE_CAPITAL")?,
+        floor: mode(env, "CHARTER_CORE_FLOOR")?,
+    };
+    let _ = needed(env, "CHARTER_CLAIM_KEY_FILE")?;
+    let sweep_to = needed(env, "CHARTER_SWEEP_TO")?;
+    if parse_address(sweep_to).is_none() {
+        return Err(bad("CHARTER_SWEEP_TO", "must be a valid 0x address (a mixed-case one must match its checksum)"));
+    }
+    let sweep_keep = match value(env, "CHARTER_SWEEP_KEEP") {
+        None => 15000000,
+        Some(text) => match digits(text) {
+            Some(n) => n,
+            None => return Err(bad("CHARTER_SWEEP_KEEP", "must be a non-negative integer (micro-USDC)")),
+        },
+    };
+
+    Ok(Config {
+        port,
+        host: value(env, "CHARTER_DOOR_HOST").unwrap_or("127.0.0.1").to_string(),
+        data_dir,
+        trust,
+        funding,
+        bounties_open_at,
+        recurring,
+        first_party,
+        fund_token_file,
+        allow_token_file,
+        fund_address,
+        allow_address,
+        allow_page_url: owned(env, "CHARTER_ALLOW_PAGE_URL"),
+        referral,
+        social_handle,
+        core,
+        has_coinbase: value(env, "CHARTER_CDP_KEY_FILE").is_some(),
+        facilitator_url: value(env, FACILITATOR).unwrap_or("https://facilitator.payai.network").to_string(),
+        rpc_url: value(env, RPC).unwrap_or("https://mainnet.base.org").to_string(),
+        can_sleep: value(env, "CHARTER_DOOR_SLEEP") == Some("1"),
+        contact_email: owned(env, "CHARTER_CONTACT_EMAIL"),
+        has_request_log: value(env, "CHARTER_REQUEST_LOG") != Some("off"),
+        has_rattle_page: value(env, "CHARTER_RATTLE_PAGE") == Some("on"),
+        keys_socket: value(env, "CHARTER_KEYS_SOCKET").unwrap_or("/run/charter-keys/keys.sock").to_string(),
+        sweep_to: sweep_to.to_string(),
+        sweep_keep,
+    })
+}
+
+/// Refuses a name that is not known, and a text with a character in it that is not printable ASCII. JavaScript trims, lowers and matches such characters in ways of
+/// its own.
+fn look_over(env: &[(String, String)]) -> Result<(), String> {
+    for (name, text) in env {
+        let name = name.as_str();
+        if name.starts_with("CHARTER_") {
+            if !is_known(name) {
+                return Err(bad(name, "is not a setting of charter-door"));
+            }
+        } else if name != FACILITATOR && name != RPC {
+            continue;
+        }
+        for &byte in text.as_str().trim_ascii().as_bytes() {
+            if byte < b' ' || byte > b'~' {
+                return Err(bad(name, "may have only printable ASCII in it"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_known(name: &str) -> bool {
+    for known in KNOWN {
+        if name == known {
+            return true;
+        }
+    }
+    false
+}
+
+fn trust(env: &[(String, String)]) -> Result<Option<Trust>, String> {
+    let Some(text) = value(env, "CHARTER_DOOR_TRUST_PROXY") else { return Ok(None); };
+    if text.eq_ignore_ascii_case("true") {
+        return Ok(Some(Trust::All));
+    }
+    match digits(text) {
+        Some(n) if text.len() <= 3 && !text.starts_with("0") => Ok(Some(Trust::Hops(n))),
+        _ => Err(bad("CHARTER_DOOR_TRUST_PROXY", "must be true or a hop count (1 for one proxy in front)")),
+    }
+}
+
+fn funding(env: &[(String, String)]) -> Result<Funding, String> {
+    let mut large_hosts: Vec<String> = Vec::new();
+    for id in words(env, "CHARTER_LARGE_HOSTS") {
+        if !is_host_id(id) {
+            return Err(bad("CHARTER_LARGE_HOSTS", "must be comma-separated host ids (64 lowercase hex characters each)"));
+        }
+        push_new(&mut large_hosts, id.to_string());
+    }
+    // A large host has one deposit from its first probe on, and that has to cover a tick.
+    if large_hosts.len() > 0 && whole(env, "CHARTER_HOST_DEPOSIT", 500000, 1)? < LARGE_MAX_TICK {
+        return Err(bad("CHARTER_LARGE_HOSTS", "needs CHARTER_HOST_DEPOSIT of at least 400000"));
+    }
+    let mut it = Funding {
+        large_hosts,
+        probes_per_day: whole(env, "CHARTER_PROBES_PER_DAY", 10, 0)?,
+        probe_max_tick: whole(env, "CHARTER_PROBE_MAX_TICK", 20000, 1)?,
+        probe_deposit: whole(env, "CHARTER_PROBE_DEPOSIT", 100000, 1)?,
+        probe_cap: whole(env, "CHARTER_PROBE_CAPITAL_CAP", 1000000, 0)?,
+        host_deposit: whole(env, "CHARTER_HOST_DEPOSIT", 500000, 1)?,
+        host_cap: whole(env, "CHARTER_HOST_CAPITAL_CAP", 10000000, 0)?,
+        own: Vec::new(),
+        door_fee: whole(env, "CHARTER_DOOR_FEE", 0, 0)?,
+        host_daily_loss: whole(env, "CHARTER_HOST_DAILY_LOSS", 50000, 0)?,
+        deposit_timeout_daily_cap: whole(env, "CHARTER_DEPOSIT_TIMEOUT_DAILY_CAP", 100000, 0)?,
+    };
+    for text in words(env, "CHARTER_DOOR_SELF_ADDRS") {
+        match Net::read(text) {
+            Some(net) => it.own.push(net),
+            None => return Err(bad("CHARTER_DOOR_SELF_ADDRS", "must be comma separated IP addresses, or such with a number of bits (192.0.2.0/24)")),
+        }
+    }
+    Ok(it)
+}
+
+fn referral(env: &[(String, String)]) -> Result<Referral, String> {
+    let bps = match u16::try_from(whole(env, "CHARTER_REFERRAL_BPS", 0, 0)?) {
+        Ok(bps) if bps <= MOST_BPS => bps,
+        _ => return Err(bad("CHARTER_REFERRAL_BPS", "must be at most 5000")),
+    };
+    let mut hosts: Vec<String> = Vec::new();
+    for id in words(env, "CHARTER_REFERRAL_HOSTS") {
+        let id = id.to_ascii_lowercase();
+        if !is_host_id(id.as_str()) {
+            return Err(bad("CHARTER_REFERRAL_HOSTS", "must be a comma list of 64-hex host ids"));
+        }
+        push_new(&mut hosts, id);
+    }
+    Ok(Referral {
+        bps,
+        min_payout: whole(env, "CHARTER_REFERRAL_MIN_PAYOUT", 100000, 0)?,
+        daily_cap: whole(env, "CHARTER_REFERRAL_DAILY_CAP", 5000000, 0)?,
+        keep: whole(env, "CHARTER_REFERRAL_KEEP", 5000000, 0)?,
+        hosts,
+    })
+}
+
+/// `<id>@<ISO time>`, with commas between them, each time a midnight of UTC.
+fn recurring(env: &[(String, String)]) -> Result<Vec<(Recurring, u64)>, String> {
+    let mut on: Vec<(Recurring, u64)> = Vec::new();
+    let (mut has_week, mut has_fault) = (false, false);
+    for entry in words(env, "CHARTER_RECURRING_BOUNTIES") {
+        // What follows a second `@` is passed over, as there.
+        let mut parts = entry.split('@');
+        let id = parts.next().unwrap_or("");
+        let start = dates::read_iso(parts.next().unwrap_or(""));
+        let which = if id == "network-week" && !has_week {
+            has_week = true;
+            Some(Recurring::NetworkWeek)
+        } else if id == "weekly-fault" && !has_fault {
+            has_fault = true;
+            Some(Recurring::WeeklyFault)
+        } else {
+            None
+        };
+        match (which, start) {
+            (Some(which), Some(start)) if start % DAY_MS == 0 => on.push((which, start)),
+            _ => return Err(bad("CHARTER_RECURRING_BOUNTIES", "must be <id>@<ISO time at 00:00 UTC>, comma separated, each of network-week, weekly-fault at most once")),
+        }
+    }
+    Ok(on)
+}
+
+/// The handle of Charter's X account, without the `@` that may stand before it.
+fn x_handle(env: &[(String, String)]) -> Result<Option<String>, String> {
+    let name = "CHARTER_SOCIAL_X_HANDLE";
+    let handle = value(env, name).unwrap_or("").trim_start_matches('@');
+    if handle.len() == 0 {
+        return Ok(None);
+    }
+    let mut is_good = handle.len() <= 15;
+    for &byte in handle.as_bytes() {
+        is_good = is_good && (byte.is_ascii_alphanumeric() || byte == b'_');
+    }
+    if is_good { Ok(Some(handle.to_string())) } else { Err(bad(name, "must be an X handle: 1 to 15 letters, digits or underscores")) }
+}
+
+// ---- One setting
+
+fn bad(name: &str, what: &str) -> String {
+    let mut out = name.to_string();
+    out.push(' ');
+    out.push_str(what);
+    out
+}
+
+/// The value without the space around it. None if it is empty or not set.
+fn value<'a>(env: &'a [(String, String)], wanted: &str) -> Option<&'a str> {
+    for (name, text) in env {
+        if name.as_str() == wanted {
+            let text = text.as_str().trim_ascii();
+            return if text.len() > 0 { Some(text) } else { None };
+        }
+    }
+    None
+}
+
+fn owned(env: &[(String, String)], name: &str) -> Option<String> {
+    value(env, name).map(|text| text.to_string())
+}
+
+fn needed<'a>(env: &'a [(String, String)], name: &str) -> Result<&'a str, String> {
+    match value(env, name) {
+        Some(text) => Ok(text),
+        None => Err(bad(name, "is required")),
+    }
+}
+
+/// What stands between commas, without the space around it. Empty parts are passed over.
+fn words<'a>(env: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    for part in value(env, name).unwrap_or("").split(',') {
+        let part = part.trim_ascii();
+        if part.len() > 0 {
+            out.push(part);
+        }
+    }
+    out
+}
+
+fn push_new(list: &mut Vec<String>, it: String) {
+    for there in list.as_slice() {
+        if there.as_str() == it.as_str() {
+            return;
+        }
+    }
+    list.push(it);
+}
+
+/// A whole number of at most 18 digits, and at least `least`, as `wholeEnv` in src/door/config.ts takes it.
+fn whole(env: &[(String, String)], name: &str, default: u64, least: u64) -> Result<u64, String> {
+    let Some(text) = value(env, name) else { return Ok(default); };
+    match digits(text) {
+        Some(n) if text.len() <= 18 && n >= least => Ok(n),
+        _ => Err(bad(name, if least > 0 { "must be a whole number above 0" } else { "must be a whole number" })),
+    }
+}
+
+fn mode(env: &[(String, String)], name: &str) -> Result<Mode, String> {
+    match value(env, name) {
+        None | Some("off") => Ok(Mode::Off),
+        Some("shadow") => Ok(Mode::Shadow),
+        Some("on") => Ok(Mode::On),
+        Some(_) => Err(bad(name, "must be off, shadow or on")),
+    }
+}
+
+/// In lower case.
+fn address(env: &[(String, String)], name: &str) -> Result<Option<String>, String> {
+    match value(env, name) {
+        None => Ok(None),
+        Some(text) if is_address(text) => Ok(Some(text.to_ascii_lowercase())),
+        Some(_) => Err(bad(name, "must be a 0x address (40 hex characters)")),
+    }
+}
+
+/// `0x` and 40 hex digits in either case.
+pub fn is_address(text: &str) -> bool {
+    match text.strip_prefix("0x") {
+        Some(rest) => rest.len() == 40 && is_hex(rest, true),
+        None => false,
+    }
+}
+
+/// 64 hex digits in lower case.
+pub fn is_host_id(text: &str) -> bool {
+    text.len() == 64 && is_hex(text, false)
+}
+
+fn is_hex(text: &str, may_be_upper: bool) -> bool {
+    for &byte in text.as_bytes() {
+        if !byte.is_ascii_digit() && !(byte >= b'a' && byte <= b'f') && !(may_be_upper && byte >= b'A' && byte <= b'F') {
+            return false;
+        }
+    }
+    true
+}
+
+/// Only digits, and at least one. None too if it is over 64 bits.
+pub fn digits(text: &str) -> Option<u64> {
+    for &byte in text.as_bytes() {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+    }
+    text.parse::<u64>().ok()
+}
+
+/// A folder, without slashes at its end, so that a name can be added after one. One with a part `.` or `..`, or an empty one, is refused: `path.join`, which makes every path of the
+/// TypeScript door, drops such parts, and after a link that can be another folder than Linux finds.
+fn folder<'a>(name: &str, path: &'a str) -> Result<&'a str, String> {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.len() == 0 {
+        return Ok("/");
+    }
+    for part in trimmed.strip_prefix("/").unwrap_or(trimmed).split('/') {
+        if part.len() == 0 || part == "." || part == ".." {
+            return Err(bad(name, "may have no part . or .., and no empty one"));
+        }
+    }
+    Ok(trimmed)
+}

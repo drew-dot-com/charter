@@ -1,0 +1,232 @@
+//! Files that are written once or replaced whole, and read when they are asked for: `output/<lease>/<part>.json`, the output of a job as its host gave it; `receipts/<lease>.json`, the receipt of a job, which the key program signed; and
+//! `fund-public.json`, what the fund last said of itself. As src/door/server.ts and `readFundPublic` in src/door/grants.ts have them.
+//!
+//! A receipt or a part that can't be read is an error, and not one that is not there: the first would be signed again, and the second be paid for again.
+
+use std::fs::{self, File};
+use std::io::{self, ErrorKind};
+use std::path::Path;
+
+use crate::base::json::{self, Json};
+use crate::base::members::{Members, add, count, name, number, string, take};
+use crate::base::store;
+use crate::base::whole;
+use crate::ledger::{make_folder, path_of, shown};
+
+pub const FUND: &str = "fund-public.json";
+const OUTPUT: &str = "output";
+const RECEIPTS: &str = "receipts";
+
+/// `MAX_OUTPUT_PARTS` in src/door/pay/tick.ts.
+pub const MOST_PARTS: u64 = 171;
+/// The most bytes of a part, 48 KiB, and their length in base64.
+pub const PART_BYTES: usize = 49152;
+pub const PART_CHARS: usize = 65536;
+/// What the fund said is stale after 10 minutes.
+const STALE_MS: u64 = 600000;
+
+/// The path of a file of a lease. An id that could be anything but one name in a folder is refused: a host gave it.
+fn path_in(data_dir: &str, folders: &[&str], file: &str) -> io::Result<(String, String)> {
+    let mut folder = data_dir.trim_end_matches('/').to_string();
+    for it in folders {
+        if !is_name(it) {
+            return Err(io::Error::from(ErrorKind::InvalidInput));
+        }
+        folder.push('/');
+        folder.push_str(*it);
+    }
+    if !is_name(file) {
+        return Err(io::Error::from(ErrorKind::InvalidInput));
+    }
+    let mut path = folder.clone();
+    path.push('/');
+    path.push_str(file);
+    path.push_str(".json");
+    Ok((folder, path))
+}
+
+/// 1 to 128 letters, digits, `-` or `_`.
+fn is_name(it: &str) -> bool {
+    it.len() > 0 && it.len() <= 128 && it.as_bytes().iter().all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-' || *byte == b'_')
+}
+
+/// Writes a file in `folder`, which is so many folders below the data folder. Those are made if they are not there, and the name of each is on the disk before the file is written.
+#[unconfined]
+fn save(folder: &str, below: usize, path: &str, text: &[u8]) -> io::Result<()> {
+    if make_folder(folder).is_err() {
+        return Err(io::Error::from(ErrorKind::NotFound));
+    }
+    // Each time, since a door may have been stopped between the two.
+    let mut parent = Path::new(folder);
+    for _ in 0..below {
+        parent = parent.parent().ok_or(io::Error::from(ErrorKind::NotFound))?;
+        File::open(parent)?.sync_all()?;
+    }
+    store::replace(path, text)
+}
+
+// ---- The output of a job
+
+#[derive(Drop, Clone)]
+pub struct Part {
+    pub part: u64,
+    pub parts: u64,
+    /// In base64.
+    pub data: String,
+}
+
+/// A part as a host answers it for this number, or None if it is not one.
+pub fn as_part(v: Json, wanted: u64) -> Option<Part> {
+    let Json::Obj(mut from) = v else { return None; };
+    let part = count(&mut from, "part").ok()??;
+    let parts = count(&mut from, "parts").ok()??;
+    let data = string(&mut from, "data").ok()??;
+    if part != wanted || parts < 1 || parts > MOST_PARTS || part >= parts || !is_part_data(data.as_bytes()) {
+        return None;
+    }
+    Some(Part { part, parts, data })
+}
+
+/// Base64 with its padding, of at most 48 KiB. Bits in the last digit that belong to no byte are let through, as in TypeScript.
+fn is_part_data(data: &[u8]) -> bool {
+    if data.len() > PART_CHARS || data.len() % 4 != 0 {
+        return false;
+    }
+    let digits = match data {
+        [rest @ .., b'=', b'='] => rest,
+        [rest @ .., b'='] => rest,
+        _ => data,
+    };
+    digits.iter().all(|byte| byte.is_ascii_alphanumeric() || *byte == b'+' || *byte == b'/') && digits.len() / 4 * 3 + (digits.len() % 4).saturating_sub(1) <= PART_BYTES
+}
+
+pub fn part_json(it: &Part) -> Option<Json> {
+    let mut out: Members = Vec::new();
+    add(&mut out, "part", number(it.part)?);
+    add(&mut out, "parts", number(it.parts)?);
+    add(&mut out, "data", name(it.data.as_str()));
+    Some(Json::Obj(out))
+}
+
+/// A part that is on the disk. None if it is not there, or is damaged: then it is asked for again.
+#[unconfined]
+pub fn stored_part(data_dir: &str, lease_id: &str, part: u64) -> io::Result<Option<Part>> {
+    let (_, path) = path_in(data_dir, &[OUTPUT, lease_id], part.to_string().as_str())?;
+    match store::load(path.as_str()) {
+        Ok(Some(v)) => Ok(as_part(v, part)),
+        Ok(None) => Ok(None),
+        Err(error) if error.kind() == ErrorKind::InvalidData => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether there is a file for a part. It may still be damaged.
+#[unconfined]
+pub fn has_part(data_dir: &str, lease_id: &str, part: u64) -> bool {
+    path_in(data_dir, &[OUTPUT, lease_id], part.to_string().as_str()).is_ok_and(|(_, path)| fs::metadata(path.as_str()).is_ok())
+}
+
+#[unconfined]
+pub fn store_part(data_dir: &str, lease_id: &str, it: &Part) -> io::Result<()> {
+    let (folder, path) = path_in(data_dir, &[OUTPUT, lease_id], it.part.to_string().as_str())?;
+    let Some(v) = part_json(it) else { return Err(io::Error::from(ErrorKind::InvalidInput)); };
+    let mut text: Vec<u8> = Vec::new();
+    json::write(&v, &mut text);
+    save(folder.as_str(), 2, path.as_str(), text.as_slice())
+}
+
+// ---- The receipts
+
+/// The receipt of a lease, as it was signed. It is given to the renter byte for byte.
+#[unconfined]
+pub fn stored_receipt(data_dir: &str, lease_id: &str) -> io::Result<Option<Vec<u8>>> {
+    let (_, path) = path_in(data_dir, &[RECEIPTS], lease_id)?;
+    store::load_bytes(path.as_str())
+}
+
+/// Keeps a receipt that the key program signed.
+#[unconfined]
+pub fn store_receipt(data_dir: &str, lease_id: &str, signed: &[u8]) -> io::Result<()> {
+    let (folder, path) = path_in(data_dir, &[RECEIPTS], lease_id)?;
+    save(folder.as_str(), 1, path.as_str(), signed)
+}
+
+// ---- What the fund says
+
+#[derive(Drop, Clone)]
+pub struct Fund {
+    pub address: String,
+    pub balance_micro: String,
+    pub grants_left: u64,
+    pub open: bool,
+}
+
+/// Keeps what the fund said at this time by the door's clock.
+#[unconfined]
+pub fn store_fund(data_dir: &str, it: &Fund, now: u64) -> io::Result<()> {
+    let (Some(left), Some(now)) = (number(it.grants_left), number(now)) else { return Err(io::Error::from(ErrorKind::InvalidInput)); };
+    let mut out: Members = Vec::new();
+    add(&mut out, "address", name(it.address.as_str()));
+    add(&mut out, "balanceMicro", name(it.balance_micro.as_str()));
+    add(&mut out, "grantsLeft", left);
+    add(&mut out, "open", Json::Bool(it.open));
+    add(&mut out, "reportedAt", now);
+    let mut text: Vec<u8> = Vec::new();
+    json::write(&Json::Obj(out), &mut text);
+    save(data_dir, 0, path_of(data_dir, FUND).as_str(), text.as_slice())
+}
+
+/// What the fund last said, as the public sees it, or None if there is nothing or it can't be read. It is open only if it said so less than 10 minutes ago, and otherwise has no grants left: so a fund that is silent, or a file that is damaged, lets nobody in.
+#[unconfined]
+pub fn fund_public(data_dir: &str, now: u64) -> Option<Fund> {
+    read_fund(whole::load(path_of(data_dir, FUND).as_str()).ok()??, now)
+}
+
+fn read_fund(v: Json, now: u64) -> Option<Fund> {
+    let Json::Obj(mut from) = v else { return None; };
+    let address = string(&mut from, "address").ok()??;
+    let balance_micro = string(&mut from, "balanceMicro").ok()??;
+    let is_fresh = match count(&mut from, "reportedAt") {
+        Ok(Some(at)) => now.saturating_sub(at) <= STALE_MS,
+        _ => false,
+    };
+    let open = is_fresh && matches!(take(&mut from, "open"), Some(Json::Bool(true)));
+    let left = match count(&mut from, "grantsLeft") {
+        Ok(Some(n)) => n,
+        _ => 0,
+    };
+    Some(Fund { address, balance_micro, grants_left: if open { left } else { 0 }, open })
+}
+
+// ---- Looking
+
+/// How many files are in the folder of the receipts, or how many leases are in that of the output. None if there is no such folder.
+#[unconfined]
+fn look_folder(data_dir: &str, folder: &'static str, what: &str) -> Result<Option<Members>, String> {
+    let entries = match fs::read_dir(path_of(data_dir, folder).as_str()) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(whole::cannot(folder, "reading it failed")),
+    };
+    let mut all: u64 = 0;
+    for entry in entries {
+        if entry.is_err() {
+            return Err(whole::cannot(folder, "reading it failed"));
+        }
+        all = all.saturating_add(1);
+    }
+    Ok(Some(shown(&[(what, all)])))
+}
+
+#[unconfined]
+pub fn look(data_dir: &str) -> Vec<(&'static str, Result<Option<Members>, String>)> {
+    let fund = match whole::load(path_of(data_dir, FUND).as_str()) {
+        Ok(None) => Ok(None),
+        Ok(Some(v)) => match read_fund(v, 0) {
+            Some(it) => Ok(Some(shown(&[("grantsLeft", it.grants_left)]))),
+            None => Err(whole::cannot(FUND, "it is no report, so the fund would count as closed")),
+        },
+        Err(_) => Err(whole::cannot(FUND, "reading it failed, so the fund would count as closed")),
+    };
+    vec![(FUND, fund), (OUTPUT, look_folder(data_dir, OUTPUT, "leases")), (RECEIPTS, look_folder(data_dir, RECEIPTS, "receipts"))]
+}

@@ -1,0 +1,42 @@
+-- What charter-core promises. Read this file and the contracts in src/main.rt: the rest is proof.
+--
+-- All text is a list of ASCII bytes, and every amount is in micro-USDC.
+
+pub mod Tick
+pub mod Ranges
+pub mod Deposit
+pub mod Timeout
+pub mod Grant
+pub mod Pull
+pub mod Payout
+pub mod Sweep
+pub mod Paid
+pub mod Risk
+pub mod Refund
+pub mod Floor
+pub mod Text
+pub mod Calls
+
+pub from Tick use Bounded, decide
+pub from Ranges use MANY, Owned, left, ordered, ordered_after, question
+pub from Ranges use decide as decide_ranges
+pub from Deposit use Gives
+pub from Deposit use decide as decide_deposit
+pub from Deposit use question as deposit_question
+pub from Timeout use Within
+pub from Timeout use decide as decide_timeout
+pub from Grant use Covers, InDayCap, decide_commitment, decide_day_cap
+pub from Pull use Pulls, decide_pull
+pub from Payout use Pays, decide_payout
+pub from Sweep use Sweeps, decide_sweep
+pub from Paid use Credits, decide_paid
+pub from Risk use Counts, at_risk, decide_risk
+pub from Refund use Refunds, decide_refund
+pub from Floor use Shows, asleep_for, decide_floor, ends, lasts, stretch
+pub from Rattle.core.specs.Numbers.Decimal use of_natural
+pub from Text use
+    Fits, IsWritten, field, floor_of, answer, answers, dispatch, granted_text, held_after, kind_of, longer, numbers, read_ask, reply,
+    reply_commitment, reply_day_cap, reply_deposit, reply_floor, reply_paid, reply_payout, reply_pull, reply_ranges, reply_refund,
+    reply_risk, reply_sweep, reply_timeout, unread
+pub from Calls use AllAnswered, Answering, Exits, HasFailed, IsDone, Owes, Prompt, SameInput
+pub from Rattle.std.specs.System.Io use Own, all_calls

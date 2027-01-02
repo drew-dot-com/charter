@@ -94,7 +94,7 @@ const HOME_ENV = {
 test('a host with homes needs the anon paths and advertises its terms', () => {
   const c = loadConfig(HOME_ENV);
   assert.equal(c.maxHomes, 1);
-  assert.deepEqual(c.offer.home, { diskGiB: 2, retentionDays: 7, slots: 1 });
+  assert.deepEqual(c.offer.home, { diskGiB: 2, retentionDays: 7, shortRetentionDays: 1, slots: 1 });
   assert.deepEqual(c.home, {
     dir: '/var/charter/homes',
     network: 'charter-home',
@@ -188,6 +188,11 @@ test('CHARTER_HOME_ROOT turns root homes on, only under gVisor, and the offer sa
   assert.throws(() => loadConfig({ ...HOME_ENV, CHARTER_RUNTIME: 'runc', CHARTER_HOME_ROOT: '1' }), /CHARTER_HOME_ROOT/);
 });
 
+test('charter-rattle-home alone also needs CHARTER_MAX_HOMES', () => {
+  assert.throws(() => loadConfig({ ...ENV, CHARTER_ALLOW_IMAGES: 'charter-job-python,charter-rattle-home' }), /charter-rattle-home.*CHARTER_MAX_HOMES/);
+  assert.deepEqual(loadConfig({ ...HOME_ENV, CHARTER_ALLOW_IMAGES: 'charter-rattle-home', CHARTER_RATTLE: 'run' }).offer.rattle, ['run']);
+});
+
 test('charter-hermes alone also needs CHARTER_MAX_HOMES', () => {
   assert.throws(() => loadConfig({ ...ENV, CHARTER_ALLOW_IMAGES: 'charter-job-fetch,charter-hermes' }), /CHARTER_MAX_HOMES/);
   const c = loadConfig({ ...HOME_ENV, CHARTER_ALLOW_IMAGES: 'charter-home,charter-hermes' });
@@ -214,7 +219,9 @@ test('deploy/host/env.example loads as it stands once its placeholders are fille
   assert.ok(c.offer.tickPrice <= 20_000n, 'priced within the probe cap');
   const named = new Set([...text.matchAll(/^#? ?([A-Z][A-Z0-9_]+)=/gm)].map((m) => m[1]!));
   const src = readFileSync(new URL('./config.ts', import.meta.url), 'utf8');
-  for (const n of named) assert.ok(src.includes(`'${n}'`) || src.includes(`.${n}`), `${n} is read by loadConfig`);
+  // CHARTER_CORE_PAID is read by paidCore (src/host/paid-rule.ts), through its rule's setting.
+  const { PAID } = await import('./paid-rule.js');
+  for (const n of named) assert.ok(src.includes(`'${n}'`) || src.includes(`.${n}`) || n === PAID.setting, `${n} is read by loadConfig`);
   for (const gone of ['CHARTER_RELAY_URL', 'TOON_PASSPHRASE_FILE', 'CHARTER_ILP_BASE', 'CHARTER_SEAL_KEY', 'CHARTER_HOST_PUBKEY']) assert.ok(!named.has(gone), gone);
 });
 
@@ -229,12 +236,14 @@ test('CHARTER_HOME_WEB_DOMAIN gives homes a web name: the offer says home.http a
   assert.equal(c.home?.webDomain, 'homes.example.net');
   assert.equal(c.home?.webListenPort, 7402);
   assert.equal(c.offer.home?.http, true);
+  assert.equal(c.offer.home?.staticWeb, true, 'this host can serve a home\'s files itself');
 });
 
 test('without CHARTER_HOME_WEB_DOMAIN homes have no web name and the offer does not say http', () => {
   const c = loadConfig({ ...HOME_ENV, CHARTER_HOME_PUBLIC_HOST: '37.27.86.235', CHARTER_ANON_HS_DIR: '', CHARTER_ANON_PIDFILE: '' });
   assert.equal(c.home?.webDomain, undefined);
   assert.equal(c.offer.home && 'http' in c.offer.home, false);
+  assert.equal(c.offer.home && 'staticWeb' in c.offer.home, false);
 });
 
 test('CHARTER_HOME_WEB_DOMAIN must be a plain DNS name, and needs a public host', () => {
@@ -243,4 +252,36 @@ test('CHARTER_HOME_WEB_DOMAIN must be a plain DNS name, and needs a public host'
     assert.throws(() => loadConfig({ ...base, CHARTER_HOME_WEB_DOMAIN: bad }), /CHARTER_HOME_WEB_DOMAIN/, bad);
   }
   assert.throws(() => loadConfig({ ...HOME_ENV, CHARTER_HOME_WEB_DOMAIN: 'homes.example.net' }), /CHARTER_HOME_PUBLIC_HOST/);
+});
+
+test('CHARTER_HOME_SLEEP_MAX: sleep is off unless set, and the offer says it only then', () => {
+  const env = { ...ENV, CHARTER_ALLOW_IMAGES: 'charter-home', CHARTER_MAX_HOMES: '1', CHARTER_HOME_PUBLIC_HOST: '37.27.86.235' };
+  assert.equal(loadConfig(env).maxSleepers, 0);
+  assert.equal('sleep' in loadConfig(env).offer.home!, false);
+  const on = loadConfig({ ...env, CHARTER_HOME_SLEEP_MAX: '4' });
+  assert.equal(on.maxSleepers, 4);
+  assert.deepEqual(on.offer.home!.sleep, { hoursPerPaidHour: 12, places: 4 });
+  assert.throws(() => loadConfig({ ...env, CHARTER_HOME_SLEEP_MAX: 'yes' }), /CHARTER_HOME_SLEEP_MAX/);
+  assert.equal(loadConfig({ ...ENV, CHARTER_HOME_SLEEP_MAX: '4' }).maxSleepers, 0, 'no homes, no sleep');
+});
+
+test('CHARTER_RATTLE: prove goes with the job image and 16 GiB, run goes with homes, and the offer says so', () => {
+  const prove = { ...ENV, CHARTER_ALLOW_IMAGES: 'charter-job-python,charter-job-rattle', CHARTER_RATTLE: 'prove', CHARTER_MEMORY_MIB: '16384' };
+  assert.deepEqual(loadConfig(prove).offer.rattle, ['prove']);
+  assert.equal('rattle' in loadConfig(ENV).offer, false);
+  assert.deepEqual(loadConfig({ ...prove, CHARTER_MEMORY_MIB: '4096' }).offer.rattle, ['prove']);
+  assert.throws(() => loadConfig({ ...prove, CHARTER_MEMORY_MIB: '4095' }), /4096/);
+  assert.throws(() => loadConfig({ ...prove, CHARTER_JOB_MEMORY_MIB: '2048' }), /CHARTER_JOB_MEMORY_MIB/);
+  assert.throws(() => loadConfig({ ...prove, CHARTER_ALLOW_IMAGES: 'charter-job-python' }), /go together/);
+  assert.throws(() => loadConfig({ ...prove, CHARTER_RATTLE: '' }), /go together/);
+  assert.throws(() => loadConfig({ ...ENV, CHARTER_RATTLE: 'run' }), /CHARTER_MAX_HOMES/);
+  assert.throws(() => loadConfig({ ...ENV, CHARTER_RATTLE: 'verified' }), /run, prove or both/);
+});
+
+test('jobs may get another size than homes, and the offer says so only when it differs', () => {
+  const sized = loadConfig({ ...HOME_ENV, CHARTER_CPU: '8', CHARTER_MEMORY_MIB: '16384', CHARTER_JOB_CPU: '4', CHARTER_JOB_MEMORY_MIB: '4096' }).offer;
+  assert.deepEqual([sized.cpu, sized.memoryMiB, sized.job], [8, 16384, { cpu: 4, memoryMiB: 4096 }]);
+  assert.deepEqual(loadConfig({ ...HOME_ENV, CHARTER_MEMORY_MIB: '2048', CHARTER_JOB_MEMORY_MIB: '1024' }).offer.job, { cpu: 1, memoryMiB: 1024 });
+  assert.equal('job' in loadConfig(HOME_ENV).offer, false);
+  assert.throws(() => loadConfig({ ...HOME_ENV, CHARTER_JOB_CPU: '0' }), /CHARTER_JOB_CPU/);
 });

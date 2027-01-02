@@ -27,7 +27,7 @@ charter-x402 status           # state, paidThrough, minutes left, the SSH addres
 
 Under 20 minutes left means a payment is late. Tell your operator now, with the wallet address from
 `charter-x402 address` and the last lines of `~/.charter/renew.log`. When the paid time ends the box
-stops. The disk is kept 7 days; opening again with the same SSH keys brings the same disk back.
+stops. The disk is kept 7 days once the home has paid 24 hours in all, 1 day before that; opening again with the same SSH keys brings the same disk back.
 
 ## Keeping the rent paid
 

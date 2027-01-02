@@ -1,0 +1,60 @@
+//! `charter-door look <data folder>`: reads each record of the door as the door would at its start, and says what it found as one line of JSON. It is for a copy of the live records before the door is
+//! switched, so it prints counts and sums, and **no address, id or text of a record**. Of one that is wrong it says the file, the number of the record or line, and the name of the member. It writes nothing
+//! and makes no folder.
+//!
+//!     {"door-ledger.json":{"leases":"149",..},"hosts.json":{"wrong":"record 3 has a wrong or missing url"},"hosts.json.drops":null,..}
+//!
+//! `note` is there when the sums of a file are of the day after today by this clock. Those of a day further ahead are `wrong`: the door would start, and begin them anew. `null` is a file that is not there. The lines in `passedOver` are those that the door does not read, by number: a torn last line is the usual one. No contract speaks of any of this.
+
+use std::fs;
+
+use crate::base::json::{self, Json};
+use crate::base::members::{Members, add};
+use crate::ledger;
+use crate::registry;
+use crate::reqlog::now;
+use crate::stores::{allowances, bounties, codes, grants, papers, referrals, shared};
+
+/// The line, and whether the door would start with these records.
+#[unconfined]
+pub fn look(data_dir: &str) -> (Vec<u8>, bool) {
+    if !fs::metadata(data_dir).map(|it| it.is_dir()).unwrap_or(false) {
+        return (b"{\"wrong\":\"there is no such folder\"}\n".to_vec(), false);
+    }
+    let mut all = ledger::look(data_dir, now());
+    for it in registry::look(data_dir) {
+        all.push(it);
+    }
+    for it in [
+        (referrals::REFERRALS, referrals::look(data_dir)),
+        (grants::GRANTS.file, grants::look(data_dir)),
+        (allowances::ALLOWANCES.file, allowances::look(data_dir)),
+        (bounties::CLAIMS.file, bounties::look(data_dir)),
+        (shared::RESIDENTS, shared::look_residents(data_dir)),
+        (shared::WEB_BLOCKS, shared::look_blocks(data_dir)),
+        (codes::OPTIN_CODES, codes::look(data_dir)),
+    ] {
+        all.push(it);
+    }
+    for it in papers::look(data_dir) {
+        all.push(it);
+    }
+    let mut out: Members = Vec::new();
+    let mut is_good = true;
+    for (name, it) in all {
+        add(&mut out, name, match it {
+            Ok(Some(found)) => Json::Obj(found),
+            Ok(None) => Json::Null,
+            Err(why) => {
+                is_good = false;
+                let mut wrong: Members = Vec::new();
+                add(&mut wrong, "wrong", Json::Str(why));
+                Json::Obj(wrong)
+            }
+        });
+    }
+    let mut text: Vec<u8> = Vec::new();
+    json::write(&Json::Obj(out), &mut text);
+    text.push(b'\n');
+    (text, is_good)
+}

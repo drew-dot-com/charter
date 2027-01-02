@@ -1,0 +1,66 @@
+//! How many requests may wait at once for one name, such as a host, and for all names together. So a host that says nothing does not take the places of the others (api.rt). No contract speaks of any of this: src/rattle-door/waits.test.ts tests it.
+//!
+//! **Whatever waits for a host on a free route has a place of one of the kinds below**, for as long as it waits. A new kind has to go into `for_hosts`, from which api.rt has the number of the free places.
+
+use std::sync::Mutex;
+
+/// Sleeps and wakes, in all and for one host.
+pub const SLEEPS: (usize, usize) = (16, 4);
+/// Reads of a lease and parts of an output, also for what a home declares or for its listing. Two hosts that say nothing leave some.
+pub const READS: (usize, usize) = (20, 8);
+/// Homes that are listed, whose cards are read.
+pub const CARDS: (usize, usize) = (4, 2);
+/// Outputs that are fetched for the receipt of a job.
+pub const OUTPUTS: (usize, usize) = (8, 4);
+/// Those who only read the offers and wait for a new list. Who opens or rents waits in a place of its own (ticks.rt).
+pub const OFFERS: usize = 6;
+/// Hosts that register.
+pub const REGISTERS: usize = 2;
+/// All that may wait for hosts at once on the free routes.
+pub fn for_hosts() -> usize {
+    let mut all: usize = 0;
+    for most in [SLEEPS.0, READS.0, CARDS.0, OUTPUTS.0, OFFERS, REGISTERS] {
+        all = all.saturating_add(most);
+    }
+    all
+}
+
+#[derive(Drop)]
+pub struct Seats {
+    most_of_one: usize,
+    most: usize,
+    /// The names of those that wait, each as often as it has one that does.
+    taken: Mutex<Vec<String>>,
+}
+
+/// Held for as long as one waits.
+pub struct Seat<'a> {
+    seats: &'a Seats,
+    name: String,
+}
+
+impl Seats {
+    pub fn new(most: usize, most_of_one: usize) -> Seats {
+        Seats { most_of_one, most, taken: Mutex::new(Vec::new()) }
+    }
+
+    /// None if as many wait already.
+    #[unconfined]
+    pub fn take(&self, name: &str) -> Option<Seat<'_>> {
+        let mut taken = self.taken.lock();
+        if taken.len() >= self.most || taken.iter().filter(|it| it.as_str() == name).count() >= self.most_of_one {
+            return None;
+        }
+        taken.push(name.to_string());
+        Some(Seat { seats: self, name: name.to_string() })
+    }
+}
+
+impl Drop for Seat<'_> {
+    fn drop(&mut self) {
+        let mut taken = self.seats.taken.lock();
+        if let Some(at) = taken.iter().position(|it| it.as_str() == self.name.as_str()) {
+            let _ = taken.swap_remove(at);
+        }
+    }
+}

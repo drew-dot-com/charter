@@ -1,0 +1,193 @@
+-- What the loops of src/ keep true.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Base ⦃this_target : ThisTarget⦄ where
+
+from Rattle.job.crate.given use
+    base-http-body-length_of-given, base-http-body-number-given, base-http-body-size-given,
+    base-http-body-impl-Chunks-add-given, base-http-head-is_called-given,
+    base-http-head-is_target-given, base-http-head-is_text-given, base-http-head-is_token-given,
+    base-http-head-line-given, base-http-head-write_headers-given,
+    base-http-socket-take_chunks-given,
+    base-json-array-given, base-json-get-given, base-json-object-given, base-json-is_number-given, base-json-run-given,
+    base-json-skip-given, base-json-string-given, base-json-write_items-given, base-json-write_members-given,
+    base-json-write_string-given,
+    base-lines-parse-given, base-lines-run-given, base-lines-split-given,
+    base-secp256k1-combine-given, base-secp256k1-power-given
+from Rattle.job.crate.proofs.Base.Values use ItemsFit, ItemsLeft, MembersFit, MembersLeft, Settles
+from Rattle.core.specs.Numbers.Decimal use AreDigits
+from Rattle.job.specs.Base.Http use
+    AreFine, Clean, Fits, IsName, codings, found, header_lines, is_called, joined, lengths
+from Rattle.job.specs.Base.Json use
+    escapes, later_items, later_members, members, steps, written_items, written_members
+from Rattle.job.specs.Base.Lines use
+    AreLines, AreRecords, held, joined as joined_lines, run as run_of_line, texts
+from Rattle.job.specs.Base.Reading use IsText, closed, run, skip
+from Rattle.job.types use
+    Start, base-json-Json as Json, base-json-Json-Obj-pair-list as Members, base-json-Json-list as Items,
+    base-json-Json-Obj-pair-list-back as back_members, base-json-Json-list-back as back_items
+from RattleGenerated.Prelude use List, None, cond, length, ℕ, ◌+◌, ◌++◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+
+abbrev pub base-json-get {𝓁} : base-json-get-given {𝓁, _}
+base-json-get = record {
+  loop-name = λ now. Settles now.args.key.now now.found (back_members now.name-iterator) (members now.args.v.now);
+}
+
+abbrev pub base-json-skip {𝓁} : base-json-skip-given {𝓁, _}
+base-json-skip = record {
+  loop-rest = λ now. skip now.rest.now ≡ skip now.args.text.now;
+}
+
+abbrev pub base-json-run {𝓁} : base-json-run-given {𝓁, _}
+base-json-run = record {
+  loop-byte = λ now. (now.n + run now.byte-iterator ≡ run now.args.text.now)
+      × (now.n + length now.byte-iterator ≡ length now.args.text.now);
+}
+
+abbrev pub base-json-is_number {𝓁} : base-json-is_number-given {𝓁, _}
+base-json-is_number = record {
+  loop-byte = λ now. steps now.place now.byte-iterator ≡ steps Start now.args.text.now;
+}
+
+-- What is still to come of the string that the text began with.
+abbrev pub base-json-string {𝓁} : base-json-string-given {𝓁, _}
+base-json-string = record {
+  each = λ now. (all tail : List ℕ) → IsText all → now.args.text.now ≡ closed all ++ tail
+      → (left : List ℕ) × (all ≡ now.bytes ++ left) × (now.rest.now ≡ closed left ++ tail);
+}
+
+-- What was read fits, and what the text began with has at least one item more.
+abbrev pub base-json-array {𝓁} : base-json-array-given {𝓁, _}
+base-json-array = record {
+  each = λ now. ItemsFit (now.args.outer + 1) (back_items now.items)
+      × ((all : Items) (tail : List ℕ) → ItemsFit (now.args.outer + 1) all → now.args.text.now
+          ≡ written_items all ++ 93 ∷ tail
+          → ItemsLeft (now.args.outer + 1) all now.items now.rest.now tail);
+}
+
+abbrev pub base-json-object {𝓁} : base-json-object-given {𝓁, _}
+base-json-object = record {
+  each = λ now. MembersFit (now.args.outer + 1) (back_members now.members)
+      × ((all : Members) (tail : List ℕ) → MembersFit (now.args.outer + 1) all
+          → now.args.text.now ≡ written_members all ++ 125 ∷ tail
+          → MembersLeft (now.args.outer + 1) all now.members now.rest.now tail);
+}
+
+abbrev pub base-json-write_string {𝓁} : base-json-write_string-given {𝓁, _}
+base-json-write_string = record {
+  loop-byte = λ now. now.out.old ++ escapes now.byte-iterator ≡ now.args.out.old ++ 34 ∷ escapes now.args.text.now;
+}
+
+abbrev pub base-json-write_items {𝓁} : base-json-write_items-given {𝓁, _}
+base-json-write_items = record {
+  loop-item = λ now.
+      now.out.old ++ cond now.later (later_items (back_items now.item-iterator))
+          (written_items (back_items now.item-iterator))
+      ≡ now.args.out.old ++ written_items (back_items now.args.items.now);
+}
+
+abbrev pub base-json-write_members {𝓁} : base-json-write_members-given {𝓁, _}
+base-json-write_members = record {
+  loop-key = λ now.
+      now.out.old
+        ++ cond now.later (later_members (back_members now.key-iterator))
+            (written_members (back_members now.key-iterator))
+      ≡ now.args.out.old ++ written_members (back_members now.args.members.now);
+}
+
+-- ---- http
+
+abbrev pub base-http-head-line {𝓁} : base-http-head-line-given {𝓁, _}
+base-http-head-line = record {
+  loop-i = λ now. now.i ≤ length now.args.text.now;
+}
+
+abbrev pub base-http-head-is_token {𝓁} : base-http-head-is_token-given {𝓁, _}
+base-http-head-is_token = record {
+  loop-byte = λ now. IsName now.byte-iterator → IsName now.args.text.now;
+}
+
+abbrev pub base-http-head-is_target {𝓁} : base-http-head-is_target-given {𝓁, _}
+base-http-head-is_target = record {
+  loop-byte = λ now. Clean now.byte-iterator → Clean now.args.text.now;
+}
+
+abbrev pub base-http-head-is_text {𝓁} : base-http-head-is_text-given {𝓁, _}
+base-http-head-is_text = record {
+  loop-byte = λ now. Clean now.byte-iterator → Clean now.args.text.now;
+}
+
+abbrev pub base-http-head-is_called {𝓁} : base-http-head-is_called-given {𝓁, _}
+base-http-head-is_called = record {
+  loop-left = λ now. is_called now.left.now now.wanted.now ≡ is_called now.args.name.now now.args.key.now;
+}
+
+-- What was written, joined to what the headers left will give, is the whole; and if those are fine, all are.
+abbrev pub base-http-head-write_headers {𝓁} : base-http-head-write_headers-given {𝓁, _}
+base-http-head-write_headers = record {
+  loop-name = λ now.
+      (now.out ++ joined (header_lines now.name-iterator)
+        ≡ now.args.out ++ 13 ∷ 10 ∷ joined (header_lines now.args.headers.now))
+      × (AreFine now.name-iterator → AreFine now.args.headers.now);
+}
+
+abbrev pub base-http-body-length_of {𝓁} : base-http-body-length_of-given {𝓁, _}
+base-http-body-length_of = record {
+  loop-name = λ now.
+      (found now.fixed ++ lengths now.name-iterator ≡ lengths now.args.headers.now)
+      × (found now.coding ++ codings now.name-iterator ≡ codings now.args.headers.now)
+      × ((now.fixed ≡ None) ⊎ (now.coding ≡ None));
+}
+
+abbrev pub base-http-body-number {𝓁} : base-http-body-number-given {𝓁, _}
+base-http-body-number = record {
+  loop-byte = λ now. AreDigits now.byte-iterator → AreDigits now.args.text.now;
+}
+
+abbrev pub base-http-body-impl-Chunks-add {𝓁} : base-http-body-impl-Chunks-add-given {𝓁, _}
+base-http-body-impl-Chunks-add = record {
+  each = λ now. Fits now.args.self.old.limit now.self.old × (length now.rest.now ≤ length now.args.bytes.now);
+}
+
+abbrev pub base-http-body-size {𝓁} : base-http-body-size-given {𝓁, _}
+base-http-body-size = record {
+  each = λ now. (now.n ≤ now.most) × (now.most ≤ now.args.room) × (now.most ≤ 4294967295) × (now.digits ≤ 8)
+      × (length now.args.text.now ≡ length now.rest.now + now.digits);
+}
+
+abbrev pub base-http-socket-take_chunks {𝓁} : base-http-socket-take_chunks-given {𝓁, _}
+base-http-socket-take_chunks = record { loop-chunks = λ now. Fits now.args.limit now.chunks; }
+
+-- ---- lines
+
+abbrev pub base-lines-run {𝓁} : base-lines-run-given {𝓁, _}
+base-lines-run = record {
+  loop-byte = λ now. (now.n + run_of_line now.byte-iterator ≡ run_of_line now.args.text.now)
+      × (now.n + length now.byte-iterator ≡ length now.args.text.now);
+}
+
+-- The lines that were found, joined, and what is left are the whole text.
+abbrev pub base-lines-split {𝓁} : base-lines-split-given {𝓁, _}
+base-lines-split = record {
+  each = λ now. (now.args.text.now ≡ joined_lines (held now.found) ++ now.rest.now) × AreLines (held now.found);
+}
+
+-- If the text was written of records, those that were read, joined to those of the lines left, are all, and none is lost.
+abbrev pub base-lines-parse {𝓁} : base-lines-parse-given {𝓁, _}
+base-lines-parse = record {
+  loop-line = λ now. (all : List Json) → AreRecords all → now.args.text.now ≡ joined_lines (texts all)
+      → (left : List Json) × (all ≡ now.records ++ left) × AreRecords left × (held now.line-iterator ≡ texts left)
+        × (now.lost ≡ 0);
+}
+
+-- ---- secp256k1
+
+abbrev pub base-secp256k1-combine {𝓁} : base-secp256k1-combine-given {𝓁, _}
+base-secp256k1-combine = record {
+  loop-i = λ now. now.i ≤ 256;
+}
+
+abbrev pub base-secp256k1-power {𝓁} : base-secp256k1-power-given {𝓁, _}
+base-secp256k1-power = record {
+  loop-i = λ now. now.i ≤ 256;
+}

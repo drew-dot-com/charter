@@ -20,10 +20,10 @@ const HOME = homeIdOf(NKEY);
 const LEASE = 'c'.repeat(32);
 const PAGE = 'https://charterhome.dev/allow';
 
-async function start(over: { noBiller?: boolean; noAllowances?: boolean; paid?: boolean } = {}) {
+async function start(over: { noBiller?: boolean; noAllowances?: boolean; paid?: boolean; host?: boolean; maxBytes?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'allow-'));
   const clock = { t: 1_000_000 };
-  const allowances = new AllowanceStore(join(dir, 'allowances.jsonl'), () => clock.t);
+  const allowances = new AllowanceStore(join(dir, 'allowances.jsonl'), () => clock.t, over.maxBytes);
   const ledger = new DoorLedger(join(dir, 'ledger.json'));
   const registry = listedRegistry(dir);
   if (over.paid !== false) {
@@ -34,7 +34,9 @@ async function start(over: { noBiller?: boolean; noAllowances?: boolean; paid?: 
   const grants = new GrantStore(join(dir, 'grants.jsonl'), () => clock.t);
   const server = doorApp({
     offers: async () => [OFFER],
-    api: () => { throw new Error('no host'); },
+    api: over.host
+      ? () => ({ spent: () => 0n, status: async (id: string) => ({ id, offerId: OFFER.id, job: { image: 'charter-home', args: {} }, state: 'running', createdAt: 5, paidIntervals: 1, paidThrough: clock.t + 3_600_000 }) }) as never
+      : () => { throw new Error('no host'); },
     registry,
     ledger,
     x402: 'free-for-tests',
@@ -159,6 +161,27 @@ test('a waiting allowance does not block a fresh link; an approved one does, wit
     const text = await r.text();
     assert.deepEqual(JSON.parse(text), { error: 'already_live' });
     assert.ok(!text.includes(owner.allowanceId));
+  } finally {
+    s.close();
+  }
+});
+
+test('a new allowance request waits while the log is full: 503 full, nothing stored; those on record go on', async () => {
+  const s = await start({ maxBytes: 1 });
+  try {
+    const first = await made(s);
+    const r = await s.create();
+    assert.equal(r.status, 503);
+    assert.deepEqual(await r.json(), { error: 'full' });
+    assert.equal(s.allowances.all().length, 1);
+    const owner = { 'x-allowance-token': first.ownerToken };
+    assert.equal((await s.call('GET', `/v1/allowances/${first.allowanceId}`, undefined, owner)).status, 200);
+    assert.equal((await s.call('POST', `/v1/allowances/${first.allowanceId}/permission`, permission())).status, 200);
+    assert.equal((await s.bill('POST', `/v1/biller/allowances/${first.allowanceId}`, { state: 'active', hoursPaid: 1 })).status, 200);
+    // The answers that come before it are the same as ever.
+    assert.equal((await s.create()).status, 409);
+    assert.equal((await s.create({ sshKeys: [KEY2] })).status, 404);
+    assert.equal((await s.call('POST', `/v1/allowances/${first.allowanceId}/stop`, {}, owner)).status, 200);
   } finally {
     s.close();
   }
@@ -368,6 +391,9 @@ test('GET /v1/biller/homes/:homeId reports newest lease, its offer, host and liv
   const g = s.grants.add({ name: 'Ada', pitch: 'p', sshKeys: NKEY, image: 'charter-home' } as never, 't');
   s.grants.update(g.grantId, { state: 'approved_waiting' });
   j = (await (await s.bill('GET', url)).json()) as Record<string, unknown>;
+  assert.equal(j.grantLive, false, 'a grant waiting for a place pays nothing, so the allowance goes on paying');
+  s.grants.update(g.grantId, { state: 'active' });
+  j = (await (await s.bill('GET', url)).json()) as Record<string, unknown>;
   assert.equal(j.grantLive, true);
   const none = (await (await s.bill('GET', `/v1/biller/homes/${homeIdOf(normalizeSshKeys([KEY2])!)}`)).json()) as Record<string, unknown>;
   assert.deepEqual(none, { leaseId: null, offerId: null, hostKnown: false, grantLive: false });
@@ -507,6 +533,20 @@ test('keepHome is not blocked by, and never hands out, a waiting allowance someo
   }
 });
 
+test('keepHome is still offered while the allowance log is full', async () => {
+  const s = await start({ maxBytes: 1 });
+  try {
+    await made(s);
+    assert.equal(s.allowances.isFull(), true);
+    const g = await activeGrant(s, 700);
+    const k = (await owner(s, g.grantId)).keepHome!;
+    assert.equal((await owner(s, g.grantId)).keepHome!.allowanceId, k.allowanceId, 'one link, however often it is read');
+    assert.equal((await s.call('POST', `/v1/allowances/${k.allowanceId}/permission`, permission())).status, 200);
+  } finally {
+    s.close();
+  }
+});
+
 test('the public grant view never has keepHome', async () => {
   const s = await start();
   const g = await activeGrant(s, 700);
@@ -554,4 +594,33 @@ test('GET /v1/allowances/:id expires a stale waiting allowance instead of offeri
   assert.equal(((await own.json()) as { state: string }).state, 'expired');
   assert.equal(s.allowances.get(j.allowanceId)!.state, 'expired');
   s.close();
+});
+
+test('GET /v1/leases/:id names the allowance or grant that pays it, so the home\'s renew stands aside', async () => {
+  const s = await start({ host: true });
+  try {
+    const paidBy = async () => ((await (await s.call('GET', `/v1/leases/${LEASE}`)).json()) as { paidBy?: string }).paidBy;
+    assert.equal(await paidBy(), undefined, 'no allowance, no grant');
+    const a = await made(s);
+    assert.equal(await paidBy(), undefined, 'a waiting allowance pays nothing yet');
+    s.allowances.update(a.allowanceId, { state: 'approved' });
+    assert.equal(await paidBy(), 'allowance');
+    s.allowances.update(a.allowanceId, { state: 'active' });
+    assert.equal(await paidBy(), 'allowance');
+    // Short of money: it may stop paying, so the home may pay itself.
+    s.allowances.update(a.allowanceId, { state: 'short' });
+    assert.equal(await paidBy(), undefined);
+    s.allowances.update(a.allowanceId, { state: 'stopping' });
+    s.allowances.update(a.allowanceId, { state: 'ended', endReason: 'cancelled' });
+    assert.equal(await paidBy(), undefined);
+    const g = s.grants.add({ name: 'Ada', pitch: 'p', sshKeys: NKEY, image: 'charter-home' } as never, 'tok');
+    s.grants.update(g.grantId, { state: 'approved_waiting' });
+    assert.equal(await paidBy(), undefined, 'a grant waiting for a place pays nothing: renew must go on');
+    s.grants.update(g.grantId, { state: 'active', paidHours: 1, leaseId: LEASE });
+    assert.equal(await paidBy(), 'grant');
+    s.grants.update(g.grantId, { state: 'completed' });
+    assert.equal(await paidBy(), undefined);
+  } finally {
+    s.close();
+  }
 });

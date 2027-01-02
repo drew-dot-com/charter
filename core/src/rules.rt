@@ -1,0 +1,37 @@
+//! The kinds of question, a module each. The first number of a line says which.
+
+/// Kind 1: what the door may sign for one tick.
+pub mod tick;
+
+/// Kind 2: whether one more voucher keeps a tick at one price over all of a host's channels.
+pub mod ranges;
+
+/// Kind 3: how much the door deposits into a host's channel.
+pub mod deposit;
+
+/// Kind 4: deposits lost to timeouts stay inside the day's cap.
+pub mod timeout;
+
+/// Kinds 5 and 6: the grant fund's day cap, and whether its balance covers a new grant.
+pub mod grant;
+
+/// Kind 7: how much the allowance biller pulls from a person's spend permission.
+pub mod pull;
+
+/// Kind 8: what one referral payout may send.
+pub mod payout;
+
+/// Kind 9: the daily sweep to the operator's address.
+pub mod sweep;
+
+/// Kind 10: paid time, asked by a host before it credits a paid tick.
+pub mod paid;
+
+/// Kind 11: what the door has at risk in its hosts' channels, which kind 3 is sent.
+pub mod risk;
+
+/// Kind 12: an ended allowance's credit, sent back to the person.
+pub mod refund;
+
+/// Kind 13: the paid time a payer is shown, never before what the paid ticks bought.
+pub mod floor;

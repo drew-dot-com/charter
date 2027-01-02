@@ -1,0 +1,75 @@
+# The way out for services that speak plain HTTP only (rattle/base/src/http/client.rt): each site takes HTTP on a port of
+# 127.0.0.1 and passes it on to one address over HTTPS, with the certificate checked. charter-egress.service runs it, beside the Rattle host.
+#
+#   CHARTER_EGRESS_DOOR                 the door, https://charterhome.dev unless it is set
+#   CHARTER_EGRESS_FACILITATOR          the facilitator, https://facilitator.payai.network unless it is set
+#   CHARTER_EGRESS_RPC                  the RPC's host and port, such as rpc.example:443. No default
+#   CHARTER_EGRESS_RPC_PATH             the RPC's path, with its key, such as /v2/key. No default. Only letters, digits and . _ ~ / -
+#   CHARTER_EGRESS_DOOR_PORT, CHARTER_EGRESS_FACILITATOR_PORT, CHARTER_EGRESS_RPC_PORT     3781, 3782 and 3783
+#
+# Both parts of the RPC's address are secret, as either can hold the key. They are read when a call comes ({env.X}), and not
+# when this file is read ({$X}): then they are in no configuration, and in no error about one. Without them, or with a
+# path that has anything else in it, such as a query, each call to the RPC gets a 502 and goes nowhere.
+#
+# A certificate has to come from an authority that the machine trusts. Go, and so Caddy, takes that list from the file that
+# SSL_CERT_FILE names if it is set, which is how a test brings its own. There is no setting that leaves the check out.
+{
+	admin off
+	auto_https off
+	# Or Caddy writes what it runs to a file.
+	persist_config off
+	# There is no access log, since paths hold secrets. But Caddy also logs a call that failed, with the path that it came with
+	# and the address that it was for, so nothing of `http` is logged. Whoever made the call sees a 502.
+	log default {
+		exclude http
+	}
+}
+
+# Where a call goes: over HTTPS, as the caller wrote it, and once.
+(upstream) {
+	# The upstream's own name, without a port.
+	header_up Host {http.reverse_proxy.upstream.host}
+	header_up -X-Forwarded-*
+	header_up -Via
+	transport http {
+		tls
+		# A connection for each call: Go sends some calls again if a connection that it kept turns out to be closed.
+		keepalive off
+		versions 1.1
+		# Else HTTPS_PROXY would send it to a proxy, which would see the address.
+		network_proxy none
+		# Else Go asks for gzip and unpacks it.
+		compression off
+	}
+}
+
+http://:{$CHARTER_EGRESS_DOOR_PORT:3781} {
+	bind 127.0.0.1
+	reverse_proxy {$CHARTER_EGRESS_DOOR:https://charterhome.dev} {
+		import upstream
+	}
+}
+
+http://:{$CHARTER_EGRESS_FACILITATOR_PORT:3782} {
+	bind 127.0.0.1
+	reverse_proxy {$CHARTER_EGRESS_FACILITATOR:https://facilitator.payai.network} {
+		import upstream
+	}
+}
+
+http://:{$CHARTER_EGRESS_RPC_PORT:3783} {
+	bind 127.0.0.1
+	# Caddy would drop a query here, and write some characters in another way, so a key could go missing in silence. An
+	# expression sees the path as it is set, where `vars_regexp` first puts something in the place of each `{..}`.
+	@path expression `{env.CHARTER_EGRESS_RPC_PATH}.matches("^/[A-Za-z0-9._~/-]*$")`
+	handle @path {
+		# In the place of all that the caller wrote. The `?` drops the caller's own query, which would be sent on without it.
+		rewrite * {env.CHARTER_EGRESS_RPC_PATH}?
+		reverse_proxy {env.CHARTER_EGRESS_RPC} {
+			import upstream
+		}
+	}
+	handle {
+		respond 502
+	}
+}

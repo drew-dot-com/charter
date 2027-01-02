@@ -4,7 +4,8 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { addSecrets, bootState, LOW_ETH_WEI, parseArgs, readResolutions, readStops, resolveRefundCommand, runOnce, statusReport, stopCommand } from './main.js';
+import { FAKE_CORE, nodeProgram } from '../door/test-core.js';
+import { addSecrets, bootState, allowCore, LOW_ETH_WEI, parseArgs, readResolutions, readStops, resolveRefundCommand, runOnce, statusReport, stopCommand } from './main.js';
 import { emptyState, loadState, saveState, type AllowEntry } from './state.js';
 import type { BillerDeps } from './biller.js';
 
@@ -220,4 +221,45 @@ test('parseArgs and status', () => {
   assert.equal(r.entries[0].refundInFlight.micro, '5');
   assert.equal(r.healthAt, T0);
   assert.equal(existsSync(join(d, 'state.json')), true);
+});
+
+// ---- charter-core (CHARTER_CORE_PULL)
+
+/** A program from before kind 7: it answers kinds 1 to 6. */
+const BEFORE_PULL = FAKE_CORE.replace("if (l.startsWith('7 '))", 'if (false)');
+
+test('a setting that is on ahead of the binary stops the process; in shadow the biller starts, and the watched file says so', async () => {
+  for (const [program, why] of [[{ ...nodeProgram(BEFORE_PULL), answerMs: 10_000, waitMs: 10_000 }, 'CHARTER_CORE_PULL needs a newer charter-core'], [{ program: '/no/such/charter-core', args: [], waitMs: 200 }, 'CHARTER_CORE_PULL: charter-core did not start']] as const) {
+    const o = { ...program, log: () => undefined, args: [...program.args] };
+    await assert.rejects(allowCore({ CHARTER_CORE_PULL: 'on' }, dir(), o), new RegExp(`^Error: ${why}$`));
+    const d = dir();
+    const core = await allowCore({ CHARTER_CORE_PULL: 'shadow' }, d, o);
+    assert.ok(core);
+    assert.ok(readFileSync(join(d, 'core-differs.json'), 'utf8').includes(why));
+    core.stop();
+  }
+  await assert.rejects(allowCore({ CHARTER_CORE_PULL: 'yes' }, dir()), /CHARTER_CORE_PULL must be off, shadow or on/);
+  // The grant fund's setting is not the biller's.
+  assert.equal(await allowCore({ CHARTER_CORE_GRANT: 'on' }, dir()), undefined);
+  const core = await allowCore({ CHARTER_CORE_PULL: 'on' }, dir(), { ...nodeProgram(FAKE_CORE), answerMs: 10_000, waitMs: 10_000 });
+  assert.ok(core);
+  core.stop();
+});
+
+test('CHARTER_CORE_PULL off: no program, and an old core-state.json is removed so the ops check is quiet', async () => {
+  const d = dir();
+  writeFileSync(join(d, 'core-state.json'), '{"at":1,"blocked":0}');
+  assert.equal(await allowCore({}, d), undefined);
+  assert.equal(existsSync(join(d, 'core-state.json')), false);
+});
+
+test('one iteration hands charter-core to the cycle', async () => {
+  const d = dir();
+  const core = { ruled: async () => true };
+  let got: unknown = 'unset';
+  const base = { dir: d, state: emptyState(), door: {} as never, address: ADDRESS, now: () => T0, log: () => undefined, chain: { usdc: async () => 1n, eth: async () => 10n ** 15n } as never };
+  await runOnce({ ...base, core, runCycle: async (b) => void (got = b.core) });
+  assert.equal(got, core);
+  await runOnce({ ...base, runCycle: async (b) => void (got = b.core) });
+  assert.equal(got, undefined);
 });

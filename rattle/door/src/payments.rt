@@ -1,0 +1,182 @@
+//! The payment that a request brings, and what the facilitators say of it: `paymentIdOf` and `isPayerFault` of src/x402/seller.ts, the first checks of `admitPayment` in src/door/server.ts, and whom `buildSchemes` has asked.
+//!
+//! Nothing of a payment, a pass or an answer is logged here. No contract speaks of any of this: src/rattle-door/payments.test.ts tests it.
+
+use crate::base::http::head::{Request, is_called};
+use crate::base::http::server::Answer;
+use crate::base::json::Json;
+use crate::base::x402::facilitator::{self, Deposited, LONGEST, NoAnswer, Paid, PayBad, TIME_MS};
+use crate::base::x402::payment::{Payment, Terms, Verified, Window, read_any, whole_of};
+use crate::exact::{Exact, read_whole};
+use crate::keys::{Coinbase, Keys, KeysBad, Word};
+use crate::way_out::{OutBad, Service, WayOut, service};
+
+/// How long a payment has to be good after the door looks at it: `MIN_WINDOW_SECONDS`. The host is paid between the two questions to the facilitator.
+const LEAST_WINDOW: u64 = 110;
+
+/// Where Coinbase's facilitator is at its address.
+const COINBASE: &str = "/platform/v2/x402";
+
+/// The facilitator's reasons that are the payer's doing.
+const PAYER_FAULTS: [&str; 6] = [
+    "invalid_batch_settlement_evm_insufficient_balance",
+    "invalid_batch_settlement_evm_receive_authorization_signature",
+    "invalid_batch_settlement_evm_voucher_signature",
+    "invalid_exact_evm_insufficient_balance",
+    "invalid_exact_evm_nonce_already_used",
+    "invalid_exact_evm_signature",
+];
+
+// ---- What a request brings
+
+#[derive(Drop)]
+pub enum Paying {
+    /// Taken once (used.rt).
+    Exact(Exact),
+    /// A voucher, or a deposit with one. The channel's record says whether it pays.
+    Channel(Payment),
+}
+
+/// Why there is no payment to go on with.
+#[derive(Drop)]
+pub enum PayRefusal {
+    /// There is none: the 402.
+    Missing,
+    /// 400 `bad_payment`.
+    Bad,
+    /// 400 `authorization_window`.
+    Window,
+    /// It came as `X-PAYMENT`, which the library does not read any more: the 402, `Payment required`. But the other door looks first whether it was used, and says that.
+    OldName(Paying),
+}
+
+/// `now` is in milliseconds. A request may have one of the two headers, once: with more, two readers might each take another payment.
+pub fn payment_of(request: &Request, now: u64) -> Result<Paying, PayRefusal> {
+    let mut found: Option<(&str, bool)> = None;
+    for (name, value) in &request.headers {
+        let is_old = is_called(name.as_bytes(), b"x-payment");
+        if is_old || is_called(name.as_bytes(), b"payment-signature") {
+            if found.is_some() {
+                return Err(PayRefusal::Bad);
+            }
+            found = Some((value.as_str(), is_old));
+        }
+    }
+    let Some((header, is_old)) = found else { return Err(PayRefusal::Missing); };
+    let Some(paying) = read(header) else { return Err(PayRefusal::Bad); };
+    let window = match &paying {
+        Paying::Exact(it) => Some(it.window),
+        Paying::Channel(it) => it.window,
+    };
+    if let Some(window) = window && !is_open(window, now) {
+        return Err(PayRefusal::Window);
+    }
+    if is_old { Err(PayRefusal::OldName(paying)) } else { Ok(paying) }
+}
+
+fn read(header: &str) -> Option<Paying> {
+    let whole = whole_of(header)?;
+    let payload = crate::base::json::get(&whole, "payload")?;
+    match crate::base::x402::payment::text(payload, "type") {
+        Some("voucher" | "deposit") => read_any(whole).map(|it| Paying::Channel(it)),
+        _ => read_whole(whole).map(|it| Paying::Exact(it)),
+    }
+}
+
+/// Whether it is good now, and for as long as it has to be. The other door has no upper limit either.
+fn is_open(it: Window, now: u64) -> bool {
+    let now = now / 1000;
+    it.after <= now && it.before >= now.saturating_add(LEAST_WINDOW)
+}
+
+/// Whether a settlement failed by the payer's own doing, which keeps them out for a day. Anything else is not theirs.
+pub fn is_payer_fault(why: &PayBad) -> bool {
+    match why {
+        PayBad::No(reason) => {
+            for one in PAYER_FAULTS {
+                if one == reason.as_str() {
+                    return true;
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+// ---- What the facilitators say
+
+/// Who is asked about one payment by `exact`, from its first question to its last. `verify_exact` chooses: Coinbase's facilitator if the key program has its key then, and else PayAI's.
+///
+/// **What becomes of that key later changes nothing for this payment.** The two may not each settle it. If no pass for Coinbase is to be had, nothing is sent to anybody.
+#[derive(Clone, Copy)]
+pub enum Chosen {
+    Coinbase,
+    PayAi,
+}
+
+/// The way to Coinbase's, with a pass for this one question.
+#[unconfined]
+fn for_coinbase(out: &WayOut, pass: &str, path: &str, body: &[u8]) -> Result<Answer, NoAnswer> {
+    let mut target = COINBASE.to_string();
+    target.push_str(path);
+    let headers = [("Content-Type", "application/json"), ("Authorization", pass)];
+    sent(service(out, Service::Coinbase, "POST", target.as_str(), &headers, body, TIME_MS, LONGEST))
+}
+
+/// The way to PayAI's, which has all that is on channels.
+#[unconfined]
+fn for_channels(out: &WayOut, path: &str, body: &[u8]) -> Result<Answer, NoAnswer> {
+    sent(service(out, Service::PayAi, "POST", path, &[("Content-Type", "application/json")], body, TIME_MS, LONGEST))
+}
+
+fn sent(it: Result<Answer, OutBad>) -> Result<Answer, NoAnswer> {
+    it.map_err(|why| match why {
+        OutBad::NotAllowed { .. } | OutBad::NotSent { .. } => NoAnswer::NotSent,
+        OutBad::NoAnswer | OutBad::Redirect | OutBad::TooLong => NoAnswer::Unclear,
+    })
+}
+
+/// Whether a facilitator takes this payment, and which one that is, for `settle_exact`. `wanted` is `Offered::exact`. No lock on records may be held during this, or any of these.
+#[unconfined]
+pub fn verify_exact(out: &WayOut, keys: &Keys, wanted: &Json, payment: &Exact) -> Result<Chosen, PayBad> {
+    let pass = match keys.coinbase(Coinbase::Verify) {
+        Ok(it) => Some(it),
+        Err(KeysBad::Refused(Word::NoCoinbaseKey)) => None,
+        Err(_) => return Err(PayBad::NotSent("it was not asked")),
+    };
+    let way = |path: &str, body: &[u8]| match &pass {
+        Some(pass) => for_coinbase(out, pass.as_str(), path, body),
+        None => for_channels(out, path, body),
+    };
+    facilitator::verify_exact(&way, wanted, &payment.whole, payment.from)?;
+    Ok(if pass.is_some() { Chosen::Coinbase } else { Chosen::PayAi })
+}
+
+/// Has it settled by the one who said yes to it. The payment has to be kept as used by then (`Held::keep`).
+///
+/// **After `No` that is not `is_payer_fault`, and after `Failed`, the caller looks at the chain (arrival.rt)** before it says that nothing was paid, as the other door does. After `NotSent` nothing was settled.
+#[unconfined]
+pub fn settle_exact(out: &WayOut, keys: &Keys, chosen: Chosen, wanted: &Json, payment: &Exact) -> Result<Paid, PayBad> {
+    let way = |path: &str, body: &[u8]| match chosen {
+        // A pass for each question: also for the one after `settlement_pending`.
+        Chosen::Coinbase => match keys.coinbase(Coinbase::Settle) {
+            Ok(pass) => for_coinbase(out, pass.as_str(), path, body),
+            Err(_) => Err(NoAnswer::NotSent),
+        },
+        Chosen::PayAi => for_channels(out, path, body),
+    };
+    facilitator::settle_exact(&way, wanted, &payment.whole, payment.from)
+}
+
+/// The same question for a payment on a channel, and what the chain has of that.
+#[unconfined]
+pub fn verify_channel(out: &WayOut, terms: &Terms, payment: &Payment) -> Result<Verified, PayBad> {
+    facilitator::verify(&|path: &str, body: &[u8]| for_channels(out, path, body), terms, payment)
+}
+
+/// Puts the deposit of a payment on the chain. A voucher alone is settled by nobody: it is in the channel's record. After an error but `NotSent` the deposit may be there all the same, in the renter's own channel.
+#[unconfined]
+pub fn settle_deposit(out: &WayOut, terms: &Terms, payment: &Payment) -> Result<Deposited, PayBad> {
+    facilitator::settle(&|path: &str, body: &[u8]| for_channels(out, path, body), terms, payment)
+}

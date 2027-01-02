@@ -4,10 +4,11 @@ import { isLive, leaseTickPrice } from '../lease.js';
 import type { Lease, Micro } from '../types.js';
 
 /**
- * Leases keyed by id. With a file path every read goes back to disk, so the
- * `charter-host land` process and the running host see each other's writes; a
- * write replaces the file whole (temp file, then rename) so a reader never
- * sees half a file. With no path the store is memory only (tests).
+ * Leases keyed by id. `charter-host run` is the only process that writes the
+ * file, and a put is synchronous, so no two writes overlap. Every read goes
+ * back to disk, and a write replaces the file whole (temp file, then rename)
+ * so another reader (`charter-home-watch.sh`) never sees half a file. With no
+ * path the store is memory only (tests).
  */
 export class LeaseStore {
   private mem = new Map<string, Lease>();

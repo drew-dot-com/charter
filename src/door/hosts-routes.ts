@@ -15,15 +15,16 @@ export const REGISTERS_PER_URL_HOUR = 1;
 /**
  * `POST /v1/hosts { url }`: the door fetches `GET {url}/v1/offer` through `fetch` (safeFetch in production) and
  * registers the host for a probe when the offer is one it would list. Answers `202 { hostId, state }`; `400
- * bad_url` for a URL the door will not take or fetch; `400 { error: 'bad_offer', reason }`; `429 rate_limited`.
+ * bad_url` for a URL the door will not take or fetch; `400 { error: 'bad_offer', reason }`; `429 rate_limited`;
+ * `503 capacity` for a host the door does not know while MAX_WAITING_HOSTS wait for their first probe.
  * `GET /v1/hosts`: every host not dropped, with its record.
  */
 export function hostRoutes(d: {
   registry: HostRegistry;
   fetch: typeof fetch;
   now: () => number;
-  /** The most a host's tick may cost, in micro-USDC. */
-  maxTickPrice: Micro;
+  /** The most this host's tick may cost, in micro-USDC. */
+  maxTickPrice: (hostId: string) => Micro;
   waiting: (hostId: string) => boolean;
 }): express.Router {
   const router = express.Router();
@@ -45,9 +46,10 @@ export function hostRoutes(d: {
       return void res.status(400).json({ error: 'bad_offer', reason: 'unreachable' });
     }
     if ('refused' in checked) return void res.status(400).json({ error: 'bad_offer', reason: checked.refused });
-    if (checked.tickPrice > d.maxTickPrice) return void res.status(400).json({ error: 'bad_offer', reason: 'tick_price' });
+    if (checked.tickPrice > d.maxTickPrice(checked.hostId)) return void res.status(400).json({ error: 'bad_offer', reason: 'tick_price' });
     const r = d.registry.register(url, d.now());
     if (r === 'bad_url') return void res.status(400).json({ error: 'bad_url' });
+    if (r === 'full') return void res.status(503).json({ error: 'capacity' });
     d.registry.setOffer(r.hostId, checked, d.now());
     res.status(202).json(r);
   });

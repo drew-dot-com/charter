@@ -1,0 +1,14 @@
+-- A payment by `exact` is taken once.
+--
+-- The door knows each payment by a key. It keeps the keys of those that it has taken, the newest 100,000 (src/ledger.rt), and those
+-- that requests have in their hands now (src/used.rt). `eq` is how two keys are compared.
+
+from Rattle.core.specs.Sequences.Search use HasAny
+from RattleGenerated.Prelude use Bool, List
+
+abbrev pub Has : {K : Type 0} (eq : K → K → Bool) → List K → K → Type 0
+Has eq keys key = HasAny (λ x. eq x key) keys
+
+-- Neither list has it.
+abbrev pub IsNew : {K : Type 0} (eq : K → K → Bool) (kept going : List K) → K → Type 0
+IsNew eq kept going key = (Has eq kept key → ⊥) × (Has eq going key → ⊥)

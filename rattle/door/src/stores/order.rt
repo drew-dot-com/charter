@@ -1,0 +1,79 @@
+//! In which order the members of a record stand in its line. A JavaScript object keeps them as they came: those of a new record first, and after them each that a change brought, when it did. So the TypeScript door writes them so, and it is
+//! seen in the answers too. No contract speaks of it: src/rattle-door/grants.test.ts and allowances.test.ts compare the lines of both doors.
+
+use crate::base::json::Json;
+use crate::base::members::Members;
+
+/// In the place of a number: the next member that this door does not know.
+const OTHER: u8 = 255;
+
+/// For each member its place in the names of its kind of record.
+#[derive(Drop, Clone)]
+pub struct Order(Vec<u8>);
+
+fn place_of(names: &[&str], name: &str) -> Option<u8> {
+    u8::try_from(names.iter().position(|it| *it == name)?).ok()
+}
+
+impl Order {
+    /// That of a record in the file.
+    pub fn of(names: &[&str], from: &Members) -> Order {
+        let mut out = Order(Vec::new());
+        for (name, _) in from {
+            match place_of(names, name.as_str()) {
+                Some(_) => out.add(names, name.as_str()),
+                None => out.0.push(OTHER),
+            }
+        }
+        out
+    }
+
+    /// That of a new record, which has at most these.
+    pub fn new(names: &[&str], first: &[&str]) -> Order {
+        let mut out = Order(Vec::new());
+        for name in first {
+            out.add(names, name);
+        }
+        out
+    }
+
+    /// Puts one at the end, if it has none of this name.
+    pub fn add(&mut self, names: &[&str], name: &str) {
+        if let Some(at) = place_of(names, name) && !self.0.contains(&at) {
+            self.0.push(at);
+        }
+    }
+
+    /// The object. One of `known` or `other` without a place comes last.
+    pub fn laid(&self, names: &[&str], known: Members, other: &Members) -> Json {
+        let mut left: Vec<Option<(String, Json)>> = Vec::new();
+        for it in known {
+            left.push(Some(it));
+        }
+        let mut others = other.iter();
+        let mut out: Members = Vec::new();
+        for &at in self.0.as_slice() {
+            if at == OTHER {
+                if let Some((name, value)) = others.next() {
+                    out.push((name.clone(), value.clone()));
+                }
+                continue;
+            }
+            let Some(&name) = names.get(at as usize) else { continue; };
+            for it in left.iter_mut() {
+                if it.as_ref().is_some_and(|(one, _)| one.as_str() == name) && let Some(it) = it.take() {
+                    out.push(it);
+                }
+            }
+        }
+        for it in left {
+            if let Some(it) = it {
+                out.push(it);
+            }
+        }
+        for (name, value) in others {
+            out.push((name.clone(), value.clone()));
+        }
+        Json::Obj(out)
+    }
+}

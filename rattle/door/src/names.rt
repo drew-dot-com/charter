@@ -1,0 +1,170 @@
+//! The addresses of a name. The DNS itself is that of Rattle's library (`std::net::dns`): random ids and ports, an answer that has to repeat the question and to come from the server that was
+//! asked, at most 512 bytes over UDP and 65,535 over TCP, aliases that are followed only within one answer, and at most 8 pointers in a row, each to an earlier place.
+//!
+//! This adds what the library leaves open: one time for all of it, and how many may wait at once. It does not read /etc/hosts, and tries no name under a domain of the search list, so a host's name
+//! can't come to mean another one. No contract speaks of any of this: src/rattle-door/way-out.test.ts tests it.
+
+use std::net::{IpAddr, SocketAddr};
+use std::net::dns::Resolver;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use crate::base::http::socket::after;
+
+/// How many may wait at once, for all names and for one. A name service that is slow for one host may not take every place from the others. For one there have to be enough for many renters
+/// who ask about the same host in the same moment.
+const MOST_WAITING: usize = 256;
+const MOST_FOR_ONE: usize = 32;
+/// Of them, those for what costs a caller nothing. The rest, half of all, is there for a payment whatever strangers ask. For one name those of the two kinds are counted apart, so free reads of a host that hangs never
+/// take a place from a payment to it: as many of these as there are requests that may pay at once (`PAID` in api.rt).
+const MOST_FREE: usize = 128;
+
+/// Who a call is for.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Caller {
+    /// One who reads, or registers a host.
+    Free,
+    /// One who pays, or the door itself.
+    Paid,
+}
+
+/// How often a server is asked at the least, since a datagram can get lost. The tries share the time.
+const TRIES: usize = 3;
+
+/// What the library's error says when it is sure. Its kind is the same for a server that can't tell, so only the text tells them apart. If a later library says it in another way, such
+/// a name is only asked more than once, and the test sees that.
+const UNKNOWN: &str = "failed to lookup address information: the name isn't known";
+
+/// Why there is no address. Nothing was sent to the host.
+#[derive(Clone, Copy)]
+pub enum NameBad {
+    /// The servers say that the name has none.
+    NoAddress,
+    /// They say that they can't tell, or can't be reached. So **this says nothing against the host**, though its own servers may be to blame.
+    CantTell,
+    /// No answer in time.
+    Late,
+    /// Too many wait already.
+    Busy,
+}
+
+/// The name service, and who waits for it.
+#[derive(Drop)]
+pub struct Names {
+    /// For tests. None is what /etc/resolv.conf says.
+    server: Option<SocketAddr>,
+    waiting: Mutex<Vec<(Caller, String)>>,
+}
+
+impl Names {
+    pub fn new(server: Option<SocketAddr>) -> Names {
+        Names { server, waiting: Mutex::new(Vec::new()) }
+    }
+
+    pub fn again(&self) -> Names {
+        Names::new(self.server)
+    }
+
+    /// Takes a place, if there is one.
+    #[unconfined]
+    fn enter(&self, who: Caller, name: &str) -> bool {
+        let mut waiting = self.waiting.lock();
+        let mut alike: usize = 0;
+        let mut same: usize = 0;
+        for (caller, other) in waiting.iter() {
+            if *caller == who {
+                alike = alike.saturating_add(1);
+                if other.as_str() == name {
+                    same = same.saturating_add(1);
+                }
+            }
+        }
+        let most = match who {
+            Caller::Free => MOST_FREE,
+            Caller::Paid => MOST_WAITING,
+        };
+        if waiting.len() >= MOST_WAITING || alike >= most || same >= MOST_FOR_ONE {
+            return false;
+        }
+        waiting.push((who, name.to_string()));
+        true
+    }
+
+    #[unconfined]
+    fn leave(&self, who: Caller, name: &str) {
+        let mut waiting = self.waiting.lock();
+        let mut found: Option<usize> = None;
+        let mut at: usize = 0;
+        for (caller, other) in waiting.iter() {
+            if *caller == who && other.as_str() == name {
+                found = Some(at);
+            }
+            at = at.saturating_add(1);
+        }
+        if let Some(at) = found && at < waiting.len() {
+            let _ = waiting.swap_remove(at);
+        }
+    }
+}
+
+/// Every IPv4 and IPv6 address of a name, the IPv4 ones first, within `ms`. No lock is held while it waits.
+///
+/// If the servers answer for one kind and never for the other, it gives those of the one.
+#[unconfined]
+pub fn resolve(names: &Names, who: Caller, name: &str, ms: u64) -> Result<Vec<IpAddr>, NameBad> {
+    if !names.enter(who, name) {
+        return Err(NameBad::Busy);
+    }
+    let found = look_up(names.server, name, ms);
+    names.leave(who, name);
+    found
+}
+
+#[unconfined]
+fn look_up(server: Option<SocketAddr>, name: &str, ms: u64) -> Result<Vec<IpAddr>, NameBad> {
+    let Ok(until) = after(ms) else { return Err(NameBad::Late); };
+    let servers = match server {
+        Some(it) => {
+            let mut one = Vec::new();
+            one.push(it);
+            one
+        }
+        // Read each time, as it may change while the door runs. One that can't be read is no fault of the name.
+        None => match Resolver::of_system() {
+            Ok(it) => it.servers,
+            Err(_) => return Err(NameBad::Late),
+        },
+    };
+    // Each server in turn, and from the first again.
+    let mut left_tries = if servers.len() > TRIES { servers.len() } else { TRIES };
+    let mut next: usize = 0;
+    while left_tries > 0 {
+        let Some(left) = left_ms(until) else { return Err(NameBad::Late); };
+        let Some(&server) = servers.get(next) else { return Err(NameBad::Late); };
+        next = if next.saturating_add(1) < servers.len() { next.saturating_add(1) } else { 0 };
+        let share = left.checked_div(left_tries as u64).unwrap_or(left);
+        left_tries = left_tries.saturating_sub(1);
+        let mut one = Vec::new();
+        one.push(server);
+        let timeout = Duration::from_millis(if share == 0 { 1 } else { share });
+        let resolver = Resolver { servers: one, search: Vec::new(), dots: 0, timeout, attempts: 1 };
+        match resolver.look_up(name) {
+            Ok(found) => return Ok(found),
+            // A server said for both kinds that there is none, or it can be no name. To ask again would change nothing.
+            Err(error) if error.to_string().as_str() == UNKNOWN => return Err(NameBad::NoAddress),
+            Err(_) => {}
+        }
+    }
+    // The last try had all the time that was left, so if some is left now, there was an answer.
+    Err(if left_ms(until).is_some() { NameBad::CantTell } else { NameBad::Late })
+}
+
+/// The whole milliseconds until then. None if there is not one.
+#[unconfined]
+pub fn left_ms(until: Instant) -> Option<u64> {
+    let Ok(now) = Instant::try_now() else { return None; };
+    match u64::try_from(until.saturating_duration_since(now).as_millis()) {
+        Ok(0) | Err(_) => None,
+        Ok(left) => Some(left),
+    }
+}

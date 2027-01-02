@@ -1,0 +1,374 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Modified for Charter: adapted from Rattle's tests/programs/cat.
+
+-- What the finished program claims, written out. This fails if `main` or a spec loses a part of it.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Guarantee ⦃this_target : ThisTarget⦄ where
+
+from Rattle.job.contracts use main-guarantee
+from Rattle.job.specs.Calls use Answering, Exits
+from Rattle.job.specs.Deposit use Gives, Question
+from Rattle.job.specs.Risk use Counts, at_risk
+from Rattle.job.specs.Tick use Bounded, decide
+from Rattle.job.specs.Text use answer, answers
+from Rattle.job.types use Ask, Sign
+from Rattle.std.specs.Lemmas.Claims use AlwaysOfCalls, EndsOfCalls
+from RattleGenerated.Logic.Special use Both
+from RattleGenerated.Prelude use List, [], cond, false, ltb, max, refl, true, ℕ, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from std.Option use none
+from std.Path use ap, sym, ◌∙◌
+from text.TextBytes use bytes
+
+its_claim {𝓁} : main-guarantee {𝓁} ≡ λ _. record {
+  always = AlwaysOfCalls Answering;
+  ensures = EndsOfCalls Answering λ status calls. Both {𝓁, _, _} (Unit {0}) (Exits status calls);
+  may_panic = false;
+  total = none;
+  detaches = true;
+  limit = none;
+}
+its_claim = refl
+
+-- However a tick's questions differ, two vouchers that it may sign are under one limit, so the second adds at most
+-- what is left of one price.
+one_limit : (first second : Ask) (a b : ℕ)
+    → first.start ≡ second.start → first.unanswered ≡ second.unanswered → first.price ≡ second.price
+    → Bounded first a → Bounded second b
+    → max a b ≤ max first.start first.unanswered + first.price
+one_limit first second a b start unanswered price (_, _, _, one) (_, _, _, other) =
+    grind only (start, unanswered, price, one, other)
+
+-- ---- Worked examples, so that a slip in the specs shows here
+
+-- 50000 charged, 5000 asked at a price of 5000.
+an_honest_tick : answer (bytes "1 7 5000 5000 50000 50000 0") ≡ bytes "1 7 sign 55000\n"
+an_honest_tick = refl
+
+-- 2026-12-15: the host says that the voucher it was just sent is charged already.
+the_theft : answer (bytes "1 8 5000 5000 50000 55000 0") ≡ bytes "1 8 no charged\n"
+the_theft = refl
+
+-- The same answer from a host whose last answer was lost, which the door has booked.
+a_lost_answer : answer (bytes "1 9 5000 5000 50000 55000 55000") ≡ bytes "1 9 sign 60000\n"
+a_lost_answer = refl
+
+a_rise : answer (bytes "1 10 5000 5001 50000 50000 0") ≡ bytes "1 10 no amount\n"
+a_rise = refl
+
+nothing_asked : answer (bytes "1 10 5000 0 50000 50000 0") ≡ bytes "1 10 no amount\n"
+nothing_asked = refl
+
+too_big : answer (bytes "1 11 1 1 18446744073709551615 18446744073709551615 0") ≡ bytes "1 11 no too_big\n"
+too_big = refl
+
+a_leading_zero : answer (bytes "1 7 5000 05000 50000 50000 0") ≡ bytes "1 0 no unreadable\n"
+a_leading_zero = refl
+
+another_version : answer (bytes "2 7 5000 5000 50000 50000 0") ≡ bytes "1 0 no unreadable\n"
+another_version = refl
+
+-- A kind that has no rule yet, and a kind with a leading zero.
+an_unknown_kind : answer (bytes "14 7 5000 5000 50000 50000 0") ≡ bytes "1 0 no unreadable\n"
+an_unknown_kind = refl
+
+kind_01 : answer (bytes "01 7 5000 5000 50000 50000 0") ≡ bytes "1 0 no unreadable\n"
+kind_01 = refl
+
+a_field_missing : answer (bytes "1 7 5000 5000 50000 50000") ≡ bytes "1 0 no unreadable\n"
+a_field_missing = refl
+
+two_lines : answers [] (bytes "1 7 5 5 0 0 0\n1 8 5 6 0 0 0\n1 9 ") ≡ bytes "1 7 sign 5\n1 8 no amount\n"
+two_lines = refl
+
+-- ---- Kind 2: `2 <id> <price> <elsewhere> <floor> <voucher> <late> <n> <from1> <to1> ...`
+
+-- The first voucher of a tick: it owns its price.
+a_first_part : answer (bytes "2 7 5000 0 50000 55000 0 0") ≡ bytes "2 7 take 5000\n"
+a_first_part = refl
+
+-- A second full price for the same tick, on top of the part that it owns already.
+a_second_price : answer (bytes "2 8 5000 0 60000 65000 0 1 50000 55000") ≡ bytes "2 8 no price\n"
+a_second_price = refl
+
+-- The same part signed again owns nothing more.
+the_same_part : answer (bytes "2 9 5000 0 50000 55000 0 1 50000 55000") ≡ bytes "2 9 take 5000\n"
+the_same_part = refl
+
+-- Its price was signed on another channel.
+paid_elsewhere : answer (bytes "2 10 5000 5000 50000 55000 0 0") ≡ bytes "2 10 no price\n"
+paid_elsewhere = refl
+
+a_late_tick : answer (bytes "2 11 5000 0 50000 55000 1 0") ≡ bytes "2 11 no late\n"
+a_late_tick = refl
+
+nine_parts : answer (bytes "2 12 5000 0 50000 55000 0 9 0 1 10 11 20 21 30 31 40 41 50 51 60 61 70 71 80 81") ≡ bytes "2 12 no many\n"
+nine_parts = refl
+
+out_of_order : answer (bytes "2 13 5000 0 50000 55000 0 2 20 30 5 10") ≡ bytes "2 13 no order\n"
+out_of_order = refl
+
+an_empty_part : answer (bytes "2 13 5000 0 50000 55000 0 1 5 5") ≡ bytes "2 13 no order\n"
+an_empty_part = refl
+
+ranges_too_big : answer (bytes "2 14 18446744073709551615 18446744073709551615 0 18446744073709551615 0 0") ≡ bytes "2 14 no too_big\n"
+ranges_too_big = refl
+
+a_part_missing : answer (bytes "2 15 5000 0 50000 55000 0 2 1 2") ≡ bytes "1 0 no unreadable\n"
+a_part_missing = refl
+
+-- ---- Kind 3: `3 <id> <deposit> <cap> <tier> <locked>`
+
+-- A deposit it gives keeps the standing's total at or under its cap, and goes only to a host that holds less than one.
+inside_the_cap : (q : Question) (amount : ℕ) → Gives q amount → (q.tier + amount ≤ q.cap) × (q.locked < amount)
+inside_the_cap q amount (holds, under, same) = (grind only (under, same), grind only (holds, same))
+
+a_first_deposit : answer (bytes "3 7 100000 1000000 0 0") ≡ bytes "3 7 give 100000\n"
+a_first_deposit = refl
+
+-- The last deposit that fits: the standing's total is then its cap.
+the_cap_filled : answer (bytes "3 8 100000 1000000 900000 0") ≡ bytes "3 8 give 100000\n"
+the_cap_filled = refl
+
+over_the_cap : answer (bytes "3 9 100000 1000000 900001 0") ≡ bytes "3 9 no cap\n"
+over_the_cap = refl
+
+-- The host holds one deposit already: no second, however much room the standing has.
+a_second_deposit : answer (bytes "3 10 100000 1000000 100000 100000") ≡ bytes "3 10 no host\n"
+a_second_deposit = refl
+
+-- Less than one deposit at risk with it: a top-up.
+a_top_up : answer (bytes "3 11 100000 1000000 99999 99999") ≡ bytes "3 11 give 100000\n"
+a_top_up = refl
+
+deposit_too_big : answer (bytes "3 12 1 18446744073709551615 18446744073709551615 0") ≡ bytes "3 12 no too_big\n"
+deposit_too_big = refl
+
+a_deposit_field_missing : answer (bytes "3 13 100000 1000000 0") ≡ bytes "1 0 no unreadable\n"
+a_deposit_field_missing = refl
+
+-- ---- Kind 4: `4 <id> <spent> <lost> <cap>`
+
+-- The default cap of 0.10 USDC a day, and a tick of 5000 that may have been paid without an answer.
+a_first_timeout : answer (bytes "4 7 0 5000 100000") ≡ bytes "4 7 ok\n"
+a_first_timeout = refl
+
+the_day_filled : answer (bytes "4 8 95000 5000 100000") ≡ bytes "4 8 ok\n"
+the_day_filled = refl
+
+past_the_day : answer (bytes "4 9 95001 5000 100000") ≡ bytes "4 9 no cap\n"
+past_the_day = refl
+
+timeout_too_big : answer (bytes "4 10 18446744073709551615 1 18446744073709551615") ≡ bytes "4 10 no too_big\n"
+timeout_too_big = refl
+
+a_timeout_field_missing : answer (bytes "4 11 0 5000") ≡ bytes "1 0 no unreadable\n"
+a_timeout_field_missing = refl
+
+-- ---- Kind 5: `5 <id> <spent> <live> <tick> <cost>`
+
+-- One grant at 7000 an hour: its day cap is 24 x 7000 x 1.5 = 252000.
+a_grant_tick : answer (bytes "5 7 245000 1 7000 7000") ≡ bytes "5 7 ok\n"
+a_grant_tick = refl
+
+past_the_grant_day : answer (bytes "5 8 245001 1 7000 7000") ≡ bytes "5 8 no cap\n"
+past_the_grant_day = refl
+
+no_live_grant : answer (bytes "5 9 0 0 7000 7000") ≡ bytes "5 9 no input\n"
+no_live_grant = refl
+
+-- 24 x 768614336404564651 is over 2^64.
+a_day_too_big : answer (bytes "5 10 0 768614336404564651 1 0") ≡ bytes "5 10 no too_big\n"
+a_day_too_big = refl
+
+-- ---- Kind 6: `6 <id> <balance> <hours> <tick>`
+
+-- Two live grants with 100 and 20 hours left and a new one, at 7000: 840 x 7000 x 1.1 = 6468000.
+covers_a_grant : answer (bytes "6 11 6468000 840 7000") ≡ bytes "6 11 ok\n"
+covers_a_grant = refl
+
+short_of_a_grant : answer (bytes "6 12 6467999 840 7000") ≡ bytes "6 12 no cap\n"
+short_of_a_grant = refl
+
+-- 10 x 1844674407370955162 is over 2^64.
+a_balance_too_big : answer (bytes "6 13 1844674407370955162 720 7000") ≡ bytes "6 13 no too_big\n"
+a_balance_too_big = refl
+
+a_commitment_field_missing : answer (bytes "6 14 6468000 840") ≡ bytes "1 0 no unreadable\n"
+a_commitment_field_missing = refl
+
+-- ---- Kind 7: `7 <id> <credit> <tick> <remaining>`
+
+-- Nothing in credit, a tick of 7000: a day of ticks.
+a_first_pull : answer (bytes "7 15 0 7000 5208000") ≡ bytes "7 15 pull 168000\n"
+a_first_pull = refl
+
+-- The credit covers the tick: nothing.
+credit_enough : answer (bytes "7 16 7000 7000 5208000") ≡ bytes "7 16 pull 0\n"
+credit_enough = refl
+
+-- Less left than a day of ticks: what is left.
+what_is_left : answer (bytes "7 17 0 7000 50000") ≡ bytes "7 17 pull 50000\n"
+what_is_left = refl
+
+-- Less left than the one tick needed: nothing.
+short_of_a_tick : answer (bytes "7 18 0 7000 6999") ≡ bytes "7 18 pull 0\n"
+short_of_a_tick = refl
+
+-- 24 x 768614336404564651 is over 2^64.
+a_pull_too_big : answer (bytes "7 19 0 768614336404564651 0") ≡ bytes "7 19 no too_big\n"
+a_pull_too_big = refl
+
+-- ---- Kind 8: `8 <id> <owed> <left> <min> <balance> <keep>`
+
+-- A first payout of the day at the door's defaults: what is owed.
+a_first_payout : answer (bytes "8 20 200000 5000000 100000 100000000 5000000") ≡ bytes "8 20 pay 200000\n"
+a_first_payout = refl
+
+-- The day's cap has less room than is owed: what it has left.
+what_the_cap_has_left : answer (bytes "8 21 200000 150000 100000 100000000 5000000") ≡ bytes "8 21 pay 150000\n"
+what_the_cap_has_left = refl
+
+-- What the cap has left is under the minimum: nothing.
+under_the_minimum : answer (bytes "8 22 200000 99999 100000 100000000 5000000") ≡ bytes "8 22 no min\n"
+under_the_minimum = refl
+
+-- The wallet keeps its float exactly.
+the_float_exactly : answer (bytes "8 23 200000 5000000 100000 5200000 5000000") ≡ bytes "8 23 pay 200000\n"
+the_float_exactly = refl
+
+-- One micro-USDC less, and it would not.
+under_the_float : answer (bytes "8 24 200000 5000000 100000 5199999 5000000") ≡ bytes "8 24 no short\n"
+under_the_float = refl
+
+a_payout_field_missing : answer (bytes "8 25 200000 5000000 100000 5200000") ≡ bytes "1 0 no unreadable\n"
+a_payout_field_missing = refl
+
+-- ---- Kind 9: `9 <id> <balance> <keep> <reserve>`
+
+-- The door's default float, nothing owed: the rest.
+a_first_sweep : answer (bytes "9 26 40000000 15000000 0") ≡ bytes "9 26 send 25000000\n"
+a_first_sweep = refl
+
+-- What referrers are owed stays too.
+what_is_owed_stays : answer (bytes "9 27 20000000 15000000 3000000") ≡ bytes "9 27 send 2000000\n"
+what_is_owed_stays = refl
+
+-- The float exactly: nothing.
+nothing_over_the_float : answer (bytes "9 28 15000000 15000000 0") ≡ bytes "9 28 no nothing\n"
+nothing_over_the_float = refl
+
+-- The float and what is owed together are over 2^64.
+a_sweep_too_big : answer (bytes "9 29 1 18446744073709551615 1") ≡ bytes "9 29 no too_big\n"
+a_sweep_too_big = refl
+
+a_sweep_field_missing : answer (bytes "9 30 40000000 15000000") ≡ bytes "1 0 no unreadable\n"
+a_sweep_field_missing = refl
+
+-- ---- Kind 10: `10 <id> <from> <interval> <rate>`
+
+-- A sleeping home's tick at an hour's interval: 12 hours on.
+asleep_twelve_hours : answer (bytes "10 31 1000 3600000 12") ≡ bytes "10 31 until 43201000\n"
+asleep_twelve_hours = refl
+
+-- Awake: one interval on.
+awake_one_interval : answer (bytes "10 32 1000 3600000 1") ≡ bytes "10 32 until 3601000\n"
+awake_one_interval = refl
+
+-- A rate of 0.
+no_rate : answer (bytes "10 33 1000 3600000 0") ≡ bytes "10 33 no rate\n"
+no_rate = refl
+
+-- The paid time with the interval is over 2^64.
+paid_too_big : answer (bytes "10 34 18446744073709551615 1 1") ≡ bytes "10 34 no too_big\n"
+paid_too_big = refl
+
+a_paid_field_missing : answer (bytes "10 35 1000 3600000") ≡ bytes "1 0 no unreadable\n"
+a_paid_field_missing = refl
+
+-- ---- Kind 11: `11 <id> <before> <deposited1> <charged1> ...`
+
+-- Whatever the other hosts have charged, a host's deposit is covered by its own charge and the total.
+hides_nothing : (before deposited charged total : ℕ) (rest : List ℕ)
+    → Counts before (deposited ∷ charged ∷ rest) total → deposited ≤ charged + total
+hides_nothing before deposited charged total rest same = grind only same
+
+-- One host: 500000 deposited, 13000 charged.
+one_host : answer (bytes "11 36 0 500000 13000") ≡ bytes "11 36 risk 487000\n"
+one_host = refl
+
+-- A host that has charged more than was deposited takes nothing off the others.
+no_less_than_nothing : answer (bytes "11 37 0 5000 9000 500000 0") ≡ bytes "11 37 risk 500000\n"
+no_less_than_nothing = refl
+
+-- The next piece of a long list, on top of the total so far.
+the_next_piece : answer (bytes "11 38 487000 100000 0") ≡ bytes "11 38 risk 587000\n"
+the_next_piece = refl
+
+no_hosts : answer (bytes "11 39 0") ≡ bytes "11 39 risk 0\n"
+no_hosts = refl
+
+risk_too_big : answer (bytes "11 40 18446744073709551615 1 0") ≡ bytes "11 40 no too_big\n"
+risk_too_big = refl
+
+half_a_host : answer (bytes "11 41 0 500000") ≡ bytes "1 0 no unreadable\n"
+half_a_host = refl
+
+-- ---- Kind 12: `12 <id> <credit> <closed> <sent>`
+
+a_refund : answer (bytes "12 42 161000 1 0") ≡ bytes "12 42 refund 161000\n"
+a_refund = refl
+
+-- The permission can still be pulled from.
+still_open : answer (bytes "12 43 161000 0 0") ≡ bytes "12 43 no open\n"
+still_open = refl
+
+-- A refund was sent and its outcome is not known: never a second.
+a_second_refund : answer (bytes "12 44 161000 1 1") ≡ bytes "12 44 no sent\n"
+a_second_refund = refl
+
+no_credit : answer (bytes "12 45 0 1 0") ≡ bytes "12 45 no nothing\n"
+no_credit = refl
+
+a_refund_field_missing : answer (bytes "12 46 161000 1") ≡ bytes "1 0 no unreadable\n"
+a_refund_field_missing = refl
+
+-- ---- Kind 13: `13 <id> <opened> <interval> <ticks> <slept> <since> <wake> <every> <awake> <now> <resting> <said>`
+
+-- Two hours paid, and the host says that the time ran out long ago.
+an_early_time : answer (bytes "13 47 1000 3600000 2 0 0 0 0 0 0 0 1") ≡ bytes "13 47 show 7201000\n"
+an_early_time = refl
+
+-- It names no time at all.
+no_time_named : answer (bytes "13 48 1000 3600000 2 0 0 0 0 0 0 0 0") ≡ bytes "13 48 show 7201000\n"
+no_time_named = refl
+
+-- A later time: the host's own.
+a_later_time : answer (bytes "13 49 1000 3600000 2 0 0 0 0 0 0 0 9000000") ≡ bytes "13 49 show 9000000\n"
+a_later_time = refl
+
+a_floor_too_big : answer (bytes "13 50 18446744073709551615 1 1 0 0 0 0 0 0 0 0") ≡ bytes "13 50 no too_big\n"
+a_floor_too_big = refl
+
+ticks_too_many : answer (bytes "13 51 0 18446744073709551615 2 0 0 0 0 0 0 0 0") ≡ bytes "13 51 no too_big\n"
+ticks_too_many = refl
+
+a_floor_field_missing : answer (bytes "13 52 1000 3600000 2 0 0 0 0 0 0 0") ≡ bytes "1 0 no unreadable\n"
+a_floor_field_missing = refl
+
+-- Twelve hours asleep before this, awake now: they used one of the three paid hours.
+a_night_asleep : answer (bytes "13 53 1000 3600000 3 43200000 0 0 0 0 0 0 1") ≡ bytes "13 53 show 50401000\n"
+a_night_asleep = refl
+
+-- Asleep for twelve hours so far. Two hours are left, and they last a day.
+still_asleep : answer (bytes "13 54 1000 3600000 3 0 1000 0 0 0 43201000 1 1") ≡ bytes "13 54 show 129601000\n"
+still_asleep = refl
+
+-- The wake was due twelve hours in, and it is twenty hours on: the eight hours since then count as awake.
+after_the_wake : answer (bytes "13 55 1000 3600000 30 0 1000 43201000 0 0 72001000 0 1") ≡ bytes "13 55 show 147601000\n"
+after_the_wake = refl
+
+-- Awake for one hour of every thirteen from then on: of the next twenty-six, twenty-four asleep.
+on_a_schedule : answer (bytes "13 56 1000 3600000 30 0 1000 43201000 46800000 3600000 136801000 0 1") ≡ bytes "13 56 show 226801000\n"
+on_a_schedule = refl

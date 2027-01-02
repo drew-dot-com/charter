@@ -1,4 +1,5 @@
 // The offers the door lists: each listed host's own `GET /v1/offer`, kept fresh.
+import { FIRST_TICK_GRACE_MS } from '../lease.js';
 import { MAX_INTERVAL_SECONDS, offerFromJson } from '../offer.js';
 import type { Offer } from '../types.js';
 import { hostIdOf, normalizeHostUrl, type HostRegistry } from './hosts.js';
@@ -9,15 +10,27 @@ export const OFFER_REFRESH_MS = 60_000;
 export const OFFER_KEEP_MS = 10 * 60_000;
 /** A listed host's tick is one hour: the door prices a tick as an hour everywhere (README). */
 export const LISTED_INTERVAL_SECONDS = 3600;
+/** A listed host enforces FIRST_TICK_GRACE_MS (90 s), so advertising a longer grace misleads the renter. */
+export const LISTED_MAX_FIRST_TICK_GRACE_SECONDS = FIRST_TICK_GRACE_MS / 1000;
+
+/** The longest `id` of an offer, and the longest name in its `images`, in bytes of UTF-8: a name with a registry and a digest fits. */
+export const MAX_OFFER_NAME_BYTES = 128;
+/** The most `images` an offer may name. */
+export const MAX_OFFER_IMAGES = 16;
+/** An offer's tick costs less than this (micro-USDC): 18 digits. What a host may charge is far lower and is judged elsewhere. */
+const TICK_PRICE_END = 10n ** 18n;
 
 /** Why the door refuses a host's offer. */
-export type OfferRefusal = `status_${number}` | 'pay_to' | 'unparseable' | 'url_mismatch' | 'open_price' | 'status_price' | 'interval';
+export type OfferRefusal = `status_${number}` | 'pay_to' | 'unparseable' | 'url_mismatch' | 'open_price' | 'status_price' | 'interval' | 'first_tick_grace' | 'id' | 'images' | 'tick_price';
+
+const isShort = (name: string): boolean => Buffer.byteLength(name) <= MAX_OFFER_NAME_BYTES;
 
 /**
  * A host's offer from `GET {url}/v1/offer`, where `url` is the host's normalized URL, or why it is refused: a
  * non-200 answer, a payTo that is not an address, one that does not parse, one that names another host (its
- * `url` or `hostId`), one that prices an open or a status read (the door pays ticks only), or one whose tick
- * is not one hour (the door prices a tick as an hour everywhere, so a shorter tick is not a cheaper hour).
+ * `url` or `hostId`), one that prices an open or a status read (the door pays ticks only), one whose tick
+ * is not one hour (the door prices a tick as an hour everywhere, so a shorter tick is not a cheaper hour), or
+ * one whose `id`, `images` or tick price is longer than the door keeps.
  * Throws when the fetch does.
  */
 export async function checkHostOffer(url: string, f: typeof fetch): Promise<Offer | { refused: OfferRefusal }> {
@@ -42,6 +55,10 @@ export async function checkHostOffer(url: string, f: typeof fetch): Promise<Offe
   if (o.openPrice !== 0n) return { refused: 'open_price' };
   if (o.statusPrice !== 0n) return { refused: 'status_price' };
   if (o.intervalSeconds !== LISTED_INTERVAL_SECONDS) return { refused: 'interval' };
+  if (o.firstTickGraceSeconds > LISTED_MAX_FIRST_TICK_GRACE_SECONDS) return { refused: 'first_tick_grace' };
+  if (!isShort(o.id)) return { refused: 'id' };
+  if (o.images.length > MAX_OFFER_IMAGES || !o.images.every(isShort)) return { refused: 'images' };
+  if (o.tickPrice >= TICK_PRICE_END) return { refused: 'tick_price' };
   return o;
 }
 

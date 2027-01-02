@@ -1,0 +1,404 @@
+//! Allowances: `/v1/allowances` of src/door/server.ts, with `validateRequest` and `validatePermission` of src/door/allowances.ts. An owner asks for a link, a person approves by it, and either may stop it. No contract speaks of any of this:
+//! src/rattle-door/allowances.test.ts asks both doors.
+//!
+//! **The door does not judge the signature of a permission**, as the other does not: that of a smart wallet can't be judged without the chain. It looks at the form of each member, so that the contract can take what is kept. The biller, and
+//! then the contract, judge the rest.
+//!
+//! No key, token or signature is written to the log.
+
+use std::marker::Unconditional;
+
+use crate::base::http::server::Answer;
+use crate::base::json::{Json, get};
+use crate::base::members::{Members, add, add_text, name, text};
+use crate::config::is_address;
+use crate::door::Door;
+use crate::jobs::{home_of, keys_of};
+use crate::ledger::Contents as Leases;
+use crate::offer::safe;
+use crate::offers::amount;
+use crate::reqlog::now;
+use crate::routes::biller::MOST_DIGITS;
+use crate::routes::grants::{NO_KEYS, lines_of};
+use crate::routes::{Asked, is_digits, not_found, unwritten};
+use crate::stores::allowances::{ALLOWANCES, Allowance, NewAllowance, Patch, Signed, State, is_live, state_name};
+use crate::stores::log::Contents;
+use crate::stores::{new_id, new_token};
+
+/// Where a person approves, if the settings name no other page.
+const PAGE: &str = "https://charterhome.dev/allow";
+/// The hours of 31 days, which the page suggests.
+const SUGGESTED: u128 = 744;
+/// Those of 30 days. With less the home would end in each period.
+const LEAST: u128 = 720;
+/// 30 days in seconds.
+const PERIOD: u64 = 2592000;
+/// Base.
+const CHAIN: u64 = 8453;
+const USDC: &str = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
+/// 2^160 and 2^48: what the contract has no room for.
+const OVER_160: &str = "1461501637330902918203684832716283019655932542976";
+const OVER_48: i128 = 281474976710656;
+const LARGEST: i128 = 9007199254740991;
+/// That of a smart wallet which is not on the chain yet has thousands.
+const MOST_SIGNATURE: usize = 20000;
+/// `0x` and 1,024 bytes.
+const MOST_EXTRA: usize = 2050;
+/// So many seconds may a permission begin after the door's clock.
+const AHEAD: i128 = 600;
+
+// ---- The home
+
+/// The lease that pays a home.
+#[derive(Drop)]
+pub struct Own {
+    pub lease_id: String,
+    pub offer_id: String,
+    /// Of an hour, with the door's part. None for one from before the ledger kept offers.
+    pub price: Option<u64>,
+}
+
+/// The newest paid lease of the home on the host that has its disk. An open that nobody paid, here or elsewhere, neither has the home nor sets its price.
+#[unconfined]
+pub fn own_lease(door: &Door, home_id: &str) -> Option<Own> {
+    let mut start = door.books.registry.with(|hosts| hosts.home_host(home_id).map(|it| it.to_string()))?;
+    start.push(':');
+    door.books.ledger.with(|books| {
+        let mut best: Option<usize> = None;
+        let mut newest: u64 = 0;
+        let mut at: usize = 0;
+        for lease in books.leases() {
+            if lease.ticks_paid_by_renter > 0 && lease.home_id.as_ref().is_some_and(|it| it.as_str() == home_id) && lease.offer_id.starts_with(start.as_str()) && (best.is_none() || lease.created_at > newest) {
+                best = Some(at);
+                newest = lease.created_at;
+            }
+            at = at.saturating_add(1);
+        }
+        let lease = books.leases().get(best?)?;
+        Some(Own { lease_id: lease.lease_id.clone(), offer_id: lease.offer_id.clone(), price: price_in(books, lease.lease_id.as_str()).unwrap_or(None) })
+    })
+}
+
+/// What an hour of a lease costs its renter. `Ok(None)` if there is no such lease, and an error if the ledger has no offer of it.
+#[unconfined]
+pub fn price_of(door: &Door, lease_id: &str) -> Result<Option<u64>, ()> {
+    door.books.ledger.with(|books| price_in(books, lease_id))
+}
+
+fn price_in(books: &Leases, lease_id: &str) -> Result<Option<u64>, ()> {
+    let Some(lease) = books.lease(lease_id) else { return Ok(None); };
+    let offer = lease.offer.offer().ok_or(())?;
+    Ok(Some(offer.tick_price.micro().saturating_add(lease.fee.unwrap_or(0))))
+}
+
+/// The page where a person approves this one.
+pub fn approve_url(door: &Door, id: &str) -> String {
+    let mut out = match &door.config.allow_page_url {
+        Some(it) => it.clone(),
+        None => PAGE.to_string(),
+    };
+    out.push_str("?id=");
+    out.push_str(id);
+    out
+}
+
+/// Which home a body asks for. Without a word it is the usual one.
+pub fn image_of(body: &Json) -> Result<&str, &'static str> {
+    match get(body, "image") {
+        None => Ok("charter-home"),
+        Some(Json::Str(it)) if matches!(it.as_str(), "charter-home" | "charter-hermes") => Ok(it.as_str()),
+        Some(_) => Err("image must be charter-home or charter-hermes"),
+    }
+}
+
+// ---- What is seen of one
+
+/// What the page may see: no keys, no home, no signature and no lease. None if its price is no number.
+fn page_view(door: &Door, a: &Allowance) -> Option<Members> {
+    let price = a.tick_micro.parse::<u128>().ok()?;
+    let mut out: Members = Vec::new();
+    add(&mut out, "allowanceId", text(&a.allowance_id));
+    add(&mut out, "state", name(state_name(a.state)));
+    add(&mut out, "image", text(&a.image));
+    add(&mut out, "tickMicro", text(&a.tick_micro));
+    add(&mut out, "suggestedMicro", Json::Str(price.checked_mul(SUGGESTED)?.to_string()));
+    add(&mut out, "minMicro", Json::Str(price.checked_mul(LEAST)?.to_string()));
+    add(&mut out, "periodDays", Json::Int(30));
+    add_text(&mut out, "spender", &door.config.allow_address);
+    add_text(&mut out, "account", &a.account);
+    add_text(&mut out, "remainingMicro", &a.remaining_micro);
+    if let Some(it) = a.period_ends_at {
+        add(&mut out, "periodEndsAt", amount(it));
+    }
+    add_text(&mut out, "creditMicro", &a.credit_micro);
+    add(&mut out, "hoursPaid", amount(a.hours_paid));
+    add_text(&mut out, "lastPullTx", &a.last_pull_tx);
+    add_text(&mut out, "reason", &a.reason);
+    add_text(&mut out, "endReason", &a.end_reason);
+    add(&mut out, "createdAt", amount(a.created_at));
+    Some(out)
+}
+
+/// Whoever is shown one: anybody who has its link, or its owner.
+#[derive(Clone, Copy)]
+enum Who {
+    Page,
+    Owner,
+}
+
+/// The allowance with this id, as it is now.
+fn shown(door: &Door, all: &Contents<Allowance>, id: &str, who: Who) -> Answer {
+    let Some(a) = all.get(id) else { return not_found(); };
+    let Some(mut out) = page_view(door, a) else { return Answer::error(500, "internal"); };
+    if matches!(who, Who::Owner) {
+        add(&mut out, "homeId", text(&a.home_id));
+        add_text(&mut out, "leaseId", &a.lease_id);
+    }
+    Answer::json(200, &Json::Obj(out))
+}
+
+/// Lets the function change the allowances and say the answer. A refusal is an answer too, and not an error: what expired before it stays expired.
+#[unconfined]
+fn changed<F: FnOnce(&mut Contents<Allowance>) -> Answer + Unconditional + Drop>(door: &Door, f: F) -> Answer {
+    match door.allowances.change(|all| Ok::<Answer, ()>(f(all))) {
+        Ok(it) => it,
+        Err(_) => unwritten(ALLOWANCES.file),
+    }
+}
+
+// ---- The routes
+
+/// `POST /v1/allowances`: a link by which a person can approve that this home is paid.
+#[unconfined]
+pub fn ask(door: &Door, asked: &Asked) -> Answer {
+    if !door.limits.pitches.allows(asked.client.as_str(), asked.now) {
+        return Answer::error(429, "rate_limited");
+    }
+    let Some(body @ Json::Obj(_)) = &asked.body else { return Answer::error(400, "body must be a JSON object"); };
+    let image = match image_of(body) {
+        Ok(it) => it,
+        Err(why) => return Answer::error(400, why),
+    };
+    let Some(keys) = get(body, "sshKeys").and_then(|it| keys_of(it)) else { return Answer::error(400, NO_KEYS); };
+    let Some(home_id) = home_of(keys.as_str()) else { return Answer::error(400, NO_KEYS); };
+    let Some(own) = own_lease(door, home_id.as_str()) else { return Answer::error(404, "no_home"); };
+    // Before the lock of the records.
+    let made = new_id().zip(new_token());
+    let now = now().unwrap_or(asked.now);
+    changed(door, |all| {
+        // One that only waits keeps nobody out: whoever knows the public keys of a home can ask for it.
+        // It is looked at under the lock that adds the new one: another may be approved until then.
+        if all.claimed_for_home(home_id.as_str(), now).is_some() {
+            return Answer::error(409, "already_live");
+        }
+        if all.is_full() {
+            return Answer::error(503, "full");
+        }
+        let (Some((id, token)), Some(tick_micro)) = (made, own.price) else { return Answer::error(500, "internal"); };
+        all.add(NewAllowance { allowance_id: id.clone(), home_id, ssh_keys: lines_of(keys.as_str()), image: image.to_string(), tick_micro }, token.as_str(), now);
+        let mut next = "/v1/allowances/".to_string();
+        next.push_str(id.as_str());
+        let url = approve_url(door, id.as_str());
+        let mut out: Members = Vec::new();
+        add(&mut out, "allowanceId", Json::Str(id));
+        add(&mut out, "ownerToken", Json::Str(token));
+        add(&mut out, "approveUrl", Json::Str(url));
+        add(&mut out, "state", name(state_name(State::Waiting)));
+        add(&mut out, "next", Json::Str(next));
+        Answer::json(201, &Json::Obj(out))
+    })
+}
+
+/// The home of one, if there is such an allowance.
+#[unconfined]
+fn home_with(door: &Door, id: &str) -> Option<String> {
+    door.allowances.with(|all| all.get(id).map(|it| it.home_id.clone())).ok()?
+}
+
+/// `GET /v1/allowances/:id`. One that nobody approved in time expires first, so that the page offers nothing that can't be done.
+#[unconfined]
+pub fn allowance(door: &Door, asked: &Asked) -> Answer {
+    let id = asked.part(2);
+    let Some(home_id) = home_with(door, id) else { return not_found(); };
+    let now = now().unwrap_or(asked.now);
+    changed(door, |all| {
+        let _ = all.live_for_home(home_id.as_str(), now);
+        match asked.header("x-allowance-token") {
+            None => shown(door, all, id, Who::Page),
+            Some(token) if all.token_ok(id, token) => shown(door, all, id, Who::Owner),
+            Some(_) => Answer::error(403, "bad_token"),
+        }
+    })
+}
+
+/// `POST /v1/allowances/:id/permission`: what a person signed. The first of a home that is approved has it, and the other links of the home end.
+#[unconfined]
+pub fn approve(door: &Door, asked: &Asked) -> Answer {
+    let id = asked.part(2);
+    let Some(home_id) = home_with(door, id) else { return not_found(); };
+    let spender = door.config.allow_address.as_ref().map_or("", |it| it.as_str());
+    let now = now().unwrap_or(asked.now);
+    changed(door, |all| {
+        let _ = all.live_for_home(home_id.as_str(), now);
+        // That it still waits is looked at under the lock that approves it. Before it, two permissions at once could both pass.
+        let price = match all.get(id) {
+            Some(a) if a.state == State::Waiting => a.tick_micro.parse::<u128>().ok().and_then(|it| it.checked_mul(LEAST)),
+            _ => return Answer::error(409, "not_waiting"),
+        };
+        let Some(least) = price else { return Answer::error(500, "internal"); };
+        let (signed, account, salt) = match permission_of(asked.body.as_ref(), spender, least, now) {
+            Ok(it) => it,
+            Err(why) => return Answer::error(400, why.as_str()),
+        };
+        // Once it was used a permission is public on the chain, so a copy of one is refused.
+        if all.permission_holder(account.as_str(), salt.as_str()).is_some() {
+            return Answer::error(409, "permission_in_use");
+        }
+        if all.claimed_for_home(home_id.as_str(), now).is_some() {
+            return Answer::error(409, "already_live");
+        }
+        let mut patch = Patch::to(State::Approved);
+        patch.signed = Some(signed);
+        patch.account = Some(account);
+        if all.update(id, patch, now).is_err() {
+            return Answer::error(500, "internal");
+        }
+        all.expire_waiting_for_home(home_id.as_str(), id, now);
+        shown(door, all, id, Who::Page)
+    })
+}
+
+/// `POST /v1/allowances/:id/stop`, for its owner.
+#[unconfined]
+pub fn stop(door: &Door, asked: &Asked) -> Answer {
+    let id = asked.part(2);
+    let now = now().unwrap_or(asked.now);
+    changed(door, |all| {
+        let Some(state) = all.get(id).map(|it| it.state) else { return not_found(); };
+        if !asked.header("x-allowance-token").is_some_and(|it| all.token_ok(id, it)) {
+            return Answer::error(403, "bad_token");
+        }
+        if !is_live(state) {
+            return Answer::error(409, "not_live");
+        }
+        let next = if state == State::Waiting { State::Expired } else { State::Stopping };
+        if all.update(id, Patch::to(next), now).is_err() {
+            return Answer::error(500, "internal");
+        }
+        shown(door, all, id, Who::Owner)
+    })
+}
+
+// ---- A permission
+
+/// `validatePermission`: what is kept of a permission, its account and its salt, or what is wrong. The order is that of the other door, as only the first thing is said. `least` is what an allowance has to have.
+fn permission_of(body: Option<&Json>, spender: &str, least: u128, now: u64) -> Result<(Signed, String, String), String> {
+    let Some(body @ Json::Obj(_)) = body else { return no("body must be a JSON object"); };
+    let signature = match said(body, "signature") {
+        Some(it) if it.len() >= 4 && it.len() <= MOST_SIGNATURE && is_bytes(it) => it,
+        _ => return no("signature must be 0x and whole bytes of hex, at most 20000 characters"),
+    };
+    if get(body, "chainId").and_then(|it| safe(it)) != Some(CHAIN) {
+        return no("chainId must be 8453");
+    }
+    let hash = match get(body, "permissionHash") {
+        None => None,
+        Some(Json::Str(it)) if it.len() == 66 && is_bytes(it.as_str()) => Some(it.clone()),
+        Some(_) => return no("permissionHash must be a 0x hex string of 32 bytes"),
+    };
+    let Some(p @ Json::Obj(_)) = get(body, "permission") else { return no("permission must be an object"); };
+    let Some(account) = said(p, "account").filter(|it| is_address(it)) else { return no("account must be a 0x address"); };
+    let Some(its_spender) = said(p, "spender").filter(|it| it.eq_ignore_ascii_case(spender)) else { return no("spender is not this door's spender"); };
+    let Some(token) = said(p, "token").filter(|it| it.eq_ignore_ascii_case(USDC)) else { return no("token must be USDC on Base"); };
+    if get(p, "period").and_then(|it| safe(it)) != Some(PERIOD) {
+        return no("period must be 2592000");
+    }
+    let Some(allowance) = said(p, "allowance").filter(|it| is_digits(it) && it.len() <= MOST_DIGITS) else { return no("allowance must be a decimal string"); };
+    if !is_under(allowance, OVER_160) {
+        return no("allowance must fit a uint160");
+    }
+    let least = least.to_string();
+    if is_under(allowance, least.as_str()) {
+        let mut why = "allowance must be at least ".to_string();
+        why.push_str(least.as_str());
+        why.push_str(" (720 ticks, 30 days of the home)");
+        return Err(why);
+    }
+    let now = now as i128;
+    let Some(start) = whole_in(p, "start").filter(|it| *it >= 0 && *it < OVER_48) else { return no("start must be a unix time in seconds that fits a uint48"); };
+    if start > (now / 1000).saturating_add(AHEAD) {
+        return no("start must not be more than 10 minutes ahead of Charter's clock; check this device's clock and sign again");
+    }
+    let Some(end) = whole_in(p, "end").filter(|it| *it < OVER_48) else { return no("end must be a unix time in seconds that fits a uint48"); };
+    if end.saturating_mul(1000) <= now {
+        return no("end must be in the future");
+    }
+    if end <= start {
+        return no("end must be after start");
+    }
+    let Some(salt) = said(p, "salt").filter(|it| is_salt(it)) else { return no("salt must be a 0x hex number that fits a uint256"); };
+    let Some(extra) = said(p, "extraData").filter(|it| it.len() <= MOST_EXTRA && is_bytes(it)) else { return no("extraData must be 0x and whole bytes of hex, at most 1024 bytes"); };
+
+    let mut permission: Members = Vec::new();
+    for (member, it) in [("account", account), ("spender", its_spender), ("token", token), ("allowance", allowance)] {
+        add(&mut permission, member, name(it));
+    }
+    add(&mut permission, "period", amount(PERIOD));
+    // Both are from 0 to 2^48 here.
+    add(&mut permission, "start", amount(u64::try_from(start).unwrap_or(0)));
+    add(&mut permission, "end", amount(u64::try_from(end).unwrap_or(0)));
+    add(&mut permission, "salt", name(salt));
+    add(&mut permission, "extraData", name(extra));
+    let mut out: Members = Vec::new();
+    add(&mut out, "signature", name(signature));
+    add(&mut out, "chainId", amount(CHAIN));
+    add_text(&mut out, "permissionHash", &hash);
+    add(&mut out, "permission", Json::Obj(permission));
+    let Some(signed) = Signed::of(Json::Obj(out)) else { return no("permission must be an object"); };
+    Ok((signed, account.to_string(), salt.to_string()))
+}
+
+fn no<T>(why: &str) -> Result<T, String> {
+    Err(why.to_string())
+}
+
+fn said<'a>(of: &'a Json, member: &str) -> Option<&'a str> {
+    match get(of, member) {
+        Some(Json::Str(it)) => Some(it.as_str()),
+        _ => None,
+    }
+}
+
+/// `0x` and hex digits in either case.
+fn hex_of(text: &str) -> Option<&str> {
+    let it = text.strip_prefix("0x")?;
+    if it.bytes().all(|byte| byte.is_ascii_hexdigit()) { Some(it) } else { None }
+}
+
+fn is_bytes(text: &str) -> bool {
+    hex_of(text).is_some_and(|it| it.len() % 2 == 0)
+}
+
+fn is_salt(text: &str) -> bool {
+    hex_of(text).is_some_and(|it| it.len() >= 1 && it.len() <= 128 && it.trim_start_matches('0').len() <= 64)
+}
+
+/// Whether one number in decimal digits is less than another, whatever zeros stand before them.
+fn is_under(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim_start_matches('0'), b.trim_start_matches('0'));
+    if a.len() != b.len() { a.len() < b.len() } else { a < b }
+}
+
+/// A number that is `Number.isSafeInteger`.
+fn whole_in(of: &Json, member: &str) -> Option<i128> {
+    let it = get(of, member)?;
+    if let Some(n) = safe(it) {
+        return Some(n as i128);
+    }
+    let n = match it {
+        Json::Int(n) => *n as i128,
+        Json::Raw(text) => 0i128.saturating_sub(safe(&Json::Raw(text.strip_prefix("-")?.to_string()))? as i128),
+        _ => return None,
+    };
+    if n >= 0i128.saturating_sub(LARGEST) { Some(n) } else { None }
+}

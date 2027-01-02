@@ -1,0 +1,25 @@
+//! Kind 3: how much the door deposits into a host's channel. What the rule means is specs/Deposit.antt.
+
+use crate::Deposited;
+
+/// The rule. `tier` is what the door has at risk with every host of this host's standing, this host included, and
+/// `locked` what it has at risk with this host.
+#[total]
+pub fn decide(deposit: u64, cap: u64, tier: u64, locked: u64) -> Deposited
+    ensures decides { result ≡ specs.decide_deposit (specs.deposit_question deposit cap tier locked) }
+    ensures gives {
+        (amount : ℕ) → result ≡ types.Give amount
+          → specs.Gives (specs.deposit_question deposit cap tier locked) amount
+    }
+{
+    if locked >= deposit {
+        return Deposited::Holds;
+    }
+    if tier > u64::MAX - deposit {
+        return Deposited::DepositBig;
+    }
+    if tier + deposit > cap {
+        return Deposited::PastCap;
+    }
+    Deposited::Give(deposit)
+}

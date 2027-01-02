@@ -1,0 +1,11 @@
+-- What a day may cost the door.
+--
+-- Amounts are in micro-USDC. Two rules:
+-- One more hour is sold only while all that the day has cost, with all that is under way, is under the cap.
+-- A host may cost the door one amount more only if all that it has cost on that day, with this one, is at most its own cap.
+
+from RattleGenerated.Prelude use List, [], ℕ, ◌+◌, ◌∷◌
+
+abbrev pub total : List ℕ → ℕ
+total [] = 0
+total (one ∷ rest) = one + total rest

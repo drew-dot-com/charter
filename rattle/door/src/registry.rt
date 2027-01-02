@@ -1,0 +1,793 @@
+//! The hosts that anybody may register: `hosts.json` in the data folder, the same file with the same names and values as `HostRegistry` in src/door/hosts.ts has, and `hosts.json.drops`, where
+//! `charter-door hosts drop` adds a line and which the door only reads. This is the only file of the door that opens them.
+//!
+//! `with` and `change` are those of ledger.rt, with the same rules: **the lock can't be held during a call to anybody**, a change is on the disk before anybody sees it, and one that could not be written
+//! did not happen. The registry and the ledger have a lock each. Do not ask one inside the other.
+//!
+//! Before either runs its function the drops are looked at again, so nobody pays a host that the operator dropped. No contract speaks of any of this.
+
+use std::io::{self, ErrorKind};
+use std::sync::Mutex;
+use std::thread::Builder;
+
+use crate::address::{HostUrl, is_allowed, read_url};
+use crate::base::json::{self, Json};
+use crate::base::members::{Members, add, add_number, count, name, named, needed, number, object, string, take, text, with_other};
+use crate::base::sha256::{hex, sha256};
+use crate::base::store;
+use crate::base::whole::{Kept, Step, Unsaved, cannot, replace_all};
+use crate::dates;
+use crate::ledger::{Stamp, look_lines, make_folder, marked, path_of, shown, wrong};
+use crate::offer::{self, Form, Offer, flag};
+
+pub const HOSTS: &str = "hosts.json";
+pub const DROPS: &str = "hosts.json.drops";
+
+/// No host is probed twice within a day, but for one that was hidden by a single failure: that is often the door's own fault, and it is tried again after half an hour, once.
+pub const PROBE_EVERY_MS: u64 = 86400000;
+pub const PROBE_RETRY_MS: u64 = 1800000;
+/// Failed probes in a row that drop a host.
+const DROP_AFTER: u64 = 3;
+/// Leases in a row that failed by the host's fault, and that hide it until its next probe.
+const HIDE_AFTER: u64 = 2;
+
+/// So many hosts may wait for their first probe: about a month of first probes at ten a day.
+const MOST_WAITING: usize = 300;
+/// A host that was never probed is forgotten once nobody has heard from it for so long: 30 days.
+const FORGET_AFTER_MS: u64 = 2592000000;
+
+/// There is no host with this id.
+#[derive(Clone, Copy)]
+pub struct NoHost;
+
+/// `MOST_WAITING` hosts wait, and this one is not known.
+#[derive(Clone, Copy)]
+pub struct Full;
+
+/// `HostRecord` of src/door/hosts.ts. Each time is in milliseconds since 1970.
+#[derive(Drop, Clone)]
+pub struct Host {
+    /// The SHA-256 of its URL, in hex.
+    pub host_id: String,
+    pub url: String,
+    pub state: State,
+    pub registered_at: u64,
+    /// When it last answered the door well.
+    pub last_seen_at: Option<u64>,
+    pub offer: Option<Offer>,
+    pub offer_fetched_at: Option<u64>,
+    pub probes: Probes,
+    pub leases: Leases,
+    pub intervals_paid: u64,
+    /// A paid home of it ran and could be reached.
+    pub is_home_tested: bool,
+    /// The operator dropped it, and it stays dropped.
+    pub operator_dropped_at: Option<u64>,
+    /// Members this door does not know.
+    pub other: Members,
+}
+
+#[derive(Clone, Copy)]
+pub enum State {
+    Probing,
+    Listed,
+    Hidden,
+    Dropped,
+}
+
+const STATES: [(&str, State); 4] = [("probing", State::Probing), ("listed", State::Listed), ("hidden", State::Hidden), ("dropped", State::Dropped)];
+
+pub fn state_name(state: State) -> &'static str {
+    match state {
+        State::Probing => "probing",
+        State::Listed => "listed",
+        State::Hidden => "hidden",
+        State::Dropped => "dropped",
+    }
+}
+
+#[derive(Drop, Clone)]
+pub struct Probes {
+    pub passed: u64,
+    pub failed: u64,
+    pub consecutive_failed: u64,
+    pub last_at: Option<u64>,
+    pub last_failed_at: Option<u64>,
+    pub other: Members,
+}
+
+#[derive(Drop, Clone)]
+pub struct Leases {
+    pub opened: u64,
+    pub finished: u64,
+    pub host_failed: u64,
+    pub consecutive_host_failed: u64,
+    pub other: Members,
+}
+
+impl Host {
+    /// It passed a probe, ever.
+    pub fn is_proven(&self) -> bool {
+        self.probes.passed > 0
+    }
+
+    pub fn is_listed(&self) -> bool {
+        matches!(self.state, State::Listed)
+    }
+
+    /// It is new, and waits for its first probe. One that was probed before and registered again is not such a one.
+    fn is_waiting(&self) -> bool {
+        matches!(self.state, State::Probing) && self.probes.last_at.is_none()
+    }
+
+    /// Since when it stands in the line of first probes: each probe puts it at the end.
+    fn in_line_since(&self) -> u64 {
+        match self.probes.last_at {
+            Some(at) if at > self.registered_at => at,
+            _ => self.registered_at,
+        }
+    }
+}
+
+/// The first probes of new hosts that began in a UTC day.
+#[derive(Drop, Clone)]
+struct FirstProbes {
+    day: String,
+    count: u64,
+    other: Members,
+}
+
+/// What the file holds. The fields are private, so that nothing can change but by a method that notes what was there (`undo`).
+#[derive(Drop)]
+pub struct Contents {
+    hosts: Vec<Host>,
+    /// The host that has the disk of each home.
+    homes: Vec<(String, String)>,
+    first_probes: FirstProbes,
+    other: Members,
+    /// What each step of the change that is being made has to put back, the last one last.
+    undo: Vec<Before>,
+}
+
+#[derive(Drop)]
+enum Before {
+    Host(usize, Host),
+    /// One host less: the last is new.
+    NoHost,
+    /// One that was forgotten, and its place.
+    Forgotten(usize, Host),
+    Home(usize, String),
+    /// One home less: the last is new.
+    NoHome,
+    FirstProbes(FirstProbes),
+}
+
+// ---- What can be asked
+
+impl Contents {
+    /// Every host, also a dropped one, the oldest first.
+    pub fn hosts(&self) -> &[Host] {
+        self.hosts.as_slice()
+    }
+
+    pub fn host(&self, id: &str) -> Option<&Host> {
+        for host in self.hosts.as_slice() {
+            if host.host_id.as_str() == id {
+                return Some(host);
+            }
+        }
+        None
+    }
+
+    /// The id of the host that has the disk of a home.
+    pub fn home_host(&self, home_id: &str) -> Option<&str> {
+        for (home, host) in self.homes.as_slice() {
+            if home.as_str() == home_id {
+                return Some(host.as_str());
+            }
+        }
+        None
+    }
+
+    pub fn first_probes_today(&self, now: u64) -> u64 {
+        if self.first_probes.day == dates::day(now) { self.first_probes.count } else { 0 }
+    }
+
+    /// The ids of the hosts to probe now, in this order: those that are listed or hidden, the longest unprobed first, and then new ones, the longest in line first, as many as `per_day` still lets.
+    pub fn due_probes(&self, now: u64, per_day: u64) -> Vec<String> {
+        self.due_within(now, per_day, PROBE_EVERY_MS, PROBE_RETRY_MS)
+    }
+
+    /// The same with other times: how long after its last probe a host is due again, and how long if that hid it.
+    pub fn due_within(&self, now: u64, per_day: u64, every: u64, retry: u64) -> Vec<String> {
+        let mut again: Vec<(u64, String)> = Vec::new();
+        let mut first: Vec<(u64, String)> = Vec::new();
+        for host in self.hosts.as_slice() {
+            let wait = if matches!(host.state, State::Hidden) && host.probes.consecutive_failed == 1 { retry } else { every };
+            if let Some(at) = host.probes.last_at {
+                if now < at || now - at < wait {
+                    continue;
+                }
+            }
+            match host.state {
+                State::Listed | State::Hidden => again.push((host.probes.last_at.unwrap_or(0), host.host_id.clone())),
+                State::Probing => first.push((host.in_line_since(), host.host_id.clone())),
+                State::Dropped => {}
+            }
+        }
+        again.sort();
+        first.sort();
+        let mut out: Vec<String> = Vec::new();
+        for (_, id) in again {
+            out.push(id);
+        }
+        let mut left = per_day.saturating_sub(self.first_probes_today(now));
+        for (_, id) in first {
+            if left > 0 {
+                left -= 1;
+                out.push(id);
+            }
+        }
+        out
+    }
+
+    /// The ids of the hosts that wait for their first probe, that nobody has heard from for 30 days, and that have no lease and no home. What the door has put into a host's channels is not known here: ask for that before one is forgotten.
+    pub fn unheard(&self, now: u64) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for host in self.hosts.as_slice() {
+            if !host.is_waiting() || host.leases.opened > 0 || now.saturating_sub(host.last_seen_at.unwrap_or(host.registered_at)) < FORGET_AFTER_MS {
+                continue;
+            }
+            if !self.homes.iter().any(|(_, it)| it.as_str() == host.host_id.as_str()) {
+                out.push(host.host_id.clone());
+            }
+        }
+        out
+    }
+}
+
+// ---- What can be done
+
+impl Contents {
+    /// Adds a host, or gives the one that is there. One that was dropped for its failures is probed again, with all that is counted of it kept, so one more failure drops it again. One that the
+    /// operator dropped stays dropped.
+    pub fn register(&mut self, url: &HostUrl, now: u64) -> Result<(String, State), Full> {
+        let url = url.text();
+        let id = hex(&sha256(url.as_bytes()));
+        let there = self.host(id.as_str()).map(|host| (host.state, host.operator_dropped_at.is_none()));
+        if let Some((state, may_return)) = there {
+            if !matches!(state, State::Dropped) || !may_return {
+                return Ok((id, state));
+            }
+            if let Ok(host) = self.host_mut(id.as_str()) {
+                host.state = State::Probing;
+            }
+            return Ok((id, State::Probing));
+        }
+        if self.hosts.iter().filter(|it| it.is_waiting()).count() >= MOST_WAITING {
+            return Err(Full);
+        }
+        self.hosts.push(Host {
+            host_id: id.clone(),
+            url,
+            state: State::Probing,
+            registered_at: now,
+            last_seen_at: None,
+            offer: None,
+            offer_fetched_at: None,
+            probes: Probes { passed: 0, failed: 0, consecutive_failed: 0, last_at: None, last_failed_at: None, other: Vec::new() },
+            leases: Leases { opened: 0, finished: 0, host_failed: 0, consecutive_host_failed: 0, other: Vec::new() },
+            intervals_paid: 0,
+            is_home_tested: false,
+            operator_dropped_at: None,
+            other: Vec::new(),
+        });
+        self.undo.push(Before::NoHost);
+        Ok((id, State::Probing))
+    }
+
+    /// Forgets those of these hosts that are `unheard` still, and gives how many. One may register again, as a new host.
+    pub fn forget(&mut self, ids: &[String], now: u64) -> u64 {
+        let mut count: u64 = 0;
+        for id in self.unheard(now) {
+            if !ids.contains(&id) {
+                continue;
+            }
+            let Some(at) = self.hosts.iter().position(|it| it.host_id == id) else { continue; };
+            if at < self.hosts.len() {
+                let old = self.hosts.remove(at);
+                self.undo.push(Before::Forgotten(at, old));
+                count = count.saturating_add(1);
+            }
+        }
+        count
+    }
+
+    /// Members of the offer that this door does not know are not kept, as `offerFromJson` keeps none. A stranger's host sends them, and one with many arrays inside another would make a file that can't be read.
+    pub fn set_offer(&mut self, id: &str, offer: Offer, now: u64) -> Result<(), NoHost> {
+        let host = self.host_mut(id)?;
+        host.offer = Some(offer.known());
+        host.offer_fetched_at = Some(now);
+        host.last_seen_at = Some(now);
+        Ok(())
+    }
+
+    /// A probe that passed lists the host. One that failed hides it, and the third in a row drops it. Of one that the operator dropped nothing is noted.
+    pub fn probe_result(&mut self, id: &str, has_passed: bool, now: u64) -> Result<(), NoHost> {
+        let host = self.host_mut(id)?;
+        if host.operator_dropped_at.is_some() {
+            return Ok(());
+        }
+        let probes = &mut host.probes;
+        probes.last_at = Some(now);
+        if has_passed {
+            probes.passed = probes.passed.saturating_add(1);
+            probes.consecutive_failed = 0;
+            host.leases.consecutive_host_failed = 0;
+            host.state = State::Listed;
+            host.last_seen_at = Some(now);
+        } else {
+            probes.failed = probes.failed.saturating_add(1);
+            probes.consecutive_failed = probes.consecutive_failed.saturating_add(1);
+            probes.last_failed_at = Some(now);
+            host.state = if probes.consecutive_failed >= DROP_AFTER { State::Dropped } else { State::Hidden };
+        }
+        Ok(())
+    }
+
+    /// A probe of which nobody can say whether it is the host's fault. It is due again as if it had been probed now, and nothing else is noted. One that a failure hid would be due in half an hour by this alone: `probe::Memory` has it wait for its day.
+    pub fn probe_unclear(&mut self, id: &str, now: u64) -> Result<(), NoHost> {
+        let host = self.host_mut(id)?;
+        if host.operator_dropped_at.is_none() {
+            host.probes.last_at = Some(now);
+        }
+        Ok(())
+    }
+
+    pub fn lease_opened(&mut self, id: &str) -> Result<(), NoHost> {
+        let leases = &mut self.host_mut(id)?.leases;
+        leases.opened = leases.opened.saturating_add(1);
+        Ok(())
+    }
+
+    /// A lease ended as it should, after this many paid hours.
+    pub fn lease_finished(&mut self, id: &str, intervals: u64) -> Result<(), NoHost> {
+        let host = self.host_mut(id)?;
+        host.leases.finished = host.leases.finished.saturating_add(1);
+        host.leases.consecutive_host_failed = 0;
+        host.intervals_paid = host.intervals_paid.saturating_add(intervals);
+        Ok(())
+    }
+
+    /// A lease failed by the host's fault. The second in a row hides it.
+    pub fn lease_host_failed(&mut self, id: &str) -> Result<(), NoHost> {
+        let host = self.host_mut(id)?;
+        let leases = &mut host.leases;
+        leases.host_failed = leases.host_failed.saturating_add(1);
+        leases.consecutive_host_failed = leases.consecutive_host_failed.saturating_add(1);
+        if leases.consecutive_host_failed >= HIDE_AFTER && matches!(host.state, State::Listed) {
+            host.state = State::Hidden;
+        }
+        Ok(())
+    }
+
+    /// Takes a listed host off the list until its next probe passes.
+    pub fn hide(&mut self, id: &str) -> Result<(), NoHost> {
+        let host = self.host_mut(id)?;
+        if matches!(host.state, State::Listed) {
+            host.state = State::Hidden;
+        }
+        Ok(())
+    }
+
+    pub fn mark_home_tested(&mut self, id: &str) -> Result<(), NoHost> {
+        self.host_mut(id)?.is_home_tested = true;
+        Ok(())
+    }
+
+    pub fn set_home_host(&mut self, home_id: &str, host_id: &str) {
+        let mut at: usize = 0;
+        for (home, host) in self.homes.as_mut_slice() {
+            if home.as_str() == home_id {
+                let before = std::mem::replace(host, host_id.to_string());
+                self.undo.push(Before::Home(at, before));
+                return;
+            }
+            at = at.saturating_add(1);
+        }
+        self.homes.push((home_id.to_string(), host_id.to_string()));
+        self.undo.push(Before::NoHome);
+    }
+
+    pub fn count_first_probe(&mut self, now: u64) {
+        let count = self.first_probes_today(now).saturating_add(1);
+        self.undo.push(Before::FirstProbes(self.first_probes.clone()));
+        self.first_probes.day = dates::day(now);
+        self.first_probes.count = count;
+    }
+
+    /// The host, to change it, noted for the undoing.
+    fn host_mut(&mut self, id: &str) -> Result<&mut Host, NoHost> {
+        let mut at: usize = 0;
+        for host in self.hosts.as_mut_slice() {
+            if host.host_id.as_str() == id {
+                self.undo.push(Before::Host(at, host.clone()));
+                return Ok(host);
+            }
+            at = at.saturating_add(1);
+        }
+        Err(NoHost)
+    }
+
+    /// Undoes the steps since the last that was kept, the last one first.
+    fn put_back(&mut self) {
+        while let Some(before) = self.undo.pop() {
+            match before {
+                Before::Host(at, old) => {
+                    if let Some(host) = self.hosts.get_mut(at) {
+                        *host = old;
+                    }
+                }
+                Before::NoHost => {
+                    let _ = self.hosts.pop();
+                }
+                Before::Forgotten(at, old) => {
+                    if at <= self.hosts.len() {
+                        self.hosts.insert(at, old);
+                    }
+                }
+                Before::Home(at, old) => {
+                    if let Some((_, host)) = self.homes.get_mut(at) {
+                        *host = old;
+                    }
+                }
+                Before::NoHome => {
+                    let _ = self.homes.pop();
+                }
+                Before::FirstProbes(old) => self.first_probes = old,
+            }
+        }
+    }
+
+    /// Drops the hosts that the operator dropped since. Whether there was one. A line for a host that is not here is passed over.
+    fn apply_drops(&mut self, bytes: &[u8]) -> bool {
+        let mut has_any = false;
+        for line in bytes.split(|&byte| byte == b'\n') {
+            let Some((id, at)) = marked(line) else { continue; };
+            match self.host(id) {
+                Some(host) if host.operator_dropped_at.map(|before| at > before).unwrap_or(true) => {}
+                _ => continue,
+            }
+            if let Ok(host) = self.host_mut(id) {
+                host.state = State::Dropped;
+                host.operator_dropped_at = Some(at);
+                has_any = true;
+            }
+        }
+        has_any
+    }
+}
+
+// ---- The file
+
+#[derive(Drop)]
+pub struct Registry {
+    held: Mutex<Held>,
+}
+
+#[derive(Drop)]
+struct Held {
+    contents: Contents,
+    file: Kept,
+    drops: String,
+    drops_seen: Option<Stamp>,
+}
+
+impl Registry {
+    /// Makes the folder if it is not there, and reads the file. If it is not there, there are no hosts. One that can't be read is an error, which names it and why, and it is left as it is.
+    #[unconfined]
+    pub fn open(data_dir: &str) -> Result<Registry, String> {
+        make_folder(data_dir)?;
+        let dir = data_dir.to_string();
+        // Two threads, as in ledger.rt.
+        let reading = Builder::new().spawn(move || {
+            let held = read(dir.as_str())?;
+            match Builder::new().spawn(move || held.copied()) {
+                Ok(copying) => Ok(copying.join()),
+                Err(_) => Err("can't start a thread".to_string()),
+            }
+        });
+        let held = match reading {
+            Ok(reading) => reading.join()?,
+            Err(_) => return Err("can't start a thread".to_string()),
+        };
+        Ok(Registry { held: Mutex::new(held) })
+    }
+
+    /// What the function makes of the hosts as they are now.
+    #[unconfined]
+    pub fn with<T, F: FnOnce(&Contents) -> T + Unconditional>(&self, f: F) -> T {
+        let mut held = self.held.lock();
+        held.look_again();
+        f(&held.contents)
+    }
+
+    /// Lets the function change the hosts, writes them, and gives what it gave. After an error nothing is changed, as with `Ledger::change`.
+    #[unconfined]
+    pub fn change<T: Drop, E: Drop, F: FnOnce(&mut Contents) -> Result<T, E> + Unconditional>(&self, f: F) -> Result<T, Unsaved<E>> {
+        let mut held = self.held.lock();
+        held.look_again();
+        let given = match f(&mut held.contents) {
+            Ok(it) => it,
+            Err(refusal) => {
+                held.contents.put_back();
+                return Err(Unsaved::Declined(refusal));
+            }
+        };
+        if let Err(error) = held.save() {
+            held.contents.put_back();
+            return Err(Unsaved::Unwritten(error));
+        }
+        Ok(given)
+    }
+}
+
+impl Held {
+    fn copied(self) -> Held {
+        let from = &self.contents;
+        let contents = Contents { hosts: from.hosts.clone(), homes: from.homes.clone(), first_probes: from.first_probes.clone(), other: from.other.clone(), undo: Vec::new() };
+        Held { contents, file: self.file.clone(), drops: self.drops.clone(), drops_seen: None }
+    }
+
+    /// Reads the drops again if there are new ones. A drop counts from then on, also if hosts.json can't be written: it is in the file of the drops, so it would count after a start too, and
+    /// hosts.json gets it with the next change.
+    #[unconfined]
+    fn look_again(&mut self) {
+        let Some(now) = Stamp::of(self.drops.as_str()) else { return; };
+        if now.is(&self.drops_seen) {
+            return;
+        }
+        let Ok(Some(bytes)) = store::load_bytes(self.drops.as_str()) else { return; };
+        self.drops_seen = Some(now);
+        if self.contents.apply_drops(bytes.as_slice()) && self.save().is_err() {
+            self.contents.undo = Vec::new();
+            self.file.forget();
+        }
+    }
+
+    /// Writes the file if anything was changed. After an error the file is as it was, and the steps are still to be undone.
+    #[unconfined]
+    fn save(&mut self) -> io::Result<()> {
+        if self.contents.undo.len() > 0 || !self.file.is_known() {
+            let next = written(&self.contents, self.file.length)?;
+            let mut steps: Vec<Step<'_>> = Vec::new();
+            steps.push(Step { file: &mut self.file, next });
+            replace_all(steps, || Ok(()))?;
+        }
+        self.contents.undo = Vec::new();
+        Ok(())
+    }
+}
+
+/// It writes nothing.
+#[unconfined]
+fn read(data_dir: &str) -> Result<Held, String> {
+    let (mut file, it) = Kept::open(data_dir, HOSTS)?;
+    let contents = read_contents(it)?;
+    file.holds(written(&contents, 0));
+    Ok(Held { contents, file, drops: path_of(data_dir, DROPS), drops_seen: None })
+}
+
+fn read_contents(it: Option<Json>) -> Result<Contents, String> {
+    let none = || FirstProbes { day: String::new(), count: 0, other: Vec::new() };
+    let mut from = match it {
+        None => return Ok(Contents { hosts: Vec::new(), homes: Vec::new(), first_probes: none(), other: Vec::new(), undo: Vec::new() }),
+        Some(Json::Obj(members)) => members,
+        Some(_) => return Err(cannot(HOSTS, "it is not an object")),
+    };
+    let Some(Json::Arr(items)) = take(&mut from, "hosts") else { return Err(cannot(HOSTS, "it has no list `hosts`")); };
+    let Some(Json::Obj(rows)) = take(&mut from, "homes") else { return Err(cannot(HOSTS, "it has no object `homes`")); };
+    let first = take(&mut from, "firstProbes");
+    let Some(first_probes) = first.and_then(|v| read_first_probes(v).ok()) else { return Err(cannot(HOSTS, "it has a wrong or missing `firstProbes`")); };
+    let mut hosts: Vec<Host> = Vec::new();
+    let mut at: usize = 0;
+    for item in items {
+        at = at.saturating_add(1);
+        let host = match read_host(item) {
+            Ok(host) => host,
+            Err(member) => return Err(cannot(HOSTS, wrong("host", at, member.as_str()).as_str())),
+        };
+        // Of two with one id the last counts, in the place of the first.
+        let mut place: Option<usize> = None;
+        let mut there: usize = 0;
+        for old in hosts.as_slice() {
+            if old.host_id.as_str() == host.host_id.as_str() {
+                place = Some(there);
+            }
+            there = there.saturating_add(1);
+        }
+        match place.and_then(|place| hosts.get_mut(place)) {
+            Some(old) => *old = host,
+            None => hosts.push(host),
+        }
+    }
+    let mut homes: Vec<(String, String)> = Vec::new();
+    let mut at: usize = 0;
+    for (home, v) in rows {
+        at = at.saturating_add(1);
+        let Json::Str(host) = v else { return Err(cannot(HOSTS, wrong("home", at, "host").as_str())); };
+        homes.push((home, host));
+    }
+    Ok(Contents { hosts, homes, first_probes, other: from, undo: Vec::new() })
+}
+
+fn read_first_probes(v: Json) -> Result<FirstProbes, String> {
+    let mut from = object(v, "firstProbes")?;
+    Ok(FirstProbes { day: needed(string(&mut from, "day")?, "day")?, count: needed(count(&mut from, "count")?, "count")?, other: from })
+}
+
+/// `Err` is the name of the member that is not what it has to be.
+fn read_host(v: Json) -> Result<Host, String> {
+    let mut from = object(v, "form")?;
+    let state = needed(string(&mut from, "state")?, "state")?;
+    Ok(Host {
+        host_id: needed(string(&mut from, "hostId")?, "hostId")?,
+        url: needed(string(&mut from, "url")?, "url")?,
+        state: needed(named(&STATES, state.as_str()), "state")?,
+        registered_at: needed(count(&mut from, "registeredAt")?, "registeredAt")?,
+        last_seen_at: count(&mut from, "lastSeenAt")?,
+        offer: match take(&mut from, "offer") {
+            Some(v) => Some(offer::read(v, Form::Registry)?),
+            None => None,
+        },
+        offer_fetched_at: count(&mut from, "offerFetchedAt")?,
+        probes: {
+            let mut from = object(needed(take(&mut from, "probes"), "probes")?, "probes")?;
+            Probes {
+                passed: needed(count(&mut from, "passed")?, "probes.passed")?,
+                failed: needed(count(&mut from, "failed")?, "probes.failed")?,
+                consecutive_failed: needed(count(&mut from, "consecutiveFailed")?, "probes.consecutiveFailed")?,
+                last_at: count(&mut from, "lastAt")?,
+                last_failed_at: count(&mut from, "lastFailedAt")?,
+                other: from,
+            }
+        },
+        leases: {
+            let mut from = object(needed(take(&mut from, "leases"), "leases")?, "leases")?;
+            Leases {
+                opened: needed(count(&mut from, "opened")?, "leases.opened")?,
+                finished: needed(count(&mut from, "finished")?, "leases.finished")?,
+                host_failed: needed(count(&mut from, "hostFailed")?, "leases.hostFailed")?,
+                consecutive_host_failed: needed(count(&mut from, "consecutiveHostFailed")?, "leases.consecutiveHostFailed")?,
+                other: from,
+            }
+        },
+        intervals_paid: needed(count(&mut from, "intervalsPaid")?, "intervalsPaid")?,
+        is_home_tested: flag(&mut from, "homeTested")?,
+        operator_dropped_at: count(&mut from, "operatorDroppedAt")?,
+        other: from,
+    })
+}
+
+/// None if a number is over 2^53 - 1.
+pub fn host_json(host: &Host) -> Option<Json> {
+    let mut out: Members = Vec::new();
+    add(&mut out, "hostId", text(&host.host_id));
+    add(&mut out, "url", text(&host.url));
+    add(&mut out, "state", name(state_name(host.state)));
+    add(&mut out, "registeredAt", number(host.registered_at)?);
+    let it = &host.probes;
+    let mut probes: Members = Vec::new();
+    add(&mut probes, "passed", number(it.passed)?);
+    add(&mut probes, "failed", number(it.failed)?);
+    add(&mut probes, "consecutiveFailed", number(it.consecutive_failed)?);
+    add_number(&mut probes, "lastAt", it.last_at)?;
+    add_number(&mut probes, "lastFailedAt", it.last_failed_at)?;
+    add(&mut out, "probes", with_other(probes, &it.other));
+    let it = &host.leases;
+    let mut leases: Members = Vec::new();
+    add(&mut leases, "opened", number(it.opened)?);
+    add(&mut leases, "finished", number(it.finished)?);
+    add(&mut leases, "hostFailed", number(it.host_failed)?);
+    add(&mut leases, "consecutiveHostFailed", number(it.consecutive_host_failed)?);
+    add(&mut out, "leases", with_other(leases, &it.other));
+    add(&mut out, "intervalsPaid", number(host.intervals_paid)?);
+    add(&mut out, "homeTested", Json::Bool(host.is_home_tested));
+    if let Some(offer) = &host.offer {
+        add(&mut out, "offer", offer::json(offer, Form::Registry)?);
+    }
+    add_number(&mut out, "offerFetchedAt", host.offer_fetched_at)?;
+    add_number(&mut out, "lastSeenAt", host.last_seen_at)?;
+    add_number(&mut out, "operatorDroppedAt", host.operator_dropped_at)?;
+    Some(with_other(out, &host.other))
+}
+
+/// The text of the file, about as long as `like`, made of one record after another. A number over 2^53 - 1 is the error `InvalidInput`.
+fn written(it: &Contents, like: usize) -> io::Result<Vec<u8>> {
+    let mut out: Vec<u8> = Vec::with_capacity(like.saturating_add(2048));
+    out.extend_from_slice(b"{\"hosts\":[");
+    let mut later = false;
+    for host in it.hosts.as_slice() {
+        let Some(v) = host_json(host) else { return Err(io::Error::from(ErrorKind::InvalidInput)); };
+        if later {
+            out.push(b',');
+        }
+        json::write(&v, &mut out);
+        later = true;
+    }
+    out.extend_from_slice(b"],\"homes\":");
+    let mut homes: Members = Vec::new();
+    for (home, host) in it.homes.as_slice() {
+        add(&mut homes, home.as_str(), text(host));
+    }
+    json::write(&Json::Obj(homes), &mut out);
+    out.extend_from_slice(b",\"firstProbes\":");
+    let mut first: Members = Vec::new();
+    add(&mut first, "day", text(&it.first_probes.day));
+    let Some(count) = number(it.first_probes.count) else { return Err(io::Error::from(ErrorKind::InvalidInput)); };
+    add(&mut first, "count", count);
+    json::write(&with_other(first, &it.first_probes.other), &mut out);
+    for (name, v) in it.other.as_slice() {
+        out.push(b',');
+        json::write(&Json::Str(name.clone()), &mut out);
+        out.push(b':');
+        json::write(v, &mut out);
+    }
+    out.push(b'}');
+    Ok(out)
+}
+
+/// As `ledger::look`.
+#[unconfined]
+pub fn look(data_dir: &str) -> Vec<(&'static str, Result<Option<Members>, String>)> {
+    let mut out = Vec::new();
+    out.push((HOSTS, look_hosts(data_dir)));
+    out.push((DROPS, look_lines(data_dir, DROPS, |line| marked(line).is_some())));
+    out
+}
+
+#[unconfined]
+fn look_hosts(data_dir: &str) -> Result<Option<Members>, String> {
+    let (_, it) = Kept::open(data_dir, HOSTS)?;
+    if it.is_none() {
+        return Ok(None);
+    }
+    let it = read_contents(it)?;
+    let (mut listed, mut hidden, mut dropped, mut unknown): (u64, u64, u64, u64) = (0, 0, 0, 0);
+    let (mut opened, mut intervals): (u64, u64) = (0, 0);
+    let (mut other_url, mut other_id): (u64, u64) = (0, 0);
+    for host in it.hosts() {
+        match host.state {
+            State::Probing => {}
+            State::Listed => listed = listed.saturating_add(1),
+            State::Hidden => hidden = hidden.saturating_add(1),
+            State::Dropped => dropped = dropped.saturating_add(1),
+        }
+        opened = opened.saturating_add(host.leases.opened);
+        intervals = intervals.saturating_add(host.intervals_paid);
+        if host.other.len() > 0 {
+            unknown = unknown.saturating_add(1);
+        }
+        // The door calls a host only by a URL that reads back as itself, and whose hash is the id.
+        if read_url(host.url.as_str()).is_none_or(|it| it.text() != host.url || it.ip.is_some_and(|ip| !is_allowed(ip, &[]))) {
+            other_url = other_url.saturating_add(1);
+        }
+        if hex(&sha256(host.url.as_bytes())) != host.host_id {
+            other_id = other_id.saturating_add(1);
+        }
+    }
+    let text = written(&it, 0).map_err(|_| cannot(HOSTS, "a number in it is over 2^53 - 1"))?;
+    Ok(Some(shown(&[
+        ("hosts", it.hosts.len() as u64),
+        ("listed", listed),
+        ("hidden", hidden),
+        ("dropped", dropped),
+        ("withUnknownMembers", unknown),
+        ("withOtherUrl", other_url),
+        ("withOtherId", other_id),
+        ("homes", it.homes.len() as u64),
+        ("leasesOpened", opened),
+        ("intervalsPaid", intervals),
+        ("bytesAsWritten", text.len() as u64),
+    ])))
+}

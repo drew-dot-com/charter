@@ -1,0 +1,83 @@
+//! Whether a text is the URL of a web page: `http:` or `https:`, and `new URL` takes it. The host that fetches it reads it once more by itself, so nothing here gives a part of it.
+//!
+//! No contract speaks of any of this: src/rattle-door/jobs.test.ts compares it with `new URL`. A name with letters outside ASCII is judged more loosely (rattle/README.md).
+
+use std::net::Ipv6Addr;
+
+use crate::address::{ends_in_a_number, v4_of};
+use crate::base::json::nibble;
+
+pub fn is_web_url(text: &str) -> bool {
+    // What `new URL` passes over: controls and spaces around it, and these three anywhere.
+    let mut whole = String::new();
+    for c in text.trim_matches(|c: char| c <= ' ').chars() {
+        if !matches!(c, '\t' | '\n' | '\r') {
+            whole.push(c);
+        }
+    }
+    let Some((scheme, rest)) = whole.as_str().split_once(':') else { return false; };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return false;
+    }
+    // As many slashes as there are, or none. Then who, up to the path, the query or the fragment.
+    let rest = rest.trim_start_matches(|c: char| c == '/' || c == '\\');
+    let who = match rest.find(|c: char| matches!(c, '/' | '\\' | '?' | '#')) {
+        Some(at) => rest.split_at_checked(at).map_or("", |(it, _)| it),
+        None => rest,
+    };
+    let place = match who.rsplit_once('@') {
+        Some((_, place)) => place,
+        None => who,
+    };
+    if let Some(inside) = place.strip_prefix('[') {
+        let Some((address, after)) = inside.split_once(']') else { return false; };
+        return address.parse::<Ipv6Addr>().is_ok() && (after.len() == 0 || after.strip_prefix(':').is_some_and(|it| is_port(it)));
+    }
+    let (name, port) = match place.split_once(':') {
+        Some(it) => it,
+        None => (place, ""),
+    };
+    is_port(port) && is_name(name)
+}
+
+/// Digits up to 65535, or nothing.
+fn is_port(text: &str) -> bool {
+    let mut port: u32 = 0;
+    for byte in text.bytes() {
+        if !byte.is_ascii_digit() {
+            return false;
+        }
+        port = port.saturating_mul(10).saturating_add(byte.saturating_sub(b'0') as u32);
+    }
+    port <= 65535
+}
+
+/// A name or an address of IPv4, with escapes.
+fn is_name(text: &str) -> bool {
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut rest = text.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        rest = after;
+        if byte != b'%' {
+            bytes.push(byte);
+            continue;
+        }
+        let Some((&[high, low], after)) = rest.split_first_chunk::<2>() else { return false; };
+        let (Some(high), Some(low)) = (nibble(high), nibble(low)) else { return false; };
+        rest = after;
+        let [_, _, _, byte] = ((high << 4) | low).to_be_bytes();
+        bytes.push(byte);
+    }
+    let Ok(name) = str::from_utf8(bytes.as_slice()) else { return false; };
+    let name = name.to_ascii_lowercase();
+    let name = name.as_str();
+    name.len() > 0 && name.chars().all(|c| is_of_a_name(c)) && (!ends_in_a_number(name) || v4_of(name).is_some())
+}
+
+fn is_of_a_name(c: char) -> bool {
+    if c.is_ascii() {
+        return c > ' ' && c != '\x7f' && !matches!(c, '#' | '%' | '/' | ':' | '<' | '>' | '?' | '@' | '[' | '\\' | ']' | '^' | '|');
+    }
+    // What no name can have. The tables of Unicode would say more, and the host has them.
+    !c.is_control() && !c.is_whitespace() && !matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{fdd0}'..='\u{fdef}' | '\u{fff0}'..='\u{ffff}')
+}

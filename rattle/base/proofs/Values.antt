@@ -1,0 +1,449 @@
+-- Values: what the text of one starts with says which variant it is, and what an array or an object has left to read.
+
+from Rattle.job.crate.proofs.Base.Numbers use in_is_line, no_number, number_is_in, number_starts, numeric_is_number
+from Rattle.job.crate.proofs.Base.Strings use line_append, quoted_is_line
+from Rattle.job.specs.Base.Json use
+    HasNone, IsLast, IsLine, ItemValues, MemberValues, Values, is_digit, is_number, item_depth, later_items, later_members,
+    member_depth, quoted, written, written_items, written_member, written_members
+from Rattle.job.specs.Base.Reading use Fits, FitsMember, IsEnd, IsNumeric, Reads, at, closed, is_space, member, skip
+from Rattle.job.types use
+    Arr, Int, Null, Obj, Raw, Str, Bool as Truth, base-json-Bad as Bad, base-json-Json as Json,
+    base-json-Json-Obj-pair-list as Members, base-json-Json-Obj-pair-list-back as back_members,
+    base-json-Json-Obj-pair-list-cons as Members-cons, base-json-Json-Obj-pair-list-nil as Members-nil,
+    base-json-Json-Obj-pair-make as Member-make, base-json-Json-list as Items,
+    base-json-Json-list-back as back_items, base-json-Json-list-cons as Items-cons,
+    base-json-Json-list-nil as Items-nil
+from RattleGenerated.Prelude use
+    Bool, List, None, Ok, Option, Result, Some, [], cond, eqb, false, inl, inr, refl, true, ℕ, ◌++◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌,
+    ◌⊎◌
+from RattleOwnership.References use RefValue
+from std.List use append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- A value's first byte
+
+abbrev Head : Json → ℕ → Type 0
+Head Null byte = byte ≡ 110
+Head (Truth true) byte = byte ≡ 116
+Head (Truth false) byte = byte ≡ 102
+Head (Int _) byte = (is_digit byte || eqb byte 45) ≡ true
+Head (Raw _) byte = (is_digit byte || eqb byte 45) ≡ true
+Head (Str _) byte = byte ≡ 34
+Head (Arr _) byte = byte ≡ 91
+Head (Obj _) byte = byte ≡ 123
+
+number_head : (text : List ℕ) → is_number text ≡ true → (tail : List ℕ) (byte : ℕ) (rest : List ℕ)
+    → text ++ tail ≡ byte ∷ rest → (is_digit byte || eqb byte 45) ≡ true
+number_head [] is _ _ _ _ = absurd (no_number is)
+number_head (one ∷ text) is tail byte rest same =
+    let first : one ≡ byte = cc only same in
+    subst (λ it. (is_digit it || eqb it 45) ≡ true) first (number_starts one text is)
+
+head_is : (v : Json) → Values v → (tail : List ℕ) (byte : ℕ) (rest : List ℕ) → written v ++ tail ≡ byte ∷ rest
+    → Head v byte
+head_is Null _ tail byte rest is = cc only is
+head_is (Truth true) _ tail byte rest is = cc only is
+head_is (Truth false) _ tail byte rest is = cc only is
+head_is (Int n) fine tail byte rest is = number_head (written (Int n)) (numeric_is_number (Int n) fine)
+    tail byte rest is
+head_is (Raw text) fine tail byte rest is = number_head text fine.0 tail byte rest is
+head_is (Str _) _ tail byte rest is = cc only is
+head_is (Arr _) _ tail byte rest is = cc only is
+head_is (Obj _) _ tail byte rest is = cc only is
+
+head_is_no_space : (v : Json) (byte : ℕ) → Head v byte → is_space byte ≡ false
+head_is_no_space Null byte is = grind_qf
+head_is_no_space (Truth true) byte is = grind_qf
+head_is_no_space (Truth false) byte is = grind_qf
+head_is_no_space (Int _) byte is = grind_qf
+head_is_no_space (Raw _) byte is = grind_qf
+head_is_no_space (Str _) byte is = grind_qf
+head_is_no_space (Arr _) byte is = grind_qf
+head_is_no_space (Obj _) byte is = grind_qf
+
+number_not_empty : (text tail : List ℕ) → is_number text ≡ true → text ++ tail ≢ []
+number_not_empty [] _ is _ = no_number is
+number_not_empty (_ ∷ _) _ _ is = cc only is
+
+pub some_first : (v : Json) → Values v → (tail : List ℕ) → written v ++ tail ≢ []
+some_first Null _ tail is = cc only is
+some_first (Truth true) _ tail is = cc only is
+some_first (Truth false) _ tail is = cc only is
+some_first (Int n) fine tail is = number_not_empty (written (Int n)) tail (numeric_is_number (Int n) fine) is
+some_first (Raw text) fine tail is = number_not_empty text tail fine.0 is
+some_first (Str _) _ tail is = cc only is
+some_first (Arr _) _ tail is = cc only is
+some_first (Obj _) _ tail is = cc only is
+
+-- No space comes first.
+pub skip_value : (v : Json) → Values v → (tail : List ℕ) → skip (written v ++ tail) ≡ written v ++ tail
+skip_value v fine tail = by_text (written v ++ tail) refl
+  where
+    by_text : (text : List ℕ) → written v ++ tail ≡ text → skip text ≡ text
+    by_text [] _ = refl
+    by_text (byte ∷ rest) is =
+        ap (λ (it : Bool). cond it (skip rest) (byte ∷ rest)) (head_is_no_space v byte (head_is v fine
+            tail byte rest is))
+
+-- What the text of a value starts with, once the space before it is gone.
+pub front : (v : Json) (tail text skipped : List ℕ) (byte : ℕ) (rest : List ℕ) → Values v
+    → text ≡ written v ++ tail → skipped ≡ skip text → skipped ≡ byte ∷ rest → written v ++ tail ≡ byte ∷ rest
+front v tail text skipped byte rest fine is by_skip starts = sym (skip_value v fine tail) ∙ ap skip (sym is)
+    ∙ sym by_skip ∙ starts
+
+-- ---- Which variant it is
+
+mod _ (tail rest : List ℕ) where
+  pub is_null : (v : Json) → Values v → written v ++ tail ≡ 110 ∷ rest → v ≡ Null
+  is_null Null _ _ = refl
+  is_null (Truth true) _ is = absurd (cc only is)
+  is_null (Truth false) _ is = absurd (cc only is)
+  is_null (Int n) fine is = let head = head_is (Int n) fine tail 110 rest is in absurd (cc only head)
+  is_null (Raw t) fine is = let head = head_is (Raw t) fine tail 110 rest is in absurd (cc only head)
+  is_null (Str _) _ is = absurd (cc only is)
+  is_null (Arr _) _ is = absurd (cc only is)
+  is_null (Obj _) _ is = absurd (cc only is)
+
+  pub is_true : (v : Json) → Values v → written v ++ tail ≡ 116 ∷ rest → v ≡ Truth true
+  is_true Null _ is = absurd (cc only is)
+  is_true (Truth true) _ _ = refl
+  is_true (Truth false) _ is = absurd (cc only is)
+  is_true (Int n) fine is = let head = head_is (Int n) fine tail 116 rest is in absurd (cc only head)
+  is_true (Raw t) fine is = let head = head_is (Raw t) fine tail 116 rest is in absurd (cc only head)
+  is_true (Str _) _ is = absurd (cc only is)
+  is_true (Arr _) _ is = absurd (cc only is)
+  is_true (Obj _) _ is = absurd (cc only is)
+
+  pub is_false : (v : Json) → Values v → written v ++ tail ≡ 102 ∷ rest → v ≡ Truth false
+  is_false Null _ is = absurd (cc only is)
+  is_false (Truth true) _ is = absurd (cc only is)
+  is_false (Truth false) _ _ = refl
+  is_false (Int n) fine is = let head = head_is (Int n) fine tail 102 rest is in absurd (cc only head)
+  is_false (Raw t) fine is = let head = head_is (Raw t) fine tail 102 rest is in absurd (cc only head)
+  is_false (Str _) _ is = absurd (cc only is)
+  is_false (Arr _) _ is = absurd (cc only is)
+  is_false (Obj _) _ is = absurd (cc only is)
+
+  pub is_text : (v : Json) → Values v → written v ++ tail ≡ 34 ∷ rest
+      → (text : List ℕ) × (v ≡ Str text) × (rest ≡ closed text ++ tail)
+  is_text Null _ is = absurd (cc only is)
+  is_text (Truth true) _ is = absurd (cc only is)
+  is_text (Truth false) _ is = absurd (cc only is)
+  is_text (Int n) fine is = let head = head_is (Int n) fine tail 34 rest is in absurd (cc only head)
+  is_text (Raw t) fine is = let head = head_is (Raw t) fine tail 34 rest is in absurd (cc only head)
+  is_text (Str text) _ is = (text, refl, cc only is)
+  is_text (Arr _) _ is = absurd (cc only is)
+  is_text (Obj _) _ is = absurd (cc only is)
+
+  pub is_array : (v : Json) → Values v → written v ++ tail ≡ 91 ∷ rest
+      → (all : Items) × (v ≡ Arr all) × (rest ≡ written_items all ++ 93 ∷ tail)
+  is_array Null _ is = absurd (cc only is)
+  is_array (Truth true) _ is = absurd (cc only is)
+  is_array (Truth false) _ is = absurd (cc only is)
+  is_array (Int n) fine is = let head = head_is (Int n) fine tail 91 rest is in absurd (cc only head)
+  is_array (Raw t) fine is = let head = head_is (Raw t) fine tail 91 rest is in absurd (cc only head)
+  is_array (Str _) _ is = absurd (cc only is)
+  is_array (Arr all) _ is =
+      let same : (written_items all ++ [ 93 ]) ++ tail ≡ rest = cc only is in
+      (all, refl, sym same ∙ append_assoc (written_items all) [ 93 ] tail)
+  is_array (Obj _) _ is = absurd (cc only is)
+
+  pub is_object : (v : Json) → Values v → written v ++ tail ≡ 123 ∷ rest
+      → (all : Members) × (v ≡ Obj all) × (rest ≡ written_members all ++ 125 ∷ tail)
+  is_object Null _ is = absurd (cc only is)
+  is_object (Truth true) _ is = absurd (cc only is)
+  is_object (Truth false) _ is = absurd (cc only is)
+  is_object (Int n) fine is = let head = head_is (Int n) fine tail 123 rest is in absurd (cc only head)
+  is_object (Raw t) fine is = let head = head_is (Raw t) fine tail 123 rest is in absurd (cc only head)
+  is_object (Str _) _ is = absurd (cc only is)
+  is_object (Arr _) _ is = absurd (cc only is)
+  is_object (Obj all) _ is =
+      let same : (written_members all ++ [ 125 ]) ++ tail ≡ rest = cc only is in
+      (all, refl, sym same ∙ append_assoc (written_members all) [ 125 ] tail)
+
+  pub is_numeric : (v : Json) → Values v → (byte : ℕ) → written v ++ tail ≡ byte ∷ rest
+      → byte ≢ 34 → byte ≢ 91 → byte ≢ 123 → byte ≢ 110 → byte ≢ 116 → byte ≢ 102 → IsNumeric v
+  is_numeric Null _ byte is _ _ _ other _ _ = absurd (other (cc only is))
+  is_numeric (Truth true) _ byte is _ _ _ _ other _ = absurd (other (cc only is))
+  is_numeric (Truth false) _ byte is _ _ _ _ _ other = absurd (other (cc only is))
+  is_numeric (Int _) fine _ _ _ _ _ _ _ _ = fine
+  is_numeric (Raw _) fine _ _ _ _ _ _ _ _ = fine
+  is_numeric (Str _) _ byte is other _ _ _ _ _ = absurd (other (cc only is))
+  is_numeric (Arr _) _ byte is _ other _ _ _ _ = absurd (other (cc only is))
+  is_numeric (Obj _) _ byte is _ _ other _ _ _ = absurd (other (cc only is))
+
+pub numeric_fits : (outer : ℕ) (v : Json) → outer ≤ 64 → IsNumeric v → Fits outer v
+numeric_fits _ Null _ never = absurd never
+numeric_fits _ (Truth _) _ never = absurd never
+numeric_fits _ (Int _) few fine = (omega, fine)
+numeric_fits _ (Raw _) few fine = (omega, fine)
+numeric_fits _ (Str _) _ never = absurd never
+numeric_fits _ (Arr _) _ never = absurd never
+numeric_fits _ (Obj _) _ never = absurd never
+
+-- ---- Arrays
+
+abbrev pub ItemsFit : (outer : ℕ) → Items → Type 0
+ItemsFit outer items = (outer + item_depth items ≤ 64) × ItemValues items
+
+pub array_fits : (outer : ℕ) (items : Items) → Fits outer (Arr items) → ItemsFit (outer + 1) items
+array_fits outer items (few, values) = (omega only few, values)
+
+-- Some items, and then others.
+abbrev pub joined_items : List Json → Items → Items
+joined_items [] others = others
+joined_items (item ∷ rest) others = Items-cons item (joined_items rest others)
+
+pub joined_last : (items : List Json) (item : Json) (others : Items)
+    → joined_items (items ++ [ item ]) others ≡ joined_items items (Items-cons item others)
+joined_last [] _ _ = refl
+joined_last (one ∷ rest) item others = ap (Items-cons one) (joined_last rest item others)
+
+pub joined_none : (items : List Json) → joined_items items Items-nil ≡ back_items items
+joined_none [] = refl
+joined_none (one ∷ rest) = ap (Items-cons one) (joined_none rest)
+
+pub one_more_fits : (outer : ℕ) (items : List Json) (item : Json)
+    → ItemsFit outer (back_items items) → Fits outer item → ItemsFit outer (back_items (items ++ [ item ]))
+one_more_fits outer [] item _ fits = (grind only fits.0, (fits.1, tt))
+one_more_fits outer (one ∷ rest) item (few, values) fits =
+    let later = one_more_fits outer rest item (grind only few, values.1) fits in
+    (grind only (few, later.0), (values.0, later.1))
+
+-- What an array has left to read once an item was read, up to its `]`.
+pub after_item : (left : Items) (tail : List ℕ) (byte : ℕ) (after : List ℕ)
+    → later_items left ++ 93 ∷ tail ≡ byte ∷ after
+    → ((left ≡ Items-nil) × (byte ≡ 93) × (after ≡ tail))
+      ⊎ ((item : Json) × (rest : Items) × (left ≡ Items-cons item rest) × (byte ≡ 44)
+          × (after ≡ written item ++ (later_items rest ++ 93 ∷ tail)))
+after_item Items-nil tail byte after is = inl (refl, cc only is, cc only is)
+after_item (Items-cons item rest) tail byte after is =
+    let same : (written item ++ later_items rest) ++ 93 ∷ tail ≡ after = cc only is in
+    inr (item, rest, refl, cc only is, sym same ∙ append_assoc (written item) (later_items rest) (93 ∷ tail))
+
+pub items_end_well : (left : Items) (tail : List ℕ)
+    → IsEnd (later_items left ++ 93 ∷ tail)
+      × (skip (later_items left ++ 93 ∷ tail) ≡ later_items left ++ 93 ∷ tail)
+      × (skip (later_items left ++ 93 ∷ tail) ≢ [])
+items_end_well Items-nil _ = (refl, refl, λ is. cc only is)
+items_end_well (Items-cons _ _) _ = (refl, refl, λ is. cc only is)
+
+no_bracket : (v : Json) → Head v 93 → ⊥
+no_bracket Null is = absurd (cc only is)
+no_bracket (Truth true) is = absurd (cc only is)
+no_bracket (Truth false) is = absurd (cc only is)
+no_bracket (Int _) is = absurd (cc only is)
+no_bracket (Raw _) is = absurd (cc only is)
+no_bracket (Str _) is = absurd (cc only is)
+no_bracket (Arr _) is = absurd (cc only is)
+no_bracket (Obj _) is = absurd (cc only is)
+
+-- An array that begins with a `]` is empty.
+pub closes_items : (outer : ℕ) (all : Items) (tail after : List ℕ) → ItemsFit outer all
+    → skip (written_items all ++ 93 ∷ tail) ≡ 93 ∷ after → (all ≡ Items-nil) × (after ≡ tail)
+closes_items _ Items-nil tail after _ is = (refl, cc only is)
+closes_items _ (Items-cons item rest) tail after fits is =
+    let same = append_assoc (written item) (later_items rest) (93 ∷ tail) in
+    let starts = sym (skip_value item fits.1.0 (later_items rest ++ 93 ∷ tail)) ∙ ap skip (sym same) ∙ is in
+    absurd (no_bracket item (head_is item fits.1.0 (later_items rest ++ 93 ∷ tail) 93 after starts))
+
+-- What an array has left when `items` were read: at least one item more, which `text` starts with.
+abbrev pub ItemsLeft : (outer : ℕ) (all : Items) (items : List Json) (text tail : List ℕ) → Type 0
+ItemsLeft outer all items text tail =
+    (item : Json) × (rest : Items) × (all ≡ joined_items items (Items-cons item rest))
+    × (text ≡ written item ++ (later_items rest ++ 93 ∷ tail)) × Fits outer item × ItemsFit outer rest
+
+one_item : (outer : ℕ) (item : Json) (rest : Items) → ItemsFit outer (Items-cons item rest)
+    → Fits outer item × ItemsFit outer rest
+one_item outer item rest (few, (first, later)) = ((grind only few, first), (grind only few, later))
+
+pub items_start : (outer : ℕ) (all : Items) (text tail : List ℕ) → ItemsFit outer all
+    → text ≡ skip (written_items all ++ 93 ∷ tail) → text ≢ 93 ∷ tail → ItemsLeft outer all [] text tail
+items_start _ Items-nil text tail _ is other = absurd (other is)
+items_start outer (Items-cons item rest) text tail fits is _ =
+    let (first, later) = one_item outer item rest fits in
+    let same = append_assoc (written item) (later_items rest) (93 ∷ tail) in
+    (item, rest, refl, is ∙ ap skip same ∙ skip_value item first.1 (later_items rest ++ 93 ∷ tail), first, later)
+
+-- What follows an item that was read: the `]`, or a comma and one item more.
+pub items_go_on : (outer : ℕ) (all : Items) (items : List Json) (text tail : List ℕ)
+    (result : Result (Json × RefValue (List ℕ)) Bad) → ItemsLeft outer all items text tail
+    → Reads written (Fits outer) IsEnd text result
+    → (item : Json) × (rest : List ℕ) × (result ≡ Ok (item, at rest)) × (skip rest ≢ [])
+      × ((byte : ℕ) (after : List ℕ) → skip rest ≡ byte ∷ after
+          → ((all ≡ back_items (items ++ [ item ])) × (byte ≡ 93) × (after ≡ tail))
+            ⊎ ((byte ≡ 44) × ItemsLeft outer all (items ++ [ item ]) after tail))
+items_go_on outer all items text tail result (item, rest, all_is, text_is, fits, later) reads =
+    let ends = items_end_well rest tail in
+    (item, later_items rest ++ 93 ∷ tail, reads item (later_items rest ++ 93 ∷ tail) fits ends.0 text_is,
+      ends.2, λ byte after is. elim (after_item rest tail byte after (sym ends.1 ∙ is)) [
+        | inl (none_left, closes, after_is) ↦
+            inl (all_is ∙ ap (λ it. joined_items items (Items-cons item it)) none_left
+                ∙ sym (joined_last items item Items-nil) ∙ joined_none (items ++ [ item ]), closes, after_is)
+        | inr (next, others, rest_is, comma, after_is) ↦
+            let (first, more) = one_item outer next others (subst (ItemsFit outer) rest_is later) in
+            inr (comma, (next, others,
+              all_is ∙ ap (λ it. joined_items items (Items-cons item it)) rest_is
+                ∙ sym (joined_last items item (Items-cons next others)),
+              after_is, first, more))
+      ])
+
+-- ---- Objects, in the same way
+
+abbrev pub MembersFit : (outer : ℕ) → Members → Type 0
+MembersFit outer members = (outer + member_depth members ≤ 64) × MemberValues members
+
+pub object_fits : (outer : ℕ) (members : Members) → Fits outer (Obj members) → MembersFit (outer + 1) members
+object_fits outer members (few, values) = (omega only few, values)
+
+abbrev pub joined_members : List (List ℕ × Json) → Members → Members
+joined_members [] others = others
+joined_members (one ∷ rest) others = Members-cons (Member-make one.0 one.1) (joined_members rest others)
+
+pub joined_last_member : (members : List (List ℕ × Json)) (one : List ℕ × Json) (others : Members)
+    → joined_members (members ++ [ one ]) others
+        ≡ joined_members members (Members-cons (Member-make one.0 one.1) others)
+joined_last_member [] _ _ = refl
+joined_last_member (first ∷ rest) one others =
+    ap (Members-cons (Member-make first.0 first.1)) (joined_last_member rest one others)
+
+pub joined_no_member : (members : List (List ℕ × Json)) → joined_members members Members-nil ≡ back_members members
+joined_no_member [] = refl
+joined_no_member (first ∷ rest) = ap (Members-cons (Member-make first.0 first.1)) (joined_no_member rest)
+
+pub one_more_member_fits : (outer : ℕ) (members : List (List ℕ × Json)) (one : List ℕ × Json)
+    → MembersFit outer (back_members members) → FitsMember outer one
+    → MembersFit outer (back_members (members ++ [ one ]))
+one_more_member_fits outer [] one _ (key, fits) = (grind only fits.0, ((key, fits.1), tt))
+one_more_member_fits outer (first ∷ rest) one (few, values) fits =
+    let later = one_more_member_fits outer rest one (grind only few, values.1) fits in
+    (grind only (few, later.0), (values.0, later.1))
+
+pub after_member : (left : Members) (tail : List ℕ) (byte : ℕ) (after : List ℕ)
+    → later_members left ++ 125 ∷ tail ≡ byte ∷ after
+    → ((left ≡ Members-nil) × (byte ≡ 125) × (after ≡ tail))
+      ⊎ ((one : List ℕ × Json) × (rest : Members) × (left ≡ Members-cons (Member-make one.0 one.1) rest) × (byte ≡ 44)
+          × (after ≡ member one ++ (later_members rest ++ 125 ∷ tail)))
+after_member Members-nil tail byte after is = inl (refl, cc only is, cc only is)
+after_member (Members-cons (Member-make key item) rest) tail byte after is =
+    let same : (written_member (Member-make key item) ++ later_members rest) ++ 125 ∷ tail ≡ after = cc only is in
+    inr ((key, item), rest, refl, cc only is,
+      sym same ∙ append_assoc (written_member (Member-make key item)) (later_members rest) (125 ∷ tail))
+
+pub members_end_well : (left : Members) (tail : List ℕ)
+    → IsEnd (later_members left ++ 125 ∷ tail)
+      × (skip (later_members left ++ 125 ∷ tail) ≡ later_members left ++ 125 ∷ tail)
+      × (skip (later_members left ++ 125 ∷ tail) ≢ [])
+members_end_well Members-nil _ = (refl, refl, λ is. cc only is)
+members_end_well (Members-cons _ _) _ = (refl, refl, λ is. cc only is)
+
+pub closes_members : (all : Members) (tail after : List ℕ)
+    → skip (written_members all ++ 125 ∷ tail) ≡ 125 ∷ after → (all ≡ Members-nil) × (after ≡ tail)
+closes_members Members-nil tail after is = (refl, cc only is)
+closes_members (Members-cons (Member-make _ _) _) tail after is = absurd (cc only is)
+
+abbrev pub MembersLeft : (outer : ℕ) (all : Members) (members : List (List ℕ × Json)) (text tail : List ℕ) → Type 0
+MembersLeft outer all members text tail =
+    (one : List ℕ × Json) × (rest : Members)
+    × (all ≡ joined_members members (Members-cons (Member-make one.0 one.1) rest))
+    × (text ≡ member one ++ (later_members rest ++ 125 ∷ tail)) × FitsMember outer one × MembersFit outer rest
+
+one_member : (outer : ℕ) (one : List ℕ × Json) (rest : Members)
+    → MembersFit outer (Members-cons (Member-make one.0 one.1) rest) → FitsMember outer one × MembersFit outer rest
+one_member outer one rest (few, ((key, first), later)) = ((key, (grind only few, first)), (grind only few, later))
+
+pub members_start : (outer : ℕ) (all : Members) (text tail : List ℕ) → MembersFit outer all
+    → text ≡ skip (written_members all ++ 125 ∷ tail) → text ≢ 125 ∷ tail → MembersLeft outer all [] text tail
+members_start _ Members-nil text tail _ is other = absurd (other is)
+members_start outer (Members-cons (Member-make key item) rest) text tail fits is _ =
+    let (first, later) = one_member outer (key, item) rest fits in
+    ((key, item), rest, refl, is ∙ append_assoc (member (key, item)) (later_members rest) (125 ∷ tail), first, later)
+
+pub members_go_on : (outer : ℕ) (all : Members) (members : List (List ℕ × Json)) (text tail : List ℕ)
+    (result : Result ((List ℕ × Json) × RefValue (List ℕ)) Bad) → MembersLeft outer all members text tail
+    → Reads member (FitsMember outer) IsEnd text result
+    → (one : List ℕ × Json) × (rest : List ℕ) × (result ≡ Ok (one, at rest)) × (skip rest ≢ [])
+      × ((byte : ℕ) (after : List ℕ) → skip rest ≡ byte ∷ after
+          → ((all ≡ back_members (members ++ [ one ])) × (byte ≡ 125) × (after ≡ tail))
+            ⊎ ((byte ≡ 44) × MembersLeft outer all (members ++ [ one ]) after tail))
+members_go_on outer all members text tail result (one, rest, all_is, text_is, fits, later) reads =
+    let ends = members_end_well rest tail in
+    let first = Member-make one.0 one.1 in
+    (one, later_members rest ++ 125 ∷ tail, reads one (later_members rest ++ 125 ∷ tail) fits ends.0 text_is,
+      ends.2, λ byte after is. elim (after_member rest tail byte after (sym ends.1 ∙ is)) [
+        | inl (none_left, closes, after_is) ↦
+            inl (all_is ∙ ap (λ it. joined_members members (Members-cons first it)) none_left
+                ∙ sym (joined_last_member members one Members-nil) ∙ joined_no_member (members ++ [ one ]),
+                  closes, after_is)
+        | inr (next, others, rest_is, comma, after_is) ↦
+            let (start, more) = one_member outer next others (subst (MembersFit outer) rest_is later) in
+            inr (comma, (next, others,
+              all_is ∙ ap (λ it. joined_members members (Members-cons first it)) rest_is
+                ∙ sym (joined_last_member members one (Members-cons (Member-make next.0 next.1) others)),
+              after_is, start, more))
+      ])
+
+-- ---- No control character in what is written
+
+bracketed : (first last : ℕ) (text : List ℕ) → 32 ≤ first → 32 ≤ last → IsLine text → IsLine (first ∷ text ++ [ last ])
+bracketed _ last text low high line = (low, line_append text [ last ] line (high, tt))
+
+mutual
+  pub written_is_line : (v : Json) → Values v → IsLine (written v)
+  written_is_line Null _ = (omega, (omega, (omega, (omega, tt))))
+  written_is_line (Truth true) _ = (omega, (omega, (omega, (omega, tt))))
+  written_is_line (Truth false) _ = (omega, (omega, (omega, (omega, (omega, tt)))))
+  written_is_line (Int n) fine = in_is_line (written (Int n))
+      (number_is_in (written (Int n)) (numeric_is_number (Int n) fine))
+  written_is_line (Raw text) fine = in_is_line text (number_is_in text fine.0)
+  written_is_line (Str text) _ = quoted_is_line text
+  written_is_line (Arr items) fine = bracketed 91 93 (written_items items) omega omega (items_are_line items fine)
+  written_is_line (Obj members) fine = bracketed 123 125 (written_members members) omega omega
+      (members_are_line members fine)
+
+  items_are_line : (items : Items) → ItemValues items → IsLine (written_items items)
+  items_are_line Items-nil _ = tt
+  items_are_line (Items-cons item rest) (first, later) =
+      line_append (written item) (later_items rest) (written_is_line item first) (later_items_are_line rest later)
+
+  later_items_are_line : (items : Items) → ItemValues items → IsLine (later_items items)
+  later_items_are_line Items-nil _ = tt
+  later_items_are_line (Items-cons item rest) (first, later) =
+      (omega, line_append (written item) (later_items rest) (written_is_line item first)
+          (later_items_are_line rest later))
+
+  members_are_line : (members : Members) → MemberValues members → IsLine (written_members members)
+  members_are_line Members-nil _ = tt
+  members_are_line (Members-cons (Member-make key item) rest) ((_, first), later) =
+      line_append (quoted key ++ 58 ∷ written item) (later_members rest)
+        (line_append (quoted key) (58 ∷ written item) (quoted_is_line key) (omega, written_is_line item first))
+        (later_members_are_line rest later)
+
+  later_members_are_line : (members : Members) → MemberValues members → IsLine (later_members members)
+  later_members_are_line Members-nil _ = tt
+  later_members_are_line (Members-cons (Member-make key item) rest) ((_, first), later) =
+      (omega, line_append (quoted key ++ 58 ∷ written item) (later_members rest)
+        (line_append (quoted key) (58 ∷ written item) (quoted_is_line key) (omega, written_is_line item first))
+        (later_members_are_line rest later))
+
+-- ---- Looking up a key
+
+-- What `get` answers of some members.
+abbrev pub Answers : List ℕ → Option (RefValue Json) → Members → Type 0
+Answers key None all = HasNone key all
+Answers key (Some it) all = IsLast key it.now all
+
+-- Of `all`, those in `left` are still to come: the last member with the key is one of them, or `found` is the answer.
+abbrev pub Settles : List ℕ → Option (RefValue Json) → (left all : Members) → Type 0
+Settles key found left all = ((it : Json) → IsLast key it left → IsLast key it all) × (HasNone key left → Answers key found all)
+
+pub settles_with : (key name : List ℕ) (item : Json) (found : Option (RefValue Json)) (left all : Members)
+    → name ≡ key → Settles key found (Members-cons (Member-make name item) left) all
+    → Settles key (Some (record { now = item })) left all
+settles_with key name item found left all same settles =
+    (λ it last. settles.0 it (inr last), λ none. settles.0 item (inl (same, refl, none)))
+
+pub settles_past : (key name : List ℕ) (item : Json) (found : Option (RefValue Json)) (left all : Members)
+    → name ≢ key → Settles key found (Members-cons (Member-make name item) left) all → Settles key found left all
+settles_past key name item found left all other settles =
+    (λ it last. settles.0 it (inr last), λ none. settles.1 (other, none))

@@ -1,0 +1,1456 @@
+//! The door's books: `door-ledger.json` in the data folder and what stands beside it, the same files with the same names and values as `DoorLedger` in src/door/ledger.ts has. This is the only file
+//! of the door that opens them.
+//!
+//!     door-ledger.json                   every lease, for good
+//!     door-ledger.json.payments          the keys of the payments that were used, a line each
+//!     door-ledger.json.unblocks          the payers that the operator let in again. `charter-door unblock` writes it, and the door only reads it
+//!     door-ledger.json.unpaid            what the door spent today that no renter paid
+//!     door-ledger.json.hostloss          what each host cost it today by hours it was paid for and refused
+//!     door-ledger.json.deposittimeouts   the hours of today that ran out of time with a deposit on its way
+//!     tick-txs.jsonl                     the transaction of each paid hour, a line each. It has a lock of its own
+//!
+//! They are read once, at the start, and kept in memory behind one lock. `with` reads them under it. `change` works on them under the same lock and writes the files. If that fails, or the function
+//! declines, what it did is undone before the lock is let go. So nobody sees a change before it is on the disk, and one that could not be written is seen by nobody. **Several steps in one `change` are
+//! on the disk together or not at all**, but for a door that is killed between two renames, and for a disk that takes neither the new files nor the old ones again (`replace_all`): then today's totals have the change
+//! and the leases may have it or not. The leases never have a loss that the totals lack.
+//!
+//! **The lock can't be held during a call to anybody.** The function that `with` or `change` is given gets the records and nothing to call with, and it has to end before the lock is let go. Do not
+//! give it a `WayOut`, and do not call `with` or `change` in it: it would wait for itself. What was read before a call is to be read again after it, inside the `change` that rests on it.
+//!
+//! **The sums of a day** stand at a time of that day, and also at one of the day before: a call that began before midnight is counted into the day that has begun, and takes nothing away. For any other
+//! time they are begun anew, also when the stored day is further ahead, since a clock was then wrong: the caps have to work again at once (`stands`). Sums that are further ahead are taken out of memory and of the file
+//! by the first start or question that finds them (`begin_anew`), so that they do not stand again when their day comes near.
+//!
+//! **No total goes down** otherwise, but for the one that `deposit_lapsed` credits back. All sums stop at the largest number and do not wrap round.
+//!
+//! A file that can't be read stops the start, with its name and the number of the record. No contract speaks of any of this: that it does not panic is proved, and the rest is tested.
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::fs::{self, DirBuilder};
+use std::io::{self, ErrorKind};
+use std::os::unix::fs::DirBuilderExt;
+use std::sync::Mutex;
+use std::thread::Builder;
+use std::time::SystemTime;
+
+use crate::base::json::{self, Json};
+use crate::base::members::{Members, add, count, needed, number, object, string, take, with_other};
+use crate::base::sha256::hex;
+use crate::base::store::{self, Span};
+use crate::base::whole::{Kept, Step, Unsaved, cannot, replace_all};
+use crate::config::digits;
+use crate::dates;
+use crate::lease::{self, Lease, LossKind, Outcome, Sleeping, Terms};
+use crate::offer::Offer;
+
+pub const LEDGER: &str = "door-ledger.json";
+pub const PAYMENTS: &str = "door-ledger.json.payments";
+pub const UNBLOCKS: &str = "door-ledger.json.unblocks";
+pub const UNPAID: &str = "door-ledger.json.unpaid";
+pub const HOST_LOSS: &str = "door-ledger.json.hostloss";
+pub const TIMEOUTS: &str = "door-ledger.json.deposittimeouts";
+pub const TICK_TXS: &str = "tick-txs.jsonl";
+
+/// How long a payer is kept out after a payment that failed by their own fault.
+pub const BLOCK_MS: u64 = 86400000;
+/// How many keys of payments are kept, the newest. As `MAX_PAYMENTS` in src/door/ledger.ts.
+pub const MOST_PAYMENTS: usize = 100000;
+/// When door-ledger.json, or a file of stores/log.rt, is over this the operator is to be told (`alert_length`), long before the 64 MiB over which `store` writes no file.
+pub const ALERT: usize = 8388608;
+const DAY_MS: u64 = 86400000;
+/// The longest line of tick-txs.jsonl that is read. The door writes some 200 bytes.
+const LONGEST_TICK: usize = 65536;
+/// The largest time: 2^53 - 1.
+const LAST: u64 = 9007199254740991;
+/// How much longer than the last text the next may be before it is copied.
+const MORE: usize = 2048;
+
+/// The SHA-256 of a payment, which is taken once.
+pub type PaymentKey = [u8; 32];
+
+/// There is no lease with this id. For the TypeScript door that is an error too, and it answers 500.
+#[derive(Clone, Copy)]
+pub struct NoLease;
+
+/// What a new lease begins with.
+#[derive(Drop)]
+pub struct NewLease {
+    pub lease_id: String,
+    pub offer_id: String,
+    pub created_at: u64,
+    pub offer: Offer,
+    pub fee: Option<u64>,
+    pub home_id: Option<String>,
+    pub image: Option<String>,
+    pub referral: Option<String>,
+}
+
+/// The sum of one UTC day.
+#[derive(Drop, Clone)]
+struct Unpaid {
+    /// Such as `2026-12-27`. Empty before the first.
+    day: String,
+    micro: u64,
+    /// Which beginning of a sum it is from (`Contents::beginnings`). Only in memory.
+    begun: u64,
+    other: Members,
+}
+
+#[derive(Drop, Clone)]
+struct HostLoss {
+    day: String,
+    /// In micro-USDC.
+    hosts: Vec<(String, u64)>,
+    /// The number of the last event of the key program that was counted.
+    event: Option<u64>,
+    other: Members,
+}
+
+#[derive(Drop, Clone)]
+struct Timeouts {
+    day: String,
+    /// How many of each host.
+    hosts: Vec<(String, u64)>,
+    /// What those cost that were the door's own wait, all hosts together.
+    micro: u64,
+    begun: u64,
+    other: Members,
+}
+
+/// A loss that is credited back if the deposit it waited for never lands. Only in memory, as in the TypeScript door.
+#[derive(Drop, Clone)]
+struct Awaited {
+    host_id: String,
+    lease_id: String,
+    amount: u64,
+    /// The sums that it is in, by their `begun`.
+    unpaid: u64,
+    timeouts: u64,
+}
+
+/// What the files hold. The fields are private, so that nothing can change but by a method that notes what was there (`undo`).
+#[derive(Drop)]
+pub struct Contents {
+    leases: Vec<Lease>,
+    /// The place of each lease by its id.
+    places: BTreeMap<String, usize>,
+    /// The payers whose payment failed by their own fault, and when that was last.
+    losers: BTreeMap<String, u64>,
+    unblocked: BTreeMap<String, u64>,
+    /// The keys, oldest first. Those before `forgotten` don't count any more.
+    payments: Vec<PaymentKey>,
+    forgotten: usize,
+    known: BTreeMap<PaymentKey, ()>,
+    most_payments: usize,
+    unpaid: Unpaid,
+    host_loss: HostLoss,
+    timeouts: Timeouts,
+    awaited: Vec<Awaited>,
+    /// How often a sum was begun anew since the start. It never goes back.
+    beginnings: u64,
+    /// The time of a question that found a sum further ahead than tomorrow. `with` and `change` then begin it anew.
+    too_far: Cell<Option<u64>>,
+    /// What each step of the change that is being made has to put back, the last one last.
+    undo: Vec<Before>,
+}
+
+/// What was there before one step of a change.
+#[derive(Drop)]
+enum Before {
+    /// This lease, at this place.
+    Lease(usize, Lease),
+    /// One lease less: the last is new.
+    NoLease,
+    Loser(String, Option<u64>),
+    /// One key less, and the one that was forgotten for it.
+    NoPayment(Option<PaymentKey>),
+    Unpaid(Unpaid),
+    HostLoss(HostLoss),
+    Timeouts(Timeouts),
+    Awaited(Vec<Awaited>),
+}
+
+// ---- What can be asked
+
+impl Contents {
+    /// Every lease, the oldest first.
+    pub fn leases(&self) -> &[Lease] {
+        self.leases.as_slice()
+    }
+
+    pub fn lease(&self, id: &str) -> Option<&Lease> {
+        let &at = self.places.get(id)?;
+        self.leases.get(at)
+    }
+
+    /// Whether anybody paid an hour of any lease of this home.
+    pub fn home_has_paid_hour(&self, home_id: &str) -> bool {
+        for l in self.leases.as_slice() {
+            if l.ticks_paid_by_renter > 0 && is(&l.home_id, home_id) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether a payment was used before.
+    pub fn has_payment(&self, key: &PaymentKey) -> bool {
+        self.known.get(key).is_some()
+    }
+
+    /// The keys of the payments that were used and are not forgotten, oldest first.
+    pub fn payments(&self) -> &[PaymentKey] {
+        self.payments.as_slice().get(self.forgotten..).unwrap_or(&[])
+    }
+
+    /// Whether a payer is kept out: a payment of theirs failed by their own fault less than 24 hours ago, and the operator has not let them in since. The address may be in either case.
+    pub fn is_blocked(&self, payer: &str, now: u64) -> bool {
+        let who = payer.to_ascii_lowercase();
+        let Some(&at) = self.losers.get(who.as_str()) else { return false; };
+        if now.saturating_sub(at) >= BLOCK_MS {
+            return false;
+        }
+        match self.unblocked.get(who.as_str()) {
+            Some(&since) => at > since,
+            None => true,
+        }
+    }
+
+    /// In micro-USDC: what the door spent that no renter paid, in the UTC day of `now`.
+    pub fn unpaid_today(&self, now: u64) -> u64 {
+        if self.is_of(self.unpaid.day.as_str(), now) { self.unpaid.micro } else { 0 }
+    }
+
+    /// In micro-USDC: what this host's refused hours cost the door in that day.
+    pub fn host_loss_today(&self, host_id: &str, now: u64) -> u64 {
+        if self.is_of(self.host_loss.day.as_str(), now) { sum_of(self.host_loss.hosts.as_slice(), host_id) } else { 0 }
+    }
+
+    /// How many hours of this host ran out of time with a deposit on its way in that day.
+    pub fn deposit_timeouts_today(&self, host_id: &str, now: u64) -> u64 {
+        if self.is_of(self.timeouts.day.as_str(), now) { sum_of(self.timeouts.hosts.as_slice(), host_id) } else { 0 }
+    }
+
+    /// In micro-USDC: what those cost that were the door's own wait, less what was credited back.
+    pub fn deposit_timeout_spend_today(&self, now: u64) -> u64 {
+        if self.is_of(self.timeouts.day.as_str(), now) { self.timeouts.micro } else { 0 }
+    }
+
+    /// `stands`, and notes sums that are further ahead.
+    fn is_of(&self, stored: &str, now: u64) -> bool {
+        if let Some((false, _)) = ahead(stored, now) {
+            self.too_far.set(Some(now));
+        }
+        stands(stored, now)
+    }
+}
+
+// ---- What can be done
+
+impl Contents {
+    /// Puts a new lease at the end, or in the place of one with its id.
+    pub fn open(&mut self, new: NewLease) {
+        let lease = Lease {
+            lease_id: new.lease_id,
+            offer_id: new.offer_id,
+            payer: None,
+            ticks_paid_by_renter: 0,
+            ticks_paid_to_host: 0,
+            losses: 0,
+            loss_kind: None,
+            loss_at: None,
+            loss_reversed_at: None,
+            is_stopped: false,
+            created_at: new.created_at,
+            next_index: 0,
+            host_reads: 0,
+            // What a host adds that nobody knows could be so deep that no start reads the file.
+            offer: Terms::Of(new.offer.known()),
+            fee: new.fee,
+            home_id: new.home_id,
+            image: new.image,
+            referral: new.referral.map(|it| it.to_ascii_lowercase()),
+            last_tick_at: None,
+            paid_through: None,
+            has_slept: false,
+            sleeping: None,
+            outcome: None,
+            other: Vec::new(),
+        };
+        let id = lease.lease_id.clone();
+        if let Ok(l) = self.lease_mut(id.as_str()) {
+            *l = lease;
+            return;
+        }
+        let _ = self.places.insert(id, self.leases.len());
+        self.leases.push(lease);
+        self.undo.push(Before::NoLease);
+    }
+
+    /// The host said yes to an hour, and the paid time now runs to `paid_through`, if that is known.
+    pub fn host_tick(&mut self, id: &str, at: u64, paid_through: Option<u64>) -> Result<(), NoLease> {
+        let l = self.lease_mut(id)?;
+        l.ticks_paid_to_host = l.ticks_paid_to_host.saturating_add(1);
+        l.next_index = l.next_index.saturating_add(1);
+        l.last_tick_at = Some(at);
+        match paid_through {
+            // It is what a host says. One too large for the file is no time, and must not keep the hour from being booked.
+            Some(until) if until > 0 && until <= LAST => l.paid_through = Some(until),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The renter's payment for an hour settled.
+    pub fn renter_tick(&mut self, id: &str, payer: Option<&str>) -> Result<(), NoLease> {
+        let l = self.lease_mut(id)?;
+        l.ticks_paid_by_renter = l.ticks_paid_by_renter.saturating_add(1);
+        if let Some(who) = payer {
+            l.payer = Some(who.to_ascii_lowercase());
+        }
+        Ok(())
+    }
+
+    /// How the lease went for its host. True only the first time, which is when the registry is told.
+    pub fn outcome(&mut self, id: &str, it: Outcome) -> Result<bool, NoLease> {
+        match self.lease(id) {
+            Some(l) if l.outcome.is_some() => return Ok(false),
+            _ => {}
+        }
+        self.lease_mut(id)?.outcome = Some(it);
+        Ok(true)
+    }
+
+    /// Money that the door paid a host, or may have paid, and no renter covered. Only `SettleFailed` keeps the payer out, for 24 hours. `HostRefused` counts for that host alone, so that one host can't
+    /// use up the day of all renters. The others are the door's own spending of the day, and `DepositTimeout` is credited back if its deposit never lands (`deposit_lapsed`).
+    pub fn loss(&mut self, id: &str, amount: u64, kind: LossKind, at: u64, payer: Option<&str>) -> Result<(), NoLease> {
+        let Some(l) = self.lease(id) else { return Err(NoLease); };
+        let host_id = l.offer.offer().map(|offer| offer.host_id.clone());
+        let who = match payer {
+            Some(who) => Some(who.to_ascii_lowercase()),
+            None => l.payer.clone(),
+        };
+        match (kind, &host_id) {
+            (LossKind::HostRefused, Some(host_id)) => self.add_host_loss(host_id.as_str(), amount, at, None),
+            _ => self.add_unpaid(amount, at),
+        }
+        if matches!(kind, LossKind::DepositTimeout) && amount > 0 {
+            self.timeout_day(at, |t| t.micro = t.micro.saturating_add(amount));
+            if let Some(host_id) = host_id {
+                let awaited = Awaited { host_id, lease_id: id.to_string(), amount, unpaid: self.unpaid.begun, timeouts: self.timeouts.begun };
+                let _ = self.no_longer_awaited(awaited.host_id.as_str());
+                self.awaited.push(awaited);
+            }
+        }
+        if let (LossKind::SettleFailed, Some(who)) = (kind, &who) {
+            let before = self.losers.insert(who.clone(), at);
+            self.undo.push(Before::Loser(who.clone(), before));
+        }
+        let l = self.lease_mut(id)?;
+        l.losses = l.losses.saturating_add(amount);
+        l.loss_kind = Some(kind);
+        l.loss_at = Some(at);
+        if who.is_some() {
+            l.payer = who;
+        }
+        Ok(())
+    }
+
+    /// Adds what the door spent and no renter pays (an open, a free read, a loss) to the UTC day of `at`, or to the next one if that has begun.
+    pub fn add_unpaid(&mut self, amount: u64, at: u64) {
+        if amount == 0 {
+            return;
+        }
+        self.undo.push(Before::Unpaid(self.unpaid.clone()));
+        if !stands(self.unpaid.day.as_str(), at) {
+            self.beginnings = self.beginnings.saturating_add(1);
+            self.unpaid.begun = self.beginnings;
+            self.unpaid.day = dates::day(at);
+            self.unpaid.micro = 0;
+        }
+        self.unpaid.micro = self.unpaid.micro.saturating_add(amount);
+    }
+
+    /// A deposit was signed for this host: the one before it has landed or lapsed, so none that lapses later is that of an hour that ran out of time before.
+    pub fn deposit_signed(&mut self, host_id: &str) {
+        let _ = self.no_longer_awaited(host_id);
+    }
+
+    /// The deposit that this host waited for never landed, so no money moved. The loss that waits for it, if there is one, is taken out of the sums that it was counted into, if they were not begun anew since, and the lease is
+    /// marked. Once for each loss.
+    pub fn deposit_lapsed(&mut self, host_id: &str, at: u64) {
+        let Some(it) = self.no_longer_awaited(host_id) else { return; };
+        match self.lease(it.lease_id.as_str()) {
+            Some(l) if matches!(l.loss_kind, Some(LossKind::DepositTimeout)) && l.loss_reversed_at.is_none() => {}
+            _ => return,
+        }
+        if self.unpaid.begun == it.unpaid {
+            self.undo.push(Before::Unpaid(self.unpaid.clone()));
+            self.unpaid.micro = self.unpaid.micro.saturating_sub(it.amount);
+        }
+        if self.timeouts.begun == it.timeouts {
+            self.undo.push(Before::Timeouts(self.timeouts.clone()));
+            self.timeouts.micro = self.timeouts.micro.saturating_sub(it.amount);
+        }
+        if let Ok(l) = self.lease_mut(it.lease_id.as_str()) {
+            l.loss_reversed_at = Some(at);
+        }
+    }
+
+    /// Counts an hour of this host that ran out of time with a deposit on its way, and gives how many it has that day.
+    pub fn count_deposit_timeout(&mut self, host_id: &str, at: u64) -> u64 {
+        self.timeout_day(at, |t| add_to(&mut t.hosts, host_id, 1));
+        self.deposit_timeouts_today(host_id, at)
+    }
+
+    /// The chain has this much more on a channel of the host than was booked: a loss by this host, on no lease. `event` is its number in the key program's log, and one that is not above the last
+    /// that was counted is not counted again. `at` is the time of the event, which may be long ago, and `now` that of the clock: an event of a day that is over is noted and not counted.
+    pub fn host_claimed(&mut self, host_id: &str, amount: u64, at: u64, event: Option<u64>, now: u64) {
+        if let Some(n) = event {
+            if n <= self.host_loss.event.unwrap_or(0) {
+                return;
+            }
+        }
+        let at = if at > now { now } else { at };
+        // It takes no sums away either, also when those on record are over themselves.
+        let is_over = dates::day(at) < dates::day(now);
+        if !is_over {
+            self.add_host_loss(host_id, amount, at, event);
+        } else if event.is_some() {
+            self.undo.push(Before::HostLoss(self.host_loss.clone()));
+            self.host_loss.event = event;
+        }
+    }
+
+    /// The door paid a host for a status or an output that a renter reads for nothing.
+    pub fn host_read(&mut self, id: &str) -> Result<(), NoLease> {
+        let l = self.lease_mut(id)?;
+        l.host_reads = l.host_reads.saturating_add(1);
+        Ok(())
+    }
+
+    /// Notes a payment as used. False if it was already. Over `MOST_PAYMENTS` the oldest is forgotten.
+    pub fn add_payment(&mut self, key: PaymentKey) -> bool {
+        if self.has_payment(&key) {
+            return false;
+        }
+        let _ = self.known.insert(key, ());
+        self.payments.push(key);
+        let mut gone = None;
+        if self.payments.len().saturating_sub(self.forgotten) > self.most_payments {
+            gone = self.payments.get(self.forgotten).copied();
+            if let Some(oldest) = &gone {
+                let _ = self.known.remove(oldest);
+                self.forgotten = self.forgotten.saturating_add(1);
+            }
+        }
+        self.undo.push(Before::NoPayment(gone));
+        true
+    }
+
+    /// The door pays no further hour of the lease.
+    pub fn stop(&mut self, id: &str) -> Result<(), NoLease> {
+        self.lease_mut(id)?.is_stopped = true;
+        Ok(())
+    }
+
+    /// The lease was asked to sleep. False if it was before.
+    pub fn mark_slept(&mut self, id: &str) -> Result<bool, NoLease> {
+        match self.lease(id) {
+            Some(l) if l.has_slept => return Ok(false),
+            _ => {}
+        }
+        self.lease_mut(id)?.has_slept = true;
+        Ok(true)
+    }
+
+    /// The host then refused that sleep.
+    pub fn unmark_slept(&mut self, id: &str) -> Result<(), NoLease> {
+        self.lease_mut(id)?.has_slept = false;
+        Ok(())
+    }
+
+    /// What the door knows of the home's sleep. A number too large for the file becomes the largest that it takes (`Sleeping::kept`), so that the change can be written.
+    pub fn set_sleeping(&mut self, id: &str, it: Option<Sleeping>) -> Result<(), NoLease> {
+        self.lease_mut(id)?.sleeping = it.map(|it| it.kept());
+        Ok(())
+    }
+}
+
+// ---- The steps
+
+impl Contents {
+    /// What a start has to say of the days of the sums.
+    fn notes(&self, now: u64) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for (name, day) in [(TIMEOUTS, &self.timeouts.day), (HOST_LOSS, &self.host_loss.day), (UNPAID, &self.unpaid.day)] {
+            if let Some((_, why)) = ahead(day.as_str(), now) {
+                let mut line = name.to_string();
+                line.push(' ');
+                line.push_str(why);
+                out.push(line);
+            }
+        }
+        out
+    }
+
+    /// Begins each sum anew whose day is further ahead than tomorrow, or is no day. The number of the last event of the key program stays. Gives which had one: unpaid, host loss, timeouts.
+    fn begin_anew(&mut self, now: u64) -> [bool; 3] {
+        let is_far = |day: &String| matches!(ahead(day.as_str(), now), Some((false, _)));
+        let far = [is_far(&self.unpaid.day), is_far(&self.host_loss.day), is_far(&self.timeouts.day)];
+        let [unpaid, host_loss, timeouts] = far;
+        let day = dates::day(now);
+        self.beginnings = self.beginnings.saturating_add(1);
+        if unpaid {
+            self.unpaid.day = day.clone();
+            self.unpaid.micro = 0;
+            self.unpaid.begun = self.beginnings;
+        }
+        if host_loss {
+            self.host_loss.day = day.clone();
+            self.host_loss.hosts = Vec::new();
+        }
+        if timeouts {
+            self.timeouts.day = day;
+            self.timeouts.hosts = Vec::new();
+            self.timeouts.micro = 0;
+            self.timeouts.begun = self.beginnings;
+        }
+        far
+    }
+
+    /// The lease, to change it, noted for the undoing.
+    fn lease_mut(&mut self, id: &str) -> Result<&mut Lease, NoLease> {
+        let Some(&at) = self.places.get(id) else { return Err(NoLease); };
+        let Some(l) = self.leases.get_mut(at) else { return Err(NoLease); };
+        self.undo.push(Before::Lease(at, l.clone()));
+        Ok(l)
+    }
+
+    fn add_host_loss(&mut self, host_id: &str, amount: u64, at: u64, event: Option<u64>) {
+        if amount == 0 {
+            return;
+        }
+        self.undo.push(Before::HostLoss(self.host_loss.clone()));
+        if !stands(self.host_loss.day.as_str(), at) {
+            self.host_loss.day = dates::day(at);
+            self.host_loss.hosts = Vec::new();
+        }
+        add_to(&mut self.host_loss.hosts, host_id, amount);
+        if event.is_some() {
+            self.host_loss.event = event;
+        }
+    }
+
+    /// Changes the counts of deposits that ran out of time, which begin at 0 on a new day.
+    fn timeout_day<F: FnOnce(&mut Timeouts) + Unconditional + Drop>(&mut self, at: u64, how: F) {
+        self.undo.push(Before::Timeouts(self.timeouts.clone()));
+        if !stands(self.timeouts.day.as_str(), at) {
+            self.beginnings = self.beginnings.saturating_add(1);
+            self.timeouts.begun = self.beginnings;
+            self.timeouts.day = dates::day(at);
+            self.timeouts.hosts = Vec::new();
+            self.timeouts.micro = 0;
+        }
+        how(&mut self.timeouts);
+    }
+
+    /// Takes out the loss that waits for this host's deposit.
+    fn no_longer_awaited(&mut self, host_id: &str) -> Option<Awaited> {
+        self.undo.push(Before::Awaited(self.awaited.clone()));
+        let mut found = None;
+        let mut rest: Vec<Awaited> = Vec::new();
+        for it in std::mem::replace(&mut self.awaited, Vec::new()) {
+            if it.host_id.as_str() == host_id {
+                found = Some(it);
+            } else {
+                rest.push(it);
+            }
+        }
+        self.awaited = rest;
+        found
+    }
+
+    /// Undoes the steps since the last `keep`, the last one first.
+    fn put_back(&mut self) {
+        while let Some(before) = self.undo.pop() {
+            match before {
+                Before::Lease(at, old) => {
+                    if let Some(l) = self.leases.get_mut(at) {
+                        *l = old;
+                    }
+                }
+                Before::NoLease => {
+                    if let Some(l) = self.leases.pop() {
+                        let _ = self.places.remove(l.lease_id.as_str());
+                    }
+                }
+                Before::Loser(who, Some(at)) => {
+                    let _ = self.losers.insert(who, at);
+                }
+                Before::Loser(who, None) => {
+                    let _ = self.losers.remove(who.as_str());
+                }
+                Before::NoPayment(gone) => {
+                    if let Some(key) = self.payments.pop() {
+                        let _ = self.known.remove(&key);
+                    }
+                    if let Some(key) = gone {
+                        let _ = self.known.insert(key, ());
+                        self.forgotten = self.forgotten.saturating_sub(1);
+                    }
+                }
+                Before::Unpaid(old) => self.unpaid = old,
+                Before::HostLoss(old) => self.host_loss = old,
+                Before::Timeouts(old) => self.timeouts = old,
+                Before::Awaited(old) => self.awaited = old,
+            }
+        }
+    }
+}
+
+/// Whether the sums of a stored day are those of a time: it is that day, or the one before.
+fn stands(stored: &str, at: u64) -> bool {
+    stored == dates::day(at).as_str() || stored == dates::day(at.saturating_add(DAY_MS)).as_str()
+}
+
+/// What is to be said of a stored day that is ahead of the clock, or is no day, and whether its sums stand. None for any other, and for none.
+fn ahead(stored: &str, now: u64) -> Option<(bool, &'static str)> {
+    let today = dates::day(now);
+    if stored.len() == 0 || stored == today.as_str() {
+        return None;
+    }
+    if stands(stored, now) {
+        return Some((true, "has the sums of the day after today by this clock. They count from now on"));
+    }
+    if stored.len() == today.len() && dates::read_iso(stored).is_some() && stored < today.as_str() {
+        return None;
+    }
+    Some((false, "has sums that are of no day or of one further ahead of this clock than tomorrow. They begin anew"))
+}
+
+fn is(it: &Option<String>, wanted: &str) -> bool {
+    match it {
+        Some(it) => it.as_str() == wanted,
+        None => false,
+    }
+}
+
+fn sum_of(list: &[(String, u64)], wanted: &str) -> u64 {
+    for (id, n) in list {
+        if id.as_str() == wanted {
+            return *n;
+        }
+    }
+    0
+}
+
+fn add_to(list: &mut Vec<(String, u64)>, wanted: &str, more: u64) {
+    for (id, n) in list.as_mut_slice() {
+        if id.as_str() == wanted {
+            *n = n.saturating_add(more);
+            return;
+        }
+    }
+    list.push((wanted.to_string(), more));
+}
+
+// ---- The files
+
+#[derive(Drop)]
+pub struct Ledger {
+    held: Mutex<Held>,
+    /// The path of tick-txs.jsonl.
+    tick_txs: Mutex<String>,
+}
+
+#[derive(Drop)]
+struct Held {
+    contents: Contents,
+    files: Files,
+}
+
+#[derive(Drop, Clone)]
+struct Files {
+    leases: Kept,
+    unpaid: Kept,
+    host_loss: Kept,
+    timeouts: Kept,
+    payments: String,
+    /// The lines in the file of the payments.
+    lines: usize,
+    /// What a failed write may have left in it, that could not be cut.
+    left: Option<Span>,
+    unblocks: String,
+    unblocks_seen: Option<Stamp>,
+}
+
+/// Which writing of a file this is.
+#[derive(Clone, Copy)]
+pub struct Stamp {
+    modified: SystemTime,
+    length: u64,
+}
+
+impl Stamp {
+    /// None if there is no such file, or it can't be looked at.
+    #[unconfined]
+    pub fn of(path: &str) -> Option<Stamp> {
+        let about = fs::metadata(path).ok()?;
+        Some(Stamp { modified: about.modified().ok()?, length: about.len() })
+    }
+
+    pub fn length(&self) -> u64 {
+        self.length
+    }
+
+    pub fn is(&self, other: &Option<Stamp>) -> bool {
+        match other {
+            Some(it) => it.modified == self.modified && it.length == self.length,
+            None => false,
+        }
+    }
+}
+
+/// Makes the folder of the records if it is not there.
+#[unconfined]
+pub fn make_folder(data_dir: &str) -> Result<(), String> {
+    match DirBuilder::new().recursive(true).mode(0o700).create(data_dir) {
+        Ok(()) => Ok(()),
+        Err(_) => Err("can't make the folder CHARTER_DATA_DIR".to_string()),
+    }
+}
+
+impl Ledger {
+    /// Makes the folder if it is not there, and reads the files. One that is not there is empty. One that can't be read, or that says something this door does not know, is an error, which names the file
+    /// and why, and it is left as it is.
+    #[unconfined]
+    ///
+    /// What it gives beside the books is to be logged: a line for each file whose sums are of a day that is ahead of the clock.
+    pub fn open(data_dir: &str, most_payments: usize, now: u64) -> Result<(Ledger, Vec<String>), String> {
+        make_folder(data_dir)?;
+        let mut held = settled(data_dir, most_payments)?;
+        let notes = held.contents.notes(now);
+        held.contents.too_far.set(Some(now));
+        held.tidy();
+        Ok((Ledger { held: Mutex::new(held), tick_txs: Mutex::new(path_of(data_dir, TICK_TXS)) }, notes))
+    }
+
+    /// What the function makes of the books as they are now, which is as they are on the disk.
+    #[unconfined]
+    pub fn with<T, F: FnOnce(&Contents) -> T + Unconditional>(&self, f: F) -> T {
+        let mut held = self.held.lock();
+        held.look_again();
+        let given = f(&held.contents);
+        held.tidy();
+        given
+    }
+
+    /// Lets the function change the books, writes them, and gives what it gave. **If the function gives an `Err`, nothing is changed**: that is `Declined`. `Unwritten` is the error of a write, and after it
+    /// nothing is changed in memory, and nobody sees the change.
+    ///
+    /// **On the disk that holds only if the old files could be put back.** All that needs room is written before, so this takes a rename or a sync that fails, and then another. Until the next change that can be
+    /// written, which writes those files again, the disk may then have a part of this one or all of it, and a door that starts in between reads it.
+    ///
+    /// So a caller who got `Unwritten` for money that moved keeps what moved and tries the same change again, in this process, until it is written. It must not take the error for a proof that nothing was
+    /// booked after a start: there it looks first at what the lease says and whether the payment is used (`has_payment`), or it may book the hour twice.
+    #[unconfined]
+    pub fn change<T: Drop, E: Drop, F: FnOnce(&mut Contents) -> Result<T, E> + Unconditional>(&self, f: F) -> Result<T, Unsaved<E>> {
+        let mut held = self.held.lock();
+        held.look_again();
+        let given = match f(&mut held.contents) {
+            Ok(it) => it,
+            Err(refusal) => {
+                held.contents.put_back();
+                held.tidy();
+                return Err(Unsaved::Declined(refusal));
+            }
+        };
+        let saved = held.save();
+        held.tidy();
+        if let Err(error) = saved {
+            return Err(Unsaved::Unwritten(error));
+        }
+        Ok(given)
+    }
+
+    /// Notes the transaction of the hour that the renter paid last. It is a receipt and no payment, so one that can't be written is dropped.
+    #[unconfined]
+    pub fn tick_tx(&self, id: &str, tx: &str, at: u64) {
+        let tick = self.with(|c| c.lease(id).map(|l| l.ticks_paid_by_renter).unwrap_or(0));
+        let (Some(tick), Some(at)) = (number(tick), number(at)) else { return; };
+        let mut out: Members = Vec::new();
+        add(&mut out, "leaseId", Json::Str(id.to_string()));
+        add(&mut out, "tick", tick);
+        add(&mut out, "tx", Json::Str(tx.to_string()));
+        add(&mut out, "at", at);
+        let path = self.tick_txs.lock();
+        let _ = store::append(path.as_str(), &Json::Obj(out));
+    }
+
+    /// How many paid hours of a lease settled from `from` up to `to`, by the transactions that were noted. None if the file can't be read.
+    /// It is read in parts, under its own lock, so that few bytes of it are in memory however many ask at once. The ledger's lock is not held.
+    #[unconfined]
+    pub fn ticks_settled_in(&self, id: &str, from: u64, to: u64) -> Option<u64> {
+        let mut seen: BTreeMap<String, ()> = BTreeMap::new();
+        let path = self.tick_txs.lock();
+        let done = store::each_line(path.as_str(), LONGEST_TICK, |line| {
+            if !str::from_utf8(line).map(|line| line.contains(id)).unwrap_or(false) {
+                return;
+            }
+            // A torn line is no receipt.
+            let Ok(Json::Obj(mut it)) = json::read(line) else { return; };
+            let (Ok(Some(lease)), Ok(Some(tx)), Ok(Some(at))) = (string(&mut it, "leaseId"), string(&mut it, "tx"), count(&mut it, "at")) else { return; };
+            if lease.as_str() == id && at >= from && at < to {
+                let _ = seen.insert(tx, ());
+            }
+        });
+        if done.is_err() { None } else { Some(seen.len() as u64) }
+    }
+
+    /// The bytes of door-ledger.json if they are over 8 MiB, which the operator is to be told. Nothing is refused for it.
+    pub fn alert_length(&self) -> Option<usize> {
+        let length = self.held.lock().files.leases.length;
+        if length > ALERT { Some(length) } else { None }
+    }
+}
+
+/// Reads in one thread and copies in a second, while the heap of the first is still there; then both end. The tree of a file is many times as large as its records, and the heap of the thread that made it
+/// would keep that room as long as the records lie in it.
+#[unconfined]
+fn settled(data_dir: &str, most_payments: usize) -> Result<Held, String> {
+    let dir = data_dir.to_string();
+    let reading = Builder::new().spawn(move || {
+        let held = read(dir.as_str(), most_payments)?;
+        match Builder::new().spawn(move || held.copied()) {
+            Ok(copying) => Ok(copying.join()),
+            Err(_) => Err("can't start a thread".to_string()),
+        }
+    });
+    match reading {
+        Ok(reading) => reading.join(),
+        Err(_) => Err("can't start a thread".to_string()),
+    }
+}
+
+/// In the order of the TypeScript door, so that of two bad files both name the same one. It writes nothing.
+#[unconfined]
+fn read(data_dir: &str, most_payments: usize) -> Result<Held, String> {
+    let (mut timeouts_file, it) = Kept::open(data_dir, TIMEOUTS)?;
+    let timeouts = read_timeouts(it);
+    timeouts_file.holds(timeouts_text(&timeouts));
+    let (mut host_loss_file, it) = Kept::open(data_dir, HOST_LOSS)?;
+    let host_loss = read_host_loss(it);
+    host_loss_file.holds(host_loss_text(&host_loss));
+    let (mut unpaid_file, it) = Kept::open(data_dir, UNPAID)?;
+    let unpaid = read_unpaid(it);
+    unpaid_file.holds(unpaid_text(&unpaid));
+
+    let (mut leases_file, it) = Kept::open(data_dir, LEDGER)?;
+    let (leases, places) = read_leases(it)?;
+    leases_file.holds(leases_text(leases.as_slice(), 0));
+    let mut losers: BTreeMap<String, u64> = BTreeMap::new();
+    for l in leases.as_slice() {
+        if let (Some(LossKind::SettleFailed), Some(who)) = (l.loss_kind, &l.payer) {
+            let at = l.loss_at.unwrap_or(0);
+            let before = losers.get(who.as_str()).copied().unwrap_or(0);
+            let _ = losers.insert(who.clone(), if at > before { at } else { before });
+        }
+    }
+
+    let payments_file = path_of(data_dir, PAYMENTS);
+    let (payments, lines) = read_payments(payments_file.as_str(), most_payments)?;
+    let mut known: BTreeMap<PaymentKey, ()> = BTreeMap::new();
+    let mut once: Vec<PaymentKey> = Vec::new();
+    for key in payments {
+        if known.insert(key, ()).is_none() {
+            once.push(key);
+        }
+    }
+    Ok(Held {
+        contents: Contents {
+            leases,
+            places,
+            losers,
+            unblocked: BTreeMap::new(),
+            payments: once,
+            forgotten: 0,
+            known,
+            most_payments,
+            unpaid,
+            host_loss,
+            timeouts,
+            awaited: Vec::new(),
+            beginnings: 0,
+            too_far: Cell::new(None),
+            undo: Vec::new(),
+        },
+        files: Files {
+            leases: leases_file,
+            unpaid: unpaid_file,
+            host_loss: host_loss_file,
+            timeouts: timeouts_file,
+            payments: payments_file,
+            lines,
+            left: None,
+            unblocks: path_of(data_dir, UNBLOCKS),
+            unblocks_seen: None,
+        },
+    })
+}
+
+pub fn path_of(data_dir: &str, name: &str) -> String {
+    let mut path = data_dir.trim_end_matches('/').to_string();
+    path.push('/');
+    path.push_str(name);
+    path
+}
+
+/// The leases, and the place of each. Of two with one id the last counts, in the place of the first, as in a `Map` of JavaScript.
+fn read_leases(it: Option<Json>) -> Result<(Vec<Lease>, BTreeMap<String, usize>), String> {
+    let mut out: Vec<Lease> = Vec::new();
+    let mut places: BTreeMap<String, usize> = BTreeMap::new();
+    let items = match it {
+        None => return Ok((out, places)),
+        Some(Json::Arr(items)) => items,
+        Some(_) => return Err(cannot(LEDGER, "it is not a list")),
+    };
+    let mut at: usize = 0;
+    for item in items {
+        at = at.saturating_add(1);
+        let l = match lease::read(item) {
+            Ok(l) => l,
+            Err(member) => return Err(cannot(LEDGER, wrong("record", at, member.as_str()).as_str())),
+        };
+        match places.get(l.lease_id.as_str()) {
+            Some(&place) => {
+                if let Some(old) = out.get_mut(place) {
+                    *old = l;
+                }
+            }
+            None => {
+                let _ = places.insert(l.lease_id.clone(), out.len());
+                out.push(l);
+            }
+        }
+    }
+    Ok((out, places))
+}
+
+/// What is wrong with a record, by its number from 1 and the name of a member.
+pub fn wrong(what: &str, at: usize, member: &str) -> String {
+    let mut out = what.to_string();
+    out.push(' ');
+    out.push_str(at.to_string().as_str());
+    out.push_str(" has a wrong or missing ");
+    out.push_str(member);
+    out
+}
+
+/// The newest keys of the file, the oldest first, and how many lines are keys. Any other line is passed over, a torn one too.
+#[unconfined]
+fn read_payments(path: &str, most: usize) -> Result<(Vec<PaymentKey>, usize), String> {
+    let bytes = match store::load_bytes(path) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Ok((Vec::new(), 0)),
+        Err(_) => return Err(cannot(PAYMENTS, "reading it failed")),
+    };
+    let mut all: Vec<PaymentKey> = Vec::new();
+    for line in bytes.as_slice().split(|&byte| byte == b'\n') {
+        if let Some(key) = key_of(line) {
+            all.push(key);
+        }
+    }
+    let lines = all.len();
+    if lines <= most {
+        return Ok((all, lines));
+    }
+    let mut newest: Vec<PaymentKey> = Vec::new();
+    let mut before = lines - most;
+    for key in all {
+        if before > 0 {
+            before -= 1;
+        } else {
+            newest.push(key);
+        }
+    }
+    Ok((newest, lines))
+}
+
+/// 64 hex digits in lower case.
+pub fn key_of(line: &[u8]) -> Option<PaymentKey> {
+    if line.len() != 64 {
+        return None;
+    }
+    let mut key: PaymentKey = [0; 32];
+    let mut rest = line;
+    for byte in key.as_mut_slice() {
+        let [high, low, after @ ..] = rest else { return None; };
+        let digit = |it: u8| match it {
+            b'0'..=b'9' => Some(it.saturating_sub(b'0')),
+            b'a'..=b'f' => Some(it.saturating_sub(b'a').saturating_add(10)),
+            _ => None,
+        };
+        *byte = digit(*high)?.saturating_mul(16).saturating_add(digit(*low)?);
+        rest = after;
+    }
+    Some(key)
+}
+
+/// A sum of a file. One of over 64 bits counts as the largest number.
+fn sum(v: Option<Json>) -> Option<u64> {
+    let Some(Json::Str(it)) = v else { return None; };
+    if it.len() == 0 {
+        return None;
+    }
+    for &byte in it.as_bytes() {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+    }
+    Some(digits(it.as_str()).unwrap_or(u64::MAX))
+}
+
+/// `day` and the rest, or None if the value has no day. The TypeScript door too takes such a file for an empty one.
+fn day_in(it: Option<Json>) -> Option<(String, Members)> {
+    let mut from = object(it?, "form").ok()?;
+    let day = string(&mut from, "day").ok()??;
+    Some((day, from))
+}
+
+fn members(v: Option<Json>) -> Option<Members> {
+    match v {
+        Some(Json::Obj(members)) => Some(members),
+        _ => None,
+    }
+}
+
+fn read_unpaid(it: Option<Json>) -> Unpaid {
+    if let Some((day, mut from)) = day_in(it) {
+        if let Some(micro) = sum(take(&mut from, "micro")) {
+            return Unpaid { day, micro, begun: 0, other: from };
+        }
+    }
+    Unpaid { day: String::new(), micro: 0, begun: 0, other: Vec::new() }
+}
+
+fn read_host_loss(it: Option<Json>) -> HostLoss {
+    if let Some((day, mut from)) = day_in(it) {
+        if let Some(rows) = members(take(&mut from, "hosts")) {
+            let mut hosts: Vec<(String, u64)> = Vec::new();
+            for (id, v) in rows {
+                if let Some(n) = sum(Some(v)) {
+                    hosts.push((id, n));
+                }
+            }
+            let event = match count(&mut from, "event") {
+                Ok(it) => it,
+                Err(_) => None,
+            };
+            return HostLoss { day, hosts, event, other: from };
+        }
+    }
+    HostLoss { day: String::new(), hosts: Vec::new(), event: None, other: Vec::new() }
+}
+
+fn read_timeouts(it: Option<Json>) -> Timeouts {
+    if let Some((day, mut from)) = day_in(it) {
+        if let Some(rows) = members(take(&mut from, "hosts")) {
+            let mut hosts: Vec<(String, u64)> = Vec::new();
+            for (id, v) in rows {
+                if let Json::Int(n) = v {
+                    if let Ok(n) = u64::try_from(n) {
+                        if n > 0 {
+                            hosts.push((id, n));
+                        }
+                    }
+                }
+            }
+            // The first of these files had no sum.
+            let micro = sum(take(&mut from, "micro")).unwrap_or(0);
+            return Timeouts { day, hosts, micro, begun: 0, other: from };
+        }
+    }
+    Timeouts { day: String::new(), hosts: Vec::new(), micro: 0, begun: 0, other: Vec::new() }
+}
+
+// ---- Writing
+
+fn too_large() -> io::Error {
+    io::Error::from(ErrorKind::InvalidInput)
+}
+
+/// The text of door-ledger.json, about as long as `like`. It is made of one record after another, so that there is never a tree of all of them. A number over 2^53 - 1 is the error `InvalidInput`.
+fn leases_text(leases: &[Lease], like: usize) -> io::Result<Vec<u8>> {
+    let mut out: Vec<u8> = Vec::with_capacity(like.saturating_add(MORE));
+    out.push(b'[');
+    let mut later = false;
+    for l in leases {
+        let Some(v) = lease::json(l) else { return Err(too_large()); };
+        if later {
+            out.push(b',');
+        }
+        json::write(&v, &mut out);
+        later = true;
+    }
+    out.push(b']');
+    Ok(out)
+}
+
+fn one(v: Json) -> io::Result<Vec<u8>> {
+    let mut out: Vec<u8> = Vec::new();
+    json::write(&v, &mut out);
+    Ok(out)
+}
+
+fn unpaid_text(it: &Unpaid) -> io::Result<Vec<u8>> {
+    let mut out: Members = Vec::new();
+    add(&mut out, "day", Json::Str(it.day.clone()));
+    add(&mut out, "micro", Json::Str(it.micro.to_string()));
+    one(with_other(out, &it.other))
+}
+
+fn host_loss_text(it: &HostLoss) -> io::Result<Vec<u8>> {
+    let mut hosts: Members = Vec::new();
+    for (id, n) in it.hosts.as_slice() {
+        add(&mut hosts, id.as_str(), Json::Str(n.to_string()));
+    }
+    let mut out: Members = Vec::new();
+    add(&mut out, "day", Json::Str(it.day.clone()));
+    add(&mut out, "hosts", Json::Obj(hosts));
+    if let Some(event) = it.event {
+        add(&mut out, "event", number(event).ok_or(too_large())?);
+    }
+    one(with_other(out, &it.other))
+}
+
+fn timeouts_text(it: &Timeouts) -> io::Result<Vec<u8>> {
+    let mut hosts: Members = Vec::new();
+    for (id, n) in it.hosts.as_slice() {
+        add(&mut hosts, id.as_str(), number(*n).ok_or(too_large())?);
+    }
+    let mut out: Members = Vec::new();
+    add(&mut out, "day", Json::Str(it.day.clone()));
+    add(&mut out, "hosts", Json::Obj(hosts));
+    add(&mut out, "micro", Json::Str(it.micro.to_string()));
+    one(with_other(out, &it.other))
+}
+
+impl Held {
+    /// The same, in memory of the thread that asks for it.
+    fn copied(self) -> Held {
+        let from = &self.contents;
+        let contents = Contents {
+            leases: from.leases.clone(),
+            places: from.places.clone(),
+            losers: from.losers.clone(),
+            unblocked: from.unblocked.clone(),
+            payments: from.payments.clone(),
+            forgotten: from.forgotten,
+            known: from.known.clone(),
+            most_payments: from.most_payments,
+            unpaid: from.unpaid.clone(),
+            host_loss: from.host_loss.clone(),
+            timeouts: from.timeouts.clone(),
+            awaited: Vec::new(),
+            beginnings: from.beginnings,
+            too_far: Cell::new(None),
+            undo: Vec::new(),
+        };
+        Held { contents, files: self.files.clone() }
+    }
+
+    /// Reads the file of the unblocked again if `charter-door unblock` has written to it since. One that can't be read changes nothing, and is tried again the next time.
+    #[unconfined]
+    fn look_again(&mut self) {
+        let Some(now) = Stamp::of(self.files.unblocks.as_str()) else { return; };
+        if now.is(&self.files.unblocks_seen) {
+            return;
+        }
+        let Ok(Some(bytes)) = store::load_bytes(self.files.unblocks.as_str()) else { return; };
+        self.contents.unblocked = read_unblocks(bytes.as_slice());
+        self.files.unblocks_seen = Some(now);
+    }
+
+    /// Begins the sums anew that a question found too far ahead, and writes them. If they can't be written now, they are with the next change (`is_known`).
+    #[unconfined]
+    fn tidy(&mut self) {
+        let Some(now) = self.contents.too_far.take() else { return; };
+        let [unpaid, host_loss, timeouts] = self.contents.begin_anew(now);
+        for (is_new, file) in [(unpaid, &mut self.files.unpaid), (host_loss, &mut self.files.host_loss), (timeouts, &mut self.files.timeouts)] {
+            if is_new {
+                file.forget();
+            }
+        }
+        if unpaid || host_loss || timeouts {
+            let _ = self.write();
+        }
+    }
+
+    /// Writes what was changed. After an error the books are as they were before the change, in memory and on the disk.
+    #[unconfined]
+    fn save(&mut self) -> io::Result<()> {
+        let Err(error) = self.write() else {
+            self.contents.undo = Vec::new();
+            self.shorten();
+            return Ok(());
+        };
+        self.contents.put_back();
+        Err(error)
+    }
+
+    #[unconfined]
+    fn write(&mut self) -> io::Result<()> {
+        let (mut leases, mut unpaid, mut host_loss, mut timeouts) = (false, false, false, false);
+        let mut keys: usize = 0;
+        for step in self.contents.undo.as_slice() {
+            match step {
+                Before::Lease(_, _) | Before::NoLease => leases = true,
+                Before::Unpaid(_) => unpaid = true,
+                Before::HostLoss(_) => host_loss = true,
+                Before::Timeouts(_) => timeouts = true,
+                Before::NoPayment(_) => keys = keys.saturating_add(1),
+                Before::Loser(_, _) | Before::Awaited(_) => {}
+            }
+        }
+        // A file whose last write failed, and that could not be put back, is written with any change.
+        let Files { leases: leases_file, unpaid: unpaid_file, host_loss: host_loss_file, timeouts: timeouts_file, payments, lines, left, .. } = &mut self.files;
+        let mut steps: Vec<Step<'_>> = Vec::new();
+        if timeouts || !timeouts_file.is_known() {
+            steps.push(Step { file: timeouts_file, next: timeouts_text(&self.contents.timeouts)? });
+        }
+        if host_loss || !host_loss_file.is_known() {
+            steps.push(Step { file: host_loss_file, next: host_loss_text(&self.contents.host_loss)? });
+        }
+        if unpaid || !unpaid_file.is_known() {
+            steps.push(Step { file: unpaid_file, next: unpaid_text(&self.contents.unpaid)? });
+        }
+        if leases || !leases_file.is_known() {
+            let next = leases_text(self.contents.leases.as_slice(), leases_file.length)?;
+            steps.push(Step { file: leases_file, next });
+        }
+        let path = payments.as_str();
+        // First what an earlier write left: a key in the file that memory does not have.
+        if let Some(span) = *left {
+            store::cut(path, span)?;
+            *left = None;
+        }
+        let mut added: Option<Span> = None;
+        let text = keys_text(self.contents.payments.as_slice(), keys);
+        let done = replace_all(steps, || {
+            if keys == 0 {
+                return Ok(());
+            }
+            match store::add_lines(path, text.as_slice()) {
+                Ok(span) => {
+                    added = Some(span);
+                    Ok(())
+                }
+                Err((error, span)) => {
+                    added = span;
+                    Err(error)
+                }
+            }
+        });
+        if done.is_ok() {
+            *lines = lines.saturating_add(keys);
+            return Ok(());
+        }
+        if let Some(span) = added {
+            if store::cut(path, span).is_err() {
+                *left = Some(span);
+            }
+        }
+        done
+    }
+
+    /// Writes the file of the payments anew once it has twice as many lines as are kept. If that fails the lines are only more than need be, and it is tried again with the next payment.
+    #[unconfined]
+    fn shorten(&mut self) {
+        let most = self.contents.most_payments;
+        if self.files.lines <= most.saturating_mul(2) {
+            return;
+        }
+        let mut kept: Vec<PaymentKey> = Vec::new();
+        let mut before = self.contents.forgotten;
+        for key in self.contents.payments.as_slice() {
+            if before > 0 {
+                before -= 1;
+            } else {
+                kept.push(*key);
+            }
+        }
+        if store::replace(self.files.payments.as_str(), keys_text(kept.as_slice(), kept.len()).as_slice()).is_ok() {
+            self.files.lines = kept.len();
+            self.contents.payments = kept;
+            self.contents.forgotten = 0;
+        }
+    }
+}
+
+/// The last `count` of these keys, a line each.
+fn keys_text(keys: &[PaymentKey], count: usize) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut before = keys.len().saturating_sub(count);
+    for key in keys {
+        if before > 0 {
+            before -= 1;
+            continue;
+        }
+        out.extend_from_slice(hex(key).as_bytes());
+        out.push(b'\n');
+    }
+    out
+}
+
+/// `<address> <milliseconds since 1970>` on each line. The latest of an address counts, and any other line is passed over.
+fn read_unblocks(bytes: &[u8]) -> BTreeMap<String, u64> {
+    let mut out: BTreeMap<String, u64> = BTreeMap::new();
+    for line in bytes.split(|&byte| byte == b'\n') {
+        let Some((who, at)) = marked(line) else { continue; };
+        let before = out.get(who).copied().unwrap_or(0);
+        let _ = out.insert(who.to_string(), if at > before { at } else { before });
+    }
+    out
+}
+
+/// What stands on a line that a command of the operator adds: a name, a space, and a time. What follows a second space is passed over, as in the TypeScript door. A time over 2^53 - 1, which could not be
+/// written back, counts as that.
+pub fn marked(line: &[u8]) -> Option<(&str, u64)> {
+    let Ok(line) = str::from_utf8(line) else { return None; };
+    let mut parts = line.split(' ');
+    let who = parts.next()?;
+    let at = sum(Some(Json::Str(parts.next()?.to_string())))?;
+    if who.len() == 0 { None } else { Some((who, if at > LAST { LAST } else { at })) }
+}
+
+// ---- Looking
+
+/// What `charter-door look` says of each file: counts and sums, and no id, address or text; or what is wrong with it. `None`: there is no such file. It writes nothing.
+#[unconfined]
+pub fn look(data_dir: &str, now: Option<u64>) -> Vec<(&'static str, Result<Option<Members>, String>)> {
+    let mut out = Vec::new();
+    out.push((LEDGER, look_leases(data_dir)));
+    out.push((PAYMENTS, look_lines(data_dir, PAYMENTS, |line| key_of(line).is_some())));
+    out.push((UNBLOCKS, look_lines(data_dir, UNBLOCKS, |line| marked(line).is_some())));
+    out.push((TICK_TXS, look_lines(data_dir, TICK_TXS, |line| json::read(line).is_ok())));
+    out.push((UNPAID, look_sums(data_dir, UNPAID, now, |it| {
+        let it = read_unpaid(it);
+        (it.day.clone(), shown(&[("micro", it.micro)]))
+    })));
+    out.push((HOST_LOSS, look_sums(data_dir, HOST_LOSS, now, |it| {
+        let it = read_host_loss(it);
+        (it.day.clone(), shown(&[("hosts", it.hosts.len() as u64), ("micro", total(it.hosts.as_slice())), ("event", it.event.unwrap_or(0))]))
+    })));
+    out.push((TIMEOUTS, look_sums(data_dir, TIMEOUTS, now, |it| {
+        let it = read_timeouts(it);
+        (it.day.clone(), shown(&[("hosts", it.hosts.len() as u64), ("timeouts", total(it.hosts.as_slice())), ("micro", it.micro)]))
+    })));
+    out
+}
+
+fn total(list: &[(String, u64)]) -> u64 {
+    let mut all: u64 = 0;
+    for (_, n) in list {
+        all = all.saturating_add(*n);
+    }
+    all
+}
+
+/// Each as text, since a sum may be over 2^53.
+pub fn shown(numbers: &[(&str, u64)]) -> Members {
+    let mut out: Members = Vec::new();
+    for (name, n) in numbers {
+        add(&mut out, *name, Json::Str(n.to_string()));
+    }
+    out
+}
+
+#[unconfined]
+fn look_leases(data_dir: &str) -> Result<Option<Members>, String> {
+    let (_, it) = Kept::open(data_dir, LEDGER)?;
+    if it.is_none() {
+        return Ok(None);
+    }
+    let (leases, _) = read_leases(it)?;
+    let (mut stopped, mut before, mut homes, mut unknown): (u64, u64, u64, u64) = (0, 0, 0, 0);
+    let (mut by_renter, mut to_host, mut losses, mut reads): (u64, u64, u64, u64) = (0, 0, 0, 0);
+    for l in leases.as_slice() {
+        by_renter = by_renter.saturating_add(l.ticks_paid_by_renter);
+        to_host = to_host.saturating_add(l.ticks_paid_to_host);
+        losses = losses.saturating_add(l.losses);
+        reads = reads.saturating_add(l.host_reads);
+        for (is_so, n) in [(l.is_stopped, &mut stopped), (l.offer.offer().is_none(), &mut before), (l.home_id.is_some(), &mut homes), (l.other.len() > 0, &mut unknown)] {
+            if is_so {
+                *n = n.saturating_add(1);
+            }
+        }
+    }
+    let text = leases_text(leases.as_slice(), 0).map_err(|_| cannot(LEDGER, "a number in it is over 2^53 - 1"))?;
+    Ok(Some(shown(&[
+        ("leases", leases.len() as u64),
+        ("stopped", stopped),
+        ("ofHomes", homes),
+        ("fromBeforeHttps", before),
+        ("withUnknownMembers", unknown),
+        ("ticksPaidByRenter", by_renter),
+        ("ticksPaidToHost", to_host),
+        ("losses", losses),
+        ("hostReads", reads),
+        ("bytesAsWritten", text.len() as u64),
+    ])))
+}
+
+/// How many lines the door reads, and the numbers of the first ones that it passes over.
+#[unconfined]
+pub fn look_lines<F: Fn(&[u8]) -> bool + Unconditional + Drop>(data_dir: &str, name: &str, is_good: F) -> Result<Option<Members>, String> {
+    let bytes = match store::load_bytes(path_of(data_dir, name).as_str()) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Ok(None),
+        Err(_) => return Err(cannot(name, "reading it failed")),
+    };
+    let (mut at, mut good): (u64, u64) = (0, 0);
+    let mut bad: Vec<Json> = Vec::new();
+    for line in bytes.as_slice().split(|&byte| byte == b'\n') {
+        at = at.saturating_add(1);
+        if line.trim_ascii().len() == 0 {
+            continue;
+        }
+        if is_good(line) {
+            good = good.saturating_add(1);
+        } else if bad.len() < 20 {
+            bad.push(Json::Str(at.to_string()));
+        }
+    }
+    let mut out = shown(&[("lines", good)]);
+    if bad.len() > 0 {
+        add(&mut out, "passedOver", Json::Arr(bad));
+    }
+    Ok(Some(out))
+}
+
+#[unconfined]
+fn look_sums<F: Fn(Option<Json>) -> (String, Members) + Unconditional + Drop>(data_dir: &str, name: &str, now: Option<u64>, how: F) -> Result<Option<Members>, String> {
+    let (_, it) = Kept::open(data_dir, name)?;
+    if it.is_none() {
+        return Ok(None);
+    }
+    let (day, mut out) = how(it);
+    if day.len() == 0 {
+        return Err(cannot(name, "it has no day and no sums, so the door would count from 0"));
+    }
+    match now.and_then(|now| ahead(day.as_str(), now)) {
+        None => Ok(Some(out)),
+        Some((true, why)) => {
+            add(&mut out, "note", Json::Str(why.to_string()));
+            Ok(Some(out))
+        }
+        Some((false, why)) => {
+            let mut line = name.to_string();
+            line.push(' ');
+            line.push_str(why);
+            Err(line)
+        }
+    }
+}

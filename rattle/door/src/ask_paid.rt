@@ -1,0 +1,335 @@
+//! The questions of `charter-door ask` about what renters pay: the 402 (`p`), the payment in a request (`P`), those that were used (`u`), what a facilitator says (`v`), what Base says (`a`), what a day may cost (`D`), and what comes next in a paid hour (`N`). rattle/README.md has a table of them.
+
+use std::thread;
+
+use crate::ask::{SHAPE, count};
+use crate::ask_records::Books;
+use crate::base::base64;
+use crate::base::http::head::Request;
+use crate::base::json::Json;
+use crate::base::members::number;
+use crate::base::sha256::{hex, unhex};
+use crate::base::signer::parse_address;
+use crate::base::x402::facilitator::PayBad;
+use crate::base::x402::payment::{Numbers, Payment, Refusal, Verdict, Window, amount, judge, parse_id, write_id};
+use crate::arrival::{self, Arrival, arrived};
+use crate::day::{may_lose, may_spend};
+use crate::exact::{Exact, address_text};
+use crate::hour::{HostIs, Hour, Settled, SoFar, Step, next};
+use crate::keys::Keys;
+use crate::payments::{Chosen, PayRefusal, Paying, is_payer_fault, payment_of, settle_deposit, settle_exact, verify_channel, verify_exact};
+use crate::terms::{Offered, Payee, Route, offered};
+use crate::texts;
+use crate::used::{Held, Used};
+use crate::way_out::WayOut;
+
+/// `[folder of the texts, "tick" or "rent", path, who is paid, who claims, whether there is batch-settlement, price, URL]`.
+#[unconfined]
+fn offer_of(items: &[Json]) -> Result<Offered, String> {
+    let [Json::Str(folder), Json::Str(route), Json::Str(path), Json::Str(pay_to), Json::Str(claim), Json::Bool(has_batch), price, Json::Str(url)] = items else { return Err(SHAPE.to_string()); };
+    let texts = texts::load(folder.as_str())?;
+    let route = if route.as_str() == "rent" { Route::Rent } else { Route::Tick(path.as_str()) };
+    let payee = Payee { pay_to: pay_to.as_str(), claim: parse_address(claim.as_str()).ok_or(SHAPE.to_string())?, has_batch: *has_batch };
+    offered(&texts, route, payee, count(price)?, url.as_str()).ok_or("None".to_string())
+}
+
+/// The 402 for `[offer, error]`: `[status, headers, body in base64]`.
+#[unconfined]
+pub fn required(items: &[Json]) -> Result<Json, String> {
+    let [Json::Arr(offer), Json::Str(error)] = items else { return Err(SHAPE.to_string()); };
+    let answer = offer_of(offer.as_slice())?.answer(error.as_str());
+    let mut headers: Vec<Json> = Vec::new();
+    for (name, value) in &answer.headers {
+        headers.push(list([word(name.as_str()), word(value.as_str())]));
+    }
+    Ok(list([Json::Int(answer.status as i64), Json::Arr(headers), Json::Str(base64::encode(answer.body.as_slice()))]))
+}
+
+/// What is made of the payments in some requests, for `[offer, now, [[[name, value], ..], ..]]`. For each `[word]`, or `["exact" or "channel", what it says, why it is refused before anybody is asked, or null]`. Before these is `"x-payment"` for
+/// one with the old name.
+#[unconfined]
+pub fn payments(items: &[Json]) -> Result<Json, String> {
+    let [Json::Arr(offer), now, Json::Arr(requests)] = items else { return Err(SHAPE.to_string()); };
+    let (offer, now) = (offer_of(offer.as_slice())?, count(now)?);
+    let mut out: Vec<Json> = Vec::new();
+    for request in requests {
+        out.push(match payment_of(&request_of(request)?, now) {
+            Ok(it) => Json::Arr(told(&it, &offer, now)),
+            Err(PayRefusal::Missing) => list([word("missing")]),
+            Err(PayRefusal::Bad) => list([word("bad_payment")]),
+            Err(PayRefusal::Window) => list([word("authorization_window")]),
+            Err(PayRefusal::OldName(it)) => {
+                let mut all: Vec<Json> = Vec::new();
+                all.push(word("x-payment"));
+                for it in told(&it, &offer, now) {
+                    all.push(it);
+                }
+                Json::Arr(all)
+            }
+        });
+    }
+    Ok(Json::Arr(out))
+}
+
+fn request_of(v: &Json) -> Result<Request, String> {
+    let Json::Arr(pairs) = v else { return Err(SHAPE.to_string()); };
+    let mut headers: Vec<(String, String)> = Vec::new();
+    for pair in pairs {
+        let Json::Arr(pair) = pair else { return Err(SHAPE.to_string()); };
+        let [Json::Str(name), Json::Str(value)] = pair.as_slice() else { return Err(SHAPE.to_string()); };
+        headers.push((name.clone(), value.clone()));
+    }
+    Ok(Request { method: "POST".to_string(), target: "/".to_string(), headers, is_old: false })
+}
+
+fn told(it: &Paying, offer: &Offered, now: u64) -> Vec<Json> {
+    let mut out: Vec<Json> = Vec::new();
+    match it {
+        Paying::Exact(it) => {
+            out.push(word("exact"));
+            out.push(list([Json::Str(address_text(&it.from)), Json::Str(write_id(&it.nonce)), Json::Str(it.value.to_string()), window(Some(it.window)), Json::Str(hex(&it.key()))]));
+            out.push(offer.refuses_exact(it).map_or(Json::Null, |it| word(it)));
+        }
+        Paying::Channel(it) => {
+            out.push(word("channel"));
+            out.push(list([Json::Str(address_text(&it.channel.payer)), Json::Str(write_id(&it.named)), Json::Str(it.signed.to_string()), window(it.window)]));
+            out.push(match (offer.refuses_channel(it), &offer.channel) {
+                (Some(why), _) => word(why),
+                (None, Some(terms)) => match judge(terms, it, None, None, now) {
+                    Ok(Verdict::Ask) => Json::Null,
+                    Ok(Verdict::Charge(_)) => word("charged with nobody asked"),
+                    Err(why) => word(name_of(why)),
+                },
+                (None, None) => word("charged with no terms"),
+            });
+        }
+    }
+    out
+}
+
+fn window(it: Option<Window>) -> Json {
+    match it {
+        Some(it) => list([number(it.after).unwrap_or(Json::Null), number(it.before).unwrap_or(Json::Null)]),
+        None => Json::Null,
+    }
+}
+
+fn name_of(why: Refusal) -> &'static str {
+    match why {
+        Refusal::Terms => "terms",
+        Refusal::Channel => "channel",
+        Refusal::Amount => "amount",
+        Refusal::Receiver => "receiver",
+        Refusal::Claimer => "claimer",
+        Refusal::Token => "token",
+        Refusal::Delay => "delay",
+        Refusal::Payer => "payer",
+        Refusal::Signature => "signature",
+        Refusal::Balance => "balance",
+        Refusal::Claimed => "claimed",
+    }
+}
+
+/// Some steps with the payments that were used, in the books that are open: `["hold", key]`, whether it is held now, `["keep", key]` for one that is, `["drop", key]`, and `["race", key, threads]`, how many of so many at once get it.
+#[unconfined]
+pub fn used(items: &[Json], books: &Books) -> Result<Json, String> {
+    let ledger = books.ledger();
+    let used = Used::new();
+    let mut held: Vec<([u8; 32], Held)> = Vec::new();
+    let mut out: Vec<Json> = Vec::new();
+    for item in items {
+        let Json::Arr(step) = item else { return Err(SHAPE.to_string()); };
+        let Some((Json::Str(what), [Json::Str(key), rest @ ..])) = step.split_first() else { return Err(SHAPE.to_string()); };
+        let bytes = unhex(key.as_str()).ok_or(SHAPE.to_string())?;
+        let Some((&key, _)) = bytes.as_slice().split_first_chunk::<32>() else { return Err(SHAPE.to_string()); };
+        out.push(match (what.as_str(), rest) {
+            ("hold", []) => match used.hold(ledger, key) {
+                Some(it) => {
+                    held.push((key, it));
+                    Json::Bool(true)
+                }
+                None => Json::Bool(false),
+            },
+            ("keep", []) => {
+                let mut is_kept = false;
+                for (one, it) in &held {
+                    if *one == key {
+                        is_kept = it.keep(ledger).is_ok();
+                    }
+                }
+                Json::Bool(is_kept)
+            }
+            ("drop", []) => {
+                held.retain(|(one, _)| *one != key);
+                Json::Null
+            }
+            ("race", [Json::Int(threads)]) => {
+                let used = &used;
+                Json::Int(thread::scope(|scope| {
+                    let mut all = Vec::new();
+                    for _ in 0..*threads {
+                        all.push(scope.spawn(move || used.hold(ledger, key)));
+                    }
+                    // Each keeps what it got until all have asked.
+                    let mut got = Vec::new();
+                    for it in all {
+                        if let Some(it) = it.join() {
+                            got.push(it);
+                        }
+                    }
+                    i64::try_from(got.len()).unwrap_or(-1)
+                }))
+            }
+            _ => return Err(SHAPE.to_string()),
+        });
+    }
+    Ok(Json::Arr(out))
+}
+
+/// What a facilitator says of the payment in a header, for `["verify" or "settle", offer, header, now, who is to settle one by exact: "Coinbase" or "PayAI", or null]`: `["yes", ..]`, of which `verify` of one by `exact` gives who said it, or `[error, its reason or why, whether it is the payer's fault]`.
+#[unconfined]
+pub fn facilitator(items: &[Json], out: &WayOut, keys: &Keys) -> Result<Json, String> {
+    let [Json::Str(what), Json::Arr(offer), Json::Str(header), now, who] = items else { return Err(SHAPE.to_string()); };
+    let offer = offer_of(offer.as_slice())?;
+    let request = Request { method: "POST".to_string(), target: "/".to_string(), headers: [("payment-signature".to_string(), header.clone())].into(), is_old: false };
+    let Ok(paying) = payment_of(&request, count(now)?) else { return Err("bad_payment".to_string()); };
+    let given = match (what.as_str(), &paying) {
+        ("verify", Paying::Exact(it)) => verify_exact(out, keys, &offer.exact, it).map(|it| {
+            list([word("yes"), word(match it {
+                Chosen::Coinbase => "Coinbase",
+                Chosen::PayAi => "PayAI",
+            })])
+        }),
+        ("settle", Paying::Exact(it)) => settle_exact(out, keys, chosen(who)?, &offer.exact, it).map(|it| list([word("yes"), Json::Str(it.transaction)])),
+        (_, Paying::Channel(it)) => {
+            let Some(terms) = &offer.channel else { return Err("None".to_string()); };
+            if what.as_str() == "verify" {
+                verify_channel(out, terms, it).map(|it| list([word("yes"), numbers(it.numbers)]))
+            } else {
+                settle_deposit(out, terms, it).map(|it| list([word("yes"), Json::Str(it.transaction), it.settled.map_or(Json::Null, |it| numbers(it.numbers))]))
+            }
+        }
+        _ => return Err(SHAPE.to_string()),
+    };
+    Ok(match given {
+        Ok(it) => it,
+        Err(why) => {
+            let is_theirs = Json::Bool(is_payer_fault(&why));
+            match why {
+                PayBad::No(it) => list([word("No"), Json::Str(it), is_theirs]),
+                PayBad::NotSent(it) => list([word("NotSent"), word(it), is_theirs]),
+                PayBad::Failed(it) => list([word("Failed"), word(it), is_theirs]),
+            }
+        }
+    })
+}
+
+fn chosen(who: &Json) -> Result<Chosen, String> {
+    match who {
+        Json::Str(it) if it.as_str() == "Coinbase" => Ok(Chosen::Coinbase),
+        Json::Str(it) if it.as_str() == "PayAI" => Ok(Chosen::PayAi),
+        _ => Err(SHAPE.to_string()),
+    }
+}
+
+fn numbers(it: Numbers) -> Json {
+    list([Json::Str(it.balance.to_string()), Json::Str(it.claimed.to_string()), Json::Str(it.withdraw_requested_at.to_string()), Json::Str(it.refund_nonce.to_string())])
+}
+
+/// Whether a payment arrived, for `[who is paid, from, nonce, value]`: `["arrived", transaction]`, `["gone"]` or `["none"]`. A read that failed is refused with its name.
+#[unconfined]
+pub fn arrival(items: &[Json], out: &WayOut) -> Result<Json, String> {
+    let [Json::Str(pay_to), Json::Str(from), Json::Str(nonce), Json::Str(value)] = items else { return Err(SHAPE.to_string()); };
+    let (Some(pay_to), Some(from), Some(nonce), Some(value)) = (parse_address(pay_to.as_str()), parse_address(from.as_str()), parse_id(nonce.as_str()), amount(value.as_str())) else {
+        return Err(SHAPE.to_string());
+    };
+    match arrived(out, &pay_to, &from, &nonce, value, arrival::LOOK_BACK) {
+        Ok(Arrival::Arrived(tx)) => Ok(list([word("arrived"), Json::Str(tx)])),
+        Ok(Arrival::Gone) => Ok(list([word("gone")])),
+        Ok(Arrival::None) => Ok(list([word("none")])),
+        Err(arrival::ReadBad(which)) => Err(which.to_string()),
+    }
+}
+
+fn word(it: &str) -> Json {
+    Json::Str(it.to_string())
+}
+
+fn list<const N: usize>(items: [Json; N]) -> Json {
+    let mut out: Vec<Json> = Vec::new();
+    for it in items {
+        out.push(it);
+    }
+    Json::Arr(out)
+}
+
+/// What the day may still cost, for `[["spend" or "lose", spent, undecided, one more, cap], ..]`: `spend` has nothing to do with the one more. An amount is a number, or a text of digits.
+pub fn day(items: &[Json]) -> Result<Json, &'static str> {
+    let amounts = |v: &Json| {
+        let Json::Arr(all) = v else { return Err(SHAPE); };
+        let mut out: Vec<u64> = Vec::new();
+        for it in all {
+            out.push(micro(it)?);
+        }
+        Ok(out)
+    };
+    let mut out: Vec<Json> = Vec::new();
+    for item in items {
+        let Json::Arr(item) = item else { return Err(SHAPE); };
+        let [Json::Str(what), spent, undecided, more, cap] = item.as_slice() else { return Err(SHAPE); };
+        let (spent, undecided, more, cap) = (amounts(spent)?, amounts(undecided)?, micro(more)?, micro(cap)?);
+        out.push(Json::Bool(if what.as_str() == "lose" { may_lose(spent.as_slice(), more, cap) } else { may_spend(spent.as_slice(), undecided.as_slice(), cap) }));
+    }
+    Ok(Json::Arr(out))
+}
+
+fn micro(v: &Json) -> Result<u64, &'static str> {
+    match v {
+        Json::Str(it) => it.as_str().parse::<u64>().map_err(|_| SHAPE),
+        _ => count(v),
+    }
+}
+
+/// What comes next, for `[[whether the payment is good, "unasked", "open" or "paid", hour, the booked hour or null, "not_yet", "went" or "failed", whether it is over], ..]`. An hour is `[lease, index]`.
+pub fn hour(items: &[Json]) -> Result<Json, &'static str> {
+    let hour = |v: &Json| {
+        let Json::Arr(it) = v else { return Err(SHAPE); };
+        let [Json::Str(lease), index] = it.as_slice() else { return Err(SHAPE); };
+        Hour::of(lease.as_str(), count(index)?).ok_or(SHAPE)
+    };
+    let mut out: Vec<Json> = Vec::new();
+    for item in items {
+        let Json::Arr(item) = item else { return Err(SHAPE); };
+        let [Json::Bool(is_good), Json::Str(host), wanted, booked, Json::Str(settled), Json::Bool(is_over)] = item.as_slice() else { return Err(SHAPE); };
+        let so_far = SoFar {
+            wanted: hour(wanted)?,
+            is_good: *is_good,
+            host: match host.as_str() {
+                "unasked" => HostIs::Unasked,
+                "open" => HostIs::Open,
+                _ => HostIs::Paid,
+            },
+            booked: match booked {
+                Json::Null => None,
+                it => Some(hour(it)?),
+            },
+            settled: match settled.as_str() {
+                "not_yet" => Settled::NotYet,
+                "went" => Settled::Went,
+                _ => Settled::Failed,
+            },
+            is_over: *is_over,
+        };
+        out.push(word(match next(&so_far) {
+            Step::Verify => "verify",
+            Step::AskHost => "ask_host",
+            Step::PayHost => "pay_host",
+            Step::BookHost => "book_host",
+            Step::Settle => "settle",
+            Step::BookHour => "book_hour",
+            Step::BookLoss => "book_loss",
+            Step::Refuse => "refuse",
+        }));
+    }
+    Ok(Json::Arr(out))
+}

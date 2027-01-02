@@ -10,6 +10,13 @@ export interface HomeRecord {
   paidOnce: boolean;
   lastClosedAt?: number;
   /**
+   * Set on a home made since short stays got a shorter hold: its disk is kept HOME_SHORT_RETENTION_MS until the home
+   * has paid HOME_LONG_STAY_MS in all. Absent on an older home, which was promised HOME_RETENTION_MS and keeps it.
+   */
+  shortHold?: true;
+  /** Paid time over all the home's leases, as of its last close. */
+  paidMs?: number;
+  /**
    * 2: a root home. Its disk holds `home/`, `root/` and `sys/<image>/{usr,etc,var}`, mounted over the
    * box's own, and the box runs as root. Absent: the first layout, the whole disk at /home/tenant.
    */
@@ -23,6 +30,10 @@ export const HOME_DISK_GIB = 2;
 /** The largest disk a host may offer: a bound on one tenant's share, not a tuning value. */
 export const HOME_DISK_GIB_MAX = 64;
 export const HOME_RETENTION_MS = 7 * 86_400_000;
+/** The hold after a short stay: an hour's rent must not reserve a whole disk for a week. */
+export const HOME_SHORT_RETENTION_MS = 86_400_000;
+/** Paid time, over all of a home's leases, from which its disk is kept HOME_RETENTION_MS. */
+export const HOME_LONG_STAY_MS = 24 * 3_600_000;
 export const HOME_FREE_FLOOR_BYTES = 3 * 1024 ** 3;
 export const HOME_PORT_BASE = 22000;
 /** The last port a home may take: a bounded range, so a public host opens a known set. */
@@ -225,16 +236,21 @@ export function homeDisksFit(free: number, pending: number, gib: number): number
   return Math.max(0, Math.floor((free - pending - HOME_FREE_FLOOR_BYTES) / (gib * 1024 ** 3)));
 }
 
+/** How long a paid home's disk is kept after its last lease closes. An unknown paid time gets the long hold. */
+export function retentionMsOf(rec: HomeRecord): number {
+  return rec.shortHold && rec.paidMs !== undefined && rec.paidMs < HOME_LONG_STAY_MS ? HOME_SHORT_RETENTION_MS : HOME_RETENTION_MS;
+}
+
 /** Whether one home record is due for removal under the retention rules. */
 export function isSweepDue(rec: HomeRecord, liveHomeIds: Set<string>, now: number): boolean {
   if (liveHomeIds.has(rec.homeId)) return false;
   if (!rec.paidOnce) return true;
-  return rec.lastClosedAt !== undefined && rec.lastClosedAt + HOME_RETENTION_MS <= now;
+  return rec.lastClosedAt !== undefined && rec.lastClosedAt + retentionMsOf(rec) <= now;
 }
 
 /**
  * Homes to remove: no live lease, and either never paid (a disk left by a failed create or an
- * unpaid lapse) or paid and closed for HOME_RETENTION_MS.
+ * unpaid lapse) or paid and closed for its hold (retentionMsOf).
  */
 export function sweepDue(store: HomeStore, liveHomeIds: Set<string>, now: number): HomeRecord[] {
   return store.all().filter((r) => isSweepDue(r, liveHomeIds, now));

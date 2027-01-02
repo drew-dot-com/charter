@@ -1,0 +1,25 @@
+//! The text that the door signs for each request to a host: `doorAuthMessage` of src/door-auth.ts. Nothing here checks a
+//! signature, and no contract says what the text is: src/rattle-base/message.test.ts compares the two.
+
+use super::sha256::{hex, sha256};
+
+/// The door's message for one request. It is the text of `doorAuthMessage` only if the caller sees to four things:
+///
+/// - `origin` is in the form that `new URL(x).origin` gives.
+/// - `method` is ASCII. Here only ASCII letters are put in upper case, and `toUpperCase` changes others too.
+/// - `body` is UTF-8. Here its bytes are hashed as they are, and the TypeScript host hashes U+FFFD in place of bad ones.
+/// - `ts` is at most 2^53 - 1. Here any other is written exactly, and a JavaScript number may not hold it.
+pub fn door_message(origin: &str, method: &str, path: &str, body: &[u8], ts: u64) -> String {
+    let mut out = String::new();
+    out.push_str("charter-door-v1\n");
+    out.push_str(origin);
+    out.push_str("\n");
+    out.push_str(method.to_ascii_uppercase().as_str());
+    out.push_str("\n");
+    out.push_str(path);
+    out.push_str("\n");
+    out.push_str(hex(&sha256(body)).as_str());
+    out.push_str("\n");
+    out.push_str(ts.to_string().as_str());
+    out
+}

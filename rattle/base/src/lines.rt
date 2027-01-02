@@ -1,0 +1,116 @@
+//! A file of lines, as bytes: one JSON value on each line, and a line feed after each. It opens no file (`store.rt`).
+//!
+//! What a call promises is its contract and specs/Lines.antt. A writer that was stopped can leave a last line with no line
+//! feed, which is called torn.
+
+ghost { use Rattle.job.specs.Base.Json as values };
+ghost { use Rattle.job.specs.Base.Lines as lines };
+
+use super::json::{self, Json};
+
+/// The whole lines, each without its line feed, an empty one too; and whether the end is torn. A torn end is not among them.
+///
+/// `whole` says of any text that nothing of it is dropped, and `split_joined` that lines which were joined come back.
+pub fn split(text: &[u8]) -> (Vec<&[u8]>, bool)
+    ensures split_joined {
+        (all : List (List ℕ)) → lines.AreLines all → text.now ≡ lines.joined all
+          → (lines.held result.0 ≡ all) × (result.1 ≡ false)
+    }
+    ensures whole {
+        (end : List ℕ) × (text.now ≡ lines.joined (lines.held result.0) ++ end) × lines.AreLines (lines.held result.0)
+          × lines.IsOne end × (result.1 ≡ lines.is_some end)
+    }
+{
+    let mut found: Vec<&[u8]> = Vec::new();
+    let mut rest = text;
+    'each: loop {
+        let Some((line, after)) = first(rest) else { return (found, rest.len() > 0); };
+        found.push(line);
+        rest = after;
+    }
+}
+
+/// The first whole line, and what follows its line feed.
+fn first(text: &[u8]) -> Option<(&[u8], &[u8])>
+    ensures {
+        elim result [
+          | None ↦ lines.IsOne text.now
+          | Some it ↦ lines.IsOne it.0.now × (text.now ≡ it.0.now ++ 10 ∷ it.1.now)
+        ]
+    }
+{
+    let (line, rest) = text.split_at(run(text));
+    if rest.len() == 0 {
+        return None;
+    }
+    Some((line, rest.split_at(1).1))
+}
+
+/// How many bytes stand before the first line feed, or in all if there is none.
+fn run(text: &[u8]) -> usize
+    ensures { result ≡ lines.run text.now }
+{
+    let mut n = 0;
+    for &byte in text {
+        if byte == b'\n' {
+            return n;
+        }
+        n += 1;
+    }
+    n
+}
+
+/// The value on each whole line, in order, and how many lines hold none: not JSON, or not UTF-8. A torn end is one of those.
+/// A line with nothing in it but space is passed over and not counted, as `GrantStore` does.
+///
+/// `reads_back`: lines that were written of well-formed values give those values, and none is lost.
+pub fn parse(text: &[u8]) -> (Vec<Json>, usize)
+    ensures reads_back {
+        (all : List types.base-json-Json) → lines.AreRecords all → text.now ≡ lines.joined (lines.texts all)
+          → result ≡ (all, 0)
+    }
+{
+    let (lines, is_torn) = split(text);
+    let mut records: Vec<Json> = Vec::new();
+    let mut lost: usize = if is_torn { 1 } else { 0 };
+    for line in lines.as_slice() {
+        match json::read(line) {
+            Ok(v) => records.push(v),
+            Err(_) => {
+                if !is_blank(line) {
+                    lost = lost.saturating_add(1);
+                }
+            }
+        }
+    }
+    (records, lost)
+}
+
+/// Whether it is only what both ASCII and `String.trim` call space.
+fn is_blank(line: &[u8]) -> bool {
+    for &byte in line {
+        if byte != b' ' && (byte < b'\t' || byte > b'\r') {
+            return false;
+        }
+    }
+    true
+}
+
+/// What to add to a file for one more record: its line, with a line feed first if the end of the file is torn.
+///
+/// `one_more`: the file then has the lines that it had, the torn end as a line of its own if there was one, and the record's.
+pub fn line(record: &Json, is_torn: bool) -> Vec<u8>
+    ensures one_more {
+        (before : List (List ℕ)) (end : List ℕ) → is_torn ≡ lines.is_some end
+          → (lines.joined before ++ end) ++ result ≡ lines.joined (before ++ (lines.ended end ++ [ values.written record.now ]))
+    }
+    ensures one_line { values.Values record.now → lines.IsOne (values.written record.now) }
+{
+    let mut out: Vec<u8> = Vec::new();
+    if is_torn {
+        out.push(b'\n');
+    }
+    json::write(record, &mut out);
+    out.push(b'\n');
+    out
+}

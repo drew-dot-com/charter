@@ -1,0 +1,51 @@
+//! A payment by x402's `exact`: one EIP-3009 authorization, which moves the payer's USDC once. How one is read is `paymentIdOf` of src/x402/seller.ts. No contract speaks of it: src/rattle-door/payments.test.ts compares the two, and
+//! rattle/README.md lists where they differ.
+
+use crate::base::json::{Json, get};
+use crate::base::sha256::{hex, sha256};
+use crate::base::signer::{Address, parse_address};
+use crate::base::x402::payment::{Window, amount, parse_id, text, window, write_id};
+use crate::ledger::PaymentKey;
+
+#[derive(Drop)]
+pub struct Exact {
+    pub from: Address,
+    pub nonce: [u8; 32],
+    /// In micro-USDC. The facilitator says whether it is the price.
+    pub value: u64,
+    pub window: Window,
+    /// All of it, as the facilitator is to have it.
+    pub whole: Json,
+}
+
+/// The payment that a header has (`whole_of`), if it is one of these. What this gives was only read. `payment_of` of payments.rt is the way in.
+pub fn read_whole(whole: Json) -> Option<Exact> {
+    let payload = get(&whole, "payload")?;
+    // The facilitator might take the other one.
+    if get(payload, "permit2Authorization").is_some() {
+        return None;
+    }
+    let it = get(payload, "authorization")?;
+    let from = parse_address(text(it, "from")?.to_ascii_lowercase().as_str())?;
+    let nonce = parse_id(text(it, "nonce")?.to_ascii_lowercase().as_str())?;
+    let value = amount(text(it, "value")?)?;
+    let window = window(it)?;
+    Some(Exact { from, nonce, value, window, whole })
+}
+
+impl Exact {
+    /// What the ledger knows it by. One authorization can be written in many ways, so this is of what it says, and not of the header.
+    pub fn key(&self) -> PaymentKey {
+        let mut out = address_text(&self.from);
+        out.push(':');
+        out.push_str(write_id(&self.nonce).as_str());
+        sha256(out.as_bytes())
+    }
+}
+
+/// `0x` and 40 hex digits in lower case.
+pub fn address_text(it: &Address) -> String {
+    let mut out = "0x".to_string();
+    out.push_str(hex(it).as_str());
+    out
+}

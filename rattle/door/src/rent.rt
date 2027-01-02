@@ -1,0 +1,512 @@
+//! Opening a lease at a host: `POST /v1/leases`, and `POST /v1/rent`, which pays its first hour in the same call, as src/door/server.ts has them.
+//!
+//! **What a rent does with money is not here but in ticks.rt**, which has the lease opened by `begin` once the payment is good, and then sells the hour as any other.
+//!
+//! An open costs nobody anything: a lease whose first hour is not paid ends by itself. **A host is asked once for each request.** After most errors it may have opened one all the same (`Bad` in host_api.rt), and then nobody here knows its id.
+//!
+//! First of all a request needs a place (`Desk::opening`): one that finds none counts for nothing. Then it counts for its address, and then comes what can be refused without a host, in the order of the other door. The thirty opens that the whole door has in an hour are looked at last, so that none is spent on what is refused here.
+//! No contract speaks of any of this: src/rattle-door/rent-open.test.ts and rent.test.ts ask both doors.
+
+use std::io;
+use std::sync::Mutex;
+
+use crate::base::http::server::Answer;
+use crate::base::json::{Json, get};
+use crate::base::members::{Members, add, is_hex};
+use crate::base::signer::parse_address;
+use crate::base::whole::Unsaved;
+use crate::door::{Door, tell};
+use crate::host_api::{self, Bad, Way};
+use crate::hour::Hour;
+use crate::jobs::{self, Job};
+use crate::ledger::NewLease;
+use crate::offer::Offer;
+use crate::offers::{NoList, Wanted, is_fair, public_offer, ranked, rentable, share_of};
+use crate::paid_time::is_word;
+use crate::payments::{PayRefusal, payment_of};
+use crate::registry::State;
+use crate::reqlog::now;
+use crate::routes::Asked;
+use crate::stores::grants;
+use crate::terms::Route;
+use crate::ticks::{Sale, book_left, brought, lease_failed, sell};
+use crate::way_out::Caller;
+
+const NOBODY: &str = "0x0000000000000000000000000000000000000000";
+
+fn later() -> Answer {
+    Answer::error(503, "retry_later")
+}
+
+/// `POST /v1/leases`.
+#[unconfined]
+pub fn open(door: &Door, asked: &Asked) -> Answer {
+    // Before anything else, also before what is wrong with the request: who finds no place has asked nobody, and counts for nothing.
+    let Some(_opening) = door.desk.opening() else { return later(); };
+    if !door.limits.opens.allows(asked.client.as_str(), asked.now) {
+        return Answer::error(429, "rate_limited");
+    }
+    let nothing = Json::Null;
+    let body = asked.body.as_ref().unwrap_or(&nothing);
+    let (Some(Json::Str(wanted)), Some(job)) = (get(body, "offerId"), jobs::from_body(body)) else { return Answer::error(400, "bad_request"); };
+    let named = match referral(door, body) {
+        Ok(it) => it,
+        Err(answer) => return answer,
+    };
+    let list = match door.listing.offers(door, Wanted::Fresh) {
+        Ok(it) => it,
+        Err(why) => return no_list(why),
+    };
+    let Some(at) = now() else { return later(); };
+    let fair: Vec<Offer> = door.books.registry.with(|hosts| list.iter().filter(|it| is_fair(&door.config, hosts, it)).cloned().collect());
+    let Some(offer) = called(fair.as_slice(), wanted.as_str()).filter(|it| it.expires_at > at) else { return Answer::error(404, "not_found"); };
+    if !has(offer, &job) {
+        return refused("image_not_offered");
+    }
+    let wish = Wish { home_id: jobs::home_id(&job), job, referral: named };
+    let offer = match pinned(door, rentable(door, list.as_slice(), at).as_slice(), &wish.job, Some(offer)) {
+        Ok(Some(it)) => it,
+        Ok(None) => offer.clone(),
+        Err(word) => return refused(word),
+    };
+    if !door.desk.has_room(door, "", at) {
+        return Answer::error(503, "capacity");
+    }
+    if !book_left(door) {
+        return later();
+    }
+    if !door.limits.door_opens.allows("door", at) {
+        return Answer::error(503, "capacity");
+    }
+    let it = match begin(door, &offer, &wish, Caller::Free) {
+        Ok(it) => it,
+        Err(NotOpened::Said(answer)) => return answer,
+        Err(NotOpened::Null) => return Answer::error(502, "host_unreachable"),
+        Err(NotOpened::NotNow) => return later(),
+    };
+    let mut out: Members = Vec::new();
+    add(&mut out, "leaseId", Json::Str(it.id));
+    if let Some(state) = get(&it.said, "state") {
+        add(&mut out, "state", state.clone());
+    }
+    for name in ["closedReason", "error"] {
+        if let Some(why) = said(&it.said, name) {
+            add(&mut out, name, why.clone());
+        }
+    }
+    if let Some(earner) = it.earner {
+        add(&mut out, "referral", Json::Str(earner));
+    }
+    Answer::json(200, &Json::Obj(out))
+}
+
+/// `POST /v1/rent`. Without a payment it says what the hour costs, once all is refused that a payment would not mend, and counts nothing.
+#[unconfined]
+pub fn rent(door: &Door, asked: &Asked) -> Answer {
+    // As above.
+    let Some(opening) = door.desk.opening() else { return later(); };
+    let given = payment_of(&asked.request, asked.now);
+    let is_paid = !matches!(&given, Err(PayRefusal::Missing));
+    if is_paid {
+        if !door.limits.opens.allows(asked.client.as_str(), asked.now) {
+            return Answer::error(429, "rate_limited");
+        }
+        if is_empty(asked.body.as_ref()) {
+            return refused("bad_request");
+        }
+    }
+    let nothing = Json::Null;
+    let named = match referral(door, asked.body.as_ref().unwrap_or(&nothing)) {
+        Ok(it) => it,
+        Err(answer) => return answer,
+    };
+    // Who only asks for the price waits too: `opening` has the bound for that. The 6 places of those who read the offers (seats.rt) are not touched by it, nor its places by them. A payment that does not fit the new list is refused.
+    let list = match door.listing.offers(door, Wanted::Fresh) {
+        Ok(it) => it,
+        Err(why) => return no_list(why),
+    };
+    let Some(at) = now() else { return later(); };
+    let (offer, job) = match pick(door, list.as_slice(), asked.body.as_ref(), at) {
+        Ok(it) => it,
+        Err(word) => return refused(word),
+    };
+    let home_id = job.as_ref().and_then(|it| jobs::home_id(it));
+    if home_id.as_ref().is_some_and(|it| is_running(door, it.as_str(), at)) {
+        return Answer::error(409, "home_in_use");
+    }
+    let price = offer.tick_price.micro();
+    if !door.desk.has_room(door, "", at) {
+        return Answer::error(503, "capacity");
+    }
+    if !book_left(door) || !door.desk.can_settle() {
+        return later();
+    }
+    let brought = match brought(door, given) {
+        Ok(it) => it,
+        Err(answer) => return answer,
+    };
+    let mut _place = None;
+    if let Some(payer) = brought.payer() {
+        _place = door.renting.enter(payer);
+        if _place.is_none() {
+            return Answer::error(409, "busy");
+        }
+    }
+    if let Err(answer) = brought.stays(door) {
+        return answer;
+    }
+    if is_paid && !door.limits.door_opens.allows("door", at) {
+        return Answer::error(503, "capacity");
+    }
+    let wish = job.map(|job| Wish { home_id, job, referral: named });
+    sell(door, asked, brought, Sale { route: Route::Rent, id: String::new(), wanted: Hour { lease: 0, index: 0 }, offer, fee: door.config.funding.door_fee, wish, opening: Some(opening) })
+}
+
+fn is_empty(body: Option<&Json>) -> bool {
+    match body {
+        None => true,
+        Some(Json::Obj(members)) => members.len() == 0,
+        Some(_) => false,
+    }
+}
+
+/// `pickRentOffer`: the offer that a body is for, and its job. None for an empty body, which is a probe.
+#[unconfined]
+fn pick(door: &Door, list: &[Offer], body: Option<&Json>, at: u64) -> Result<(Offer, Option<Job>), &'static str> {
+    let job = match body {
+        _ if is_empty(body) => None,
+        Some(it @ Json::Obj(_)) => Some(jobs::from_body(it).ok_or("bad_request")?),
+        _ => return Err("bad_request"),
+    };
+    let wanted = match body.and_then(|it| get(it, "offerId")) {
+        None => None,
+        Some(Json::Str(it)) => Some(it.as_str()),
+        Some(_) => return Err("bad_request"),
+    };
+    let open = rentable(door, list, at);
+    let named = match wanted {
+        Some(it) => Some(called(open.as_slice(), it).ok_or("not_found")?),
+        None => None,
+    };
+    if let (Some(named), Some(job)) = (named, &job) && !has(named, job) {
+        return Err("image_not_offered");
+    }
+    if let Some(job) = &job && let Some(it) = pinned(door, open.as_slice(), job, named)? {
+        return Ok((it, Some(job.clone())));
+    }
+    if let Some(it) = named {
+        return Ok((it.clone(), job));
+    }
+    // Who names no offer must not land on the price of a large host because the others are away, unless the job needs one.
+    let takes_large = job.as_ref().is_some_and(|it| [jobs::RATTLE, jobs::RATTLE_HOME].contains(&it.image.as_str()));
+    let mut fits: Vec<Offer> = Vec::new();
+    for offer in &open {
+        let is_large = door.config.funding.large_hosts.contains(&offer.host_id);
+        if (takes_large || !is_large) && job.as_ref().is_none_or(|it| has(offer, it)) {
+            fits.push(offer.clone());
+        }
+    }
+    let is_home = job.as_ref().is_some_and(|it| it.is_home());
+    let best = ranked(fits.as_slice(), &door.books.registry, door.keys.waiting().as_slice(), is_home).into_iter().next();
+    Ok((best.ok_or("not_found")?, job))
+}
+
+/// `homeRunning`: whether a lease of the home is paid for a time to come and has not ended, as far as the door knows. Of one that slept only its host knows when it ends.
+#[unconfined]
+fn is_running(door: &Door, home: &str, at: u64) -> bool {
+    let paid: Vec<String> = door.books.ledger.with(|books| {
+        books.leases().iter().filter(|it| it.home_id.as_deref() == Some(home) && !it.is_stopped && !it.has_slept && it.paid_through.unwrap_or(0) > at).map(|it| it.lease_id.clone()).collect()
+    });
+    paid.iter().any(|id| {
+        let last = door.statuses.last(id.as_str()).and_then(|it| it.lease());
+        !last.is_some_and(|it| is_word(&it, "state", "closed") || is_word(&it, "state", "done"))
+    })
+}
+
+/// The payers with a rent under way. Each has one at a time, so that one voucher never opens two leases.
+#[derive(Drop)]
+pub struct Renting(Mutex<Vec<String>>);
+
+/// The place of a payer, until it is dropped.
+pub struct Renter<'a> {
+    all: &'a Renting,
+    payer: String,
+}
+
+impl Renting {
+    pub fn new() -> Renting {
+        Renting(Mutex::new(Vec::new()))
+    }
+
+    /// None if this payer is there already.
+    fn enter(&self, payer: String) -> Option<Renter<'_>> {
+        let mut all = self.0.lock();
+        if all.contains(&payer) {
+            return None;
+        }
+        all.push(payer.clone());
+        Some(Renter { all: self, payer })
+    }
+}
+
+impl Drop for Renter<'_> {
+    fn drop(&mut self) {
+        let payer = self.payer.as_str();
+        self.all.0.lock().retain(|it| it.as_str() != payer);
+    }
+}
+
+// ---- What a body asks for
+
+/// What is opened, and for whom.
+#[derive(Drop)]
+pub struct Wish {
+    pub job: Job,
+    /// None for a job that is no home.
+    pub home_id: Option<String>,
+    /// The address that the body names, in lower case.
+    pub referral: Option<String>,
+}
+
+/// `referralOf`. Nobody may name an address of the door, or the fund's.
+#[unconfined]
+fn referral(door: &Door, body: &Json) -> Result<Option<String>, Answer> {
+    let text = match get(body, "referral") {
+        None | Some(Json::Null) => return Ok(None),
+        Some(Json::Str(it)) if parse_address(it.as_str()).is_some() => it.to_ascii_lowercase(),
+        Some(_) => return Err(refused("bad_referral")),
+    };
+    let is_fund = door.config.fund_address.as_ref().is_some_and(|it| it.eq_ignore_ascii_case(text.as_str()));
+    if text.as_str() == NOBODY || is_fund {
+        return Err(refused("bad_referral"));
+    }
+    // Until the key program has said once who the door is, this can't be known, and nothing can be opened either.
+    let Some((payer, _)) = door.keys.addresses() else { return Err(later()); };
+    if payer.eq_ignore_ascii_case(text.as_str()) {
+        return Err(refused("bad_referral"));
+    }
+    Ok(Some(text))
+}
+
+fn refused(word: &str) -> Answer {
+    Answer::error(match word {
+        "not_found" => 404,
+        "home_host_gone" => 409,
+        _ => 400,
+    }, word)
+}
+
+fn no_list(why: NoList) -> Answer {
+    match why {
+        NoList::Unwritten => Answer::error(502, "offers_unavailable"),
+        NoList::Busy => Answer::error(503, "capacity"),
+    }
+}
+
+/// `findOfferExact`: the offer that `<id of its host>:<its own id>` names.
+fn called<'a>(list: &'a [Offer], wanted: &str) -> Option<&'a Offer> {
+    let (host_id, id) = wanted.split_once(':')?;
+    // `.` of JavaScript stands for no end of a line.
+    if !is_hex(host_id, 64) || id.len() == 0 || id.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
+        return None;
+    }
+    list.iter().find(|it| it.host_id.as_str() == host_id && it.id.as_str() == id)
+}
+
+fn has(offer: &Offer, job: &Job) -> bool {
+    offer.images.contains(&job.image)
+}
+
+/// `pinnedOffer`: a home goes to the host that has its disk. None if no host has it. `open` are the offers that can be rented.
+#[unconfined]
+fn pinned(door: &Door, open: &[Offer], job: &Job, named: Option<&Offer>) -> Result<Option<Offer>, &'static str> {
+    let Some(home) = jobs::home_id(job) else { return Ok(None); };
+    let holder = door.books.registry.with(|hosts| {
+        let id = hosts.home_host(home.as_str())?;
+        Some((id.to_string(), hosts.host(id).map(|it| it.state)))
+    });
+    let Some((host_id, state)) = holder else { return Ok(None); };
+    if let Some(named) = named && named.host_id == host_id {
+        return Ok(Some(named.clone()));
+    }
+    match state {
+        // Its disk is gone, so the home may begin anew, but only where its renter says.
+        None | Some(State::Dropped) => return named.map(|it| Some(it.clone())).ok_or("home_host_gone"),
+        Some(State::Listed) => {}
+        Some(_) => return Err("home_host_gone"),
+    }
+    let mut its: Vec<Offer> = Vec::new();
+    let mut is_there = false;
+    for offer in open {
+        if offer.host_id == host_id {
+            is_there = true;
+            if has(offer, job) {
+                its.push(offer.clone());
+            }
+        }
+    }
+    if !is_there {
+        return Err("home_host_gone");
+    }
+    ranked(its.as_slice(), &door.books.registry, &[], true).into_iter().next().map(|it| Some(it)).ok_or("image_not_offered")
+}
+
+// ---- Asking the host
+
+/// A lease that was opened, and that the ledger has.
+#[derive(Drop)]
+pub struct Opened {
+    pub id: String,
+    /// What the host said of it.
+    pub said: Json,
+    /// Who will earn by it.
+    pub earner: Option<String>,
+}
+
+impl Opened {
+    /// The answer to a rent whose lease does not wait for its first hour. It may be a home that runs already, which the door did not know: that is the renter's mistake, and not the host's.
+    pub fn is_over(&self) -> Option<Answer> {
+        if is_word(&self.said, "state", "awaiting_first_tick") {
+            return None;
+        }
+        let mut out: Members = Vec::new();
+        add(&mut out, "error", match get(&self.said, "closedReason") {
+            None | Some(Json::Null) => Json::Str("not_running".to_string()),
+            Some(it) => it.clone(),
+        });
+        add(&mut out, "leaseId", Json::Str(self.id.clone()));
+        if let Some(state) = get(&self.said, "state") {
+            add(&mut out, "state", state.clone());
+        }
+        for (name, from) in [("closedReason", "closedReason"), ("detail", "error")] {
+            if let Some(why) = said(&self.said, from) {
+                add(&mut out, name, why.clone());
+            }
+        }
+        Some(Answer::json(if is_word(&self.said, "closedReason", "home_in_use") { 409 } else { 502 }, &Json::Obj(out)))
+    }
+
+    /// The answer to a rent, around what a tick answers.
+    #[unconfined]
+    pub fn rented(&self, door: &Door, offer: &Offer, tick: Members) -> Members {
+        let mut out: Members = Vec::new();
+        add(&mut out, "leaseId", Json::Str(self.id.clone()));
+        add(&mut out, "state", Json::Str("running".to_string()));
+        for (name, it) in tick {
+            add(&mut out, name.as_str(), it);
+        }
+        let mut path = "/v1/leases/".to_string();
+        path.push_str(self.id.as_str());
+        path.push_str("/ticks");
+        let mut next: Members = Vec::new();
+        add(&mut next, "path", Json::Str(path));
+        add(&mut next, "index", Json::Int(1));
+        add(&mut out, "next", Json::Obj(next));
+        let fee = door.config.funding.door_fee;
+        let shown = door.books.registry.with(|hosts| public_offer(offer, hosts.host(offer.host_id.as_str()), fee, false, share_of(&door.config, offer, fee), door.config.can_sleep));
+        add(&mut out, "offer", Json::Obj(shown));
+        if let Some(it) = &self.earner {
+            add(&mut out, "referral", Json::Str(it.clone()));
+        }
+        out
+    }
+}
+
+pub enum NotOpened {
+    Said(Answer),
+    /// The host said `null`, which the other door takes in one way for an open and in another one for a rent.
+    Null,
+    /// The host was not asked, for a reason that is the door's own, or its lease can't be written. A payment that came with it is not noted as used, and may be sent again.
+    NotNow,
+}
+
+/// Has the host open the lease, once, and writes it to the ledger. No lock is held during the call.
+#[unconfined]
+pub fn begin(door: &Door, offer: &Offer, wish: &Wish, who: Caller) -> Result<Opened, NotOpened> {
+    // As the other door answers it when it can't read who is blocked.
+    let Ok(web) = web_of(door, offer, wish.home_id.as_deref()) else {
+        tell("what web address a home gets can't be read, so it is not opened");
+        return Err(NotOpened::Said(Answer::error(502, "host_unreachable")));
+    };
+    let way = Way { out: &door.out, keys: &door.keys, who, offer };
+    let said = match host_api::open(way, wish.job.clone().json(web)) {
+        Ok(Some(Json::Null)) => return Err(NotOpened::Null),
+        Ok(it) => it.unwrap_or(Json::Null),
+        Err(Bad::NotAsked { .. }) => return Err(NotOpened::NotNow),
+        Err(Bad::Timeout) => return Err(NotOpened::Said(Answer::error(502, "host_timeout"))),
+        Err(Bad::Refused { word, .. }) => return Err(NotOpened::Said(Answer::error(502, word.as_str()))),
+        Err(_) => return Err(NotOpened::Said(Answer::error(502, "host_unreachable"))),
+    };
+    let id = match get(&said, "leaseId") {
+        Some(Json::Str(it)) if is_hex(it.as_str(), 32) => it.clone(),
+        _ => return Err(NotOpened::Said(Answer::error(502, "bad_host_answer"))),
+    };
+    let Some(at) = now() else { return Err(NotOpened::NotNow); };
+    let mut offer_id = offer.host_id.clone();
+    offer_id.push(':');
+    offer_id.push_str(offer.id.as_str());
+    let new = NewLease {
+        lease_id: id.clone(), offer_id, created_at: at, offer: offer.clone(), fee: Some(door.config.funding.door_fee), home_id: wish.home_id.clone(), image: Some(wish.job.image.clone()), referral: wish.referral.clone(),
+    };
+    let written = door.books.ledger.change(|books| {
+        // The lease of somebody else, by the word of this host.
+        if books.lease(id.as_str()).is_some() {
+            return Err(());
+        }
+        books.open(new);
+        Ok(())
+    });
+    match written {
+        Ok(()) => {}
+        Err(Unsaved::Declined(())) => return Err(NotOpened::Said(Answer::error(502, "bad_host_answer"))),
+        Err(Unsaved::Unwritten(_)) => {
+            tell("a lease that a host has opened can't be written, so nobody is told of it and nobody pays it. It ends by itself");
+            return Err(NotOpened::NotNow);
+        }
+    }
+    let host_id = offer.host_id.as_str();
+    if matches!(door.books.registry.change(|hosts| hosts.lease_opened(host_id)), Err(Unsaved::Unwritten(_))) {
+        tell("that a host opened a lease can't be written");
+    }
+    if is_word(&said, "state", "closed") && is_word(&said, "closedReason", "boot_failed") {
+        lease_failed(door, host_id, id.as_str());
+    }
+    let earner = earner(door, wish);
+    Ok(Opened { id, said, earner })
+}
+
+/// `earnerAtOpen`: whom a home is bound to, or else who is named as long as it has no paid hour, since the first one binds it.
+#[unconfined]
+fn earner(door: &Door, wish: &Wish) -> Option<String> {
+    let Some(home) = wish.home_id.as_deref() else { return wish.referral.clone(); };
+    if let Some(it) = door.books.referrals.with(|all| all.home_referrer(home).map(|it| it.to_string())) {
+        return Some(it);
+    }
+    if door.books.ledger.with(|books| books.home_has_paid_hour(home)) { None } else { wish.referral.clone() }
+}
+
+/// The `WEB` of `jobFor`: a home whose web address is blocked, or that is on a grant, is told so. None for any other, and for a host that has no web addresses.
+#[unconfined]
+fn web_of(door: &Door, offer: &Offer, home_id: Option<&str>) -> io::Result<Option<&'static str>> {
+    let (Some(home_id), Some(terms)) = (home_id, &offer.home) else { return Ok(None); };
+    if !terms.has_http {
+        return Ok(None);
+    }
+    if door.blocks.blocked(home_id)? {
+        return Ok(Some("0"));
+    }
+    if !door.grants.with(|all| matches!(all.grant_web(home_id), Some(grants::Web::Static)))? {
+        return Ok(None);
+    }
+    Ok(Some(if terms.has_static_web { "static" } else { "0" }))
+}
+
+/// A member of what a host said, unless JavaScript takes it for false.
+fn said<'a>(v: &'a Json, name: &str) -> Option<&'a Json> {
+    get(v, name).filter(|it| match it {
+        Json::Null | Json::Bool(false) | Json::Int(0) => false,
+        Json::Raw(it) => it.parse::<f64>().is_ok_and(|it| it != 0.0),
+        Json::Str(it) => it.len() > 0,
+        _ => true,
+    })
+}

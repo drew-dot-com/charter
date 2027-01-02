@@ -1,0 +1,384 @@
+//! **The table of the routes of the API** (`look`): for each its method, its path, its kind, the most bytes of its body, and what answers it. A new route is one line there, and nothing else has to know of it.
+//!
+//! What was judged before a handler is asked: that a `POST` says that it is JSON, the length and the encoding of the body, and that it is JSON (bodies.rt). What is added to its answer: the headers for other origins, the `ETag`, and a 304 in place
+//! of a 200 that the client has already (api.rt). No contract speaks of any of this.
+
+use std::collections::BTreeMap;
+use std::net::TcpStream;
+use std::sync::{Arc, Mutex};
+
+use crate::api::Api;
+use crate::base::http::head::{Request, is_called};
+use crate::base::http::server::Answer;
+use crate::base::json::{self, Json};
+use crate::base::members::Members;
+use crate::bodies::{LARGE, SMALL};
+use crate::config::digits;
+use crate::door::{Door, tell};
+use crate::pages::decode;
+use crate::rent;
+use crate::room::Room;
+use crate::stores::{hash_of, is_token};
+use crate::ticks;
+
+/// Allowances, for whoever has the link of one, and its owner.
+mod allowances;
+
+/// And for the biller.
+mod biller;
+
+/// Bounties, and the claims for them.
+mod bounties;
+
+/// What the fund asks and says.
+mod fund;
+
+/// Pitches and grants, for anybody and for their owners.
+pub mod grants;
+
+/// Hosts, and who registers one.
+mod hosts;
+
+/// The free tools, for a client of the Model Context Protocol.
+pub mod mcp;
+
+/// Leases, and what referrers earned.
+mod leases;
+
+/// What anybody may read.
+pub mod open_reads;
+
+/// Signed receipts.
+pub mod receipts;
+
+/// Homes that are listed.
+pub mod residents;
+
+/// Homes that are put to sleep, and woken.
+pub mod sleep;
+
+/// Which places a request takes. When all of one kind are taken, those of the others are still free.
+#[derive(Clone, Copy)]
+pub enum Kind {
+    Page,
+    /// Answered from what the door has, so it waits for nobody.
+    Own,
+    /// Costs the renter nothing, and may wait for a host.
+    Free,
+    /// The tools (`/mcp`), whose answers are long. A client may take long to read one, and keeps nobody from the others meanwhile.
+    Tools,
+    /// The list of all hosts, for the same reason: it grows with them.
+    List,
+    /// Pays, or brings a job, with a large body.
+    Paid,
+}
+
+/// The headers that a handler can see, with those that the log and a 304 need. Of the others nothing is kept while it works. Another one goes here.
+pub const KEPT: [&str; 18] = [
+    "authorization", "payment-signature", "x-payment", "x-grant-token", "x-allowance-token", "x-claim-token", "host", "origin", "accept", "content-type", "mcp-session-id",
+    "mcp-protocol-version", "last-event-id", "if-none-match", "if-modified-since", "cache-control", "x-forwarded-proto", "x-forwarded-host",
+];
+
+/// What a handler is given of a request, beside the `Door`.
+#[derive(Drop)]
+pub struct Asked {
+    /// Its headers are those of `KEPT` alone.
+    pub request: Request,
+    /// None if the request had no body, and said no length of one.
+    pub body: Option<Json>,
+    /// The members of the body whose text had half of a surrogate pair (bodies.rt).
+    pub halved: Vec<String>,
+    /// The address of the client, by `CHARTER_DOOR_TRUST_PROXY`.
+    pub client: String,
+    /// The whole door, for what asks it again in a thread of its own (routes/mcp.rt). None in a question of a test.
+    pub api: Option<Arc<Api>>,
+    /// Its connection, to see whether the client is still there. None in a question of a test, or if Linux gives no other name for it.
+    pub stream: Option<TcpStream>,
+    /// What a handler took for its answer, which is held until the client has it (room.rt).
+    pub room: Mutex<Option<Room>>,
+    /// Milliseconds since 1970, when the request was there with its body.
+    pub now: u64,
+    /// The parts of the path, decoded. None for one that can't be.
+    parts: Vec<Option<String>>,
+}
+
+impl Asked {
+    pub fn new(request: Request, body: Option<Json>, client: String, now: u64) -> Asked {
+        let mut parts: Vec<Option<String>> = Vec::new();
+        for part in parts_of(path_of(request.target.as_str())).unwrap_or(Vec::new()) {
+            parts.push(decode(part));
+        }
+        Asked { request, body, halved: Vec::new(), client, api: None, stream: None, room: Mutex::new(None), now, parts }
+    }
+
+    /// The part of the path with this place, such as 2 for the id in `/v1/leases/:id`. A handler gets only those that `look` names for it, and they are never empty there.
+    pub fn part(&self, at: usize) -> &str {
+        match self.parts.as_slice().get(at) {
+            Some(Some(it)) => it.as_str(),
+            _ => "",
+        }
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
+        for (one, value) in &self.request.headers {
+            if is_called(one.as_bytes(), name.as_bytes()) {
+                return Some(value.as_str());
+            }
+        }
+        None
+    }
+
+    /// Whether it shows this word: `Authorization: Bearer <word>`. It takes as long whatever is shown.
+    fn shows(&self, word: &Option<String>) -> bool {
+        let Some(word) = word else { return false; };
+        let shown = self.header("authorization").and_then(|it| it.strip_prefix("Bearer ")).unwrap_or("");
+        let is_it = is_token(shown, hash_of(word.as_str()).as_str());
+        is_it && shown.len() > 0
+    }
+
+    /// What follows the `?`, as it came.
+    pub fn query(&self) -> Option<&str> {
+        self.request.target.as_str().split_once('?').map(|(_, it)| it)
+    }
+}
+
+/// A line of the table that a request is for.
+#[derive(Drop)]
+pub struct Found {
+    pub kind: Kind,
+    /// The most bytes of its body.
+    pub most: usize,
+    /// If it was asked.
+    pub answer: Option<Answer>,
+}
+
+type Call<'a> = Option<(&'a Door, &'a Asked)>;
+
+/// The line for a request, whose path has no query. With a `call` its handler is asked too. `HEAD` is asked as `GET`.
+///
+/// A handler gets the `Door` and `Asked`. **It holds no lock while it calls somebody**: the records give what they have only to a function that ends before their lock is let go, and to which nobody gives the way out
+/// or the keys (ledger.rt).
+#[unconfined]
+pub fn look(method: &str, path: &str, call: Call) -> Option<Found> {
+    let parts = parts_of(path)?;
+    let mut low: Vec<String> = Vec::new();
+    for part in parts {
+        low.push(part.to_ascii_lowercase());
+    }
+    let mut names: Vec<&str> = Vec::new();
+    for part in &low {
+        names.push(part.as_str());
+    }
+    if call.is_some_and(|(door, _)| !is_there(door, names.as_slice())) {
+        return None;
+    }
+    let method = if method == "HEAD" { "GET" } else { method };
+    // The numbers are the places of the parts that a handler gets.
+    match (method, names.as_slice()) {
+        ("GET", ["v1", "door"]) => line(call, Kind::Own, SMALL, &[], open_reads::door),
+        ("GET", ["v1", "grants"]) => line(call, Kind::Free, SMALL, &[], grants::list),
+        ("POST", ["v1", "grants"]) => line(call, Kind::Free, SMALL, &[], grants::pitch),
+        ("GET", ["v1", "grants", _]) => line(call, Kind::Free, SMALL, &[2], grants::grant),
+        ("GET", ["v1", "fund", "queue"]) => line(call, Kind::Free, SMALL, &[], fund::queue),
+        ("GET", ["v1", "fund", "grants"]) => line(call, Kind::Free, SMALL, &[], fund::list),
+        ("POST", ["v1", "fund", "grants", _]) => line(call, Kind::Free, SMALL, &[3], fund::change),
+        ("PUT", ["v1", "fund", "public"]) => line(call, Kind::Free, SMALL, &[], fund::report),
+        ("POST", ["v1", "allowances"]) => line(call, Kind::Free, SMALL, &[], allowances::ask),
+        ("GET", ["v1", "allowances", _]) => line(call, Kind::Free, SMALL, &[2], allowances::allowance),
+        ("POST", ["v1", "allowances", _, "permission"]) => line(call, Kind::Free, SMALL, &[2], allowances::approve),
+        ("POST", ["v1", "allowances", _, "stop"]) => line(call, Kind::Free, SMALL, &[2], allowances::stop),
+        ("GET", ["v1", "biller", "allowances"]) => line(call, Kind::Free, SMALL, &[], biller::list),
+        ("POST", ["v1", "biller", "allowances", _]) => line(call, Kind::Free, SMALL, &[3], biller::change),
+        ("GET", ["v1", "biller", "homes", _]) => line(call, Kind::Free, SMALL, &[3], biller::home),
+        ("GET", ["v1", "hosts"]) => line(call, Kind::List, SMALL, &[], hosts::list),
+        ("POST", ["v1", "hosts"]) => line(call, Kind::Free, SMALL, &[], hosts::register),
+        ("GET", ["v1", "offers"]) => line(call, Kind::Free, SMALL, &[], open_reads::offers),
+        ("GET", ["v1", "recent"]) => line(call, Kind::Own, SMALL, &[], open_reads::recent),
+        // It pays nothing yet, but brings a job.
+        ("POST", ["v1", "leases"]) => line(call, Kind::Paid, LARGE, &[], rent::open),
+        ("POST", ["v1", "leases", _, "ticks"]) => line(call, Kind::Paid, SMALL, &[2], ticks::tick),
+        ("POST", ["v1", "rent"]) => line(call, Kind::Paid, LARGE, &[], rent::rent),
+        ("GET", ["v1", "referrals", _]) => line(call, Kind::Own, SMALL, &[2], leases::referral),
+        ("GET", ["v1", "leases", _]) => line(call, Kind::Free, SMALL, &[2], leases::lease),
+        ("GET", ["v1", "leases", _, "receipt"]) => line(call, Kind::Free, SMALL, &[2], receipts::job),
+        ("POST", ["v1", "leases", _, "receipt"]) => line(call, Kind::Free, SMALL, &[2], receipts::declare),
+        ("POST", ["v1", "leases", _, "listing"]) => line(call, Kind::Free, SMALL, &[2], residents::list),
+        ("DELETE", ["v1", "leases", _, "listing"]) => line(call, Kind::Free, SMALL, &[2], residents::unlist),
+        ("POST", ["v1", "leases", _, "sleep"]) => line(call, Kind::Free, SMALL, &[2], sleep::sleep),
+        ("POST", ["v1", "leases", _, "wake"]) => line(call, Kind::Free, SMALL, &[2], sleep::wake),
+        ("GET", ["v1", "leases", _, "output", _]) => line(call, Kind::Free, SMALL, &[2, 4], leases::output),
+        ("GET", ["v1", "residents"]) => line(call, Kind::Free, SMALL, &[], residents::residents),
+        ("GET", ["v1", "bounties"]) => line(call, Kind::Free, SMALL, &[], bounties::board),
+        ("POST", ["v1", "bounties", _, "claims"]) => line(call, Kind::Free, SMALL, &[2], bounties::claim),
+        ("GET", ["v1", "bounty-claims", _]) => line(call, Kind::Free, SMALL, &[2], bounties::claimed),
+        ("GET", ["openapi.json"]) => line(call, Kind::Free, SMALL, &[], open_reads::open_api),
+        ("GET", ["moltbook"]) => line(call, Kind::Own, SMALL, &[], open_reads::moltbook),
+        // Each method.
+        (_, ["mcp"]) => line(call, Kind::Tools, SMALL, &[], mcp::mcp),
+        // Express reads the parts of a path before it looks at the method. So this is a 400 for any, and else no route.
+        (_, names) => {
+            let wanted = wanted_of(names);
+            for &at in wanted {
+                if parts_of(path)?.as_slice().get(at).is_some_and(|it| decode(*it).is_none()) {
+                    return line(call, Kind::Free, SMALL, wanted, |_, _| Answer::error(404, "not_found"));
+                }
+            }
+            None
+        }
+    }
+}
+
+/// Some routes are there only with their settings, as in src/door/server.ts. Without them there is no such path.
+fn is_there(door: &Door, names: &[&str]) -> bool {
+    match names {
+        ["v1", "fund", ..] => door.fund_token.is_some(),
+        ["v1", "allowances" | "biller", ..] => door.allow_token.is_some() && door.config.allow_address.is_some(),
+        ["v1", "bounties" | "bounty-claims", ..] => door.bounties.is_some(),
+        ["v1", "leases", _, "sleep" | "wake"] => door.config.can_sleep,
+        _ => true,
+    }
+}
+
+/// The places of the parts that some method's route has at this path. A path with such a part in the table above is here too.
+fn wanted_of(names: &[&str]) -> &'static [usize] {
+    match names {
+        ["v1", "grants" | "allowances" | "referrals" | "leases" | "bounty-claims", _] => &[2],
+        ["v1", "allowances", _, "permission" | "stop"] | ["v1", "leases", _, "ticks" | "receipt" | "listing" | "sleep" | "wake"] | ["v1", "bounties", _, "claims"] => &[2],
+        ["v1", "fund", "grants", _] | ["v1", "biller", "allowances" | "homes", _] => &[3],
+        ["v1", "leases", _, "output", _] => &[2, 4],
+        _ => &[],
+    }
+}
+
+#[unconfined]
+fn line<F: FnOnce(&Door, &Asked) -> Answer + Unconditional + Drop>(call: Call, kind: Kind, most: usize, wanted: &[usize], handler: F) -> Option<Found> {
+    let answer = match call {
+        None => None,
+        Some((door, asked)) => Some(if can_be_read(asked, wanted) { handler(door, asked) } else { Answer::error(400, "bad_request") }),
+    };
+    Some(Found { kind, most, answer })
+}
+
+fn can_be_read(asked: &Asked, wanted: &[usize]) -> bool {
+    for &at in wanted {
+        if !matches!(asked.parts.as_slice().get(at), Some(Some(_))) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The members of an object in the order in which JavaScript goes through them: those named by a number first, by their size, and each name once, where it came first, with what came last.
+pub fn entries(of: &Members) -> Vec<(&str, &Json)> {
+    let mut places: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut named: Vec<(&str, &Json)> = Vec::new();
+    let mut numbered: BTreeMap<u64, (&str, &Json)> = BTreeMap::new();
+    for (name, value) in of {
+        let name = name.as_str();
+        if let Some(n) = digits(name) && n < 4294967295 && (name.len() == 1 || !name.starts_with('0')) {
+            let _ = numbered.insert(n, (name, value));
+        } else if let Some(at) = places.get(name) {
+            if let Some(it) = named.get_mut(*at) {
+                it.1 = value;
+            }
+        } else {
+            let _ = places.insert(name, named.len());
+            named.push((name, value));
+        }
+    }
+    let mut out: Vec<(&str, &Json)> = Vec::new();
+    for (_, it) in numbered {
+        out.push(it);
+    }
+    out.extend(named);
+    out
+}
+
+/// A record without some of its members.
+fn without(record: Option<Json>, names: &[&str]) -> Members {
+    let mut out: Members = Vec::new();
+    if let Some(Json::Obj(members)) = record {
+        for (name, value) in members {
+            if !names.contains(&name.as_str()) {
+                out.push((name, value));
+            }
+        }
+    }
+    out
+}
+
+/// The answer `{..,"name":[..]}`, whose list is written one by one, since it may have thousands.
+#[derive(Drop)]
+struct Listed {
+    out: Vec<u8>,
+    is_first: bool,
+}
+
+impl Listed {
+    /// `before` is the JSON up to and with the `[`.
+    fn after(before: &str) -> Listed {
+        Listed { out: before.as_bytes().to_vec(), is_first: true }
+    }
+
+    fn push(&mut self, it: &Json) {
+        if !self.is_first {
+            self.out.push(b',');
+        }
+        self.is_first = false;
+        json::write(it, &mut self.out);
+    }
+
+    fn answer(self) -> Answer {
+        let mut body = self.out;
+        body.extend_from_slice(b"]}");
+        let mut answer = Answer::json(200, &Json::Null);
+        answer.body = body;
+        answer
+    }
+}
+
+/// Only digits, and at least one, of any length.
+fn is_digits(text: &str) -> bool {
+    text.len() > 0 && text.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn unauthorized() -> Answer {
+    Answer::error(401, "unauthorized")
+}
+
+/// For a member that a record has not, or whose value is not one that it may have.
+fn bad_field(member: &str) -> Answer {
+    let mut why = "bad field ".to_string();
+    why.push_str(member);
+    Answer::error(400, why.as_str())
+}
+
+fn not_found() -> Answer {
+    Answer::error(404, "not_found")
+}
+
+/// For a record that can't be written: nothing was changed.
+#[unconfined]
+fn unwritten(file: &str) -> Answer {
+    let mut what = file.to_string();
+    what.push_str(" can't be written, so what was asked for was not done");
+    tell(what.as_str());
+    Answer::error(500, "internal")
+}
+
+pub fn path_of(target: &str) -> &str {
+    target.split_once('?').map_or(target, |(path, _)| path)
+}
+
+/// What stands between the slashes, as Express parts it for its routes: one slash at the end does not count, and no part is empty.
+fn parts_of(path: &str) -> Option<Vec<&str>> {
+    let path = path.strip_prefix("/")?;
+    let mut out: Vec<&str> = Vec::new();
+    for part in path.strip_suffix("/").unwrap_or(path).split('/') {
+        if part.len() == 0 {
+            return None;
+        }
+        out.push(part);
+    }
+    Some(out)
+}

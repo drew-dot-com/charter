@@ -1,0 +1,15 @@
+-- What comes next in a paid hour.
+--
+-- `SoFar` is what the door knows by now, and `next` (src/hour.rt) says what it does then.
+
+from RattleGenerated.Prelude use Some, ◌≡◌, false
+from Rattle.job.types use NotYet, Went, hour-SoFar as SoFar
+
+-- The renter's payment may be settled: the host's yes for this lease and this hour is on record, nobody settled it before, and the
+-- hour is not over.
+abbrev pub MaySettle : SoFar → Type 0
+MaySettle it = (it.booked ≡ Some it.wanted) × (it.settled ≡ NotYet) × (it.is_over ≡ false)
+
+-- The hour is the renter's: the payment was settled.
+abbrev pub WasPaid : SoFar → Type 0
+WasPaid it = (it.settled ≡ Went) × (it.is_over ≡ false)

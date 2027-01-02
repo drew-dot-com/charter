@@ -28,10 +28,10 @@ const body = (over: Record<string, unknown> = {}) => ({ name: 'Ada', pitch: PITC
 
 const OPTIN_KEY = optinKey('0x' + '11'.repeat(32));
 
-async function start(over: { fundOpen?: () => boolean; noGrants?: boolean; fundToken?: string; fundAddress?: string; noFundOpen?: boolean; social?: boolean } = {}) {
+async function start(over: { fundOpen?: () => boolean; noGrants?: boolean; fundToken?: string; fundAddress?: string; noFundOpen?: boolean; social?: boolean; maxBytes?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'grants-'));
   const clock = { t: 1_000_000 };
-  const grants = new GrantStore(join(dir, 'grants.jsonl'), () => clock.t);
+  const grants = new GrantStore(join(dir, 'grants.jsonl'), () => clock.t, over.maxBytes);
   const server = doorApp({
     offers: async () => [OFFER],
     api: () => { throw new Error('no host'); },
@@ -120,6 +120,28 @@ test('the 51st queued pitch answers 503 full', async () => {
   assert.equal(r.status, 503);
   assert.equal(((await r.json()) as { error: string }).error, 'full');
   s.close();
+});
+
+test('a new pitch waits while the log is full: 503 full, nothing stored; the fund and the owner go on', async () => {
+  const s = await start({ fundToken: 'fund-tok', maxBytes: 1 });
+  try {
+    const first = (await (await s.post(body())).json()) as { grantId: string; grantToken: string };
+    const r = await s.post(body({ sshKeys: [keyN(1)] }));
+    assert.equal(r.status, 503);
+    assert.deepEqual(await r.json(), { error: 'full' });
+    assert.equal(s.grants.all().length, 1);
+    const fund = (b: unknown) => fetch(`${s.base}/v1/fund/grants/${first.grantId}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer fund-tok' }, body: JSON.stringify(b) });
+    assert.equal((await fund({ state: 'approved_waiting', summary: 'sum', reason: 'why' })).status, 200);
+    assert.equal((await fund({ state: 'active', leaseId: 'a'.repeat(32) })).status, 200);
+    assert.equal((await fund({ paidHours: 1 })).status, 200);
+    const mine = await s.get(`/v1/grants/${first.grantId}`, { 'x-grant-token': first.grantToken });
+    assert.equal(((await mine.json()) as { paidHours: number }).paidHours, 1);
+    // The answers that come before it are the same as ever.
+    assert.equal((await s.post(body())).status, 409);
+    assert.equal((await s.post(body({ name: '' }))).status, 400);
+  } finally {
+    s.close();
+  }
 });
 
 test('a pitch on a granted homeId answers 409', async () => {

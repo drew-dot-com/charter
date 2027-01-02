@@ -30,6 +30,11 @@ export interface FundGrant {
   /** No open or tick for this grant before this time (epoch ms), after a refused one. */
   backoffUntil?: number;
   /**
+   * The grantee runs a home on these keys and pays it: the grant keeps waiting, and is not opened before this time
+   * (epoch ms). Grants behind it may open meanwhile.
+   */
+  ownHomeUntil?: number;
+  /**
    * The lease is not read before this time (epoch ms). A door lease read is a host status call the door
    * pays for, so the fund reads when the next tick is due (about once an hour), not every cycle.
    */
@@ -57,6 +62,15 @@ export interface FundGrant {
    * fundTicks, not the day's spend), so it is never read as the grantee paying.
    */
   hostPaid?: { leaseId: string; index: number };
+  /**
+   * When a tick of this grant was last held because charter-core, in charge, gave no yes (epoch ms). A close of its lease
+   * while this is set is the fund's own doing: it does not end the grant, and the re-open after it is not the grant's
+   * one re-open. Cleared when that hold is over: the fund pays, or may pay, or refuses by its own rule, or the held tick
+   * was paid by the grantee.
+   */
+  coreHeldAt?: number;
+  /** The index of that tick: once the host has counted it, somebody has paid it. */
+  coreHeldTick?: number;
   /** What the fund paid on this grant on one UTC day (`day` YYYY-MM-DD, `micro` decimal), for its day cap. */
   daySpend?: { day: string; micro: string };
   pending?: DoorPatch;
@@ -94,7 +108,8 @@ function check(s: unknown): string | undefined {
     if (!isCount(g.fundTicks) || typeof g.reopened !== 'boolean') return `grant ${id} counts`;
     if (g.leaseId !== undefined && typeof g.leaseId !== 'string') return `grant ${id} leaseId`;
     if (g.leaseTicks !== undefined && !isCount(g.leaseTicks)) return `grant ${id} leaseTicks`;
-    if (![g.lastPaidAt, g.endedAt, g.watchUntil, g.backoffUntil, g.nextReadAt, g.openUnknown].every(isTime)) return `grant ${id} times`;
+    if (g.coreHeldTick !== undefined && !isCount(g.coreHeldTick)) return `grant ${id} coreHeldTick`;
+    if (![g.lastPaidAt, g.endedAt, g.watchUntil, g.backoffUntil, g.ownHomeUntil, g.nextReadAt, g.openUnknown, g.coreHeldAt].every(isTime)) return `grant ${id} times`;
     const o = g.opening;
     if (o !== undefined && !(isObj(o) && typeof o.offerId === 'string' && typeof o.at === 'number' && Number.isFinite(o.at))) return `grant ${id} opening`;
     if (g.offerId !== undefined && typeof g.offerId !== 'string') return `grant ${id} offerId`;

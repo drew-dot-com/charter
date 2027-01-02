@@ -1,0 +1,20 @@
+//! Kind 10: paid time, asked by a host before it credits a paid tick. What the rule means is specs/Paid.antt.
+
+use crate::Credited;
+
+/// The rule. `from` is the paid time so far (or the time of the first tick), `interval` the offer's interval in
+/// milliseconds, and `rate` the hours one paid hour lasts at the rate in force (1 awake, 12 asleep).
+#[total]
+pub fn decide(from: u64, interval: u64, rate: u64) -> Credited
+    ensures decides { result ≡ specs.decide_paid from interval rate }
+    ensures credits { (until : ℕ) → result ≡ types.Until until → specs.Credits from interval rate until }
+{
+    if rate == 0 {
+        return Credited::NoRate;
+    }
+    let Some(add) = interval.checked_mul(rate) else { return Credited::UntilBig; };
+    if from > u64::MAX - add {
+        return Credited::UntilBig;
+    }
+    Credited::Until(from + add)
+}

@@ -1,0 +1,140 @@
+//! What makes a home a resident: `homeFacts`, `leaseLive`, `parseCard`, `homeWebOrigin` and `doorFetchCard` of src/door/residents.ts. The list itself is in stores/shared.rt, and its routes in routes/residents.rt.
+//!
+//! **A card is a stranger's text at a stranger's address.** The address is the one that the door makes itself from the home's own name, the call goes by the way out as every other, and of the card nothing is kept.
+//!
+//! No contract speaks of any of this: src/rattle-door/residents.test.ts compares it with those functions, and asks both doors.
+
+use crate::base::json::{Json, get};
+use crate::config::is_address;
+use crate::door::Door;
+use crate::jobs::units;
+use crate::lease::{Lease, Terms};
+use crate::link;
+use crate::offer::safe;
+use crate::offers::said;
+use crate::way_out::{Caller, ask};
+
+/// Where a resident has its card, on its own web name.
+pub const CARD_PATH: &str = "/.well-known/charter-card.json";
+/// The most bytes of a card, and the time for the whole call.
+const CARD_BYTES: usize = 16384;
+const CARD_MS: u64 = 10000;
+/// The paid hours that a home needs before it can be listed.
+pub const MIN_PAID_HOURS: u64 = 24;
+/// What a lease has beyond two of its hours before it no longer counts as live.
+const SLACK_MS: u64 = 600000;
+const MOST_SERVICES: usize = 8;
+
+/// The first start and the paid hours over all leases of one home.
+#[derive(Clone, Copy)]
+pub struct Facts {
+    pub since: u64,
+    pub paid_hours: u64,
+}
+
+impl Facts {
+    pub fn none() -> Facts {
+        Facts { since: 0, paid_hours: 0 }
+    }
+
+    /// With one more lease of the home.
+    pub fn add(&mut self, lease: &Lease) {
+        if self.since == 0 || lease.created_at < self.since {
+            self.since = lease.created_at;
+        }
+        self.paid_hours = self.paid_hours.saturating_add(lease.ticks_paid_by_renter);
+    }
+}
+
+pub fn home_facts(leases: &[Lease], home_id: &str) -> Facts {
+    let mut out = Facts::none();
+    for lease in leases {
+        if lease.home_id.as_ref().is_some_and(|it| it.as_str() == home_id) {
+            out.add(lease);
+        }
+    }
+    out
+}
+
+/// It is not stopped, and an hour was paid within two of them and ten minutes, or the time that its paid hours bought is not over for longer than an hour and ten minutes.
+pub fn lease_live(lease: &Lease, now: u64) -> bool {
+    if lease.is_stopped {
+        return false;
+    }
+    let interval = interval_ms(lease);
+    if lease.last_tick_at.is_some_and(|at| now <= at.saturating_add(interval.saturating_mul(2)).saturating_add(SLACK_MS)) {
+        return true;
+    }
+    let bought = lease.ticks_paid_to_host.saturating_mul(interval);
+    lease.ticks_paid_to_host > 0 && now <= lease.created_at.saturating_add(bought).saturating_add(interval).saturating_add(SLACK_MS)
+}
+
+/// How long one paid hour of the lease is.
+pub fn interval_ms(lease: &Lease) -> u64 {
+    let seconds = match &lease.offer {
+        Terms::Of(it) => Some(it.interval_seconds),
+        Terms::Before(it) => it.as_ref().and_then(|it| get(it, "intervalSeconds")).and_then(|it| safe(it)),
+    };
+    seconds.unwrap_or(0).saturating_mul(1000)
+}
+
+/// The wallet that a card names, in lower case, if all of the card is within the limits.
+pub fn parse_card(body: &[u8]) -> Option<String> {
+    let card = said(body, CARD_BYTES).ok()?;
+    let Json::Obj(_) = &card else { return None; };
+    if !is_text(get(&card, "name"), 1, 40) || !is_text(get(&card, "about"), 0, 280) {
+        return None;
+    }
+    let Some(Json::Str(wallet)) = get(&card, "payTo") else { return None; };
+    if !is_address(wallet.as_str()) {
+        return None;
+    }
+    let Some(Json::Arr(services)) = get(&card, "services") else { return None; };
+    if services.len() < 1 || services.len() > MOST_SERVICES {
+        return None;
+    }
+    for it in services {
+        if !is_text(get(it, "name"), 0, 60) || !is_text(get(it, "path"), 0, 200) || get(it, "priceMicro").and_then(|it| safe(it)).is_none() {
+            return None;
+        }
+        let (Some(Json::Str(method)), Some(Json::Str(path))) = (get(it, "method"), get(it, "path")) else { return None; };
+        // On the home: with one slash at its start, so that it names no other place.
+        if !matches!(method.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE") || !path.starts_with('/') || path.starts_with("//") {
+            return None;
+        }
+    }
+    Some(wallet.to_ascii_lowercase())
+}
+
+fn is_text(it: Option<&Json>, least: usize, most: usize) -> bool {
+    match it {
+        Some(Json::Str(it)) => {
+            let length = units(it.as_str());
+            length >= least && length <= most
+        }
+        _ => false,
+    }
+}
+
+/// The origin of a home on the web, if the text is that and nothing else: `https://h<home>.<a name>`, at most with a slash after it.
+pub fn home_web_origin(url: &str, home_id: &str) -> Option<String> {
+    let base = url.strip_suffix('/').unwrap_or(url);
+    let href = link::href(base).ok()?;
+    // As `new URL` writes it, so there is no user, no path, and nothing that it would change.
+    if href.strip_suffix('/')? != base {
+        return None;
+    }
+    let after = base.strip_prefix("https://h")?.strip_prefix(home_id)?.strip_prefix('.')?;
+    if home_id.len() == 0 || after.len() == 0 || after.contains(':') {
+        return None;
+    }
+    Some(base.to_string())
+}
+
+/// The card at an origin that `home_web_origin` gave. None if there is no answer in time, a redirect, one that is too long, or another status than 2xx. No lock may be held during this.
+#[unconfined]
+pub fn fetch_card(door: &Door, web: &str) -> Option<Vec<u8>> {
+    let url = door.out.url(web)?;
+    let given = ask(&door.out, Caller::Free, &url, "GET", CARD_PATH, &[], b"", CARD_MS, CARD_BYTES).ok()?;
+    if given.status < 200 || given.status > 299 { None } else { Some(given.body) }
+}

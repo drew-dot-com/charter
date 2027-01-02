@@ -1,0 +1,254 @@
+-- `read_ask` takes exactly the lines that some question is written as.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Numbers.Decimal use last_digit
+from Rattle.core.specs.Numbers.Decimal use digit, digits_within, of_natural
+from Rattle.job.specs.Text use
+    Fits, IsWritten, Seen, ask_of, finish, longer, read_ask, see, see_all, written
+from Rattle.job.types use Ask
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, refl, true, ⊤, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- The text of numbers that each end in a space.
+abbrev shown_done : List ℕ → List ℕ
+shown_done [] = []
+shown_done (n ∷ rest) = of_natural n ++ 32 ∷ shown_done rest
+
+abbrev shown_last : Option ℕ → List ℕ
+shown_last None = []
+shown_last (Some n) = of_natural n
+
+abbrev shown : Seen → List ℕ
+shown seen = shown_done seen.done ++ shown_last seen.last
+
+abbrev Small : List ℕ → Type 0
+Small [] = ⊤
+Small (n ∷ rest) = n < 2 ^ 64 × Small rest
+
+abbrev SmallLast : Option ℕ → Type 0
+SmallLast None = ⊤
+SmallLast (Some n) = n < 2 ^ 64
+
+abbrev SmallSeen : Seen → Type 0
+SmallSeen seen = Small seen.done × SmallLast seen.last
+
+small_snoc : (done : List ℕ) (n : ℕ) → Small done → n < 2 ^ 64 → Small (done ++ [ n ])
+small_snoc [] _ _ small = (small, tt)
+small_snoc (_ ∷ rest) n (first, later) small = (first, small_snoc rest n later small)
+
+shown_snoc : (done : List ℕ) (n : ℕ)
+    → shown_done (done ++ [ n ]) ≡ (shown_done done ++ of_natural n) ++ [ 32 ]
+shown_snoc [] _ = refl
+shown_snoc (m ∷ rest) n =
+    ap (λ it. of_natural m ++ 32 ∷ it) (shown_snoc rest n)
+    ∙ grind only append_assoc
+
+one_digit : (d : ℕ) → d < 10 → of_natural d ≡ [ digit d ]
+one_digit d small = last_digit d ∙ grind only small
+
+more_digits : (n d : ℕ) → 0 < n → d < 10 → of_natural (n * 10 + d) ≡ of_natural n ++ [ digit d ]
+more_digits n d positive small =
+    let front : (n * 10 + d) / 10 ≡ n = omega in
+    let back : (n * 10 + d) % 10 ≡ d = omega in
+    let large : ltb (n * 10 + d) 10 ≡ false = grind only positive in
+    last_digit (n * 10 + d)
+    ∙ λ i. cond (large i) [] (of_natural (front i)) ++ [ digit (back i) ]
+
+longer_shows : (last : Option ℕ) (d n : ℕ) → d < 10 → longer last d ≡ Some n
+    → (shown_last (Some n) ≡ shown_last last ++ [ digit d ]) × n < 2 ^ 64
+longer_shows None d n small is =
+    let same : d ≡ n = cc only is in (ap of_natural (sym same) ∙ one_digit d small, omega)
+longer_shows (Some m) d n small is = by_test (ltb 0 m && ltb (m * 10 + d) (2 ^ 64)) refl
+  where
+    by_test : (test : Bool) → (ltb 0 m && ltb (m * 10 + d) (2 ^ 64)) ≡ test
+        → (of_natural n ≡ of_natural m ++ [ digit d ]) × n < 2 ^ 64
+    by_test true passes =
+        let same : m * 10 + d ≡ n = grind only (is, passes) in
+        let positive : 0 < m = grind only passes in
+        let fits : m * 10 + d < 2 ^ 64 = grind only passes in
+        (ap of_natural (sym same) ∙ more_digits m d positive small, subst (λ it. it < 2 ^ 64) same fits)
+    by_test false fails = absurd (grind only (is, fails))
+
+-- ---- What is taken was written
+
+see_shows : (done : List ℕ) (last : Option ℕ) (byte : ℕ) (seen : Seen)
+    → Small done → SmallLast last → see done last byte ≡ Some seen
+    → (shown seen ≡ (shown_done done ++ shown_last last) ++ [ byte ]) × SmallSeen seen
+see_shows done last byte seen small small_last is = by_space (eqb byte 32) refl
+  where
+    a_space : (it : Option ℕ) → SmallLast it → byte ≡ 32
+        → elim it as (λ _. Option Seen) [ None ↦ None | Some n ↦ Some (record { done = done ++ [ n ]; last = None }) ] ≡ Some seen
+        → (shown seen ≡ (shown_done done ++ shown_last it) ++ [ byte ]) × SmallSeen seen
+    a_space None _ _ none = absurd (cc only none)
+    a_space (Some n) fits is_space some =
+        let same : record { done = done ++ [ n ]; last = None } ≡ seen = cc only some in
+        subst (λ (it : Seen). (shown it ≡ (shown_done done ++ of_natural n) ++ [ byte ]) × SmallSeen it) same
+          (append-nil _ ∙ shown_snoc done n ∙ ap (λ b. (shown_done done ++ of_natural n) ++ [ b ]) (sym is_space),
+            (small_snoc done n small fits, tt))
+
+    a_digit : (it : Option ℕ) → byte ≡ digit (byte - 48) → byte - 48 < 10 → longer last (byte - 48) ≡ it
+        → elim it as (λ _. Option Seen) [ None ↦ None | Some n ↦ Some (record { done = done; last = Some n }) ] ≡ Some seen
+        → (shown seen ≡ (shown_done done ++ shown_last last) ++ [ byte ]) × SmallSeen seen
+    a_digit None _ _ _ none = absurd (cc only none)
+    a_digit (Some n) is_digit few longer_is some =
+        let same : record { done = done; last = Some n } ≡ seen = cc only some in
+        let (shows, fits) = longer_shows last (byte - 48) n few longer_is in
+        subst (λ (it : Seen). (shown it ≡ (shown_done done ++ shown_last last) ++ [ byte ]) × SmallSeen it) same
+          (ap (shown_done done ++◌) (shows ∙ ap (λ b. shown_last last ++ [ b ]) (sym is_digit)) ∙ sym (append_assoc (shown_done done) (shown_last last) [ byte ]),
+            (small, fits))
+
+    by_digit : (space digit? : Bool) → eqb byte 32 ≡ space → (leb 48 byte && leb byte 57) ≡ digit?
+        → space ≡ false
+        → (shown seen ≡ (shown_done done ++ shown_last last) ++ [ byte ]) × SmallSeen seen
+    by_digit _ true no_space passes is_false =
+        let low : 48 ≤ byte = grind only passes in
+        let high : byte ≤ 57 = grind only passes in
+        a_digit (longer last (byte - 48)) (omega only (low)) (omega only (low, high)) refl
+          (grind_qf only (is, no_space, passes, is_false))
+    by_digit _ false no_space fails is_false = absurd (grind_qf only (is, no_space, fails, is_false))
+
+    by_space : (space : Bool) → eqb byte 32 ≡ space
+        → (shown seen ≡ (shown_done done ++ shown_last last) ++ [ byte ]) × SmallSeen seen
+    by_space true passes = a_space last small_last (grind only passes) (grind_qf only (is, passes))
+    by_space false fails = by_digit false (leb 48 byte && leb byte 57) fails refl refl
+
+see_all_shows : (done : List ℕ) (last : Option ℕ) (text : List ℕ) (seen : Seen)
+    → Small done → SmallLast last → see_all done last text ≡ Some seen
+    → (shown seen ≡ (shown_done done ++ shown_last last) ++ text) × SmallSeen seen
+see_all_shows done last [] seen small small_last is =
+    let same : record { done = done; last = last } ≡ seen = cc only is in
+    subst (λ (it : Seen). (shown it ≡ (shown_done done ++ shown_last last) ++ []) × SmallSeen it) same
+      (sym (append-nil _), (small, small_last))
+see_all_shows done last (byte ∷ rest) seen small small_last is =
+    by_step (λ it. see_all_shows it.done it.last rest seen) (see done last byte) refl is
+  where
+    by_step : ((it : Seen) → Small it.done → SmallLast it.last → see_all it.done it.last rest ≡ Some seen
+          → (shown seen ≡ shown it ++ rest) × SmallSeen seen)
+        → (step : Option Seen) → see done last byte ≡ step
+        → elim step as (λ _. Option Seen) [ None ↦ None | Some it ↦ see_all it.done it.last rest ] ≡ Some seen
+        → (shown seen ≡ (shown_done done ++ shown_last last) ++ byte ∷ rest) × SmallSeen seen
+    by_step _ None _ none = absurd (cc only none)
+    by_step go_on (Some it) step_is later =
+        let (first, fits) = see_shows done last byte it small small_last step_is in
+        let (all, all_fit) = go_on it fits.0 fits.1 later in
+        (all ∙ ap (◌++ rest) first ∙ append_assoc (shown_done done ++ shown_last last) [ byte ] rest, all_fit)
+
+abbrev numbers : Ask → List ℕ
+numbers ask = [ 1, ask.id, ask.price, ask.amount, ask.start, ask.charged, ask.unanswered ]
+
+ask_of_numbers : (list : List ℕ) (ask : Ask) → ask_of list ≡ Some ask → list ≡ numbers ask
+ask_of_numbers [] _ is = absurd (cc only is)
+ask_of_numbers [ _ ] _ is = absurd (cc only is)
+ask_of_numbers [ _, _ ] _ is = absurd (cc only is)
+ask_of_numbers [ _, _, _ ] _ is = absurd (cc only is)
+ask_of_numbers [ _, _, _, _ ] _ is = absurd (cc only is)
+ask_of_numbers [ _, _, _, _, _ ] _ is = absurd (cc only is)
+ask_of_numbers [ _, _, _, _, _, _ ] _ is = absurd (cc only is)
+ask_of_numbers [ version, _, _, _, _, _, _ ] ask is = grind_qf only is
+ask_of_numbers (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _) _ is = absurd (cc only is)
+
+-- The list without its last item.
+abbrev front : List ℕ → List ℕ
+front [] = []
+front [ _ ] = []
+front (x ∷ y ∷ rest) = x ∷ front (y ∷ rest)
+
+front_snoc : (list : List ℕ) (x : ℕ) → front (list ++ [ x ]) ≡ list
+front_snoc [] _ = refl
+front_snoc [ _ ] _ = refl
+front_snoc (a ∷ b ∷ rest) x = ap (a ∷◌) (front_snoc (b ∷ rest) x)
+
+numbers_shown : (ask : Ask) → shown_done (numbers ask) ≡ written ask ++ [ 32 ]
+numbers_shown ask = simp append_assoc
+
+taken_is_written : (line : List ℕ) (ask : Ask) → read_ask line ≡ Some ask → IsWritten line ask
+taken_is_written line ask is = by_seen (see_all [] None line) refl is
+  where
+    by_last : (done : List ℕ) (last : Option ℕ)
+        → see_all [] None line ≡ Some (record { done = done; last = last })
+        → finish (Some (record { done = done; last = last })) ≡ Some ask
+        → IsWritten line ask
+    by_last _ None _ none = absurd (cc only none)
+    by_last done (Some n) seen_is some =
+        let (shows, small) = see_all_shows [] None line (record { done = done; last = Some n }) tt tt seen_is in
+        let all : done ++ [ n ] ≡ numbers ask = ask_of_numbers (done ++ [ n ]) ask some in
+        let ended : line ++ [ 32 ] ≡ written ask ++ [ 32 ] =
+          ap (◌++ [ 32 ]) (sym shows) ∙ sym (shown_snoc done n) ∙ ap shown_done all ∙ numbers_shown ask in
+        let fits : Small (numbers ask) = subst Small all (small_snoc done n small.0 small.1) in
+        (sym (front_snoc line 32) ∙ ap front ended ∙ front_snoc (written ask) 32,
+          (fits.1.0, fits.1.1.0, fits.1.1.1.0, fits.1.1.1.1.0, fits.1.1.1.1.1.0, fits.1.1.1.1.1.1.0))
+
+    by_seen : (seen : Option Seen) → see_all [] None line ≡ seen → finish seen ≡ Some ask → IsWritten line ask
+    by_seen None _ none = absurd (cc only none)
+    by_seen (Some seen) seen_is some = by_last seen.done seen.last seen_is some
+
+-- ---- What is written is taken
+
+see_all_append : (done : List ℕ) (last : Option ℕ) (text rest : List ℕ) (seen : Seen)
+    → see_all done last text ≡ Some seen
+    → see_all done last (text ++ rest) ≡ see_all seen.done seen.last rest
+see_all_append done last [] rest seen is =
+    let same : record { done = done; last = last } ≡ seen = cc only is in
+    ap (λ (it : Seen). see_all it.done it.last rest) same
+see_all_append done last (byte ∷ text) rest seen is =
+    by_step (λ it. see_all_append it.done it.last text rest seen) (see done last byte) is
+  where
+    by_step : ((it : Seen) → see_all it.done it.last text ≡ Some seen
+          → see_all it.done it.last (text ++ rest) ≡ see_all seen.done seen.last rest)
+        → (step : Option Seen)
+        → elim step as (λ _. Option Seen) [ None ↦ None | Some it ↦ see_all it.done it.last text ] ≡ Some seen
+        → elim step as (λ _. Option Seen) [ None ↦ None | Some it ↦ see_all it.done it.last (text ++ rest) ]
+          ≡ see_all seen.done seen.last rest
+    by_step _ None none = absurd (cc only none)
+    by_step go_on (Some it) later = go_on it later
+
+see_digit : (done : List ℕ) (last : Option ℕ) (d n : ℕ) → d < 10 → longer last d ≡ Some n
+    → see_all done last [ digit d ] ≡ Some (record { done = done; last = Some n })
+see_digit done last d n small is =
+    let not_space : eqb (48 + d) 32 ≡ false = grind in
+    let is_digit : (leb 48 (48 + d) && leb (48 + d) 57) ≡ true = grind only small in
+    let value : (48 + d) - 48 ≡ d = omega in
+    rw (not_space, is_digit, value, is) refl
+
+digits_seen : (fuel n : ℕ) (done : List ℕ) → n ≤ fuel → n < 2 ^ 64
+    → see_all done None (digits_within fuel n) ≡ Some (record { done = done; last = Some n })
+digits_seen zero n done none _ = see_digit done None n n (omega only none) refl
+digits_seen (suc fuel) n done few fits =
+    by_size (digits_seen fuel (n / 10) done (omega only few) (omega only fits)) (ltb n 10) refl
+  where
+    by_size : see_all done None (digits_within fuel (n / 10)) ≡ Some (record { done = done; last = Some (n / 10) })
+        → (small : Bool) → ltb n 10 ≡ small
+        → see_all done None (cond small [] (digits_within fuel (n / 10)) ++ [ digit (n % 10) ])
+          ≡ Some (record { done = done; last = Some n })
+    by_size _ true is = see_digit done None (n % 10) n omega (let same : n % 10 ≡ n = grind only is in ap Some same)
+    by_size earlier false is =
+        see_all_append done None (digits_within fuel (n / 10)) [ digit (n % 10) ] _ earlier
+        ∙ see_digit done (Some (n / 10)) (n % 10) n omega (grind only (is, fits))
+
+number_seen : (n : ℕ) (done rest : List ℕ) → n < 2 ^ 64
+    → see_all done None (of_natural n ++ 32 ∷ rest) ≡ see_all (done ++ [ n ]) None rest
+number_seen n done rest fits = see_all_append done None (of_natural n) (32 ∷ rest) _ (digits_seen n n done omega fits)
+
+written_is_taken : (line : List ℕ) (ask : Ask) → IsWritten line ask → read_ask line ≡ Some ask
+written_is_taken line ask (is, (id, price, amount, start, charged, unanswered)) =
+    let last = of_natural ask.unanswered in
+    let from_charged = of_natural ask.charged ++ 32 ∷ last in
+    let from_start = of_natural ask.start ++ 32 ∷ from_charged in
+    let from_amount = of_natural ask.amount ++ 32 ∷ from_start in
+    let from_price = of_natural ask.price ++ 32 ∷ from_amount in
+    let shape : written ask ≡ of_natural 1 ++ 32 ∷ (of_natural ask.id ++ 32 ∷ from_price) = simp append_assoc in
+    ap read_ask (is ∙ shape) ∙ ap finish (
+      number_seen 1 [] (of_natural ask.id ++ 32 ∷ from_price) omega
+      ∙ number_seen ask.id [ 1 ] from_price id
+      ∙ number_seen ask.price [ 1, ask.id ] from_amount price
+      ∙ number_seen ask.amount [ 1, ask.id, ask.price ] from_start amount
+      ∙ number_seen ask.start [ 1, ask.id, ask.price, ask.amount ] from_charged start
+      ∙ number_seen ask.charged [ 1, ask.id, ask.price, ask.amount, ask.start ] last charged
+      ∙ digits_seen ask.unanswered ask.unanswered [ 1, ask.id, ask.price, ask.amount, ask.start, ask.charged ]
+        omega unanswered)
+
+pub reads_the_written : (line : List ℕ) (ask : Ask) → read_ask line ≡ Some ask ↔ IsWritten line ask
+reads_the_written line ask = (taken_is_written line ask, written_is_taken line ask)

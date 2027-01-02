@@ -1,0 +1,83 @@
+//! Kind 2: one price per tick across attempts, restarts and channels. What the rule means is specs/Ranges.antt.
+
+use crate::Ranged;
+
+/// The rule. `mine` is the tick's parts of this channel, two numbers each.
+#[total]
+pub fn decide(price: u64, elsewhere: u64, floor: u64, voucher: u64, late: u64, mine: &[u64]) -> Ranged
+    ensures decides { result ≡ specs.decide_ranges (specs.question price elsewhere floor voucher late mine.now) }
+    ensures owned {
+        (owned : ℕ) → result ≡ types.Take owned
+          → specs.Owned (specs.question price elsewhere floor voucher late mine.now) owned
+    }
+{
+    if late != 0 {
+        return Ranged::Late;
+    }
+    if mine.len() > 16 {
+        return Ranged::Many;
+    }
+    if !in_order(mine) {
+        return Ranged::Order;
+    }
+    let Some(kept) = left_of(floor, voucher, mine) else {
+        return Ranged::Big;
+    };
+    let new = if voucher > floor { voucher - floor } else { 0 };
+    if kept > u64::MAX - new {
+        return Ranged::Big;
+    }
+    let owned = kept + new;
+    if elsewhere > u64::MAX - owned {
+        return Ranged::Big;
+    }
+    if elsewhere + owned > price {
+        return Ranged::Price;
+    }
+    Ranged::Take(owned)
+}
+
+/// Whether the parts are well ordered.
+#[total]
+fn in_order(mine: &[u64]) -> bool
+    ensures { result ≡ specs.ordered mine.now }
+{
+    let mut rest = mine;
+    let mut last: u64 = 0;
+    while rest.len() >= 2 {
+        let from = rest[0];
+        let to = rest[1];
+        if from < last || from >= to {
+            return false;
+        }
+        last = to;
+        rest = rest.split_at(2).1;
+    }
+    rest.len() == 0
+}
+
+/// The size of the parts without (floor, voucher], or None when it is 2^64 or more.
+#[total]
+fn left_of(floor: u64, voucher: u64, mine: &[u64]) -> Option<u64>
+    ensures some { (n : ℕ) → result ≡ Some n → n ≡ specs.left floor voucher mine.now }
+    ensures none { result ≡ None → 2 ^ 64 ≤ specs.left floor voucher mine.now }
+{
+    let mut rest = mine;
+    let mut sum: u64 = 0;
+    while rest.len() >= 2 {
+        let a = rest[0];
+        let b = rest[1];
+        let low = if a > floor { a } else { floor };
+        let high = if b < voucher { b } else { voucher };
+        let size = if b > a { b - a } else { 0 };
+        let overlap = if high > low { high - low } else { 0 };
+        prove! { overlap ≤ size };
+        let kept = size - overlap;
+        if kept > u64::MAX - sum {
+            return None;
+        }
+        sum = sum + kept;
+        rest = rest.split_at(2).1;
+    }
+    Some(sum)
+}

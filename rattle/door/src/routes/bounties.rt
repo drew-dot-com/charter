@@ -1,0 +1,311 @@
+//! `GET /v1/bounties`, `POST /v1/bounties/:id/claims` and `GET /v1/bounty-claims/:id` of src/door/server.ts: the board, a claim for one of its bounties, and what its owner reads of it. They are there only with `CHARTER_BOUNTIES_OPEN_AT`.
+//!
+//! **Whether a claim has a place is judged and the claim written in one `change`** of the records, on what the file has then: `charter-door bounties` writes it too. What the ledger and the list of residents say is read before that; nothing in them
+//! that a claim needs is ever taken back. The door never says that a claim was paid.
+//!
+//! No contract speaks of any of this: src/rattle-door/bounties.test.ts asks both doors.
+
+use crate::base::http::server::Answer;
+use crate::base::json::Json;
+use crate::base::members::{Members, add, name, text};
+use crate::base::whole::Unsaved;
+use crate::bounties::{Again, Bounty, MOST_PENDING, Period, Said, WATCH_HOURS, claim_period, closes_at, counted_to, id_of, is_at_home, is_reused, maybe, next_opens_at, no_place, number_of, paid_hours_between, read_claim, show_again, show_once, status_of};
+use crate::door::Door;
+use crate::offers::amount;
+use crate::reqlog::now;
+use crate::residents::home_facts;
+use crate::routes::{Asked, not_found, unwritten};
+use crate::stores::bounties::{CLAIMS, Claim, NewClaim, State, Terms, state_name};
+use crate::stores::log::Contents;
+use crate::stores::{new_claim_token, new_id};
+
+/// The bounties that pay again each period and are on, in the order of the board, with the start of each.
+fn on(door: &Door) -> Vec<(&Bounty, &Again, u64)> {
+    let mut out: Vec<(&Bounty, &Again, u64)> = Vec::new();
+    for it in &door.texts.board.recurring {
+        let start = door.config.recurring.iter().find(|(which, _)| id_of(*which) == it.id.as_str()).map(|(_, start)| *start);
+        if let (Some(again), Some(start)) = (it.again.as_ref(), start) {
+            out.push((it, again, start));
+        }
+    }
+    out
+}
+
+/// `GET /v1/bounties`.
+#[unconfined]
+pub fn board(door: &Door, asked: &Asked) -> Answer {
+    if !door.limits.gets.allows(asked.client.as_str(), asked.now) {
+        return Answer::error(429, "rate_limited");
+    }
+    let (Some(claims), Some(opens_at)) = (&door.bounties, door.config.bounties_open_at) else { return not_found(); };
+    let Some(at) = now() else { return Answer::error(500, "internal"); };
+    let board = &door.texts.board;
+    let again = on(door);
+    let shown = claims.with(|all| {
+        let mut out: Vec<Json> = Vec::new();
+        for it in &board.once {
+            out.push(show_once(it, all.for_bounty(it.id.as_str()).as_slice(), opens_at, at));
+        }
+        for (it, rules, start) in &again {
+            out.push(show_again(it, rules, all.for_bounty(it.id.as_str()).as_slice(), *start, at));
+        }
+        out
+    });
+    let Ok(shown) = shown else { return Answer::error(500, "internal"); };
+    let mut out: Members = Vec::new();
+    add(&mut out, "opensAt", amount(opens_at));
+    add(&mut out, "closesAt", amount(closes_at(opens_at)));
+    add(&mut out, "paidFrom", text(&board.paid_from));
+    add(&mut out, "rules", text(&board.rules));
+    if again.len() > 0 {
+        add(&mut out, "recurringRules", text(&board.recurring_rules));
+    }
+    add(&mut out, "bounties", Json::Arr(shown));
+    Answer::json(200, &Json::Obj(out))
+}
+
+fn refused(status: u16, word: &str, hint: Option<&str>) -> Answer {
+    let mut out: Members = Vec::new();
+    add(&mut out, "error", name(word));
+    if let Some(hint) = hint {
+        add(&mut out, "hint", name(hint));
+    }
+    Answer::json(status, &Json::Obj(out))
+}
+
+fn not_yet(hours: u64, wanted: u64, period: Option<Period>) -> Answer {
+    let mut out: Members = Vec::new();
+    add(&mut out, "error", name("not_yet"));
+    add(&mut out, "paidHours", amount(hours));
+    add(&mut out, "needed", amount(wanted));
+    if let Some(it) = period {
+        add(&mut out, "period", amount(it.number));
+    }
+    Answer::json(422, &Json::Obj(out))
+}
+
+fn is_ours(door: &Door, wallet: &str) -> bool {
+    let is = |it: &Option<String>| it.as_ref().is_some_and(|it| it.as_str() == wallet);
+    is(&door.config.fund_address) || is(&door.config.allow_address) || door.config.first_party.iter().any(|it| it.as_str() == wallet)
+}
+
+/// Of the ledger, what a claim on a lease needs.
+#[derive(Drop)]
+struct Leased {
+    created_at: u64,
+    payer: Option<String>,
+    home_id: Option<String>,
+    /// Whether the home had a lease before the bounties opened, and its paid hours since.
+    is_old: bool,
+    hours: u64,
+}
+
+/// The claim if its form and its lease are right, and the home that the lease is of. Else why not, in the order of the other door.
+#[unconfined]
+fn judged(door: &Door, bounty: &Bounty, opens_at: u64, asked: &Asked) -> Result<(Said, String), Answer> {
+    let is_halved = asked.halved.iter().any(|it| it.as_str() == "report");
+    let said = match read_claim(bounty, asked.body.as_ref(), is_halved) {
+        Ok(it) => it,
+        Err(why) => {
+            let mut out: Members = Vec::new();
+            add(&mut out, "error", name("bad_request"));
+            add(&mut out, "detail", name(why));
+            return Err(Answer::json(400, &Json::Obj(out)));
+        }
+    };
+    let lease = door.books.ledger.with(|books| {
+        let lease = books.lease(said.lease_id.as_str())?;
+        let home_id = lease.home_id.clone().filter(|it| it.len() > 0);
+        let (mut is_old, mut since) = (false, Vec::new());
+        if let Some(home_id) = &home_id {
+            for it in books.leases() {
+                if it.home_id.as_ref() == Some(home_id) {
+                    if it.created_at < opens_at { is_old = true } else { since.push(it.clone()) }
+                }
+            }
+        }
+        let hours = home_id.as_ref().map_or(0, |it| home_facts(since.as_slice(), it.as_str()).paid_hours);
+        Some(Leased { created_at: lease.created_at, payer: lease.payer.as_ref().map(|it| it.to_ascii_lowercase()), home_id, is_old, hours })
+    });
+    let refuse = |word: &str, hint: Option<&str>| Err(refused(422, word, hint));
+    let Some(lease) = lease else { return refuse("unknown_lease", None); };
+    let id = bounty.id.as_str();
+    // Read before the checks, as there: a list that can't be read is an error, whatever they would say.
+    let listed = match &lease.home_id {
+        Some(home_id) if bounty.again.is_none() => match door.residents.with(|all| all.get(home_id.as_str()).map(|it| it.wallet.clone())) {
+            Ok(it) => it,
+            Err(_) => return Err(Answer::error(500, "internal")),
+        },
+        _ => None,
+    };
+    if lease.created_at < opens_at {
+        return refuse("lease_too_old", Some("open a new lease for this bounty"));
+    }
+    let Some(payer) = &lease.payer else { return refuse("no_payer", None); };
+    if is_ours(door, payer.as_str()) {
+        return refuse("first_party", None);
+    }
+    if *payer != said.wallet {
+        return refuse("wallet_not_payer", Some("payoutWallet must be the wallet that paid for this lease"));
+    }
+    if id != "paid-inference" && lease.home_id.is_none() {
+        return refuse("not_a_home", None);
+    }
+    if id == "rent-cold" && lease.is_old {
+        return refuse("not_new", Some("this bounty is for a home first opened after the bounties opened"));
+    }
+    if id == "watch-door" && lease.hours < WATCH_HOURS {
+        return Err(not_yet(lease.hours, WATCH_HOURS, None));
+    }
+    if id == "list-and-sell" {
+        let Some(listed) = &listed else { return refuse("not_listed", Some("list the home first: https://charterhome.dev/residents")); };
+        if is_ours(door, listed.as_str()) {
+            return refuse("first_party", None);
+        }
+    }
+    Ok((said, lease.home_id.unwrap_or(String::new())))
+}
+
+/// And what only a claim of a period needs: the hours that its wallet paid of it, and an address at the home.
+#[unconfined]
+fn judged_of_period(door: &Door, bounty: &Bounty, rules: &Again, period: Period, at: u64, asked: &Asked) -> Result<(Said, String), Answer> {
+    // From 0 on: a home that was here before the bounty may claim.
+    let (said, home_id) = judged(door, bounty, 0, asked)?;
+    let leases = door.books.ledger.with(|books| {
+        let mut out = Vec::new();
+        for it in books.leases() {
+            if it.home_id.as_ref().is_some_and(|it| *it == home_id) {
+                out.push(it.clone());
+            }
+        }
+        out
+    });
+    let ledger = &door.books.ledger;
+    // The ledger's lock is not held: this may read a long file.
+    let hours = paid_hours_between(leases.as_slice(), home_id.as_str(), said.wallet.as_str(), period.start, counted_to(rules, period, at), |id, from, to| ledger.ticks_settled_in(id, from, to));
+    let Some(hours) = hours else { return Err(Answer::error(500, "internal")); };
+    if hours < rules.least_hours {
+        return Err(not_yet(hours, rules.least_hours, Some(period)));
+    }
+    if said.url.as_ref().is_some_and(|it| !is_at_home(it.as_str(), home_id.as_str())) {
+        return Err(refused(422, "not_your_home", Some("url must be at the web address of the home this lease is for")));
+    }
+    Ok((said, home_id))
+}
+
+/// `POST /v1/bounties/:id/claims`.
+#[unconfined]
+pub fn claim(door: &Door, asked: &Asked) -> Answer {
+    if !door.limits.claims.allows(asked.client.as_str(), asked.now) {
+        return Answer::error(429, "rate_limited");
+    }
+    let id = asked.part(2);
+    let (Some(claims), Some(opens_at)) = (&door.bounties, door.config.bounties_open_at) else { return not_found(); };
+    let (Some(at), Some(claim_id), Some(token)) = (now(), new_id(), new_claim_token()) else { return Answer::error(500, "internal"); };
+    let (number, done) = if let Some(bounty) = door.texts.board.once.iter().find(|it| it.id.as_str() == id) {
+        let judged = judged(door, bounty, opens_at, asked);
+        (None, claims.change(|all| {
+            let status = status_of(bounty, all.for_bounty(id).as_slice(), opens_at, at);
+            if status != "open" {
+                return Err(refused(409, status, None));
+            }
+            let (said, _) = judged?;
+            take_once(all, bounty, said, claim_id.as_str(), token.as_str(), at)
+        }))
+    } else if let Some((bounty, rules, start)) = on(door).into_iter().find(|(it, _, _)| it.id.as_str() == id) {
+        let period = claim_period(rules, start, at);
+        let judged = period.map(|it| judged_of_period(door, bounty, rules, it, at, asked));
+        (period.map(|it| it.number), claims.change(|all| {
+            let refuse = |all: &Contents<Claim>, word: &str| {
+                let mut out: Members = Vec::new();
+                add(&mut out, "error", name(word));
+                add(&mut out, "nextPeriodOpensAt", maybe(next_opens_at(bounty, rules, all.for_bounty(id).as_slice(), start, at)));
+                Err(Answer::json(409, &Json::Obj(out)))
+            };
+            let (Some(period), Some(judged)) = (period, judged) else { return refuse(&*all, if at < start { "not_open" } else { "closed" }); };
+            let (said, home_id) = judged?;
+            if let Some(why) = no_place(bounty, rules, all.for_bounty(id).as_slice(), period, said.wallet.as_str(), home_id.as_str()) {
+                return refuse(&*all, why);
+            }
+            if is_reused(all.all(), &said) {
+                return Err(refused(409, "proof_already_used", None));
+            }
+            let terms = Terms { period: period.number, period_start: period.start, pay_micro: bounty.pay_micro.clone(), home_id };
+            all.add(new_claim(bounty, said, claim_id.as_str(), Some(terms)), token.as_str(), at);
+            Ok(())
+        }))
+    } else {
+        return not_found();
+    };
+    match done {
+        Ok(()) => {}
+        Err(Unsaved::Declined(why)) => return why,
+        Err(Unsaved::Unwritten(_)) => return unwritten(CLAIMS.file),
+    }
+    let mut next = "/v1/bounty-claims/".to_string();
+    next.push_str(claim_id.as_str());
+    let mut out: Members = Vec::new();
+    add(&mut out, "claimId", Json::Str(claim_id));
+    add(&mut out, "claimToken", Json::Str(token));
+    add(&mut out, "state", name(state_name(State::Pending)));
+    if let Some(it) = number {
+        add(&mut out, "period", amount(it));
+    }
+    add(&mut out, "next", Json::Str(next));
+    add(&mut out, "message", name("A person checks every claim by hand. Read the next URL with the header x-claim-token to see when it is paid or why it was not."));
+    Answer::json(201, &Json::Obj(out))
+}
+
+fn new_claim(bounty: &Bounty, said: Said, claim_id: &str, terms: Option<Terms>) -> NewClaim {
+    NewClaim { claim_id: claim_id.to_string(), bounty_id: bounty.id.clone(), payout_wallet: said.wallet, lease_id: said.lease_id, report: said.report, url: said.url, tx_hash: said.tx_hash, terms }
+}
+
+/// Puts a claim among those of a bounty that pays once, if it has a place there.
+fn take_once(all: &mut Contents<Claim>, bounty: &Bounty, said: Said, claim_id: &str, token: &str, at: u64) -> Result<(), Answer> {
+    let mine = all.live_for(bounty.id.as_str());
+    if mine.iter().any(|it| it.lease_id == said.lease_id || it.payout_wallet == said.wallet) {
+        return Err(refused(409, "already_claimed", None));
+    }
+    if said.tx_hash.is_some() && all.all().iter().any(|it| it.state != State::Rejected && it.tx_hash == said.tx_hash) {
+        return Err(refused(409, "tx_already_used", None));
+    }
+    if number_of(mine.as_slice(), State::Pending) >= MOST_PENDING as u64 {
+        return Err(refused(503, "full", None));
+    }
+    all.add(new_claim(bounty, said, claim_id, None), token, at);
+    Ok(())
+}
+
+/// `GET /v1/bounty-claims/:id`.
+#[unconfined]
+pub fn claimed(door: &Door, asked: &Asked) -> Answer {
+    if !door.limits.gets.allows(asked.client.as_str(), asked.now) {
+        return Answer::error(429, "rate_limited");
+    }
+    let Some(claims) = &door.bounties else { return not_found(); };
+    let (id, token) = (asked.part(2), asked.header("x-claim-token"));
+    let found = claims.with(|all| all.get(id).map(|it| (it.clone(), token.is_some_and(|it| all.token_ok(id, it)))));
+    let (c, is_owner) = match found {
+        Ok(Some(it)) => it,
+        Ok(None) => return not_found(),
+        Err(_) => return Answer::error(500, "internal"),
+    };
+    if !is_owner {
+        return Answer::error(403, "bad_token");
+    }
+    let mut out: Members = Vec::new();
+    add(&mut out, "claimId", text(&c.claim_id));
+    add(&mut out, "bountyId", text(&c.bounty_id));
+    add(&mut out, "state", name(state_name(c.state)));
+    add(&mut out, "payoutWallet", text(&c.payout_wallet));
+    add(&mut out, "createdAt", amount(c.created_at));
+    if let Some(it) = c.period {
+        add(&mut out, "period", amount(it));
+    }
+    for (member, value) in [("payoutTx", &c.payout_tx), ("reason", &c.reason)] {
+        if let Some(it) = value && it.len() > 0 {
+            add(&mut out, member, text(it));
+        }
+    }
+    Answer::json(200, &Json::Obj(out))
+}

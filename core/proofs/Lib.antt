@@ -1,0 +1,132 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+mod Calls
+mod Fields
+mod Guarantee
+mod Lines
+mod Reading
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.job.crate.needs use
+    field-returns-goal, floor_of-returns-goal, main-returns-goal, read_ask-returns-clause-means-goal, serve-needs, take_in-loop-byte-preserved-goal,
+    write_all-needs
+from Rattle.job.crate.proofs.Calls use
+    empty_if_no_length, length-replicate, read_answers, was_read, was_written, write_answers
+from Rattle.job.crate.proofs.Fields use read_field
+from Rattle.job.crate.proofs.Lines use answer_clipped, clip_full, clip_more, held_append
+from Rattle.job.crate.proofs.Reading use reads_the_written
+from Rattle.job.specs use AllAnswered, IsWritten, Owes, Prompt, SameInput, answer, answers, held_after
+from Rattle.std.specs.Lemmas.Claims use only_own
+from Rattle.std.specs.System.Io use Exchange, bytes_in
+from RattleGenerated.Prelude use List, Some, [], drop, inl, inr, refl, take, ℕ, ◌++◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌↔◌
+from RattleStatements.Proofs.OwnCalls use own_steps
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub read_ask-returns-clause-means {𝓁} : read_ask-returns-clause-means-goal {𝓁}
+read_ask-returns-clause-means known ask =
+    subst (λ it. (it ≡ Some ask ↔ IsWritten known.args.line.now ask)) (sym known.scan.ensures.value)
+      (reads_the_written known.args.line.now ask)
+
+pub take_in-loop-byte-preserved {𝓁} : take_in-loop-byte-preserved-goal {𝓁}
+take_in-loop-byte-preserved known before starts =
+    let (so_far, is_held, same_held, same_out) = known.loop-byte.invariant before starts in
+    let byte = known.in-Some.field-0.now in
+    let steps : known.loop-byte.byte-iterator ≡ byte ∷ known.borrow-next.new = grind_qf in
+    let clipped = answer_clipped so_far in
+    elim known.if-byte-eq10.branch [
+      | inl way ↦ ([], grind_qf, grind_qf, grind (append_assoc, clipped))
+      | inr way ↦ (so_far ++ [ byte ],
+          elim way.if-len-le512.branch [
+            | inl short ↦ grind_qf (clip_more so_far byte)
+            | inr long ↦ grind_qf (clip_full so_far byte)
+          ],
+          grind_qf, grind_qf)
+    ]
+
+pub write_all {𝓁} : write_all-needs {𝓁}
+write_all = record {
+  loop-bytes-init = λ known. (known.requires.io.0, known.requires.io.1, refl);
+  write-written-requires = λ known. record { plain = tt; io = omega };
+  write-written-always = λ known. own_steps λ _.
+      write_answers _ _ known.loop-bytes.bytes.now known.loop-bytes.invariant.0 known.loop-bytes.invariant.1;
+  returns-in_err-written = λ known. elim (was_written _ _ known.write-written.result known.loop-bytes.bytes.now known.loop-bytes.invariant.0 known.loop-bytes.invariant.1 known.write-written.ensures.io) [
+    | inl (_, is, _) ↦ absurd cc
+    | inr (_, _, has_failed) ↦ record { plain = tt; io = has_failed }
+  ];
+  split_at-bytes-requires = λ known. grind;
+  loop-bytes-preserved = λ known. elim (was_written _ _ known.write-written.result known.loop-bytes.bytes.now known.loop-bytes.invariant.0 known.loop-bytes.invariant.1 known.write-written.ensures.io) [
+    | inl (count, is, (owed, prompt, input)) ↦
+        let same : drop count known.loop-bytes.bytes.now ≡ known.split_at-bytes.result.1.now = cc in
+        (subst (Owes known.write-written.io) same owed, prompt, input ∙ known.loop-bytes.invariant.2)
+    | inr (_, is, _) ↦ absurd cc
+  ];
+  returns = λ known. record {
+    plain = tt;
+    io = (subst (Owes known.loop-bytes.io) (empty_if_no_length known.loop-bytes.bytes.now omega) known.loop-bytes.invariant.0,
+      known.loop-bytes.invariant.1, known.loop-bytes.invariant.2);
+  };
+}
+
+nothing_yet : Prompt []
+nothing_yet [] _ _ is _ = absurd (cc only is)
+nothing_yet (_ ∷ _) _ _ is _ = absurd (cc only is)
+
+abbrev held_at : List Exchange → List ℕ
+held_at io = held_after [] (bytes_in 0 io)
+
+pub serve {𝓁} : serve-needs {𝓁}
+serve = record {
+  loop-count-init = λ known. rw known.requires.io ((refl, refl), nothing_yet, length-replicate 4096 0, grind_qf);
+  read-count-requires = λ known. record { plain = tt; io = omega known.loop-count.invariant.2 };
+  read-count-always = λ known. own_steps λ _.
+      read_answers _ _ _ known.loop-count.invariant.0 known.loop-count.invariant.1;
+  returns-in_err-count = λ known. elim (was_read _ _ known.read-count.result _ known.borrow-read.new known.loop-count.invariant.0 known.loop-count.invariant.1 known.read-count.ensures.io) [
+    | inl (_, is, _) ↦ absurd cc
+    | inr (_, _, has_failed) ↦ record { plain = tt; io = has_failed }
+  ];
+  returns-then-count-eq0 = λ known. elim (was_read _ _ known.read-count.result _ known.borrow-read.new known.loop-count.invariant.0 known.loop-count.invariant.1 known.read-count.ensures.io) [
+    | inl (count, is, it) ↦ record { plain = tt; io = it.3 cc }
+    | inr (_, is, _) ↦ absurd cc
+  ];
+  split_at-requires = λ known. grind;
+  write_all-requires = λ known. elim (was_read _ _ known.read-count.result _ known.borrow-read.new known.loop-count.invariant.0 known.loop-count.invariant.1 known.read-count.ensures.io) [
+    | inl (count, is, it) ↦
+        let chunk : take count known.borrow-read.new ≡ known.split_at.result.0.now = cc in
+        let taken = known.take_in.ensures.value (held_at known.loop-count.io) known.loop-count.invariant.3 in
+        let same : answers (held_at known.loop-count.io) (take count known.borrow-read.new) ≡ known.as_slice.result.now =
+          grind_qf (taken.1, chunk) in
+        record { plain = tt; io = (subst (Owes known.read-count.io) same it.0, it.1) }
+    | inr (_, is, _) ↦ absurd cc
+  ];
+  write_all-always = λ _ _ answering. answering;
+  returns-in_err-write_all = λ known. record { plain = tt; io = rw known.in_err-write_all.is at known.write_all.ensures.io };
+  loop-count-preserved = λ known. elim (was_read _ _ known.read-count.result _ known.borrow-read.new known.loop-count.invariant.0 known.loop-count.invariant.1 known.read-count.ensures.io) [
+    | inl (count, is, it) ↦
+        let chunk : take count known.borrow-read.new ≡ known.split_at.result.0.now = cc in
+        let taken = known.take_in.ensures.value (held_at known.loop-count.io) known.loop-count.invariant.3 in
+        let wrote : AllAnswered known.write_all.io × Prompt known.write_all.io × SameInput known.read-count.io known.write_all.io =
+          rw known.in_ok-write_all.is at known.write_all.ensures.io in
+        (wrote.0, wrote.1, known.read-count.ensures.plain.same_length ∙ known.loop-count.invariant.2,
+          taken.0
+          ∙ ap (λ bytes. take 513 (held_after (held_at known.loop-count.io) bytes)) (sym chunk)
+          ∙ ap (take 513) (sym (held_append [] (bytes_in 0 known.loop-count.io) (take count known.borrow-read.new)))
+          ∙ ap (λ input. take 513 (held_after [] input)) (sym (wrote.2 ∙ it.2)))
+    | inr (_, is, _) ↦ absurd cc
+  ];
+}
+
+pub main-returns {𝓁} : main-returns-goal {𝓁}
+main-returns known _ ends = rw (only_own ends) (elim known.match-serve.branch [
+  | inl way ↦ record { plain = tt; io = inl (way.value-is, rw way.in-Ok.is at known.serve.ensures.io) }
+  | inr way ↦ record { plain = tt; io = inr (way.value-is, rw way.in-Err.is at known.serve.ensures.io) }
+])
+
+pub field-returns {𝓁} : field-returns-goal {𝓁}
+field-returns known = read_field known.args.numbers.now known.args.i _ known.element-numbers.is
+
+pub floor_of-returns {𝓁} : floor_of-returns-goal {𝓁}
+floor_of-returns known = grind_qf only (known.decide.ensures.decides, known.field.ensures.value, known.field-2.ensures.value, known.field-3.ensures.value, known.field-4.ensures.value, known.field-5.ensures.value, known.field-6.ensures.value, known.field-7.ensures.value, known.field-8.ensures.value, known.field-9.ensures.value, known.field-10.ensures.value, known.field-11.ensures.value)

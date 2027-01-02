@@ -1,0 +1,115 @@
+//! What comes next in a paid hour. **This alone says it**, and whoever sells one (ticks.rt) does nothing without it. What is promised is specs/Hour.antt:
+//!
+//! - A renter's payment is settled only when the host's yes for this very lease and this very hour is on record, and only if nobody tried before.
+//! - The hour is booked as the renter's only if the payment was settled.
+//! - Once an hour is over nothing more is done for it.
+//!
+//! That what is told here is so, that is that `booked` is what the ledger has and `settled` what a facilitator or the chain said, is only tested: src/rattle-door/ticks.test.ts.
+
+ghost { use Rattle.job.specs.Hour as hour };
+
+use crate::base::members::is_hex;
+
+/// One hour of one lease.
+#[derive(Clone, Copy)]
+pub struct Hour {
+    /// Its id, which is 32 digits of base 16.
+    pub lease: u128,
+    pub index: u64,
+}
+
+impl Hour {
+    /// None unless the lease is the id of one.
+    pub fn of(lease: &str, index: u64) -> Option<Hour> {
+        if !is_hex(lease, 32) {
+            return None;
+        }
+        Some(Hour { lease: u128::from_str_radix(lease, 16).ok()?, index })
+    }
+}
+
+/// How far the host is.
+#[derive(Clone, Copy)]
+pub enum HostIs {
+    Unasked,
+    /// It says that the lease goes on.
+    Open,
+    /// It was paid, and says that it counted the hour.
+    Paid,
+}
+
+/// What became of the renter's payment.
+#[derive(Clone, Copy)]
+pub enum Settled {
+    NotYet,
+    Went,
+    Failed,
+}
+
+/// What is so by now.
+#[derive(Clone, Copy)]
+pub struct SoFar {
+    pub wanted: Hour,
+    /// A facilitator said yes to the payment, and it is on record as used.
+    pub is_good: bool,
+    pub host: HostIs,
+    /// The hour for which the host's yes is on record.
+    pub booked: Option<Hour>,
+    pub settled: Settled,
+    /// Something was refused, or the hour or the loss is on record.
+    pub is_over: bool,
+}
+
+impl SoFar {
+    pub fn new(wanted: Hour) -> SoFar {
+        SoFar { wanted, is_good: false, host: HostIs::Unasked, booked: None, settled: Settled::NotYet, is_over: false }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Step {
+    /// Ask a facilitator whether the payment is good, and note it as used.
+    Verify,
+    /// Read the lease from its host.
+    AskHost,
+    PayHost,
+    /// Put the host's yes on record.
+    BookHost,
+    Settle,
+    BookHour,
+    BookLoss,
+    /// Nothing more.
+    Refuse,
+}
+
+#[total]
+pub fn next(so_far: &SoFar) -> Step
+    ensures settles { result ≡ types.Settle → hour.MaySettle so_far.now }
+    ensures books { result ≡ types.BookHour → hour.WasPaid so_far.now }
+    ensures ends { so_far.now.is_over ≡ true → result ≡ types.Refuse }
+{
+    if so_far.is_over {
+        return Step::Refuse;
+    }
+    if let Some(booked) = so_far.booked {
+        if booked.lease != so_far.wanted.lease || booked.index != so_far.wanted.index {
+            return Step::Refuse;
+        }
+        return match so_far.settled {
+            Settled::NotYet => Step::Settle,
+            Settled::Went => Step::BookHour,
+            Settled::Failed => Step::BookLoss,
+        };
+    }
+    if !matches!(so_far.settled, Settled::NotYet) {
+        return Step::Refuse;
+    }
+    if !so_far.is_good {
+        return Step::Verify;
+    }
+    match so_far.host {
+        HostIs::Unasked => Step::AskHost,
+        HostIs::Open => Step::PayHost,
+        HostIs::Paid => Step::BookHost,
+    }
+}

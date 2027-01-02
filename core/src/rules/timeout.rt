@@ -1,0 +1,18 @@
+//! Kind 4: deposits lost to timeouts stay inside the day's cap. What the rule means is specs/Timeout.antt.
+
+use crate::Timed;
+
+/// The rule. `spent` is what such losses have cost the door so far today, `lost` what this one may have cost.
+#[total]
+pub fn decide(spent: u64, lost: u64, cap: u64) -> Timed
+    ensures decides { result ≡ specs.decide_timeout spent lost cap }
+    ensures within { result ≡ types.InCap → specs.Within spent lost cap }
+{
+    if spent > u64::MAX - lost {
+        return Timed::LostBig;
+    }
+    if spent + lost > cap {
+        return Timed::OverCap;
+    }
+    Timed::InCap
+}

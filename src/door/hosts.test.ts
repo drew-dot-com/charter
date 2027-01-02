@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { ChannelConfig } from '@x402/evm';
 import type { Offer } from '../types.js';
 import type { ChannelChain, DoorChannel } from './channel-chain.js';
-import { capitalAllocator, PROBE_RETRY_MS, hostFundingWaiting, HostRegistry, hostIdOf, isProven, leasesTicking, normalizeHostUrl, publicRecord, rankOffers, reapChannels, startChannelReaper, successRate } from './hosts.js';
+import { capitalAllocator, FORGET_AFTER_MS, MAX_WAITING_HOSTS, PROBE_RETRY_MS, hostFundingWaiting, HostRegistry, hostIdOf, isProven, leasesTicking, normalizeHostUrl, publicRecord, rankOffers, reapChannels, startChannelReaper, successRate } from './hosts.js';
 import { snapshotOffer, type DoorLease } from './ledger.js';
 
 const DAY = 86_400_000;
@@ -94,6 +94,83 @@ test('a dropped host registers again as probing with every counter kept, and one
   assert.equal(reg.get(id)!.probes.consecutiveFailed, 4);
 });
 
+test('at most MAX_WAITING_HOSTS wait for a first probe; a host the door knows registers all the same', () => {
+  const { reg } = registry();
+  const back = add(reg, 'back');
+  for (let i = 0; i < 3; i++) reg.probeResult(back, false, T0 + i);
+  const ids = Array.from({ length: MAX_WAITING_HOSTS }, (_, i) => add(reg, `w${i}`));
+  const before = reg.all().length;
+  assert.equal(reg.register('https://new.example', T0), 'full');
+  assert.equal(reg.all().length, before);
+  assert.deepEqual(reg.register('https://w0.example', T0), { hostId: ids[0], state: 'probing' });
+  assert.deepEqual(reg.register('https://back.example', T0 + 5), { hostId: back, state: 'probing' }, 'one that was dropped comes back');
+  assert.equal(reg.register('http://new.example', T0), 'bad_url');
+  // Whatever its probe came to, a host that had one waits no more: one place, and the host that came back holds none.
+  reg.probeResult(ids[0]!, false, T0);
+  add(reg, 'new');
+  assert.equal(reg.register('https://newer.example', T0), 'full');
+});
+
+test('a registry file with more waiting hosts than the bound, and longer offers, loads as it is', () => {
+  const { reg, file } = registry();
+  const id = add(reg, 'w0');
+  reg.setOffer(id, { ...OFFER, id: 'i'.repeat(1000), images: Array.from({ length: 40 }, () => 'm'.repeat(500)) }, T0);
+  const s = JSON.parse(readFileSync(file, 'utf8')) as { hosts: Array<Record<string, unknown>> };
+  s.hosts = Array.from({ length: MAX_WAITING_HOSTS + 5 }, (_, i) => ({ ...s.hosts[0]!, url: `https://w${i}.example`, hostId: hostIdOf(`https://w${i}.example`) }));
+  const text = JSON.stringify(s, null, 2);
+  writeFileSync(file, text);
+  const again = new HostRegistry(file);
+  assert.equal(again.all().length, MAX_WAITING_HOSTS + 5);
+  assert.equal(again.get(id)!.offer!.images.length, 40);
+  assert.deepEqual(again.register('https://w1.example', T0), { hostId: hostIdOf('https://w1.example'), state: 'probing' });
+  assert.equal(readFileSync(file, 'utf8'), text);
+});
+
+test('a host that was never probed and not heard from for FORGET_AFTER_MS may be forgotten, and no other', () => {
+  const { reg, file } = registry();
+  const late = T0 + FORGET_AFTER_MS;
+  const silent = add(reg, 'silent');
+  add(reg, 'young', T0 + 1);
+  const heard = add(reg, 'heard');
+  reg.setOffer(heard, OFFER, T0 + 1);
+  const probed = add(reg, 'probed');
+  reg.probeResult(probed, false, T0);
+  const back = add(reg, 'back');
+  for (let i = 0; i < 3; i++) reg.probeResult(back, false, T0);
+  reg.register('https://back.example', T0);
+  const leased = add(reg, 'leased');
+  reg.leaseOpened(leased);
+  const home = add(reg, 'home');
+  reg.setHomeHost('home1', home);
+  const dropped = add(reg, 'dropped');
+  HostRegistry.drop(file, dropped, T0 + 1);
+  assert.deepEqual(reg.unheard(late - 1), []);
+  assert.deepEqual(reg.unheard(late), [silent]);
+  const before = reg.all().length;
+  reg.forget(reg.all().map((r) => r.hostId), late);
+  assert.equal(reg.get(silent), undefined);
+  assert.equal(reg.all().length, before - 1, 'whatever is asked, only an unheard host goes');
+  assert.deepEqual(new HostRegistry(file).all(), reg.all());
+  assert.deepEqual(reg.register('https://silent.example', late), { hostId: silent, state: 'probing' });
+  assert.equal(reg.get(silent)!.registeredAt, late);
+});
+
+test('probeWithoutResult: a new host is due again after a day, and nothing else is noted', () => {
+  const { reg, file } = registry();
+  const fresh = add(reg, 'fresh');
+  const listed = add(reg, 'listed');
+  const dropped = add(reg, 'dropped');
+  reg.probeResult(listed, true, T0 - DAY);
+  HostRegistry.drop(file, dropped, T0);
+  const before = reg.get(fresh)!;
+  for (const id of [fresh, listed, dropped]) reg.probeWithoutResult(id, T0);
+  assert.deepEqual(reg.get(fresh), { ...before, probes: { ...before.probes, lastAt: T0 } });
+  assert.equal(reg.get(listed)!.probes.lastAt, T0 - DAY, 'a listed host stays due');
+  assert.equal(reg.get(dropped)!.probes.lastAt, undefined);
+  assert.deepEqual(reg.dueProbes(T0 + DAY - 1, 0, 10), [listed]);
+  assert.deepEqual(reg.dueProbes(T0 + DAY, 0, 10), [listed, fresh]);
+});
+
 test('dueProbes: first probes oldest registration first, at most perDay a day', () => {
   const { reg } = registry();
   const ids = ['a', 'b', 'c', 'd'].map((n, i) => add(reg, n, T0 + (3 - i)));
@@ -102,6 +179,40 @@ test('dueProbes: first probes oldest registration first, at most perDay a day', 
   assert.deepEqual(reg.dueProbes(T0 + 10, 1, 2), [ids[3]]);
   assert.deepEqual(reg.dueProbes(T0 + 10, 2, 2), []);
   assert.deepEqual(reg.dueProbes(T0 + 10, 5, 2), []);
+});
+
+test('dueProbes: a host that was probed goes behind those who waited since before', () => {
+  const { reg } = registry();
+  const back = add(reg, 'back', T0);
+  for (let i = 0; i < 3; i++) reg.probeResult(back, false, T0 + 10 * DAY + i);
+  reg.register('https://back.example', T0 + 10 * DAY + 3);
+  const early = add(reg, 'early', T0 + 9 * DAY);
+  const late = add(reg, 'late', T0 + 11 * DAY);
+  const unfunded = add(reg, 'unfunded', T0 + DAY);
+  reg.probeWithoutResult(unfunded, T0 + 12 * DAY);
+  assert.deepEqual(reg.dueProbes(T0 + 20 * DAY, 0, 10), [early, back, late, unfunded]);
+});
+
+test('20 hosts that come back after each drop and 50 new ones, with 10 more each day, all get their turn', () => {
+  const { reg } = registry();
+  const probes = new Map<string, number>();
+  const back = Array.from({ length: 20 }, (_, i) => add(reg, `back${i}`, T0 - 40 * DAY));
+  for (const id of back) for (let i = 0; i < 3; i++) reg.probeResult(id, false, T0 - 2 * DAY + i);
+  const fresh = Array.from({ length: 50 }, (_, i) => add(reg, `new${i}`, T0 - DAY + i));
+  for (let day = 0; day < 20; day++) {
+    const now = T0 + day * DAY;
+    // Whoever was dropped registers again at once.
+    for (let i = 0; i < 20; i++) reg.register(`https://back${i}.example`, now);
+    const line = reg.dueProbes(now, 0, 10).filter((id) => reg.get(id)!.state === 'probing');
+    assert.equal(line.length, 10);
+    for (const id of line) {
+      probes.set(id, (probes.get(id) ?? 0) + 1);
+      reg.probeResult(id, false, now);
+    }
+    if (day === 6) for (const id of fresh) assert.equal(probes.get(id), 1, 'every one of the 50 within a week');
+    for (let i = 0; i < 10; i++) add(reg, `later${day}-${i}`, now + 1);
+  }
+  for (const id of back) assert.ok(probes.get(id)! >= 2, 'and those that came back get another, though new ones keep coming');
 });
 
 test('dueProbes never probes one host twice inside 24 h, and re-probes listed and hidden hosts daily', () => {
@@ -773,6 +884,12 @@ test('I4: leasesTicking: an unstopped lease on the host with a host tick within 
   assert.equal(leasesTicking([lease({ lastTickAt: NOW - 1000 })], 'cd'.repeat(32), NOW), false, 'another host');
 });
 
+test('leasesTicking: the paid time of a lease that slept may last twelve times as long', () => {
+  const slept = { leaseId: 'a'.repeat(32), offerId: `${OFFER.hostId}:o1`, ticksPaidByRenter: 20, ticksPaidToHost: 20, losses: 0n, stopped: false, createdAt: T0, nextIndex: 20, hostReads: 0, offer: snapshotOffer(OFFER), lastTickAt: T0, slept: true } satisfies DoorLease;
+  assert.equal(leasesTicking([slept], OFFER.hostId, T0 + 10 * DAY), true, '20 hours paid are 10 days asleep: its next tick goes through this channel');
+  assert.equal(leasesTicking([slept], OFFER.hostId, T0 + 10 * DAY + 10_000), false);
+});
+
 test('leasesTicking: a lease that paid several days ahead still ticks until its paid time runs out', () => {
   const lease = (over: Partial<DoorLease>): DoorLease => ({
     leaseId: 'a'.repeat(32), offerId: `${OFFER.hostId}:o1`, ticksPaidByRenter: 192, ticksPaidToHost: 192, losses: 0n, stopped: false,
@@ -871,4 +988,15 @@ test('the reaper does not withdraw a newly registered probing host before IDLE_W
   f.clock.t = T0 + 7 * DAY;
   await r.run();
   assert.deepEqual(f.writes, [`initiate ${ch} 100000`]);
+});
+
+test('allocator: an approved large host gets a host deposit while unproven, still inside the probe cap', () => {
+  const { reg } = registry();
+  const locked = new Map<string, bigint>();
+  const [big, small] = [add(reg, 'big'), add(reg, 'small')];
+  const alloc = capitalAllocator({ registry: reg, locked: (id) => locked.get(id) ?? 0n, ...CAPS, largeHosts: new Set([big]) });
+  assert.equal(alloc(big), 500_000n);
+  assert.equal(alloc(small), 100_000n);
+  locked.set(small, 600_000n);
+  assert.equal(alloc(big), 'over_cap');
 });

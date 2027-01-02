@@ -1,0 +1,649 @@
+//! charter-door: the part of the door that is in Rattle. In use is the website. The whole door is being built, and is not for use yet.
+//!
+//!     charter-door pages
+//!
+//! Answers for the files of the built website, for those under `/.well-known/` and for `/v1/rattle-checks`, as the door in TypeScript does
+//! (src/door/server.ts), until it is stopped. It reads the files once, at start (files.rt), and has no key and no data. It writes nothing but the request log. Its settings are variables:
+//!
+//!     CHARTER_PAGES_ADDRESS   where it listens, such as 0.0.0.0:3702
+//!     CHARTER_PAGES_DIR       the folder with the website, web/dist
+//!     CHARTER_RATTLE_PAGE     `on` serves the page /rattle and its rows. Otherwise both are 404
+//!     CHARTER_REQUEST_LOG     `off` for no request log (reqlog.rt)
+//!     CHARTER_PAGES_LOG_DIR   the folder for its two files, `requests-pages.jsonl` and `requests-pages.jsonl.1`. Needed unless the log is off
+//!
+//! It exits with 1 when one is wrong or missing, when the environment has any other name that starts with `CHARTER_`, when a file can't be read, or when it can't
+//! listen, and says which.
+//!
+//!     charter-door pages --test-limits <connections> <requests> <head ms> <idle ms> <taken ms> <least rate> <day ms>
+//!
+//! The same with other limits (`LIMITS`), so that a test need not wait. Each has to be at least as strict as the real one, and the address one of this machine, or it exits with 1.
+//!
+//!     charter-door health <port>
+//!
+//! Exits with 0 if `GET /robots.txt` on that port of 127.0.0.1 gives 200 within 3 seconds, and with 1 if not. So also when every connection is taken.
+//!
+//!     charter-door door <website> <texts> <hosts>,<payai>,<coinbase>,<rpc>
+//!
+//! The whole door (door.rt), with the settings of docs/env.md, the folder of the built website, that of the texts of the API (scripts/door-texts.ts) and the four ports of Caddy (deploy/door-rattle/Caddyfile.out). It ends with 75 if another door,
+//! of either kind, has the data folder, and with 1 if it can't start, and says why. On SIGTERM it ends once it has answered what came.
+//!
+//! These options are for tests. With any of them it listens on this machine only:
+//!
+//!     --test-names <address>   another name service, on this machine
+//!     --test-hosts <net>       hosts may be at these addresses, which are of this machine
+//!     --test-limits ..         as for `pages`
+//!     --test-body <ms>         for the whole body of a request, at most the real time
+//!     --test-times <json>      for what it does by the clock: names of timers.rt, each with a time of at most the real one
+//!
+//!     charter-door ask [<hosts>,<payai>,<coinbase>,<rpc> <own> [--test-names <address>] [--test-hosts <net>]]
+//!
+//! Answers questions, for tests (ask.rt). Those that call somebody need the four ports of Caddy (deploy/door-rattle/Caddyfile.out), and the operator's own addresses, with commas between them,
+//! or an empty text. `--test-names` gives another name service, and `--test-hosts` lets hosts be at these addresses. It exits with 1 if one of them is not of this machine. **No command that others
+//! can reach may take either.**
+//!
+//!     charter-door look <data folder>
+//!
+//! Reads the records of the door in a folder, and says how many there are and what they add up to (look.rt). It changes nothing. It exits with 1 if the door would not start with them, or would
+//! begin a sum of the day anew because a file has another shape or a day further ahead than tomorrow, or if a file can't be read that it reads when it is used, or if there is no such folder.
+//!
+//! It exits with 2 for any other arguments. No contract speaks of any of this.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use std::env;
+use std::net::{SocketAddr, TcpListener};
+use std::sync::Arc;
+
+mod base;
+
+/// The ways into a home that may be repeated.
+mod access;
+
+/// One request to the whole door.
+mod api;
+
+/// Which addresses may be called, and the URL of a host.
+mod address;
+
+/// Whether a payment reached the door, by the chain.
+mod arrival;
+
+/// `charter-door ask`.
+mod ask;
+
+/// Its questions about the settings and the records.
+mod ask_records;
+
+/// Its questions to the key program.
+mod ask_keys;
+
+/// Its questions about what renters pay.
+mod ask_paid;
+
+/// About the rules of residents, bounties and `/mcp`.
+mod ask_rules;
+
+/// Its questions about the other records.
+mod ask_stores;
+
+/// The bodies of requests.
+mod bodies;
+
+/// What a bounty is, and when it takes a claim.
+mod bounties;
+
+/// The records that the key program's events are booked in.
+mod books;
+
+/// The rows about one link.
+mod campaign;
+
+/// The settings of the door.
+mod config;
+
+/// The dates of HTTP, and of the records.
+mod dates;
+
+/// What a day may cost the door.
+mod day;
+
+/// `charter-door door`.
+mod door;
+
+/// A payment by `exact`.
+mod exact;
+
+/// The website, in memory.
+mod files;
+
+/// Kind 13 of charter-core: the paid time that a payer is shown. rattle/build.sh copies this file from core/src/rules, and specs/Floor.antt from core/specs.
+mod floor;
+
+/// The API of a host.
+mod host_api;
+
+/// What comes next in a paid hour.
+mod hour;
+
+/// The job that a renter asks for.
+mod jobs;
+
+/// The client of the key program.
+mod keys;
+
+/// The link in a pitch.
+mod link;
+
+/// One lease of the ledger.
+mod lease;
+
+/// The ledger: the leases, and what the door spent of its own.
+mod ledger;
+
+/// How often somebody may do something.
+mod limit;
+
+/// `charter-door look`.
+mod look;
+
+/// The addresses of a name.
+mod names;
+
+/// What a host offers.
+mod offer;
+
+/// The offers of all hosts.
+mod offers;
+
+/// Work that is done once for all who ask at once.
+mod once;
+
+/// The paid time of a lease, and its sleep, as payers are shown them.
+mod paid_time;
+
+/// Which answer a request gets.
+mod pages;
+
+/// The payment that a request brings, and the facilitators.
+mod payments;
+
+/// The small paid jobs that show whether a host works.
+mod probe;
+
+/// What a receipt says, and whether it is signed.
+mod receipt;
+
+/// The hosts that registered.
+mod registry;
+
+/// Opening a lease, and renting.
+mod rent;
+
+/// The request log.
+mod reqlog;
+
+/// The messages of `/mcp`.
+mod mcp;
+
+/// What makes a home a resident, and its card.
+mod residents;
+
+/// The memory for the answers of `/mcp`.
+mod room;
+
+/// The table of the API.
+mod routes;
+
+/// Who may wait at once for one host.
+mod seats;
+
+/// The server.
+mod serving;
+
+/// SHA-1, for the tags of Express.
+mod sha1;
+
+/// What a referrer gets of one paid hour.
+mod share;
+
+/// What is under way with money: asked.jsonl and settling.jsonl.
+mod settling;
+
+/// When a home was surely asleep.
+mod sleep_record;
+
+/// What the hosts last said of their leases.
+mod statuses;
+
+/// What the door asks of who pays it.
+mod terms;
+
+/// The fixed texts of the API.
+mod texts;
+
+/// A paid hour.
+mod ticks;
+
+/// What the door does by the clock.
+mod timers;
+
+/// Kind 4 of charter-core: whether a deposit that ran out of time is the door's own wait. Copied as floor.rt is.
+mod timeout;
+
+/// Which payments were used.
+mod used;
+
+/// The other records.
+mod stores;
+
+/// What the tools of `/mcp` show.
+mod view;
+
+/// Renters' payments on channels.
+mod vouchers;
+
+/// The calls to hosts, facilitators and the RPC.
+mod way_out;
+
+/// The URLs that a job fetches.
+mod web_url;
+
+use address::Net;
+use base::framed::{ERRORS, OUTPUT, write_all};
+use base::http::client::{To, call};
+use config::Trust;
+use door::{Bad, Given, IS_LOCKED};
+use names::Names;
+use reqlog::{Log, Room};
+use serving::{Limits, Site};
+use timers::Times;
+use way_out::{Ports, WayOut};
+
+const USAGE: &str = "usage: charter-door pages [--test-limits <connections> <requests> <head ms> <idle ms> <taken ms> <least rate> <day ms>] | charter-door health <port> | charter-door door <website> <texts> <hosts>,<payai>,<coinbase>,<rpc> [--test-names <address>] [--test-hosts <net>] [--test-limits ..] [--test-body <ms>] [--test-times <json>] | charter-door ask [<hosts>,<payai>,<coinbase>,<rpc> <own> [--test-names <address>] [--test-hosts <net>]] | charter-door look <data folder>\n";
+
+const ADDRESS: &str = "CHARTER_PAGES_ADDRESS";
+const FOLDER: &str = "CHARTER_PAGES_DIR";
+const RATTLE_PAGE: &str = "CHARTER_RATTLE_PAGE";
+const LOG: &str = "CHARTER_REQUEST_LOG";
+const LOG_FOLDER: &str = "CHARTER_PAGES_LOG_DIR";
+
+/// The request log of the pages. That of the whole door is `requests.jsonl`.
+const PAGES_LOG: &str = "requests-pages.jsonl";
+
+/// Every setting. Any other name that starts with `CHARTER_` is refused: it may be one with a slip in it, or that of a key, which has no place here.
+const KNOWN: [&str; 5] = [ADDRESS, FOLDER, RATTLE_PAGE, LOG, LOG_FOLDER];
+
+/// Those of `Limits::usual` of base/http/server.rt. Caddy keeps a connection for 2 minutes, so that it is the one to close. Of an answer the client has to take something every
+/// 30 seconds, and 8 KiB a second on average, with 30 seconds more for pauses.
+const LIMITS: Limits = Limits { connections: 128, requests: 1000, head_ms: 10000, idle_ms: 125000, taken_ms: 30000, least_rate: 8192 };
+
+/// What the request log may take: of memory twice these bytes, since as many may be on their way to the disk, and of the disk twice the file, as src/door/reqlog.ts has it.
+const ROOM: Room = Room { lines: 500, bytes: 262144, file: 5242880, day_ms: 86400000 };
+
+/// The whole door: one connection for each of the 196 places that api.rt has, and 12 more.
+const DOOR_LIMITS: Limits = Limits { connections: 208, ..LIMITS };
+/// For the whole body of a request to it.
+const BODY_MS: u64 = 30000;
+
+const HEALTH_MS: u64 = 3000;
+
+/// What `floor::decide` answers. It is here since that file and its specs look for it at the root, as in charter-core.
+#[derive(Clone, Copy)]
+pub enum Shown {
+    /// The paid time to show: this number and no other.
+    Show(u64),
+    /// A step on the way to it is over 64 bits.
+    ShowBig,
+}
+
+/// What `timeout::decide` answers, and here for the same reason.
+#[derive(Clone, Copy)]
+pub enum Timed {
+    InCap,
+    OverCap,
+    /// Over 64 bits.
+    LostBig,
+}
+
+/// What `--test-limits` gives.
+#[derive(Clone, Copy)]
+struct Tested {
+    limits: Limits,
+    day_ms: u64,
+}
+
+#[derive(Drop)]
+enum Command {
+    /// With limits for a test, or without.
+    Pages(Option<Tested>),
+    Health(u16),
+    Door(Running),
+    Ask(Option<Asking>),
+    Look(String),
+}
+
+/// What `door` is given.
+#[derive(Drop)]
+struct Running {
+    website: String,
+    texts: String,
+    ports: Ports,
+    names: Option<SocketAddr>,
+    hosts: Option<Net>,
+    limits: Option<Tested>,
+    body_ms: Option<u64>,
+    /// None within if they are none that may be given.
+    times: Option<Option<Times>>,
+}
+
+/// What `ask` needs to call somebody.
+#[derive(Drop)]
+struct Asking {
+    ports: Ports,
+    own: Vec<Net>,
+    test_names: Option<SocketAddr>,
+    test_hosts: Option<Net>,
+}
+
+/// None if the arguments are not those of a command. The program's own name is the first.
+fn read_arguments() -> Option<Command> {
+    let mut arguments = env::args();
+    let _ = arguments.next_bytes()?;
+    let name = arguments.next_bytes()?;
+    let command = if name == b"pages" {
+        match arguments.next_bytes() {
+            None => Command::Pages(None),
+            Some(option) if option == b"--test-limits" => Command::Pages(Some(tested(&mut arguments)?)),
+            Some(_) => return None,
+        }
+    } else if name == b"health" {
+        let Ok(port) = str::from_utf8(arguments.next_bytes()?) else { return None; };
+        Command::Health(port.parse::<u16>().ok()?)
+    } else if name == b"door" {
+        let website = str::from_utf8(arguments.next_bytes()?).ok()?.to_string();
+        let texts = str::from_utf8(arguments.next_bytes()?).ok()?.to_string();
+        let ports = ports_of(str::from_utf8(arguments.next_bytes()?).ok()?)?;
+        let mut it = Running { website, texts, ports, names: None, hosts: None, limits: None, body_ms: None, times: None };
+        while let Some(option) = arguments.next_bytes() {
+            if option == b"--test-limits" && it.limits.is_none() {
+                it.limits = Some(tested(&mut arguments)?);
+                continue;
+            }
+            let Ok(value) = str::from_utf8(arguments.next_bytes()?) else { return None; };
+            if option == b"--test-names" && it.names.is_none() {
+                it.names = Some(value.parse::<SocketAddr>().ok()?);
+            } else if option == b"--test-hosts" && it.hosts.is_none() {
+                it.hosts = Some(Net::read(value)?);
+            } else if option == b"--test-body" && it.body_ms.is_none() {
+                it.body_ms = Some(value.parse::<u64>().ok()?);
+            } else if option == b"--test-times" && it.times.is_none() {
+                it.times = Some(Times::read(value.as_bytes()));
+            } else {
+                return None;
+            }
+        }
+        Command::Door(it)
+    } else if name == b"ask" {
+        let Some(ports) = arguments.next_bytes() else { return Some(Command::Ask(None)); };
+        let ports = ports_of(str::from_utf8(ports).ok()?)?;
+        let own = own_of(str::from_utf8(arguments.next_bytes()?).ok()?)?;
+        let mut asking = Asking { ports, own, test_names: None, test_hosts: None };
+        while let Some(option) = arguments.next_bytes() {
+            let Ok(value) = str::from_utf8(arguments.next_bytes()?) else { return None; };
+            if option == b"--test-names" && asking.test_names.is_none() {
+                asking.test_names = Some(value.parse::<SocketAddr>().ok()?);
+            } else if option == b"--test-hosts" && asking.test_hosts.is_none() {
+                asking.test_hosts = Some(Net::read(value)?);
+            } else {
+                return None;
+            }
+        }
+        Command::Ask(Some(asking))
+    } else if name == b"look" {
+        Command::Look(str::from_utf8(arguments.next_bytes()?).ok()?.to_string())
+    } else {
+        return None;
+    };
+    if arguments.next_bytes().is_some() { None } else { Some(command) }
+}
+
+/// The seven numbers after `--test-limits`.
+fn tested(arguments: &mut env::Args) -> Option<Tested> {
+    let connections = number(arguments.next_bytes()?)?;
+    let requests = number(arguments.next_bytes()?)?;
+    let head_ms = number(arguments.next_bytes()?)?;
+    let idle_ms = number(arguments.next_bytes()?)?;
+    let taken_ms = number(arguments.next_bytes()?)?;
+    let least_rate = number(arguments.next_bytes()?)?;
+    let day_ms = number(arguments.next_bytes()?)?;
+    let limits = Limits { connections: usize::try_from(connections).ok()?, requests, head_ms, idle_ms, taken_ms, least_rate };
+    Some(Tested { limits, day_ms })
+}
+
+fn ports_of(text: &str) -> Option<Ports> {
+    let mut parts = text.split(',');
+    let hosts = parts.next()?.parse::<u16>().ok()?;
+    let payai = parts.next()?.parse::<u16>().ok()?;
+    let coinbase = parts.next()?.parse::<u16>().ok()?;
+    let rpc = parts.next()?.parse::<u16>().ok()?;
+    if parts.next().is_some() { None } else { Some(Ports { hosts, payai, coinbase, rpc }) }
+}
+
+/// Addresses and nets with commas between them. Empty ones are passed over, as in src/door/config.ts.
+fn own_of(text: &str) -> Option<Vec<Net>> {
+    let mut out = Vec::new();
+    for part in text.split(',') {
+        if part.trim().len() > 0 {
+            out.push(Net::read(part)?);
+        }
+    }
+    Some(out)
+}
+
+fn number(argument: &[u8]) -> Option<u64> {
+    str::from_utf8(argument).ok()?.parse::<u64>().ok()
+}
+
+/// Whether none of these lets a client have more than the real ones do.
+fn is_as_strict(tested: Tested, real: Limits) -> bool {
+    let it = tested.limits;
+    tested.day_ms <= ROOM.day_ms
+        && it.connections <= real.connections
+        && it.requests <= LIMITS.requests
+        && it.head_ms <= LIMITS.head_ms
+        && it.idle_ms <= LIMITS.idle_ms
+        && it.taken_ms <= LIMITS.taken_ms
+        && it.least_rate >= LIMITS.least_rate
+}
+
+/// The variables, with U+FFFD for what is not UTF-8.
+fn variables() -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (name, value) in env::vars_os() {
+        out.push((name.to_string_lossy().into_owned(), value.to_string_lossy().into_owned()));
+    }
+    out
+}
+
+/// The error names a variable that has no place here, and never says what is in it.
+fn look_over(env: &[(String, String)]) -> Result<(), String> {
+    for (name, _) in env {
+        if name.starts_with("CHARTER_") && !is_known(name.as_str()) {
+            return Err(said(name.as_str(), " is not a setting of charter-door pages"));
+        }
+    }
+    Ok(())
+}
+
+fn is_known(name: &str) -> bool {
+    for known in KNOWN {
+        if name == known {
+            return true;
+        }
+    }
+    false
+}
+
+/// What a variable says, without the space around it. None if that is nothing.
+fn value<'a>(env: &'a [(String, String)], wanted: &str) -> Option<&'a str> {
+    for (name, text) in env {
+        if name.as_str() == wanted {
+            let text = text.as_str().trim_ascii();
+            return if text.len() > 0 { Some(text) } else { None };
+        }
+    }
+    None
+}
+
+fn needed<'a>(env: &'a [(String, String)], name: &str) -> Result<&'a str, String> {
+    match value(env, name) {
+        Some(text) => Ok(text),
+        None => Err(said(name, " is not set")),
+    }
+}
+
+fn said(name: &str, what: &str) -> String {
+    let mut out = name.to_string();
+    out.push_str(what);
+    out
+}
+
+/// Serves until it is stopped. It returns only when it can't, with why.
+#[unconfined]
+fn serve_pages(tested: Option<Tested>) -> String {
+    let Tested { limits, day_ms } = match tested {
+        Some(it) if is_as_strict(it, LIMITS) => it,
+        Some(_) => return "--test-limits: one lets a client have more than the real one".to_string(),
+        None => Tested { limits: LIMITS, day_ms: ROOM.day_ms },
+    };
+    match start(tested.is_some(), day_ms) {
+        Ok((site, listener)) => {
+            serving::serve(listener, Arc::new(site), limits, None);
+            "can't serve".to_string()
+        }
+        Err(why) => why,
+    }
+}
+
+#[unconfined]
+fn start(is_test: bool, day_ms: u64) -> Result<(Site, TcpListener), String> {
+    let env = variables();
+    let env = env.as_slice();
+    look_over(env)?;
+    let Ok(address) = needed(env, ADDRESS)?.parse::<SocketAddr>() else {
+        return Err(said(ADDRESS, " must be an IP address and a port, such as 0.0.0.0:3702"));
+    };
+    if is_test && !address.ip().is_loopback() {
+        return Err(said(ADDRESS, " must be one of this machine with --test-limits"));
+    }
+    let files = match files::load(needed(env, FOLDER)?) {
+        Ok(it) => it,
+        Err(why) => return Err(said(FOLDER, why.as_str())),
+    };
+    let count = files.count();
+    let log = if value(env, LOG) == Some("off") { None } else { Some(Log::new("charter-door pages", needed(env, LOG_FOLDER)?, PAGES_LOG, Room { day_ms, ..ROOM })) };
+    let site = Site { files, rattle_page: value(env, RATTLE_PAGE) == Some("on"), log, campaign: None, trust: Some(Trust::Hops(1)) };
+    let Ok(listener) = TcpListener::bind(address) else { return Err(said(ADDRESS, ": can't listen there")); };
+    if !serving::bound(&listener) {
+        return Err("can't bound the buffers of its connections".to_string());
+    }
+    let mut line = "charter-door pages: ".to_string();
+    line.push_str(count.to_string().as_str());
+    line.push_str(" files, listening on port ");
+    line.push_str(address.port().to_string().as_str());
+    line.push('\n');
+    // Whether anybody reads it does not matter.
+    let _ = write_all(OUTPUT, line.as_bytes());
+    Ok((site, listener))
+}
+
+/// Runs the whole door, and gives the status to exit with.
+#[unconfined]
+fn run_door(it: Running) -> u8 {
+    let env = variables();
+    let is_test = it.names.is_some() || it.hosts.is_some() || it.limits.is_some() || it.body_ms.is_some() || it.times.is_some();
+    let done = match given(it, is_test, env.as_slice()) {
+        Ok(given) => door::run(env.as_slice(), given),
+        Err(why) => Err(Bad::Why(why)),
+    };
+    let why = match done {
+        Ok(()) => return 0,
+        Err(Bad::Locked) => {
+            let _ = write_all(ERRORS, b"charter-door: another door runs on this data folder\n");
+            return IS_LOCKED;
+        }
+        Err(Bad::Why(why)) => why,
+    };
+    let mut line = said("charter-door: ", why.as_str());
+    line.push('\n');
+    let _ = write_all(ERRORS, line.as_bytes());
+    1
+}
+
+/// **`WayOut::for_tests` is reached only for a door that listens on this machine alone**: `door::settings` says so first, and again when the door starts.
+fn given(it: Running, is_test: bool, env: &[(String, String)]) -> Result<Given, String> {
+    let (config, _) = door::settings(env, is_test)?;
+    let own = config.funding.own.clone();
+    let Tested { limits, day_ms } = match it.limits {
+        Some(tested) if is_as_strict(tested, DOOR_LIMITS) => tested,
+        Some(_) => return Err("--test-limits: one lets a client have more than the real one".to_string()),
+        None => Tested { limits: DOOR_LIMITS, day_ms: ROOM.day_ms },
+    };
+    let body_ms = it.body_ms.unwrap_or(BODY_MS);
+    if body_ms > BODY_MS {
+        return Err("--test-body is over the real time".to_string());
+    }
+    let Some(times) = it.times.unwrap_or(Some(Times::REAL)) else {
+        return Err("--test-times: it takes some of the names of rattle/door/src/timers.rt, each with a time from 1 to the real one".to_string());
+    };
+    let out = if it.names.is_none() && it.hosts.is_none() {
+        WayOut::new(it.ports, own)
+    } else {
+        match WayOut::for_tests(it.ports, own, it.names, it.hosts) {
+            Some(out) => out,
+            None => return Err("--test-names and --test-hosts take only addresses of this machine".to_string()),
+        }
+    };
+    Ok(Given { website: it.website, texts: it.texts, out, is_test, limits, body_ms, room: Room { day_ms, ..ROOM }, times })
+}
+
+#[unconfined]
+fn is_healthy(port: u16) -> bool {
+    let mut at = "127.0.0.1:".to_string();
+    at.push_str(port.to_string().as_str());
+    match call(To::Tcp(at.as_str()), at.as_str(), "GET", "/robots.txt", &[], b"", HEALTH_MS, files::LONGEST) {
+        Ok(answer) => answer.status == 200,
+        Err(_) => false,
+    }
+}
+
+#[unconfined]
+fn main() -> u8 {
+    match read_arguments() {
+        Some(Command::Pages(tested)) => {
+            let mut line = said("charter-door: ", serve_pages(tested).as_str());
+            line.push('\n');
+            let _ = write_all(ERRORS, line.as_bytes());
+            1
+        }
+        Some(Command::Health(port)) => if is_healthy(port) { 0 } else { 1 },
+        Some(Command::Door(it)) => run_door(it),
+        Some(Command::Ask(None)) => ask::serve(None, &Names::new(None)),
+        Some(Command::Ask(Some(it))) => match WayOut::for_tests(it.ports, it.own, it.test_names, it.test_hosts) {
+            Some(out) => ask::serve(Some(&out), &Names::new(it.test_names)),
+            None => {
+                let _ = write_all(ERRORS, b"charter-door: --test-names and --test-hosts take only addresses of this machine\n");
+                1
+            }
+        },
+        Some(Command::Look(data_dir)) => {
+            let (line, is_good) = look::look(data_dir.as_str());
+            if write_all(OUTPUT, line.as_slice()).is_ok() && is_good { 0 } else { 1 }
+        }
+        None => {
+            let _ = write_all(ERRORS, USAGE.as_bytes());
+            2
+        }
+    }
+}
