@@ -1,133 +1,136 @@
-# Charter for elizaOS
+# Charter plugin for elizaOS
 
-An elizaOS plugin ([MIT](../LICENSE)) with three actions. An agent reads what Charter has on
-sale for free, rents a Linux home (paid, one interval), and extends it by one hour (paid):
+An elizaOS plugin with three actions that rent a Charter Linux home by the
+hour and pay in USDC on Base:
 
-| Action | Costs | What it does |
+| action | cost | what it does |
 | --- | --- | --- |
-| `READ_CHARTER_OFFERS` | nothing | The machines on sale and each host's price per interval, plus what this agent may spend and has spent today. |
-| `RENT_CHARTER_HOME` | one interval | Opens a home with the operator's SSH public keys and pays its first hour in USDC on Base. Returns the lease id, the Base transaction, the time paid through and, once the host opens it, the SSH command. |
-| `EXTEND_CHARTER_HOME` | one interval | Pays the next hour of a lease the rent returned. Returns the Base transaction and the time paid through. |
+| `CHARTER_READ_OFFERS` | free | the homes on sale now: price per hour, slots free, the host's record |
+| `CHARTER_RENT_HOME` | paid, one hour | rents a home with your SSH public key and returns the lease id, what was paid, and the Base transaction |
+| `CHARTER_EXTEND_HOME` | paid, one hour | pays one more hour on a running lease (`leaseId` parameter) |
 
-The price of an interval is set by each host (`READ_CHARTER_OFFERS` shows it; 0.012 USDC an
-hour when this was written). A run of the three actions pays two intervals.
+Hosts are run by independent operators, not vetted by Charter, and an
+operator can read a home's disk. Keep secrets off it.
 
-## How it pays: through `charter-mcp`, not its own x402 client
+## How it pays
 
-The plugin does not talk to the door and does not hold a key. It starts
-[`charter-mcp`](../../mcp/) (this repository's MCP server, published on npm) over stdio, with
-the agent's two caps in its environment, and calls its tools (`charter_offers`,
-`charter_rent_home`, `charter_lease`, `charter_extend`). That is the better choice here because
-everything that can go wrong with money is already written and tested once, in `charter-mcp`:
-it keeps the wallet key (the plugin never opens it), signs only `exact` USDC on Base to the
-payee the door itself names, refuses a price over its cap before signing, keeps the day's spend
-on disk so a restart does not reset it, releases a reservation when nothing was signed, and
-reads the door's refusals (busy, payer blocked, a payment turned down). An x402 client of our
-own would re-implement all of that inside the plugin, with nothing checking it against Base
-mainnet. The plugin adds what `charter-mcp` cannot know: the agent's own settings.
+The plugin goes through the `charter-mcp` command line
+(`npx -y charter-mcp@0.15.0`), not the door over HTTP. charter-mcp already
+holds the wallet key, signs only exact USDC payments on Base to the payee
+the door names, refuses prices over its caps before signing, and keeps the
+spend book that survives restarts. Reimplementing that payment path inside
+the plugin would duplicate the money rules; shelling out keeps one
+implementation of them. Only runtime basics (`PATH`, `HOME`, proxy/CA
+variables) and the `CHARTER_*` settings charter-mcp itself reads reach
+the subprocess; any other `CHARTER_*` variable in the agent's
+environment stays out of it.
 
 ## Install
 
-You need Node 24 or newer (elizaOS 2's requirement) and `charter-mcp`, which the plugin runs
-with `npx -y charter-mcp@0.11.1` by default.
-
-From a checkout of this repository:
+Use Node 24 or newer with elizaOS 2.x. Build the plugin from the
+Charter repository root.
 
 ```bash
 cd integrations/elizaos
-npm ci            # @elizaos/core 2.0.5 and the rest, for the build and the tests
-npm run build     # dist/index.js
+npm install
+npm run build
 ```
 
-Then add the plugin to the runtime, the way the agent's other plugins are added: import
-`dist/index.js` (the default export is the `Plugin`) and list it among the runtime's plugins
-(`new AgentRuntime({ character, plugins: [charterPlugin, ...] })`, or the character's plugin
-list in the elizaOS project). The plugin's own tests and `src/run.ts` do exactly that.
+```ts
+import { AgentRuntime, type Character } from "@elizaos/core";
+import charterPlugin from "./integrations/elizaos/dist/index.js";
+
+export const character: Character = {
+  name: "CharterAgent",
+  bio: ["Rents Charter homes within strict spend caps."],
+  settings: {
+    CHARTER_MAX_SPEND_PER_ACTION_USDC: 0.02,
+    CHARTER_MAX_SPEND_PER_DAY_USDC: 0.5,
+    CHARTER_SSH_PUBLIC_KEY_FILE: "/home/agent/.ssh/charter_home.pub",
+  },
+};
+
+export const runtime = new AgentRuntime({ character, plugins: [charterPlugin] });
+```
+
+This example assumes the host entry point sits at the Charter repository root.
+Adjust the relative import to match the entry point and keep your existing
+runtime plugins in the `plugins` array.
+
+The SSH key is the login for the rented home. Make one if needed
+(`ssh-keygen -t ed25519 -f ~/.ssh/charter_home`) and point the setting at
+the `.pub` file. The plugin refuses any other path without reading it;
+never point it at a private key.
 
 ## Fund the wallet
 
-`charter-mcp` holds its own Base wallet key and pays in USDC on Base. Ask it for the address
-(free):
+There is no account and no API key. charter-mcp holds its own Base wallet:
+on first run it makes a key at `~/.charter/mcp.key` (mode 600, never
+leaves the machine; `CHARTER_MCP_KEY_FILE` moves it). Ask for the address
+for free:
 
 ```bash
-npx -y charter-mcp@0.11.1 wallet
+npx -y charter-mcp@0.15.0 wallet
 ```
 
-Send USDC on Base to that address. No ETH is needed. Keep only what the agent may spend in
-that wallet: its key is a plain file on the machine (`~/.charter/mcp.key` unless
-`CHARTER_MCP_KEY_FILE` names another). Charter hosts are run by independent operators, and a
-home's operator can read its disk; send secrets to the home with `scp`, not through Charter.
+Send USDC on Base (chain id 8453) to that address; no ETH is needed. One
+hour costs the host's price (`usdcPerInterval` in the offers). Keep only
+what the rent needs in this wallet: the key is a plain file. Never commit
+the key.
 
-## The caps
+Until the wallet is funded the free action works and the paid ones answer
+with the reason.
 
-Read from the agent's settings (`runtime.getSetting`, so the character's settings or the
-environment), checked before anything that could pay, and handed to `charter-mcp` as its own
-`CHARTER_MAX_USDC_PER_HOUR` and `CHARTER_MAX_USDC_PER_DAY` so it checks them again when it
-signs:
+## Spend caps
 
-| Setting | Default | Meaning |
-| --- | --- | --- |
-| `CHARTER_MAX_USDC_PER_ACTION` | `0.02` | The most one paid action may cost: one interval for a rent, one for an extend. `0` turns the paid actions off. |
-| `CHARTER_MAX_USDC_PER_DAY` | `0.5` | The most every paid action together may cost in one UTC day, counting what `charter-mcp` has already spent today. |
-| `CHARTER_MCP_COMMAND` | `npx -y charter-mcp@0.11.1` | The command that runs `charter-mcp` over stdio. |
-| `CHARTER_MCP_KEY_FILE`, `CHARTER_MCP_SPEND_FILE`, `CHARTER_MCP_NO_NEW_KEY`, `CHARTER_DOOR_URL`, `CHARTER_BASE_RPC` | `charter-mcp`'s own | Passed to `charter-mcp` when set; nothing else from the agent's environment reaches it. |
+Both caps come from the agent's settings and both are required:
 
-A paid action refuses, and sends nothing that could pay, when the cheapest machine that can
-open the home costs more than the per-action cap, or when that price would take the day past
-the day cap. A value that is not a plain USDC amount refuses the same way (it never falls back
-to the default). An extend pays the lease's own open-time price, which only `charter-mcp`
-knows; it refuses before signing when that price is over the cap.
+| setting | meaning |
+| --- | --- |
+| `CHARTER_MAX_SPEND_PER_ACTION_USDC` | the most one paid action (rent, or one-hour extend) may cost |
+| `CHARTER_MAX_SPEND_PER_DAY_USDC` | the most one UTC day may cost, across restarts |
 
-The rent needs the operator's SSH **public** key lines (1 to 8; the contents of the `.pub`
-files). A private key pasted in their place is refused unread. The same keys open the same
-disk again later.
+The check runs inside the action handler, before any paid command: the
+plugin reads the offers (free), takes the cheapest one-hour home offer,
+compares its price and today's spend against the caps, and refuses when
+either would break. An unset or unreadable cap also refuses — a cap the
+operator did not set is not permission to spend. The caps are handed to
+charter-mcp as `CHARTER_MAX_USDC_PER_HOUR` / `CHARTER_MAX_USDC_PER_DAY`,
+so the server enforces them again at signing time with the exact price
+(an extend pays the lease's open-time price, which can differ from
+today's offers). For rent, the per-hour ceiling handed over is the
+checked cheapest price itself, so charter-mcp cannot sign a dearer offer
+than the one that was checked. Paid actions run one at a time in the
+plugin. If a paid command fails without proving nothing was paid, the
+result says the outcome is unknown and to check the lease and today's
+spend before retrying, rather than reporting a refusal.
 
-## Run
+Caps are per plugin process unless the spend book is shared: the daily
+cap is enforced against charter-mcp's spend book, so several agents or
+processes paying from one wallet must share that book (the same `HOME`,
+or the same `CHARTER_MCP_SPEND_FILE`) or each keeps its own daily total.
+A timed-out paid command is reported outcome-unknown for the same
+reason: the payment may still settle after the report, so check the
+lease and today's spend before paying again.
 
-In an agent that chats, the model picks the actions from their descriptions: "what does a
-Charter home cost?", "rent me one with this key", "extend it an hour". For a run on the record,
-`src/run.ts` is an elizaOS agent (`@elizaos/core`'s `AgentRuntime` with this plugin) that runs
-the three actions in that order without a model and prints the lease id and the Base
-transactions:
+## How to stop paying
 
-> This spends real USDC from the `charter-mcp` wallet.
+A home is paid one hour at a time and nothing renews itself. Stop calling
+`CHARTER_EXTEND_HOME` and the home runs to the time already paid, then
+closes. Its disk is kept 1 day, or 7 days once the home has paid 24 hours in
+all, and the same SSH keys open it again until then. To
+stop the agent spending at all, remove the caps from the settings (paid
+actions then refuse) or take the plugin out of the character. The door
+refunds nothing, so pay only for hours you will use.
 
-```bash
-node --import tsx src/run.ts --keys ~/.ssh/charter_home.pub
-```
-
-`--image charter-hermes` rents the image with Hermes Agent preinstalled; `--no-extend` stops
-after the rent. Two intervals cost 2 × the host's price.
-
-## Stop paying
-
-- Set `CHARTER_MAX_USDC_PER_ACTION` to `0` (or remove the plugin, or stop the agent): the
-  paid actions refuse from then on, before anything is sent.
-- A home stops at its `paidThrough` time when nobody extends it, then closes; its disk and
-  port are kept for 7 days and the same SSH keys open it again.
-- Stopping the agent cannot undo a payment that has already settled, and Charter refunds
-  nothing. If the agent stops while a paid action is in flight, read the lease and the wallet
-  (`npx -y charter-mcp@0.11.1 wallet`) before assuming nothing was charged.
-
-## Tests
+## Test against a fake door
 
 ```bash
 npm test
 ```
 
-No network beyond 127.0.0.1 and no payment. The tests run the plugin through the real
-`charter-mcp` (built from `mcp/` next door, with a throwaway key it makes itself in a
-temporary directory) against a fake door: one HTTP server on 127.0.0.1 that answers the five
-requests `charter-mcp` makes, with x402's own shape (a 402 naming the price, then a 200 once a
-signed payment header arrives). It verifies nothing and settles nothing, and records every
-request, so a test can show that a refusal came before any request that could pay. They fix
-the free read, the rent and the extend inside the caps (what was signed, to whom, and what
-came back), the per-action and per-day refusals, a cap of 0, a cap that is not an amount, a
-private key pasted as a key, a payment the door turns down, a lease that is over, and a
-`charter-mcp` that was not started with the agent's caps. One test puts the plugin in a real
-elizaOS runtime (`AgentRuntime` with an in-memory database): the runtime registers the plugin,
-starts its service, reads the caps from the character's settings, and runs the three actions.
-
-## License
-
-MIT. See [`../LICENSE`](../LICENSE).
+The tests inject a fake charter-mcp runner with canned answers, so they
+run with no network, no wallet, and no payment. They pin that a missing
+cap, a price over the per-action cap, and a daily cap that would break
+all refuse with only the free offers read (or no command at all) before
+them, and that rent and extend each pay exactly one hour within the caps.

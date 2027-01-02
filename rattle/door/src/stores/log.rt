@@ -1,0 +1,452 @@
+//! A file with a record on each line, as `GrantStore`, `AllowanceStore` and `BountyStore` have. Every change of a record adds the whole of it on a line of its own, and the last line of a record counts, in
+//! the place that the first one had. A line that is not JSON, or has no id, is passed over: a torn one is the usual reason. That is TypeScript's rule. **A line that has an id and whose other members are not what they have
+//! to be stops the start**, unless a later line of the same record is good: to pass it over would put the record back to what it was before.
+//!
+//! `with` and `change` are those of ledger.rt. All records that one change touches are added in one write, each once. If it fails, what it left is cut out again.
+//!
+//! The file of a store with `is_shared` has a second writer, a command of the operator that adds a line. It is read again before each use if it is another since. What a failed write left there is written over
+//! with spaces and not cut, so that no line of the other writer can go with it (`store::blank`).
+
+use std::collections::BTreeMap;
+use std::io::{self, ErrorKind};
+use std::sync::Mutex;
+
+use crate::base::json::{self, Json};
+use crate::base::members::{Members, whole_pairs};
+use crate::base::store::{self, Span};
+use crate::base::whole::{Unsaved, cannot};
+use crate::ledger::{ALERT, Stamp, make_folder, path_of, shown, wrong};
+
+/// Over this a file that has at least twice what its records need is written anew, with a line for each: 16 MiB. While the records need more than this, no new one is taken (`is_full`). `store` reads none over 64 MiB.
+const LONG: usize = 16777216;
+
+pub trait Entry {
+    /// `Err` is the name of the member that is not what it has to be.
+    fn read(v: Json) -> Result<Self, String>;
+
+    /// None if a number is over 2^53 - 1.
+    fn json(&self) -> Option<Json>;
+
+    fn id(&self) -> &str;
+}
+
+/// Which file, and what is its own.
+#[derive(Clone, Copy)]
+pub struct Kind {
+    pub file: &'static str,
+    /// The member that names a record.
+    pub id: &'static str,
+    pub is_shared: bool,
+}
+
+/// The records, in the order in which they came. The fields are private, so that nothing can change but by a method that notes what was there (`undo`).
+#[derive(Drop)]
+pub struct Contents<T> {
+    items: Vec<T>,
+    places: BTreeMap<String, usize>,
+    /// The bytes of the line that each record needs, by its place, as they are on the disk, and all of them together.
+    sizes: Vec<usize>,
+    bytes: usize,
+    /// The place of each record that the change touched, and what was there, the last one last.
+    undo: Vec<(usize, Option<T>)>,
+}
+
+impl<T: Entry + Clone + Drop> Contents<T> {
+    pub fn all(&self) -> &[T] {
+        self.items.as_slice()
+    }
+
+    pub fn get(&self, id: &str) -> Option<&T> {
+        let &at = self.places.get(id)?;
+        self.items.get(at)
+    }
+
+    /// What the records need in the file, one line each. A change that is being made does not count yet.
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// The records need more than 16 MiB. It is for new ones only: every change to one on record is still taken.
+    pub fn is_full(&self) -> bool {
+        self.bytes > LONG
+    }
+
+    /// Notes how long the line of a record is now.
+    fn measure(&mut self, at: usize, length: usize) {
+        let old = match self.sizes.get_mut(at) {
+            Some(it) => std::mem::replace(it, length),
+            None => {
+                self.sizes.push(length);
+                0
+            }
+        };
+        self.bytes = self.bytes.saturating_sub(old).saturating_add(length);
+    }
+
+    /// The record, to change it, noted for the undoing. Only the stores call this.
+    pub fn edit(&mut self, id: &str) -> Option<&mut T> {
+        let &at = self.places.get(id)?;
+        let it = self.items.get_mut(at)?;
+        self.undo.push((at, Some(it.clone())));
+        Some(it)
+    }
+
+    /// Puts it at the end, or in the place of the one with its id.
+    pub fn put(&mut self, new: T) {
+        if let Some(it) = self.edit(new.id()) {
+            *it = new;
+            return;
+        }
+        let at = self.items.len();
+        let _ = self.places.insert(new.id().to_string(), at);
+        self.items.push(new);
+        self.undo.push((at, None));
+    }
+
+    fn put_back(&mut self) {
+        while let Some((at, before)) = self.undo.pop() {
+            match before {
+                Some(old) => {
+                    if let Some(it) = self.items.get_mut(at) {
+                        *it = old;
+                    }
+                }
+                None => {
+                    if let Some(it) = self.items.pop() {
+                        let _ = self.places.remove(it.id());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Drop)]
+pub struct Log<T> {
+    held: Mutex<Held<T>>,
+}
+
+#[derive(Drop)]
+struct Held<T> {
+    contents: Contents<T>,
+    kind: Kind,
+    path: String,
+    /// The bytes that were read or written last.
+    length: usize,
+    /// Which writing of the file is in memory. None if it is to be read again.
+    seen: Option<Stamp>,
+    /// What a failed write may have left in the file, that could not be cut.
+    left: Option<(Span, Vec<u8>)>,
+    /// The next length at which it is looked whether the file is to be written anew.
+    long: usize,
+}
+
+impl<T: Entry + Clone + Drop> Log<T> {
+    /// Reads the file. One that is not there is empty. A torn last line is ended.
+    #[unconfined]
+    pub fn open(data_dir: &str, kind: Kind) -> Result<Log<T>, String> {
+        make_folder(data_dir)?;
+        let path = path_of(data_dir, kind.file);
+        // It ends the torn line, and syncs what a stopped process wrote.
+        if store::records(path.as_str()).is_err() {
+            return Err(cannot(kind.file, "reading it failed"));
+        }
+        let seen = Stamp::of(path.as_str());
+        let (contents, length, _) = read(path.as_str(), &kind)?;
+        Ok(Log { held: Mutex::new(Held { contents, kind, path, length, seen, left: None, long: LONG }) })
+    }
+
+    /// The bytes of the file if they are over 8 MiB, which the operator is to be told. Nothing is refused for it.
+    pub fn alert_length(&self) -> Option<usize> {
+        let length = self.held.lock().length;
+        if length > ALERT { Some(length) } else { None }
+    }
+
+    /// What the function makes of the records. An error only if the file is shared, is another since, and can't be read: then it is not known what the operator said.
+    #[unconfined]
+    pub fn with<R: Drop, F: FnOnce(&Contents<T>) -> R + Unconditional + Drop>(&self, f: F) -> io::Result<R> {
+        let mut held = self.held.lock();
+        held.look_again()?;
+        Ok(f(&held.contents))
+    }
+
+    /// Lets the function change the records, writes them, and gives what it gave. After an `Err` nothing is changed: `Declined` is that of the function, and `Unwritten` that of the disk.
+    #[unconfined]
+    pub fn change<R: Drop, E: Drop, F: FnOnce(&mut Contents<T>) -> Result<R, E> + Unconditional + Drop>(&self, f: F) -> Result<R, Unsaved<E>> {
+        let mut held = self.held.lock();
+        if let Err(error) = held.look_again() {
+            return Err(Unsaved::Unwritten(error));
+        }
+        let given = match f(&mut held.contents) {
+            Ok(it) => it,
+            Err(refusal) => {
+                held.contents.put_back();
+                return Err(Unsaved::Declined(refusal));
+            }
+        };
+        match held.write() {
+            Ok(()) => {
+                held.contents.undo = Vec::new();
+                held.shorten();
+                Ok(given)
+            }
+            Err(error) => {
+                held.contents.put_back();
+                Err(Unsaved::Unwritten(error))
+            }
+        }
+    }
+
+    /// The same, but that the file is written anew, with one line for each record, so that what was taken out of one is gone from the disk. Nothing is written if nothing changed. Not for a shared file, where it could
+    /// take a line of the other writer away.
+    #[unconfined]
+    pub fn change_whole<F: FnOnce(&mut Contents<T>) + Unconditional + Drop>(&self, f: F) -> io::Result<()> {
+        let mut held = self.held.lock();
+        held.look_again()?;
+        f(&mut held.contents);
+        if held.contents.undo.len() == 0 {
+            return Ok(());
+        }
+        let done = held.write_whole();
+        if done.is_ok() {
+            held.contents.undo = Vec::new();
+        } else {
+            held.contents.put_back();
+        }
+        done
+    }
+}
+
+impl<T: Entry + Clone + Drop> Held<T> {
+    /// Takes out what a failed write left, and reads the file again if it is to be. For a file with one writer an error changes nothing, and memory has it all.
+    #[unconfined]
+    fn look_again(&mut self) -> io::Result<()> {
+        if let Some((span, text)) = &self.left {
+            match self.take_out(*span, text.as_slice()) {
+                Ok(()) => {
+                    self.left = None;
+                    if self.kind.is_shared {
+                        self.seen = None;
+                    }
+                }
+                // Somebody has written after it, so it stays, and what the file says counts.
+                Err(error) if error.kind() == ErrorKind::InvalidInput => {
+                    self.left = None;
+                    self.seen = None;
+                }
+                Err(error) => return if self.kind.is_shared { Err(error) } else { Ok(()) },
+            }
+        }
+        let Some(now) = Stamp::of(self.path.as_str()) else { return Ok(()); };
+        if now.is(&self.seen) || (self.seen.is_some() && !self.kind.is_shared) {
+            return Ok(());
+        }
+        // A torn last line may be one that the command is writing, so it is not ended here: `add_lines` does that before the next one.
+        match read(self.path.as_str(), &self.kind) {
+            Ok((contents, length, _)) => {
+                self.contents = contents;
+                self.length = length;
+                self.seen = Some(now);
+                Ok(())
+            }
+            Err(_) if !self.kind.is_shared => Ok(()),
+            Err(_) => Err(io::Error::from(ErrorKind::InvalidData)),
+        }
+    }
+
+    /// Takes out what a failed write left of these lines.
+    #[unconfined]
+    fn take_out(&self, span: Span, text: &[u8]) -> io::Result<()> {
+        if !self.kind.is_shared {
+            return store::cut(self.path.as_str(), span);
+        }
+        // How the command begins a line. In a record it can't be: there a quote is escaped, or it begins the record.
+        let mut start = b"{\"".to_vec();
+        start.extend_from_slice(self.kind.id.as_bytes());
+        start.extend_from_slice(b"\":\"");
+        store::blank(self.path.as_str(), span, text, start.as_slice())
+    }
+
+    /// Adds the records that the change touched.
+    #[unconfined]
+    fn write(&mut self) -> io::Result<()> {
+        if self.contents.undo.len() == 0 {
+            return Ok(());
+        }
+        if self.left.is_some() {
+            return Err(io::Error::from(ErrorKind::Other));
+        }
+        let mut text: Vec<u8> = Vec::new();
+        let mut done: BTreeMap<usize, usize> = BTreeMap::new();
+        for (at, _) in self.contents.undo.as_slice() {
+            if !done.contains_key(at) {
+                if let Some(it) = self.contents.items.get(*at) {
+                    let length = add_line(it, &mut text)?;
+                    let _ = done.insert(*at, length);
+                }
+            }
+        }
+        match store::add_lines(self.path.as_str(), text.as_slice()) {
+            Ok(span) => {
+                // By their places, so that those of new records come one after another.
+                for (at, length) in done.iter() {
+                    self.contents.measure(*at, *length);
+                }
+                // If the file was longer than what is in memory, or is by now, the operator has added a line since.
+                let now = Stamp::of(self.path.as_str());
+                let is_alone = span.from == self.length && now.map(|it| it.length() == span.to as u64).unwrap_or(false);
+                self.seen = if is_alone || !self.kind.is_shared { now } else { None };
+                self.length = span.to;
+                Ok(())
+            }
+            Err((error, span)) => {
+                if let Some(span) = span {
+                    if self.take_out(span, text.as_slice()).is_err() {
+                        self.left = Some((span, text));
+                    }
+                }
+                self.seen = if self.kind.is_shared { None } else { self.seen };
+                Err(error)
+            }
+        }
+    }
+
+    #[unconfined]
+    fn write_whole(&mut self) -> io::Result<()> {
+        let mut text: Vec<u8> = Vec::new();
+        let mut sizes: Vec<usize> = Vec::new();
+        for it in self.contents.items.as_slice() {
+            sizes.push(add_line(it, &mut text)?);
+        }
+        store::replace(self.path.as_str(), text.as_slice())?;
+        self.contents.sizes = sizes;
+        self.contents.bytes = text.len();
+        self.length = text.len();
+        self.left = None;
+        self.seen = Stamp::of(self.path.as_str());
+        Ok(())
+    }
+
+    /// Writes a long file anew. If that fails it has only more lines than need be.
+    #[unconfined]
+    fn shorten(&mut self) {
+        if self.kind.is_shared || self.length < self.long {
+            return;
+        }
+        if self.contents.bytes <= self.length / 2 && self.write_whole().is_ok() {
+            self.long = LONG;
+        } else {
+            self.long = self.length.saturating_add(LONG / 4);
+        }
+    }
+}
+
+/// Gives how long the line is. A number over 2^53 - 1 is the error `InvalidInput`.
+fn add_line<T: Entry>(it: &T, out: &mut Vec<u8>) -> io::Result<usize> {
+    let Some(v) = it.json() else { return Err(io::Error::from(ErrorKind::InvalidInput)); };
+    let before = out.len();
+    json::write(&v, out);
+    out.push(b'\n');
+    Ok(out.len().saturating_sub(before))
+}
+
+/// The records of the file, its length, and the numbers of the first lines that were passed over. It writes nothing.
+#[unconfined]
+fn read<T: Entry + Clone + Drop>(path: &str, kind: &Kind) -> Result<(Contents<T>, usize, Vec<usize>), String> {
+    let bytes = match store::load_bytes(path) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => Vec::new(),
+        Err(_) => return Err(cannot(kind.file, "reading it failed")),
+    };
+    // Each record with the number of its last line.
+    let mut last: Vec<(usize, Json)> = Vec::new();
+    let mut places: BTreeMap<String, usize> = BTreeMap::new();
+    let mut passed: Vec<usize> = Vec::new();
+    let mut number: usize = 0;
+    for line in bytes.as_slice().split(|&byte| byte == b'\n') {
+        number = number.saturating_add(1);
+        if line.trim_ascii().len() == 0 {
+            continue;
+        }
+        let found = match json::read(whole_pairs(line).as_slice()) {
+            Ok(v) => match id_in(&v, kind.id) {
+                Some(id) => Some((id, v)),
+                None => None,
+            },
+            Err(_) => None,
+        };
+        let Some((id, v)) = found else {
+            passed.push(number);
+            continue;
+        };
+        let place = places.get(id.as_str()).copied();
+        match place {
+            Some(at) => {
+                if let Some(it) = last.get_mut(at) {
+                    *it = (number, v);
+                }
+            }
+            None => {
+                let _ = places.insert(id, last.len());
+                last.push((number, v));
+            }
+        }
+    }
+    let mut items: Vec<T> = Vec::new();
+    for (number, v) in last {
+        match T::read(v) {
+            Ok(it) => items.push(it),
+            Err(member) => return Err(cannot(kind.file, wrong("line", number, member.as_str()).as_str())),
+        }
+    }
+    let mut contents = Contents { items: Vec::new(), places, sizes: Vec::new(), bytes: 0, undo: Vec::new() };
+    let mut at: usize = 0;
+    for it in items.as_slice() {
+        let mut line: Vec<u8> = Vec::new();
+        // Each number was read from this file, so it can be written.
+        contents.measure(at, add_line(it, &mut line).unwrap_or(0));
+        at = at.saturating_add(1);
+    }
+    contents.items = items;
+    Ok((contents, bytes.len(), passed))
+}
+
+/// The id of a line: of two members with its name the last, as in JavaScript.
+fn id_in(v: &Json, wanted: &str) -> Option<String> {
+    let Json::Obj(members) = v else { return None; };
+    let mut found = None;
+    for (name, it) in members.as_slice() {
+        if name.as_str() == wanted {
+            found = match it {
+                Json::Str(id) => Some(id.clone()),
+                _ => None,
+            };
+        }
+    }
+    found
+}
+
+/// What `charter-door look` says of such a file: how many records, what `count` finds in them, and the numbers of the first lines that are passed over.
+#[unconfined]
+pub fn look<T: Entry + Clone + Drop, F: Fn(&[T]) -> Members + Unconditional + Drop>(data_dir: &str, kind: Kind, count: F) -> Result<Option<Members>, String> {
+    let path = path_of(data_dir, kind.file);
+    match store::load_bytes(path.as_str()) {
+        Ok(None) => return Ok(None),
+        _ => {}
+    }
+    let (contents, _, passed): (Contents<T>, usize, Vec<usize>) = read(path.as_str(), &kind)?;
+    let mut out = shown(&[("records", contents.items.len() as u64)]);
+    for it in count(contents.items.as_slice()) {
+        out.push(it);
+    }
+    if passed.len() > 0 {
+        let mut numbers: Vec<Json> = Vec::new();
+        for number in passed {
+            if numbers.len() < 20 {
+                numbers.push(Json::Str(number.to_string()));
+            }
+        }
+        out.push(("passedOver".to_string(), Json::Arr(numbers)));
+    }
+    Ok(Some(out))
+}

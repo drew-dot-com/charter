@@ -1,0 +1,488 @@
+//! One request to the door: its place, its body, its handler (routes.rt), its answer and its line in the log. serving.rt has the connection, and answers for the pages itself.
+//!
+//! The order is that of the other door: what is said to browsers of other origins, then whether the body is JSON (bodies.rt), and only then which route it is. No contract speaks of any of this: src/rattle-door/bodies.test.ts tests it.
+
+use std::net::{SocketAddr, TcpStream};
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use crate::base::http::body::{Length, length_of};
+use crate::base::http::head::{Request, is_called};
+use crate::base::http::relay::{self, Waits};
+use crate::base::http::server::{self, says};
+use crate::base::http::wide::Values;
+use crate::base::json::Json;
+use crate::bodies::{self, Cut, LARGE, Refusal, SMALL};
+use crate::door::Door;
+use crate::files::is_route;
+use crate::pages::{self, Answer, Body, is_fresh, is_under_v1};
+use crate::reqlog::{self, now};
+use crate::routes::{Asked, KEPT, Kind, look, path_of};
+use crate::seats::for_hosts;
+use crate::serving::{Limits, Site, head_of, request_of};
+use crate::sha1::tag;
+
+/// How many requests of each kind are answered at once. Together they are fewer than the connections, so there is room to read the head of one more and to tell it so.
+const PAGES: usize = 64;
+const OWN: usize = 16;
+/// Of the free ones so many are left when all wait for hosts that may (seats.rt). With those it is 64.
+const FREE_OF_HOSTS: usize = 8;
+const TOOLS: usize = 16;
+const LISTS: usize = 4;
+const PAID: usize = 32;
+
+/// For what is sent by the thread that accepts.
+const AT_ONCE_MS: u64 = 10;
+
+#[derive(Drop)]
+pub struct Api {
+    pub door: Door,
+    /// The website, and the log.
+    pub site: Arc<Site>,
+    pages: Pool,
+    own: Pool,
+    free: Pool,
+    tools: Pool,
+    lists: Pool,
+    paid: Pool,
+    /// Requests whose head came and whose answer is not all sent.
+    busy: Arc<AtomicUsize>,
+    /// The door ends: a connection closes after its answer.
+    stopping: AtomicBool,
+    /// For a whole body.
+    body_ms: u64,
+}
+
+impl Api {
+    /// None if there is no memory.
+    pub fn new(door: Door, site: Arc<Site>, body_ms: u64) -> Option<Api> {
+        Some(Api {
+            door,
+            site,
+            pages: Pool::new(PAGES, SMALL)?,
+            own: Pool::new(OWN, SMALL)?,
+            free: Pool::new(for_hosts().saturating_add(FREE_OF_HOSTS), SMALL)?,
+            tools: Pool::new(TOOLS, SMALL)?,
+            lists: Pool::new(LISTS, SMALL)?,
+            paid: Pool::new(PAID, LARGE)?,
+            busy: Arc::new(AtomicUsize::new(0)),
+            stopping: AtomicBool::new(false),
+            body_ms,
+        })
+    }
+
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.busy.load(Ordering::SeqCst) > 0
+    }
+
+    /// Notes that a request is being answered, until what it gives is dropped.
+    pub fn begin(&self) -> Busy {
+        self.busy.fetch_add(1, Ordering::SeqCst);
+        Busy(self.busy.clone())
+    }
+
+    fn pool(&self, kind: Kind) -> &Pool {
+        match kind {
+            Kind::Page => &self.pages,
+            Kind::Own => &self.own,
+            Kind::Free => &self.free,
+            Kind::Tools => &self.tools,
+            Kind::List => &self.lists,
+            Kind::Paid => &self.paid,
+        }
+    }
+}
+
+pub struct Busy(Arc<AtomicUsize>);
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+// ---- Places
+
+/// The places of one kind. Each is the memory for a body, made at the start and used again and again, so that no number of requests makes it more (`Buffers` in serving.rt says why).
+#[derive(Drop)]
+struct Pool(Arc<Mutex<Vec<Vec<u8>>>>);
+
+pub struct Place {
+    pool: Arc<Mutex<Vec<Vec<u8>>>>,
+    body: Vec<u8>,
+}
+
+impl Pool {
+    fn new(places: usize, bytes: usize) -> Option<Pool> {
+        let mut all: Vec<Vec<u8>> = Vec::new();
+        all.try_reserve_exact(places).ok()?;
+        for _ in 0..places {
+            let mut one: Vec<u8> = Vec::new();
+            one.try_reserve_exact(bytes).ok()?;
+            all.push(one);
+        }
+        Some(Pool(Arc::new(Mutex::new(all))))
+    }
+
+    /// None if all are taken.
+    fn take(&self) -> Option<Place> {
+        let body = self.0.lock().pop()?;
+        Some(Place { pool: self.0.clone(), body })
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut body = std::mem::replace(&mut self.body, Vec::new());
+        body.clear();
+        self.pool.lock().push(body);
+    }
+}
+
+// ---- One request
+
+/// What became of a request.
+pub enum Turn {
+    /// It is one for a page, and nothing was sent. The place is for as long as that takes.
+    Page(Place),
+    /// It was answered. The connection goes on, or closes.
+    Next,
+    Last,
+    /// Its client left before it said all.
+    Gone,
+    /// Its client did not take the answer.
+    Stuck,
+}
+
+/// Of a connection, what one request needs.
+#[derive(Clone, Copy)]
+pub struct With<'a> {
+    pub site: &'a Site,
+    pub stream: &'a TcpStream,
+    pub peer: SocketAddr,
+    pub limits: Limits,
+    /// As `Connection` in serving.rt has it.
+    pub reading: &'a Mutex<()>,
+}
+
+/// What is kept of a head once it was taken apart.
+#[derive(Drop)]
+struct Head {
+    /// With the headers of `KEPT`.
+    request: Request,
+    /// With what the log needs.
+    noted: Request,
+    client: String,
+    length: Length,
+    has_body: bool,
+    kind: Kind,
+    most: usize,
+    /// What is wrong with it.
+    refusal: Option<Refusal>,
+    is_page: bool,
+    is_options: bool,
+    /// It waits to be asked for its body.
+    waits: bool,
+    closes: bool,
+}
+
+/// Takes the first `end` bytes of `came` for the head of a request, and answers it, unless it is for a page. Then `came` is as it was.
+#[unconfined]
+pub fn turn(api: &Arc<Api>, with: With, came: &mut Vec<u8>, spare: &mut Vec<u8>, end: usize, is_last: bool) -> Turn {
+    let held = with.reading.lock();
+    let head = head(with, came.as_slice(), end);
+    std::alloc::release_kept();
+    drop(held);
+    // serving.rt refuses one that can't be read.
+    let Some(mut head) = head else { return no_place_needed(api); };
+    let started = now();
+    // The caller has noted that this request is there (`begin`), and the door notes that it ends before it looks whether any is. So either it waits for this one, or this one sees that it ends.
+    if api.is_stopping() {
+        return answer(with, &head, started, Answer::error(503, "retry_later"), true);
+    }
+    let place = api.pool(head.kind).take();
+    if head.is_page {
+        if let Some(place) = place {
+            return Turn::Page(place);
+        }
+        return answer(with, &head, started, Answer::error(503, "capacity"), true);
+    }
+    bodies::drop_first(came, spare, end);
+    let mut closes = head.closes || is_last || api.is_stopping();
+    if head.is_options {
+        return answer(with, &head, started, options(), closes || head.has_body);
+    }
+    let Some(mut place) = place else { return answer(with, &head, started, Answer::error(503, "capacity"), closes || head.has_body); };
+    if let Some(it) = head.refusal {
+        return answer(with, &head, started, Answer::error(it.status, it.word), closes || head.has_body);
+    }
+    if head.waits && came.len() == 0 && !relay::put(with.stream, b"HTTP/1.1 100 Continue\r\n\r\n", api.body_ms) {
+        return Turn::Gone;
+    }
+    match bodies::take(with.stream, came, spare, head.length, head.most, api.body_ms, &mut place.body) {
+        Ok(()) => {}
+        Err(Cut::Gone) => return Turn::Gone,
+        Err(Cut::Refused(it)) => return answer(with, &head, started, Answer::error(it.status, it.word), true),
+    }
+    let (body, halved) = if matches!(head.length, Length::None) {
+        (None, Vec::new())
+    } else {
+        // One at a time, since it takes more than it leaves.
+        let held = with.reading.lock();
+        let read = bodies::read(place.body.as_slice());
+        std::alloc::release_kept();
+        drop(held);
+        match read {
+            Ok((it, halved)) => (Some(it), halved),
+            Err(it) => return answer(with, &head, started, Answer::error(it.status, it.word), closes),
+        }
+    };
+    let request = std::mem::replace(&mut head.request, Request { method: String::new(), target: String::new(), headers: Vec::new(), is_old: false });
+    let client = std::mem::replace(&mut head.client, String::new());
+    let mut asked = Asked::new(request, body, client, now().unwrap_or(0));
+    asked.halved = halved;
+    asked.api = Some(api.clone());
+    asked.stream = with.stream.try_clone().ok();
+    let given = given(api, with.site, &asked);
+    let Asked { request, client, room, body, stream, .. } = asked;
+    // The client may take long to read, and this has been answered.
+    drop(body);
+    drop(stream);
+    std::alloc::release_kept();
+    head.request = request;
+    head.client = client;
+    // It may have taken long.
+    closes = closes || api.is_stopping();
+    let mut waits = with.limits.waits();
+    if room.lock().is_some() {
+        // This memory is one that all share.
+        waits.all_ms = waits.taken_ms;
+    }
+    let turn = answer_by(with, &head, started, given, closes, waits);
+    drop(room);
+    drop(place);
+    std::alloc::release_kept();
+    turn
+}
+
+/// For a head that serving.rt is to refuse. It takes no place of its own when none is free.
+fn no_place_needed(api: &Api) -> Turn {
+    match api.pages.take() {
+        Some(place) => Turn::Page(place),
+        None => Turn::Gone,
+    }
+}
+
+/// It does no I/O: `look` calls no handler without a door.
+#[unconfined]
+fn head(with: With, came: &[u8], end: usize) -> Option<Head> {
+    let (request, values) = request_of(came.split_at_checked(end)?.0)?;
+    let length = length_of(request.headers.as_slice(), usize::MAX).ok()?;
+    let noted = reqlog::part_of(&request, &values);
+    let client = match reqlog::address_of(&noted, with.site.trust) {
+        Some(it) => it.to_string(),
+        None => with.peer.ip().to_string(),
+    };
+    let path = path_of(request.target.as_str());
+    let has_body = !matches!(length, Length::None | Length::Fixed(0));
+    let (kind, most, is_route) = match look(request.method.as_str(), path, None) {
+        Some(it) => (it.kind, it.most, true),
+        None => (Kind::Page, SMALL, false),
+    };
+    let is_options = request.method.as_str() == "OPTIONS" && is_under_v1(path) && !is_leases(path);
+    let expects = says(request.headers.as_slice(), b"expect", b"100-continue");
+    let refusal = if !request.is_old && !expects && has(&request, b"expect") {
+        Some(Refusal { status: 417, word: "expectation_failed" })
+    } else {
+        bodies::judge(&request, path, length, most).err()
+    };
+    let is_get = matches!(request.method.as_str(), "GET" | "HEAD");
+    let closes = request.is_old || says(request.headers.as_slice(), b"connection", b"close");
+    Some(Head {
+        noted,
+        client,
+        length,
+        has_body,
+        kind,
+        most,
+        is_page: !is_route && is_get && !has_body && refusal.is_none() && !is_under_leases(path),
+        refusal,
+        is_options,
+        waits: expects && !request.is_old && has_body,
+        closes,
+        request: kept(&request, &values),
+    })
+}
+
+fn has(request: &Request, name: &[u8]) -> bool {
+    for (one, _) in &request.headers {
+        if is_called(one.as_bytes(), name) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The request with the headers that a handler may see. One that comes more than once is one with commas, as Node has it, and of `If-Modified-Since` the first, as there. `Content-Type`, `Authorization` and `Host` come once by now.
+fn kept(request: &Request, values: &Values) -> Request {
+    let mut headers: Vec<(String, String)> = Vec::new();
+    for name in KEPT {
+        if let Some(value) = reqlog::value(request, values, name, name != "if-modified-since") {
+            headers.push((name.to_string(), value));
+        }
+    }
+    Request { method: request.method.clone(), target: request.target.clone(), headers, is_old: request.is_old }
+}
+
+/// The door answers this one only to its own page (src/door/server.ts).
+fn is_leases(path: &str) -> bool {
+    is_route(path, "/v1/leases")
+}
+
+/// Each `GET` there counts for its client, also one of nothing.
+fn is_under_leases(path: &str) -> bool {
+    const LEASES: &str = "/v1/leases";
+    match path.split_at_checked(LEASES.len()) {
+        Some((first, rest)) => first.eq_ignore_ascii_case(LEASES) && (rest.len() == 0 || rest.starts_with('/')),
+        None => false,
+    }
+}
+
+/// What a browser of another origin asks before it asks.
+fn options() -> Answer<'static> {
+    let mut headers: Vec<(String, String)> = Vec::new();
+    pages::add(&mut headers, "Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    pages::add(&mut headers, "Access-Control-Allow-Headers", "Content-Type, PAYMENT-SIGNATURE, X-PAYMENT");
+    pages::add(&mut headers, "Access-Control-Max-Age", "600");
+    Answer { status: 204, headers, body: Body::Own(Vec::new()) }
+}
+
+/// The answer of the route, or of the website if there is none.
+#[unconfined]
+fn given<'a>(api: &'a Api, site: &'a Site, asked: &Asked) -> Answer<'a> {
+    let target = asked.request.target.as_str();
+    let path = path_of(target);
+    if asked.request.method.as_str() == "GET" && is_under_leases(path) && !api.door.limits.gets.allows(asked.client.as_str(), asked.now) {
+        return Answer::error(429, "rate_limited");
+    }
+    match look(asked.request.method.as_str(), path, Some((&api.door, asked))) {
+        Some(it) => {
+            let server::Answer { status, headers, body } = it.answer.unwrap_or_else(|| server::Answer::error(500, "internal"));
+            Answer { status, headers, body: Body::Own(body) }
+        }
+        None => pages::chosen(&site.files, site.rattle_page, &asked.request, path, target.split_once('?').map(|(_, it)| it)),
+    }
+}
+
+/// The answer to a request that the door makes of itself for a tool of `/mcp`, with a line in the log. The other door makes it over a connection to itself, so its client is the one that it names if the door believes that, and else this machine.
+#[unconfined]
+pub fn inner(api: &Api, request: Request, body: Option<Json>, halved: Vec<String>) -> server::Answer {
+    let started = now();
+    let client = match reqlog::address_of(&request, api.site.trust) {
+        Some(it) => it.to_string(),
+        None => "127.0.0.1".to_string(),
+    };
+    let mut asked = Asked::new(request, body, client, started.unwrap_or(0));
+    asked.halved = halved;
+    let path = asked.request.target.as_str();
+    let answer = if asked.request.method.as_str() == "GET" && is_under_leases(path) && !api.door.limits.gets.allows(asked.client.as_str(), asked.now) {
+        server::Answer::error(429, "rate_limited")
+    } else {
+        look(asked.request.method.as_str(), path, Some((&api.door, &asked))).and_then(|it| it.answer).unwrap_or_else(|| server::Answer::error(404, "not_found"))
+    };
+    if let (Some(started), Some(ended)) = (started, now()) {
+        api.site.note(&asked.request, answer.status, started, ended, asked.client.as_str());
+    }
+    answer
+}
+
+/// Sends an answer with what each has, and logs it.
+#[unconfined]
+fn answer(with: With, head: &Head, started: Option<u64>, given: Answer, closes: bool) -> Turn {
+    answer_by(with, head, started, given, closes, with.limits.waits())
+}
+
+/// The same, with other limits on how slow the client may be.
+#[unconfined]
+fn answer_by(with: With, head: &Head, started: Option<u64>, given: Answer, closes: bool, waits: Waits) -> Turn {
+    let given = finished(&head.request, &head.noted, given);
+    let is_head = head.noted.method.as_str() == "HEAD";
+    let mut status = given.status;
+    let whole = match head_of(&given, closes) {
+        Some(it) => it,
+        None => {
+            status = 500;
+            let other = Answer::error(500, "internal");
+            let mut out = head_of(&other, closes).unwrap_or(Vec::new());
+            if !is_head {
+                out.extend_from_slice(other.body.bytes());
+            }
+            out
+        }
+    };
+    let body: &[u8] = if is_head || status != given.status { &[] } else { given.body.bytes() };
+    if !relay::give(with.stream, whole.as_slice(), body, waits, &|| true) {
+        return Turn::Stuck;
+    }
+    if let (Some(started), Some(ended)) = (started, now()) {
+        with.site.note(&head.noted, status, started, ended, head.client.as_str());
+    }
+    if closes { Turn::Last } else { Turn::Next }
+}
+
+/// With the headers for other origins, the tag that Express gives each answer that has a body, and a 304 in place of what the client has already.
+fn finished<'a>(request: &Request, noted: &Request, given: Answer<'a>) -> Answer<'a> {
+    let mut it = given;
+    let path = path_of(noted.target.as_str());
+    if is_under_v1(path) && !is_leases(path) {
+        pages::add(&mut it.headers, "Access-Control-Allow-Origin", "*");
+        pages::add(&mut it.headers, "Access-Control-Expose-Headers", "PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-RESPONSE");
+    }
+    if it.body.bytes().len() == 0 || it.status == 204 || (it.status >= 300 && it.status < 400) || has_header(&it, "etag") || is_plain(&it) {
+        return it;
+    }
+    let etag = tag(it.body.bytes());
+    pages::add(&mut it.headers, "ETag", etag.as_str());
+    if it.status == 200 && matches!(noted.method.as_str(), "GET" | "HEAD") && is_fresh(request, etag.as_str(), None) {
+        let mut left: Vec<(String, String)> = Vec::new();
+        for (name, value) in it.headers {
+            if !is_called(name.as_bytes(), b"content-type") {
+                left.push((name, value));
+            }
+        }
+        return Answer { status: 304, headers: left, body: Body::Own(Vec::new()) };
+    }
+    it
+}
+
+/// Whether it is one that Express did not write there (routes/mcp.rt).
+fn is_plain(it: &Answer) -> bool {
+    it.headers.iter().any(|(name, value)| is_called(name.as_bytes(), b"content-type") && value.as_str() == "application/json")
+}
+
+fn has_header(it: &Answer, wanted: &str) -> bool {
+    for (name, _) in &it.headers {
+        if is_called(name.as_bytes(), wanted.as_bytes()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Tells a client for whose connection there is no place, without waiting for it.
+#[unconfined]
+pub fn refuse(stream: &TcpStream) {
+    let it = Answer::error(503, "capacity");
+    if let Some(mut bytes) = head_of(&it, true) {
+        bytes.extend_from_slice(it.body.bytes());
+        let _ = relay::put(stream, bytes.as_slice(), AT_ONCE_MS);
+    }
+}

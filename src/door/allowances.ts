@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { homeIdOf, normalizeSshKeys } from '../jobs.js';
 
@@ -67,6 +67,8 @@ export class BadMove extends Error {
 
 /** An allowance nobody approved expires this long after it was made. */
 export const EXPIRE_MS = 7 * 86_400_000;
+/** New allowances wait while the records need more than this. */
+export const ALLOWANCES_MAX_BYTES = 16 * 1024 * 1024;
 export const PERIOD_SECONDS = 2_592_000;
 /** Paid hours at which a grant's owner view offers the keep-home link: 720 grant hours minus the last 48. */
 export const KEEP_HOME_FROM_HOURS = 672;
@@ -163,10 +165,16 @@ export function permissionKey(account: string, salt: string): string {
   return `${account.toLowerCase()}:${n}`;
 }
 
+/** What a record needs in its file: its line, as it is now. */
+const lineBytes = (r: Allowance): number => Buffer.byteLength(JSON.stringify(r)) + 1;
+
 export class AllowanceStore {
   private readonly items = new Map<string, Allowance>();
+  private bytes = 0;
+  /** Key lines were dropped here and the file still has them: true until a rewrite succeeds. */
+  private rewriteDue = false;
 
-  constructor(private readonly file: string, private readonly now: () => number) {
+  constructor(private readonly file: string, private readonly now: () => number, private readonly maxBytes = ALLOWANCES_MAX_BYTES) {
     if (!existsSync(file)) return;
     const text = readFileSync(file, 'utf8');
     for (const line of text.split('\n')) {
@@ -174,13 +182,25 @@ export class AllowanceStore {
       try {
         const a = JSON.parse(line) as Allowance;
         if (typeof a !== 'object' || a === null || typeof a.allowanceId !== 'string') continue;
-        this.items.set(a.allowanceId, a);
+        this.keep(a);
       } catch {
         // a torn line: skip it
       }
     }
     // End a torn last line so the next append starts on a line of its own.
     if (text.length > 0 && !text.endsWith('\n')) appendFileSync(file, '\n');
+  }
+
+  /** Every record goes in here, so that `bytes` is always the size of the records, each counted once. */
+  private keep(a: Allowance): void {
+    const old = this.items.get(a.allowanceId);
+    this.bytes += lineBytes(a) - (old ? lineBytes(old) : 0);
+    this.items.set(a.allowanceId, a);
+  }
+
+  /** True while the records need more than the bound. It is for new records only: every change to one on record is still taken. */
+  isFull(): boolean {
+    return this.bytes > this.maxBytes;
   }
 
   private append(a: Allowance): void {
@@ -202,7 +222,7 @@ export class AllowanceStore {
       updatedAt: t,
       hoursPaid: 0,
     };
-    this.items.set(a.allowanceId, a);
+    this.keep(a);
     this.append(a);
     return { ...a };
   }
@@ -255,7 +275,7 @@ export class AllowanceStore {
     const next: Allowance = { ...cur };
     for (const [k, v] of Object.entries(patch)) if (v !== undefined) (next as unknown as Record<string, unknown>)[k] = v;
     next.updatedAt = this.now();
-    this.items.set(id, next);
+    this.keep(next);
     this.append(next);
     return { ...next };
   }
@@ -278,6 +298,21 @@ export class AllowanceStore {
     const x = Buffer.from(sha256(token), 'hex');
     const y = Buffer.from(a.tokenHash, 'hex');
     return x.length === y.length && timingSafeEqual(x, y);
+  }
+
+  /** Remove the key lines of expired allowances (nobody approved them; homeId stays), and rewrite the file with one line for each record. */
+  dropExpiredKeys(): void {
+    for (const a of this.items.values()) {
+      if (a.state !== 'expired' || !(a.sshKeys?.length > 0)) continue;
+      this.keep({ ...a, sshKeys: [] });
+      this.rewriteDue = true;
+    }
+    if (!this.rewriteDue) return;
+    mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
+    const tmp = `${this.file}.tmp`;
+    writeFileSync(tmp, [...this.items.values()].map((a) => JSON.stringify(a)).join('\n') + '\n', { mode: 0o600 });
+    renameSync(tmp, this.file);
+    this.rewriteDue = false;
   }
 }
 

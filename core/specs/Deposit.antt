@@ -1,0 +1,35 @@
+-- Kind 3: how much the door deposits into a host's channel.
+--
+-- Hosts are of two standings, those that have passed a probe and those that have not. Each standing has a deposit and a
+-- cap on all that the door has at risk with its hosts together. The door adds up what it has at risk with every host of
+-- the standing (src/door/hosts.ts, `capitalAllocator`) and asks this before it signs a deposit for one of them.
+
+from RattleGenerated.Prelude use cond, leb, ltb, ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌
+from Rattle.job.types use DepositBig, Deposited, Give, Holds, PastCap
+
+-- One question, without its id.
+pub record Question : Type 0 where
+  -- The deposit for a host of this standing.
+  pub deposit : ℕ
+  -- The cap on what the door has at risk with all hosts of this standing together.
+  pub cap : ℕ
+  -- What the door has at risk now with all hosts of this standing, this host included.
+  pub tier : ℕ
+  -- What the door has at risk now with this host.
+  pub locked : ℕ
+
+abbrev pub question : (deposit cap tier locked : ℕ) → Question
+question deposit cap tier locked = record { deposit = deposit; cap = cap; tier = tier; locked = locked }
+
+abbrev pub decide : Question → Deposited
+decide q =
+    cond (ltb q.locked q.deposit)
+      (cond (ltb (q.tier + q.deposit) (2 ^ 64))
+        (cond (leb (q.tier + q.deposit) q.cap) (Give q.deposit) PastCap)
+        DepositBig)
+      Holds
+
+-- The rule itself: a deposit is given only to a host that holds less than one, only when the standing's total with it
+-- stays at or under the cap, and it is the standing's deposit, no other number.
+abbrev pub Gives : Question → (amount : ℕ) → Type 0
+Gives q amount = (q.locked < q.deposit) × (q.tier + q.deposit ≤ q.cap) × (amount ≡ q.deposit)

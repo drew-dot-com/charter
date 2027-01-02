@@ -1,0 +1,27 @@
+-- Kind 8: what one referral payout may send.
+--
+-- A referrer earns a share of what its renters pay; the door sends what is owed from its own wallet, at most a cap a UTC day
+-- for all referrers together, never less than a minimum, and always leaving the wallet a float (src/door/referral-payouts.ts).
+-- It asks this before each payout, with what the referrer is owed, what the day's cap has left, the minimum, the wallet's
+-- balance as re-read just before the send, and the float.
+
+from RattleGenerated.Prelude use cond, leb, ltb, ℕ, ◌&&◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.job.types use Paid, Pay, Short, UnderMin
+
+-- The lesser of what is owed and what the day's cap has left.
+abbrev pub lesser : (owed left : ℕ) → ℕ
+lesser owed left = cond (ltb owed left) owed left
+
+-- That amount, when it is more than nothing and at least the minimum, and the wallet holds it and the float; else UnderMin
+-- or Short.
+abbrev pub decide_payout : (owed left min balance keep : ℕ) → Paid
+decide_payout owed left min balance keep =
+    cond (ltb 0 (lesser owed left) && leb min (lesser owed left))
+      (cond (leb (lesser owed left + keep) balance) (Pay (lesser owed left)) Short)
+      UnderMin
+
+-- The rule itself: a payout is more than nothing, at least the minimum, at most what is owed and what the day's cap has
+-- left, and leaves the wallet at least its float.
+abbrev pub Pays : (owed left min balance keep amount : ℕ) → Type 0
+Pays owed left min balance keep amount =
+    (0 < amount) × (min ≤ amount) × (amount ≤ owed) × (amount ≤ left) × (amount + keep ≤ balance)

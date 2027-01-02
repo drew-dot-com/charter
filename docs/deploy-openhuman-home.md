@@ -64,7 +64,7 @@ Then SSH in over an Anyone SOCKS port (the `toon` VM has one), follow `/agents#o
 (install, start, boot script), and check: `ldd --version` says 2.41, `/health` is 200, the core's RSS
 stays near 100 MB after a minute, `docker restart` of the box brings it back. For the second tick, paid
 from inside: `charter-x402 address` in the box, send that address 0.02 USDC on Base, `charter-x402 renew
---once`. Let the lease lapse after; a home that paid keeps its disk 7 days.
+--once`. Let the lease lapse after; a home that paid keeps its disk: 7 days once the home has paid 24 hours in all, 1 day before that.
 
 ## 4. The door
 
@@ -73,7 +73,7 @@ On the box, as in `docs/ops.md` ("Changing a price", step 3):
 ```bash
 cp -a /opt/charter /opt/charter.bak-20261116-preopenhuman
 # from the Mac, in the branch's tree: rsync without node_modules, dist, web/dist, .git, .superpowers, .worktrees; no --delete
-docker compose -f /opt/charter/deploy/door/docker-compose.yml up -d --build charter-door
+# then build and start it: docs/ops.md, "The pages in Rattle": "The door alone", or "To update the website" if charter-pages is installed
 ```
 
 Check: `curl -s https://charterhome.dev/llms.txt | grep -c "OpenHuman on Charter"` is 1;
@@ -96,8 +96,9 @@ docker tag charter-hermes:pre-1116 charter-hermes:latest
 ```
 
 A home created meanwhile keeps running on the image it was created from until its next re-create. The
-door: `rm -rf /opt/charter && mv /opt/charter.bak-20261116-preopenhuman /opt/charter`, then the same
-`compose up -d --build charter-door`.
+door: if `charter-pages` runs, `docker stop charter-pages` first, or go back in Caddy (docs/ops.md, "Caddy on the box"): that tree is
+older than it and can't build it, and the door answers the pages. Then `rm -rf /opt/charter && mv /opt/charter.bak-20261116-preopenhuman /opt/charter`, and
+`docker compose -f /opt/charter/deploy/door/docker-compose.yml up -d --build --wait charter-door`.
 
 ## Not covered
 

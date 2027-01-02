@@ -1,0 +1,196 @@
+//! The memory that the answers of `/mcp` may take, from when they are written until their client has them. Room is taken before the memory, and is free again when what holds it is dropped. Nobody waits for room: a request for whose result there is none gets a
+//! short error. Results and errors count alike, each with its id, but for those two short errors: they have a few words and the id, which came with the post.
+//!
+//! No contract speaks of any of this: src/rattle-door/mcp-memory.test.ts measures it.
+
+use std::sync::{Arc, Mutex};
+
+use crate::base::json::{self, Json};
+
+/// The most bytes for one post, unless it has only one message, and for all posts under way.
+pub const POST: usize = 2097152;
+const ALL: usize = 33554432;
+/// How much longer than its bytes the memory of an answer may be, so that a hundred results are not copied a hundred times.
+const AMPLE: usize = 65536;
+
+/// How much of `ALL` is taken.
+#[derive(Drop)]
+pub struct Rooms(Arc<Mutex<usize>>);
+
+impl Rooms {
+    pub fn new() -> Rooms {
+        Rooms(Arc::new(Mutex::new(0)))
+    }
+}
+
+/// What one post has taken of it.
+pub struct Room {
+    taken: Arc<Mutex<usize>>,
+    size: usize,
+}
+
+impl Room {
+    /// Sees to it that it has so many bytes. False if there are not so many, and then it has what it had.
+    fn at_least(&mut self, size: usize) -> bool {
+        let more = size.saturating_sub(self.size);
+        let mut taken = self.taken.lock();
+        let all = (*taken).saturating_add(more);
+        if more > 0 && all > ALL {
+            return false;
+        }
+        *taken = all;
+        self.size = self.size.saturating_add(more);
+        true
+    }
+
+    /// Gives back what it has beyond so many bytes.
+    fn at_most(&mut self, size: usize) {
+        let less = self.size.saturating_sub(size);
+        let mut taken = self.taken.lock();
+        *taken = (*taken).saturating_sub(less);
+        self.size = self.size.saturating_sub(less);
+    }
+}
+
+impl Drop for Room {
+    fn drop(&mut self) {
+        self.at_most(0);
+    }
+}
+
+/// Why an answer has no room.
+#[derive(Clone, Copy)]
+pub enum Full {
+    /// Its post has all that one may have.
+    Post,
+    /// All posts together have.
+    All,
+}
+
+/// A part of an answer.
+#[derive(Clone, Copy)]
+pub enum Piece<'a> {
+    Bytes(&'a [u8]),
+    Value(&'a Json),
+}
+
+/// The answers to one post, written one after another.
+#[derive(Drop)]
+pub struct Written {
+    bytes: Vec<u8>,
+    room: Room,
+    /// The bytes that count.
+    counted: usize,
+    is_alone: bool,
+}
+
+impl Written {
+    pub fn new(rooms: &Rooms, is_alone: bool) -> Written {
+        Written { bytes: Vec::new(), room: Room { taken: rooms.0.clone(), size: 0 }, counted: 0, is_alone }
+    }
+
+    /// Takes room for the next answer before it is made. It may still need less, so its post is not refused it only for that.
+    pub fn ahead(&mut self, bytes: usize) -> Result<(), Full> {
+        if self.room.at_least(self.counted.saturating_add(bytes)) { Ok(()) } else { Err(if self.is_over(bytes) { Full::Post } else { Full::All }) }
+    }
+
+    /// The same for one that needs no less.
+    pub fn sure(&mut self, bytes: usize) -> Result<(), Full> {
+        if self.is_over(bytes) { Err(Full::Post) } else { self.ahead(bytes) }
+    }
+
+    fn is_over(&self, bytes: usize) -> bool {
+        !self.is_alone && self.counted.saturating_add(bytes) > POST
+    }
+
+    /// Gives back what was taken ahead and not needed.
+    pub fn settle(&mut self) {
+        self.room.at_most(self.counted);
+    }
+
+    /// Adds an answer after `before`, whole or not at all.
+    pub fn one(&mut self, before: &str, pieces: &[Piece]) -> Result<(), Full> {
+        let more = length(pieces);
+        self.sure(more)?;
+        self.counted = self.counted.saturating_add(more);
+        self.settle();
+        self.write(&[Piece::Bytes(before.as_bytes())], before.len());
+        self.write(pieces, more);
+        Ok(())
+    }
+
+    /// Adds what does not count.
+    pub fn short(&mut self, pieces: &[Piece]) {
+        self.settle();
+        self.write(pieces, length(pieces));
+    }
+
+    fn write(&mut self, pieces: &[Piece], more: usize) {
+        let needed = self.bytes.len().saturating_add(more);
+        if needed > self.bytes.capacity() {
+            // If there is no memory, what follows ends the program, as anywhere.
+            let _ = self.bytes.try_reserve_exact(more.saturating_add(needed.min(AMPLE)));
+        }
+        for piece in pieces {
+            match piece {
+                Piece::Bytes(it) => self.bytes.extend_from_slice(*it),
+                Piece::Value(it) => json::write(*it, &mut self.bytes),
+            }
+        }
+    }
+
+    /// What was written, and its room, to be held until it was sent.
+    pub fn end(self) -> (Vec<u8>, Room) {
+        let Written { bytes, room, .. } = self;
+        (bytes, room)
+    }
+}
+
+fn length(pieces: &[Piece]) -> usize {
+    let mut out: usize = 0;
+    for piece in pieces {
+        out = out.saturating_add(match piece {
+            Piece::Bytes(it) => it.len(),
+            Piece::Value(it) => length_of(*it),
+        });
+    }
+    out
+}
+
+/// How many bytes `json::write` makes of a value.
+fn length_of(it: &Json) -> usize {
+    match it {
+        Json::Null | Json::Bool(true) => 4,
+        Json::Bool(false) => 5,
+        Json::Int(n) => n.to_string().len(),
+        Json::Raw(it) => it.len(),
+        Json::Str(it) => quoted(it.as_str()),
+        Json::Arr(items) => {
+            // A comma after each but the last, and two brackets.
+            let mut out: usize = if items.len() == 0 { 2 } else { 1 };
+            for item in items {
+                out = out.saturating_add(length_of(item)).saturating_add(1);
+            }
+            out
+        }
+        Json::Obj(members) => {
+            let mut out: usize = if members.len() == 0 { 2 } else { 1 };
+            for (name, item) in members {
+                out = out.saturating_add(quoted(name.as_str())).saturating_add(length_of(item)).saturating_add(2);
+            }
+            out
+        }
+    }
+}
+
+fn quoted(it: &str) -> usize {
+    let mut out: usize = 2;
+    for byte in it.bytes() {
+        out = out.saturating_add(match byte {
+            b'"' | b'\\' | 0x08 | 0x0c | b'\n' | b'\r' | b'\t' => 2,
+            _ if byte < 0x20 => 6,
+            _ => 1,
+        });
+    }
+    out
+}

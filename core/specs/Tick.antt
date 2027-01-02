@@ -1,0 +1,18 @@
+-- Kind 1: one tick signs at most one tick's price.
+
+from RattleGenerated.Prelude use cond, eqb, ltb, max, ℕ, ◌+◌, ◌<◌, ◌^◌, ◌||◌, ◌≡◌, ◌≤◌
+from Rattle.job.types use Amount, Ask, Charged, Sign, TooBig, Verdict
+
+abbrev pub decide : Ask → Verdict
+decide ask =
+    cond (eqb ask.amount 0 || ltb ask.price ask.amount) Amount
+      (cond (ltb (max ask.start ask.unanswered) ask.charged) Charged
+        (cond (ltb (ask.charged + ask.amount) (2 ^ 64)) (Sign (ask.charged + ask.amount)) TooBig))
+
+-- The rule itself. The right side has nothing that the host can move during a tick: neither `charged` nor `amount`.
+-- So however often a tick asks, every voucher that it may sign is within the same limit.
+abbrev pub Bounded : Ask → (voucher : ℕ) → Type 0
+Bounded ask voucher =
+    (0 < ask.amount) × (ask.amount ≤ ask.price)
+    × (voucher ≡ ask.charged + ask.amount)
+    × (voucher ≤ max ask.start ask.unanswered + ask.price)

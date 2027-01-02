@@ -1,0 +1,20 @@
+//! Kind 8: what one referral payout may send. What the rule means is specs/Payout.antt.
+
+use crate::Paid;
+
+/// The rule. `owed` is what the referrer is owed, `left` what the day's cap has left, `min` the least a payout may be,
+/// `balance` the door's wallet and `keep` what the wallet must hold after the payout.
+#[total]
+pub fn decide(owed: u64, left: u64, min: u64, balance: u64, keep: u64) -> Paid
+    ensures decides { result ≡ specs.decide_payout owed left min balance keep }
+    ensures pays { (amount : ℕ) → result ≡ types.Pay amount → specs.Pays owed left min balance keep amount }
+{
+    let amount = if owed < left { owed } else { left };
+    if amount == 0 || amount < min {
+        return Paid::UnderMin;
+    }
+    if balance < keep || balance - keep < amount {
+        return Paid::Short;
+    }
+    Paid::Pay(amount)
+}

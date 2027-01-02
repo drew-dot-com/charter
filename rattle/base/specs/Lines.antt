@@ -1,0 +1,52 @@
+-- What a file of lines is, for src/lines.rt. A text and a line are each a list of bytes, and a line feed is 10.
+
+from Rattle.job.specs.Base.Json use WellFormed, written
+from Rattle.job.types use base-json-Json as Json
+from RattleGenerated.Prelude use Bool, List, [], cond, eqb, false, true, ⊤, ℕ, ◌+◌, ◌++◌, ◌∷◌, ◌≢◌
+from RattleOwnership.References use RefValue
+
+-- One line without its end: no line feed is in it.
+abbrev pub IsOne : List ℕ → Type 0
+IsOne [] = ⊤
+IsOne (byte ∷ rest) = (byte ≢ 10) × IsOne rest
+
+abbrev pub AreLines : List (List ℕ) → Type 0
+AreLines [] = ⊤
+AreLines (line ∷ rest) = IsOne line × AreLines rest
+
+-- Lines as a file has them, each with a line feed after it.
+abbrev pub joined : List (List ℕ) → List ℕ
+joined [] = []
+joined (line ∷ rest) = line ++ 10 ∷ joined rest
+
+-- Slices, by what they hold.
+abbrev pub held : List (RefValue (List ℕ)) → List (List ℕ)
+held [] = []
+held (it ∷ rest) = it.now ∷ held rest
+
+-- What follows the last line feed is torn if there is some of it.
+abbrev pub is_some : List ℕ → Bool
+is_some [] = false
+is_some (_ ∷ _) = true
+
+-- And once a line feed ends it, it is a line.
+abbrev pub ended : List ℕ → List (List ℕ)
+ended [] = []
+ended (byte ∷ rest) = [ byte ∷ rest ]
+
+-- ---- Records
+
+abbrev pub AreRecords : List Json → Type 0
+AreRecords [] = ⊤
+AreRecords (it ∷ rest) = WellFormed it × AreRecords rest
+
+abbrev pub texts : List Json → List (List ℕ)
+texts [] = []
+texts (it ∷ rest) = written it ∷ texts rest
+
+-- ---- What a private function promises
+
+-- How many bytes stand before the first line feed.
+abbrev pub run : List ℕ → ℕ
+run [] = 0
+run (byte ∷ rest) = cond (eqb byte 10) 0 (1 + run rest)

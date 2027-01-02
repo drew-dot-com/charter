@@ -1,0 +1,546 @@
+//! The referrers: `referrals.json`, as `ReferralStore` in src/door/referrals.ts has it. Each address with what it earned, what it was paid and for how many hours, and which referrer each home is bound to.
+//!
+//! What was earned is booked by the door. **That something was paid, held or released, and which home the operator bound, comes from the key program as events** (src/door/keys/events.ts), each with a number: `book`. One whose number
+//! is not above the last that was booked changes nothing, so the same events may be booked again after a door was killed. The number is on the disk together with what it changed, in the member `event`, which the TypeScript door does not know and
+//! takes out: then only the last payout of each address is known to be counted, as in TypeScript.
+//!
+//! Neither total ever goes down. Both stop at the largest number.
+//!
+//! `referral-payouts.jsonl` is the key program's. The door only reads it, for what it says of an address (`Payouts`).
+
+use std::collections::BTreeMap;
+use std::io::{self, ErrorKind};
+use std::sync::Mutex;
+
+use crate::base::json::{self, Json};
+use crate::base::members::{Members, add, add_number, add_text, count, name, needed, number, object, string, take, with_other};
+use crate::base::store;
+use crate::base::whole::{Kept, Unsaved, cannot};
+use crate::config::digits;
+use crate::ledger::{Stamp, make_folder, path_of, shown, wrong};
+
+pub const REFERRALS: &str = "referrals.json";
+pub const PAYOUTS: &str = "referral-payouts.jsonl";
+
+#[derive(Drop, Clone)]
+pub struct Referrer {
+    /// In lower case.
+    pub address: String,
+    /// In micro-USDC.
+    pub earned: u64,
+    pub paid: u64,
+    pub hours: u64,
+    /// Why payouts are held.
+    pub held: Option<String>,
+    /// When what is owed last rose from 0.
+    pub owed_since: Option<u64>,
+    /// The payout that was counted last.
+    pub last_payout_id: Option<String>,
+    pub other: Members,
+}
+
+impl Referrer {
+    /// Below 0 if more was paid than earned.
+    pub fn owed(&self) -> i128 {
+        (self.earned as i128).saturating_sub(self.paid as i128)
+    }
+}
+
+/// What the key program says, as `KeyEvents` in src/door/pay/books.ts.
+#[derive(Drop)]
+pub enum Booking {
+    Paid { address: String, amount: u64, payout_id: String },
+    Held { address: String, reason: String },
+    Released { address: String },
+    /// No address: the home is bound to nobody.
+    HomeBound { home_id: String, address: Option<String> },
+}
+
+/// Two events were to be booked in one `change`.
+#[derive(Clone, Copy)]
+pub struct SecondEvent;
+
+/// The fields are private, so that nothing can change but by a method that notes what was there (`undo`).
+#[derive(Drop)]
+pub struct Contents {
+    referrers: Vec<Referrer>,
+    places: BTreeMap<String, usize>,
+    homes: BTreeMap<String, String>,
+    /// The number of the last event that was booked here.
+    event: Option<u64>,
+    other: Members,
+    undo: Vec<Before>,
+}
+
+#[derive(Drop)]
+enum Before {
+    Referrer(usize, Referrer),
+    /// One less: the last is new.
+    NoReferrer,
+    Home(String, Option<String>),
+    Event(Option<u64>),
+}
+
+impl Contents {
+    /// In the order in which they came.
+    pub fn all(&self) -> &[Referrer] {
+        self.referrers.as_slice()
+    }
+
+    /// The address may be in either case, here and everywhere below.
+    pub fn get(&self, address: &str) -> Option<&Referrer> {
+        let &at = self.places.get(address.to_ascii_lowercase().as_str())?;
+        self.referrers.get(at)
+    }
+
+    pub fn owed(&self, address: &str) -> i128 {
+        match self.get(address) {
+            Some(it) => it.owed(),
+            None => 0,
+        }
+    }
+
+    pub fn total_owed(&self) -> i128 {
+        let mut all: i128 = 0;
+        for it in self.referrers.as_slice() {
+            all = all.saturating_add(it.owed());
+        }
+        all
+    }
+
+    pub fn home_referrer(&self, home_id: &str) -> Option<&str> {
+        self.homes.get(home_id).map(|it| it.as_str())
+    }
+
+    /// The number of the last event of the key program that was booked, or 0.
+    pub fn booked(&self) -> u64 {
+        self.event.unwrap_or(0)
+    }
+
+    /// The share of one paid hour.
+    pub fn accrue(&mut self, address: &str, amount: u64, at: u64) {
+        let Some(it) = self.edit_or_new(address) else { return; };
+        if it.earned == it.paid {
+            it.owed_since = None;
+        }
+        it.hours = it.hours.saturating_add(1);
+        it.earned = it.earned.saturating_add(amount);
+        if it.earned > it.paid && it.owed_since.is_none() {
+            it.owed_since = Some(at);
+        }
+    }
+
+    /// Adds a payout to what was paid, once: a second call for the last one that was counted changes nothing. One id is enough, because an address whose payout is open is held, so that its payouts never overlap.
+    pub fn mark_paid(&mut self, address: &str, amount: u64, payout_id: &str) {
+        match self.get(address) {
+            Some(it) if !is(&it.last_payout_id, payout_id) => {}
+            _ => return,
+        }
+        let Some(it) = self.edit(address) else { return; };
+        it.paid = it.paid.saturating_add(amount);
+        it.last_payout_id = Some(payout_id.to_string());
+        if it.earned <= it.paid {
+            it.owed_since = None;
+        }
+    }
+
+    /// An address that was never seen gets a record with nothing earned, so that an open payout to it is held all the same.
+    pub fn hold(&mut self, address: &str, reason: &str) {
+        if let Some(it) = self.edit_or_new(address) {
+            it.held = Some(reason.to_string());
+        }
+    }
+
+    pub fn release(&mut self, address: &str) {
+        if let Some(it) = self.edit(address) {
+            it.held = None;
+        }
+    }
+
+    /// False if the home is bound already, and then nothing changes.
+    pub fn bind_home(&mut self, home_id: &str, address: &str) -> bool {
+        if self.homes.get(home_id).is_some() {
+            return false;
+        }
+        self.set_home(home_id, Some(address));
+        true
+    }
+
+    /// Only for the operator: binds the home whatever it was bound to, or to nobody.
+    pub fn set_home(&mut self, home_id: &str, address: Option<&str>) {
+        let before = match address {
+            Some(it) => self.homes.insert(home_id.to_string(), it.to_ascii_lowercase()),
+            None => self.homes.remove(home_id),
+        };
+        self.undo.push(Before::Home(home_id.to_string(), before));
+    }
+
+    /// Books an event of the key program, by its number in the log. False if that number was booked before, or a later one, and then nothing changes.
+    ///
+    /// **One `change` books one event at most**, and a second is an error, with which the function of the `change` has to end. The order is: one event, in their order; then its number in `key-events.at`, on the disk; then the next event. The
+    /// TypeScript door does not know `event`. It books again what is after `key-events.at`, and knows only the last payout of each address, so more than one that is not noted there would count twice.
+    pub fn book(&mut self, number: u64, it: Booking) -> Result<bool, SecondEvent> {
+        if number <= self.booked() {
+            return Ok(false);
+        }
+        for before in self.undo.as_slice() {
+            if matches!(before, Before::Event(_)) {
+                return Err(SecondEvent);
+            }
+        }
+        self.undo.push(Before::Event(self.event));
+        self.event = Some(number);
+        match it {
+            Booking::Paid { address, amount, payout_id } => self.mark_paid(address.as_str(), amount, payout_id.as_str()),
+            Booking::Held { address, reason } => self.hold(address.as_str(), reason.as_str()),
+            Booking::Released { address } => self.release(address.as_str()),
+            Booking::HomeBound { home_id, address } => self.set_home(home_id.as_str(), address.as_ref().map(|it| it.as_str())),
+        }
+        Ok(true)
+    }
+
+    /// The record, to change it, noted for the undoing.
+    fn edit(&mut self, address: &str) -> Option<&mut Referrer> {
+        let &at = self.places.get(address.to_ascii_lowercase().as_str())?;
+        let it = self.referrers.get_mut(at)?;
+        self.undo.push(Before::Referrer(at, it.clone()));
+        Some(it)
+    }
+
+    fn edit_or_new(&mut self, address: &str) -> Option<&mut Referrer> {
+        let address = address.to_ascii_lowercase();
+        if self.places.get(address.as_str()).is_none() {
+            let _ = self.places.insert(address.clone(), self.referrers.len());
+            self.referrers.push(Referrer { address: address.clone(), earned: 0, paid: 0, hours: 0, held: None, owed_since: None, last_payout_id: None, other: Vec::new() });
+            self.undo.push(Before::NoReferrer);
+        }
+        self.edit(address.as_str())
+    }
+
+    fn put_back(&mut self) {
+        while let Some(before) = self.undo.pop() {
+            match before {
+                Before::Referrer(at, old) => {
+                    if let Some(it) = self.referrers.get_mut(at) {
+                        *it = old;
+                    }
+                }
+                Before::NoReferrer => {
+                    if let Some(it) = self.referrers.pop() {
+                        let _ = self.places.remove(it.address.as_str());
+                    }
+                }
+                Before::Home(id, Some(address)) => {
+                    let _ = self.homes.insert(id, address);
+                }
+                Before::Home(id, None) => {
+                    let _ = self.homes.remove(id.as_str());
+                }
+                Before::Event(old) => self.event = old,
+            }
+        }
+    }
+}
+
+fn is(it: &Option<String>, wanted: &str) -> bool {
+    match it {
+        Some(it) => it.as_str() == wanted,
+        None => false,
+    }
+}
+
+// ---- The file
+
+#[derive(Drop)]
+pub struct Referrals {
+    held: Mutex<Held>,
+}
+
+#[derive(Drop)]
+struct Held {
+    contents: Contents,
+    file: Kept,
+}
+
+impl Referrals {
+    /// One that is not there is empty. One that can't be read stops the start.
+    #[unconfined]
+    pub fn open(data_dir: &str) -> Result<Referrals, String> {
+        make_folder(data_dir)?;
+        let (mut file, it) = Kept::open(data_dir, REFERRALS)?;
+        let contents = read(it)?;
+        file.holds(text_of(&contents));
+        Ok(Referrals { held: Mutex::new(Held { contents, file }) })
+    }
+
+    #[unconfined]
+    pub fn with<T: Drop, F: FnOnce(&Contents) -> T + Unconditional + Drop>(&self, f: F) -> T {
+        f(&self.held.lock().contents)
+    }
+
+    /// As `Ledger::change`: after an `Err` nothing is changed, and one that is `Unwritten` for money that moved is to be tried again.
+    #[unconfined]
+    pub fn change<T: Drop, E: Drop, F: FnOnce(&mut Contents) -> Result<T, E> + Unconditional + Drop>(&self, f: F) -> Result<T, Unsaved<E>> {
+        let mut held = self.held.lock();
+        let given = match f(&mut held.contents) {
+            Ok(it) => it,
+            Err(refusal) => {
+                held.contents.put_back();
+                return Err(Unsaved::Declined(refusal));
+            }
+        };
+        if held.contents.undo.len() > 0 {
+            let done = match text_of(&held.contents) {
+                Ok(text) => held.file.replace(text),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = done {
+                held.contents.put_back();
+                return Err(Unsaved::Unwritten(error));
+            }
+        }
+        held.contents.undo = Vec::new();
+        Ok(given)
+    }
+}
+
+fn read(it: Option<Json>) -> Result<Contents, String> {
+    let mut out = Contents { referrers: Vec::new(), places: BTreeMap::new(), homes: BTreeMap::new(), event: None, other: Vec::new(), undo: Vec::new() };
+    let mut from = match it {
+        None => return Ok(out),
+        Some(Json::Obj(members)) => members,
+        Some(_) => return Err(cannot(REFERRALS, "it is not an object")),
+    };
+    let mut at: usize = 0;
+    for (address, v) in part(&mut from, "referrers")? {
+        at = at.saturating_add(1);
+        let it = match read_one(address, v) {
+            Ok(it) => it,
+            Err(member) => return Err(cannot(REFERRALS, wrong("referrer", at, member.as_str()).as_str())),
+        };
+        match out.places.get(it.address.as_str()).copied() {
+            Some(place) => {
+                if let Some(old) = out.referrers.get_mut(place) {
+                    *old = it;
+                }
+            }
+            None => {
+                let _ = out.places.insert(it.address.clone(), out.referrers.len());
+                out.referrers.push(it);
+            }
+        }
+    }
+    at = 0;
+    for (home_id, v) in part(&mut from, "homes")? {
+        at = at.saturating_add(1);
+        let Json::Str(address) = v else { return Err(cannot(REFERRALS, wrong("home", at, "referrer").as_str())); };
+        let _ = out.homes.insert(home_id, address);
+    }
+    out.event = match count(&mut from, "event") {
+        Ok(it) => it,
+        Err(member) => return Err(cannot(REFERRALS, wrong("record", 1, member.as_str()).as_str())),
+    };
+    out.other = from;
+    Ok(out)
+}
+
+/// The members of one of the two objects. One that is not there is empty.
+fn part(from: &mut Members, wanted: &str) -> Result<Members, String> {
+    match take(from, wanted) {
+        None | Some(Json::Null) => Ok(Vec::new()),
+        Some(Json::Obj(members)) => Ok(members),
+        Some(_) => {
+            let mut why = "it has no object `".to_string();
+            why.push_str(wanted);
+            why.push('`');
+            Err(cannot(REFERRALS, why.as_str()))
+        }
+    }
+}
+
+fn read_one(address: String, v: Json) -> Result<Referrer, String> {
+    let mut from = object(v, "form")?;
+    Ok(Referrer {
+        address,
+        earned: needed(digits(needed(string(&mut from, "earned")?, "earned")?.as_str()), "earned")?,
+        paid: needed(digits(needed(string(&mut from, "paid")?, "paid")?.as_str()), "paid")?,
+        hours: needed(count(&mut from, "hours")?, "hours")?,
+        held: string(&mut from, "held")?,
+        owed_since: count(&mut from, "owedSince")?,
+        last_payout_id: string(&mut from, "lastPayoutId")?,
+        other: from,
+    })
+}
+
+fn text_of(c: &Contents) -> io::Result<Vec<u8>> {
+    let Some(v) = json_of(c) else { return Err(io::Error::from(ErrorKind::InvalidInput)); };
+    let mut out: Vec<u8> = Vec::new();
+    json::write(&v, &mut out);
+    Ok(out)
+}
+
+fn json_of(c: &Contents) -> Option<Json> {
+    let mut referrers: Members = Vec::new();
+    for it in c.referrers.as_slice() {
+        add(&mut referrers, it.address.as_str(), referrer_json(it)?);
+    }
+    let mut homes: Members = Vec::new();
+    for (home_id, address) in c.homes.iter() {
+        add(&mut homes, home_id.as_str(), name(address.as_str()));
+    }
+    let mut out: Members = Vec::new();
+    add(&mut out, "referrers", Json::Obj(referrers));
+    add(&mut out, "homes", Json::Obj(homes));
+    add_number(&mut out, "event", c.event)?;
+    Some(with_other(out, &c.other))
+}
+
+pub fn referrer_json(it: &Referrer) -> Option<Json> {
+    let mut out: Members = Vec::new();
+    add(&mut out, "earned", name(it.earned.to_string().as_str()));
+    add(&mut out, "paid", name(it.paid.to_string().as_str()));
+    add(&mut out, "hours", number(it.hours)?);
+    add_text(&mut out, "held", &it.held);
+    add_number(&mut out, "owedSince", it.owed_since)?;
+    add_text(&mut out, "lastPayoutId", &it.last_payout_id);
+    Some(with_other(out, &it.other))
+}
+
+// ---- The payouts
+
+/// A payout that was sent.
+#[derive(Drop, Clone)]
+pub struct Payout {
+    pub to: String,
+    /// In micro-USDC, as the log has it.
+    pub amount: String,
+    /// When it was begun.
+    pub at: u64,
+    /// None while it is not known to be sent.
+    pub tx: Option<String>,
+}
+
+/// The log of the payouts, read again when the key program has added to it.
+#[derive(Drop)]
+pub struct Payouts {
+    held: Mutex<HeldPayouts>,
+}
+
+#[derive(Drop)]
+struct HeldPayouts {
+    path: String,
+    seen: Option<Stamp>,
+    all: Vec<Payout>,
+}
+
+impl Payouts {
+    pub fn open(data_dir: &str) -> Payouts {
+        Payouts { held: Mutex::new(HeldPayouts { path: path_of(data_dir, PAYOUTS), seen: None, all: Vec::new() }) }
+    }
+
+    /// Those that were sent to an address, the newest first, and at most so many.
+    #[unconfined]
+    pub fn sent_to(&self, address: &str, limit: usize) -> io::Result<Vec<Payout>> {
+        let mut held = self.held.lock();
+        let now = Stamp::of(held.path.as_str());
+        let is_same = match &now {
+            Some(it) => it.is(&held.seen),
+            None => false,
+        };
+        if !is_same {
+            held.all = match store::load_bytes(held.path.as_str())? {
+                Some(bytes) => read_payouts(bytes.as_slice()),
+                None => Vec::new(),
+            };
+            held.seen = now;
+        }
+        let who = address.to_ascii_lowercase();
+        let mut out: Vec<Payout> = Vec::new();
+        for it in held.all.as_slice() {
+            if it.tx.is_none() || it.to.as_str() != who.as_str() {
+                continue;
+            }
+            // Behind all that are as new or newer.
+            let mut next: Vec<Payout> = Vec::new();
+            let mut is_in = false;
+            for other in out {
+                if !is_in && other.at < it.at {
+                    next.push(it.clone());
+                    is_in = true;
+                }
+                next.push(other);
+            }
+            if !is_in {
+                next.push(it.clone());
+            }
+            next.truncate(limit);
+            out = next;
+        }
+        Ok(out)
+    }
+}
+
+/// A line that makes no sense is passed over, and so is one of a payout that is over, as in `PayoutLog`.
+fn read_payouts(bytes: &[u8]) -> Vec<Payout> {
+    let mut out: Vec<Payout> = Vec::new();
+    // The place of each, and whether it is open.
+    let mut places: BTreeMap<String, (usize, bool)> = BTreeMap::new();
+    for line in bytes.split(|&byte| byte == b'\n') {
+        let Ok(Json::Obj(mut from)) = json::read(line) else { continue; };
+        let (Ok(Some(id)), Ok(Some(at)), Ok(Some(state))) = (string(&mut from, "id"), count(&mut from, "at"), string(&mut from, "state")) else { continue; };
+        let known = places.get(id.as_str()).copied();
+        match (state.as_str(), known) {
+            ("intent", None) => {
+                let (Ok(Some(to)), Ok(Some(amount))) = (string(&mut from, "to"), string(&mut from, "amount")) else { continue; };
+                if amount.len() == 0 || !amount.as_bytes().iter().all(|byte| byte.is_ascii_digit()) {
+                    continue;
+                }
+                let _ = places.insert(id, (out.len(), true));
+                out.push(Payout { to: to.to_ascii_lowercase(), amount, at, tx: None });
+            }
+            ("sent", Some((place, true))) => {
+                let Ok(Some(tx)) = string(&mut from, "tx") else { continue; };
+                if let Some(it) = out.get_mut(place) {
+                    it.tx = Some(tx);
+                }
+                let _ = places.insert(id, (place, false));
+            }
+            ("failed", Some((place, true))) => {
+                if let Ok(Some(_)) = string(&mut from, "reason") {
+                    let _ = places.insert(id, (place, false));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+// ---- Looking
+
+#[unconfined]
+pub fn look(data_dir: &str) -> Result<Option<Members>, String> {
+    let (_, it) = Kept::open(data_dir, REFERRALS)?;
+    if it.is_none() {
+        return Ok(None);
+    }
+    let c = read(it)?;
+    let (mut earned, mut paid, mut hours, mut held): (u64, u64, u64, u64) = (0, 0, 0, 0);
+    for it in c.referrers.as_slice() {
+        earned = earned.saturating_add(it.earned);
+        paid = paid.saturating_add(it.paid);
+        hours = hours.saturating_add(it.hours);
+        if it.held.is_some() {
+            held = held.saturating_add(1);
+        }
+    }
+    Ok(Some(shown(&[
+        ("referrers", c.referrers.len() as u64),
+        ("held", held),
+        ("earned", earned),
+        ("paid", paid),
+        ("hours", hours),
+        ("homes", c.homes.len() as u64),
+        ("event", c.booked()),
+    ])))
+}

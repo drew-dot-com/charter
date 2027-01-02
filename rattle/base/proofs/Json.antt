@@ -1,0 +1,811 @@
+-- Why each function of src/json.rt keeps its contract.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Json ⦃this_target : ThisTarget⦄ where
+
+from Rattle.job.crate.needs use
+    base-json-get-loop-name-preserved-goal,
+    base-json-array-returns-then-outer-ge64-clause-reads-goal,
+    base-json-array-returns-then-next-eq93-clause-reads-goal, base-json-array-each-init-goal,
+    base-json-array-returns-in_err-item-clause-reads-goal, base-json-array-returns-else-next-clause-reads-goal,
+    base-json-array-returns-then-byte-eq93-clause-reads-goal,
+    base-json-array-returns-then-byte-ne44-clause-reads-goal,
+    base-json-array-returns-then-byte-eq93-clause-gives-goal, base-json-array-each-preserved-goal,
+    base-json-object-returns-then-outer-ge64-clause-reads-goal,
+    base-json-object-returns-then-next-eq125-clause-reads-goal, base-json-object-each-init-goal,
+    base-json-object-returns-in_err-member-clause-reads-goal,
+    base-json-object-returns-else-next-clause-reads-goal,
+    base-json-object-returns-then-byte-eq125-clause-reads-goal,
+    base-json-object-returns-then-byte-ne44-clause-reads-goal,
+    base-json-object-returns-then-byte-eq125-clause-gives-goal, base-json-object-each-preserved-goal,
+    base-json-string-returns-else-from_utf8-clause-reads-goal,
+    base-json-string-returns-then-byte-eq34-clause-reads-goal,
+    base-json-string-returns-then-byte-lt32-clause-reads-goal,
+    base-json-string-returns-in_err-rest-clause-reads-goal, base-json-string-each-preserved-goal,
+    base-json-whole-returns-else-from_utf8-clause-reads-goal,
+    base-json-whole-returns-else-parse-clause-reads-goal, base-json-whole-returns-then-n-gt-clause-reads-goal,
+    base-json-whole-returns-then-not-eq-clause-reads-goal, base-json-whole-returns-clause-reads-goal,
+    base-json-whole-returns-clause-gives-goal, base-json-read-returns-in_err-v-clause-round_trip-goal,
+    base-json-read-returns-then-len-gt0-clause-round_trip-goal, base-json-read-returns-clause-round_trip-goal,
+    base-json-word-returns-then-not-starts_with-goal, base-json-word-returns-goal,
+    base-json-code-returns-in_err-high-goal, base-json-code-returns-then-high-gt56319-goal,
+    base-json-code-returns-else-word-goal, base-json-code-returns-in_err-low-goal,
+    base-json-code-returns-then-low-gt57343-goal, base-json-code-returns-goal,
+    base-json-character-returns-else-from_u32-goal, base-json-character-returns-goal,
+    base-json-number-split_at-front-requires-goal, base-json-number-returns-then-not-is_number-clause-reads-goal,
+    base-json-number-returns-in-Some-clause-reads-goal, base-json-number-returns-else-from_utf8-clause-reads-goal,
+    base-json-number-returns-clause-reads-goal, base-json-write-returns-clause-one_line-goal,
+    base-json-value-returns-else-next-clause-reads-goal, base-json-value-returns-in_err-s-clause-reads-goal,
+    base-json-value-returns-then-first-eq34-clause-reads-goal,
+    base-json-value-returns-then-first-eq34-clause-gives-goal,
+    base-json-value-returns-then-first-eq91-clause-reads-goal,
+    base-json-value-returns-then-first-eq123-clause-reads-goal,
+    base-json-value-returns-in_err-rest-clause-reads-goal,
+    base-json-value-returns-then-first-eq110-clause-reads-goal,
+    base-json-value-returns-then-first-eq110-clause-gives-goal,
+    base-json-value-returns-in_err-rest-2-clause-reads-goal,
+    base-json-value-returns-then-first-eq116-clause-reads-goal,
+    base-json-value-returns-then-first-eq116-clause-gives-goal,
+    base-json-value-returns-in_err-rest-3-clause-reads-goal,
+    base-json-value-returns-then-first-eq102-clause-reads-goal,
+    base-json-value-returns-then-first-eq102-clause-gives-goal, base-json-value-returns-clause-reads-goal,
+    base-json-value-returns-clause-gives-goal
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Numbers.Decimal use reads_integer
+from Rattle.core.specs.Lemmas.Text.Utf8 use encode_ascii
+from Rattle.core.specs.Lemmas.Traits.CmpLists use list_eq_itself, same_if_list_eq
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.core.specs.Traits.Cmp use list_eq
+from Rattle.job.crate.proofs.Base.Numbers use
+    drop_front, in_is_utf8, integer_is_utf8, is_int, is_raw, number_is_in, numeric_is_number, run_is_within,
+    split_number
+from Rattle.job.crate.proofs.Base.Strings use starts_itself, string_goes_on
+from Rattle.job.crate.proofs.Base.Values use
+    ItemsFit, ItemsLeft, MembersFit, MembersLeft, Settles, array_fits, closes_items, closes_members, front, is_array,
+    is_false, is_null, is_numeric, is_object, is_text, is_true, items_go_on, items_start, members_go_on,
+    members_start, numeric_fits, object_fits, one_more_fits, one_more_member_fits, settles_past, settles_with, skip_value, some_first,
+    written_is_line
+from Rattle.job.specs.Base.Json use Values, is_number, members, of_integer, written
+from Rattle.job.specs.Base.Reading use Fits, at, closed, skip
+from Rattle.job.types use
+    Arr, Null, Obj, Str, Bool as Truth, base-json-Json-Obj-pair-list-back as back_members,
+    base-json-Json-list-back as back_items
+from RattleGenerated.Prelude use
+    List, Ok, Some, [], drop, false, inl, inr, length, refl, take, true, ℕ, ◌%◌, ◌*◌, ◌/◌, ◌++◌, ◌+◌, ◌∷◌, ◌≡◌, ◌≢◌
+from RattleIntegers.Proofs.Integer use integers
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- get
+
+pub base-json-get-loop-name-preserved {𝓁} : base-json-get-loop-name-preserved-goal {𝓁}
+base-json-get-loop-name-preserved known =
+    let key = known.args.key.now in
+    let name = known.in-Some.field-0.now.0 in
+    let item = known.in-Some.field-0.now.1 in
+    let left = back_members known.borrow-next.new in
+    let all = members known.args.v.now in
+    let first : known.loop-name.name-iterator ≡ known.in-Some.field-0.now ∷ known.borrow-next.new =
+      grind_qf only (known.next.ensures.value, known.in-Some.is) in
+    let before = subst (λ it. Settles key known.loop-name.found (back_members it) all) first known.loop-name.invariant in
+    elim known.if-eq.branch [
+      inl way ↦
+        let equal = same_if_list_eq _ known.as_bytes.result.now known.as_bytes-2.result.now
+              (sym known.eq.ensures.value ∙ way.if-eq.is) (λ x y alike. grind) in
+        let same : name ≡ key = sym known.as_bytes.ensures.same ∙ equal ∙ known.as_bytes-2.ensures.same in
+        subst (λ it. Settles key it left all) (sym way.found-is)
+          (settles_with key name item known.loop-name.found left all same before)
+      | inr way ↦
+        let other : name ≢ key = λ same.
+          let equal : known.eq.result ≡ true =
+            known.eq.ensures.value
+            ∙ ap (list_eq _ known.as_bytes.result.now)
+                (known.as_bytes-2.ensures.same ∙ sym same ∙ sym known.as_bytes.ensures.same)
+            ∙ list_eq_itself _ known.as_bytes.result.now (λ n. grind) in
+          absurd (cc only (equal, way.if-eq.is)) in
+        subst (λ it. Settles key it left all) (sym way.found-is)
+          (settles_past key name item known.loop-name.found left all other before)
+    ]
+
+-- ---- value
+
+pub base-json-value-returns-else-next-clause-reads {𝓁} : base-json-value-returns-else-next-clause-reads-goal {𝓁}
+base-json-value-returns-else-next-clause-reads known v tail fits ends is =
+    absurd (some_first v fits.1 tail (
+      sym (skip_value v fits.1 tail) ∙ ap skip (sym is) ∙ sym known.skip-text.ensures.value
+      ∙ grind_qf only (known.next-first.ensures.value, known.in-None.is)))
+
+pub base-json-value-returns-in_err-s-clause-reads {𝓁} : base-json-value-returns-in_err-s-clause-reads-goal {𝓁}
+base-json-value-returns-in_err-s-clause-reads known v tail fits ends is =
+    let same = front v tail known.args.text.now known.skip-text.result.now 34 known.in-Some.field-0.1.now
+          fits.1 is known.skip-text.ensures.value
+            (grind_qf only (known.next-first.ensures.value, known.in-Some.is, known.if-first-eq34.is)) in
+    let (text, is_str, closes) = is_text tail known.in-Some.field-0.1.now v fits.1 same in
+    let read = known.string-s.ensures.reads text tail (subst Values is_str fits.1) tt closes in
+    grind_qf only (read, is_str, known.in_err-s.is)
+
+pub base-json-value-returns-then-first-eq34-clause-reads {𝓁} :
+    base-json-value-returns-then-first-eq34-clause-reads-goal {𝓁}
+base-json-value-returns-then-first-eq34-clause-reads known v tail fits ends is =
+    let same = front v tail known.args.text.now known.skip-text.result.now 34 known.in-Some.field-0.1.now
+          fits.1 is known.skip-text.ensures.value
+            (grind_qf only (known.next-first.ensures.value, known.in-Some.is, known.if-first-eq34.is)) in
+    let (text, is_str, closes) = is_text tail known.in-Some.field-0.1.now v fits.1 same in
+    let read = known.string-s.ensures.reads text tail (subst Values is_str fits.1) tt closes in
+    grind_qf only (read, is_str, known.in_ok-s.is)
+
+pub base-json-value-returns-then-first-eq34-clause-gives {𝓁} :
+    base-json-value-returns-then-first-eq34-clause-gives-goal {𝓁}
+base-json-value-returns-then-first-eq34-clause-gives known v rest is =
+    let fine = known.string-s.ensures.gives known.in_ok-s.field-0.0 known.in_ok-s.field-0.1 known.in_ok-s.is in
+    let same : Str known.in_ok-s.field-0.0 ≡ v = cc only is in
+    subst (Fits known.args.outer) same (omega only known.requires, fine)
+
+pub base-json-value-returns-then-first-eq91-clause-reads {𝓁} :
+    base-json-value-returns-then-first-eq91-clause-reads-goal {𝓁}
+base-json-value-returns-then-first-eq91-clause-reads known v tail fits ends is =
+    let same = front v tail known.args.text.now known.skip-text.result.now 91 known.in-Some.field-0.1.now
+          fits.1 is known.skip-text.ensures.value
+            (grind_qf only (known.next-first.ensures.value, known.in-Some.is, known.if-first-eq91.is)) in
+    known.array.ensures.reads v tail fits ends (sym same)
+
+pub base-json-value-returns-then-first-eq123-clause-reads {𝓁} :
+    base-json-value-returns-then-first-eq123-clause-reads-goal {𝓁}
+base-json-value-returns-then-first-eq123-clause-reads known v tail fits ends is =
+    let same = front v tail known.args.text.now known.skip-text.result.now 123 known.in-Some.field-0.1.now
+          fits.1 is known.skip-text.ensures.value
+            (grind_qf only (known.next-first.ensures.value, known.in-Some.is, known.if-first-eq123.is)) in
+    known.object.ensures.reads v tail fits ends (sym same)
+
+pub base-json-value-returns-in_err-rest-clause-reads {𝓁} : base-json-value-returns-in_err-rest-clause-reads-goal {𝓁}
+base-json-value-returns-in_err-rest-clause-reads known v tail fits ends is =
+    let same = front v tail known.args.text.now known.skip-text.result.now 110 known.in-Some.field-0.1.now
+          fits.1 is known.skip-text.ensures.value
+            (grind_qf only (known.next-first.ensures.value, known.in-Some.is, known.if-first-eq110.is)) in
+    let v_is = is_null tail known.in-Some.field-0.1.now v fits.1 same in
+    let whole : known.skip-text.result.now ≡ written Null ++ tail =
+      known.skip-text.ensures.value ∙ ap skip is ∙ skip_value v fits.1 tail ∙ ap (λ it. written it ++ tail) v_is in
+    let read = known.word-rest.ensures.value tail whole in
+    grind_qf only (read, v_is, known.in_err-rest.is)
+
+pub base-json-value-returns-then-first-eq110-clause-reads {𝓁} :
+    base-json-value-returns-then-first-eq110-clause-reads-goal {𝓁}
+base-json-value-returns-then-first-eq110-clause-reads known v tail fits ends is =
+    let same = front v tail known.args.text.now known.skip-text.result.now 110 known.in-Some.field-0.1.now
+          fits.1 is known.skip-text.ensures.value
+            (grind_qf only (known.next-first.ensures.value, known.in-Some.is, known.if-first-eq110.is)) in
+    let v_is = is_null tail known.in-Some.field-0.1.now v fits.1 same in
+    let whole : known.skip-text.result.now ≡ written Null ++ tail =
+      known.skip-text.ensures.value ∙ ap skip is ∙ skip_value v fits.1 tail ∙ ap (λ it. written it ++ tail) v_is in
+    let read = known.word-rest.ensures.value tail whole in
+    grind_qf only (read, v_is, known.in_ok-rest.is)
+
+pub base-json-value-returns-then-first-eq110-clause-gives {𝓁} :
+    base-json-value-returns-then-first-eq110-clause-gives-goal {𝓁}
+base-json-value-returns-then-first-eq110-clause-gives known v rest is =
+    let same : Null ≡ v = cc only is in
+    subst (Fits known.args.outer) same (omega only known.requires, tt)
+
+pub base-json-value-returns-in_err-rest-2-clause-reads {𝓁} : base-json-value-returns-in_err-rest-2-clause-reads-goal {𝓁}
+base-json-value-returns-in_err-rest-2-clause-reads known v tail fits ends is =
+    let same = front v tail known.args.text.now known.skip-text.result.now 116 known.in-Some.field-0.1.now
+          fits.1 is known.skip-text.ensures.value
+            (grind_qf only (known.next-first.ensures.value, known.in-Some.is, known.if-first-eq116.is)) in
+    let v_is = is_true tail known.in-Some.field-0.1.now v fits.1 same in
+    let whole : known.skip-text.result.now ≡ written (Truth true) ++ tail =
+      known.skip-text.ensures.value ∙ ap skip is ∙ skip_value v fits.1 tail ∙ ap (λ it. written it ++ tail) v_is in
+    let read = known.word-rest-then-first-eq116.ensures.value tail whole in
+    grind_qf only (read, v_is, known.in_err-rest-2.is)
+
+pub base-json-value-returns-then-first-eq116-clause-reads {𝓁} :
+    base-json-value-returns-then-first-eq116-clause-reads-goal {𝓁}
+base-json-value-returns-then-first-eq116-clause-reads known v tail fits ends is =
+    let same = front v tail known.args.text.now known.skip-text.result.now 116 known.in-Some.field-0.1.now
+          fits.1 is known.skip-text.ensures.value
+            (grind_qf only (known.next-first.ensures.value, known.in-Some.is, known.if-first-eq116.is)) in
+    let v_is = is_true tail known.in-Some.field-0.1.now v fits.1 same in
+    let whole : known.skip-text.result.now ≡ written (Truth true) ++ tail =
+      known.skip-text.ensures.value ∙ ap skip is ∙ skip_value v fits.1 tail ∙ ap (λ it. written it ++ tail) v_is in
+    let read = known.word-rest-then-first-eq116.ensures.value tail whole in
+    grind_qf only (read, v_is, known.in_ok-rest-2.is)
+
+pub base-json-value-returns-then-first-eq116-clause-gives {𝓁} :
+    base-json-value-returns-then-first-eq116-clause-gives-goal {𝓁}
+base-json-value-returns-then-first-eq116-clause-gives known v rest is =
+    let same : Truth true ≡ v = cc only is in
+    subst (Fits known.args.outer) same (omega only known.requires, tt)
+
+pub base-json-value-returns-in_err-rest-3-clause-reads {𝓁} : base-json-value-returns-in_err-rest-3-clause-reads-goal {𝓁}
+base-json-value-returns-in_err-rest-3-clause-reads known v tail fits ends is =
+    let same = front v tail known.args.text.now known.skip-text.result.now 102 known.in-Some.field-0.1.now
+          fits.1 is known.skip-text.ensures.value
+            (grind_qf only (known.next-first.ensures.value, known.in-Some.is, known.if-first-eq102.is)) in
+    let v_is = is_false tail known.in-Some.field-0.1.now v fits.1 same in
+    let whole : known.skip-text.result.now ≡ written (Truth false) ++ tail =
+      known.skip-text.ensures.value ∙ ap skip is ∙ skip_value v fits.1 tail ∙ ap (λ it. written it ++ tail) v_is in
+    let read = known.word-rest-then-first-eq102.ensures.value tail whole in
+    grind_qf only (read, v_is, known.in_err-rest-3.is)
+
+pub base-json-value-returns-then-first-eq102-clause-reads {𝓁} :
+    base-json-value-returns-then-first-eq102-clause-reads-goal {𝓁}
+base-json-value-returns-then-first-eq102-clause-reads known v tail fits ends is =
+    let same = front v tail known.args.text.now known.skip-text.result.now 102 known.in-Some.field-0.1.now
+          fits.1 is known.skip-text.ensures.value
+            (grind_qf only (known.next-first.ensures.value, known.in-Some.is, known.if-first-eq102.is)) in
+    let v_is = is_false tail known.in-Some.field-0.1.now v fits.1 same in
+    let whole : known.skip-text.result.now ≡ written (Truth false) ++ tail =
+      known.skip-text.ensures.value ∙ ap skip is ∙ skip_value v fits.1 tail ∙ ap (λ it. written it ++ tail) v_is in
+    let read = known.word-rest-then-first-eq102.ensures.value tail whole in
+    grind_qf only (read, v_is, known.in_ok-rest-3.is)
+
+pub base-json-value-returns-then-first-eq102-clause-gives {𝓁} :
+    base-json-value-returns-then-first-eq102-clause-gives-goal {𝓁}
+base-json-value-returns-then-first-eq102-clause-gives known v rest is =
+    let same : Truth false ≡ v = cc only is in
+    subst (Fits known.args.outer) same (omega only known.requires, tt)
+
+pub base-json-value-returns-clause-reads {𝓁} : base-json-value-returns-clause-reads-goal {𝓁}
+base-json-value-returns-clause-reads known v tail fits ends is =
+    let same =
+      front v tail known.args.text.now known.skip-text.result.now known.in-Some.field-0.0 known.in-Some.field-0.1.now
+          fits.1 is known.skip-text.ensures.value (grind_qf only (known.next-first.ensures.value, known.in-Some.is)) in
+    let numeric = is_numeric tail known.in-Some.field-0.1.now v fits.1 known.in-Some.field-0.0 same
+          known.if-first-eq34.is known.if-first-eq91.is known.if-first-eq123.is known.if-first-eq110.is
+          known.if-first-eq116.is known.if-first-eq102.is in
+    known.number.ensures.reads v tail numeric ends
+        (known.skip-text.ensures.value ∙ ap skip is ∙ skip_value v fits.1 tail)
+
+pub base-json-value-returns-clause-gives {𝓁} : base-json-value-returns-clause-gives-goal {𝓁}
+base-json-value-returns-clause-gives known v rest is =
+    numeric_fits known.args.outer v known.requires (known.number.ensures.gives v rest is)
+
+-- ---- read
+
+pub base-json-read-returns-in_err-v-clause-round_trip {𝓁} : base-json-read-returns-in_err-v-clause-round_trip-goal {𝓁}
+base-json-read-returns-in_err-v-clause-round_trip known v well is =
+    let whole = known.value-v.ensures.reads v [] (omega only well.0, well.1) tt (is ∙ sym (append-nil (written v))) in
+    grind_qf only (whole, known.in_err-v.is)
+
+pub base-json-read-returns-then-len-gt0-clause-round_trip {𝓁} :
+    base-json-read-returns-then-len-gt0-clause-round_trip-goal {𝓁}
+base-json-read-returns-then-len-gt0-clause-round_trip known v well is =
+    let whole = known.value-v.ensures.reads v [] (omega only well.0, well.1) tt (is ∙ sym (append-nil (written v))) in
+    grind_qf only (whole, known.in_ok-v.is, known.skip.ensures.value, known.len.ensures.value, known.if-len-gt0.is)
+
+pub base-json-read-returns-clause-round_trip {𝓁} : base-json-read-returns-clause-round_trip-goal {𝓁}
+base-json-read-returns-clause-round_trip known v well is =
+    let whole = known.value-v.ensures.reads v [] (omega only well.0, well.1) tt (is ∙ sym (append-nil (written v))) in
+    grind_qf only (whole, known.in_ok-v.is)
+
+-- ---- word
+
+pub base-json-word-returns-then-not-starts_with {𝓁} : base-json-word-returns-then-not-starts_with-goal {𝓁}
+base-json-word-returns-then-not-starts_with known tail is =
+    let starts : known.starts_with.result ≡ true =
+      known.starts_with.ensures.value
+      ∙ ap (λ it. list_eq _ known.args.expected.now (take (length known.args.expected.now) it)) is
+      ∙ starts_itself _ (λ n. grind) known.args.expected.now tail in
+    absurd (cc only (starts, known.if-not-starts_with.is))
+
+pub base-json-word-returns {𝓁} : base-json-word-returns-goal {𝓁}
+base-json-word-returns known tail is =
+    let rest : known.split_at.result.1.now ≡ tail =
+      known.split_at.ensures.rest ∙ ap (drop known.len.result) is
+      ∙ ap (λ it. drop it (known.args.expected.now ++ tail)) known.len.ensures.value
+      ∙ drop_front known.args.expected.now tail in
+    ap (λ it. Ok (at it)) rest
+
+-- ---- array
+
+pub base-json-array-returns-then-outer-ge64-clause-reads {𝓁} :
+    base-json-array-returns-then-outer-ge64-clause-reads-goal {𝓁}
+base-json-array-returns-then-outer-ge64-clause-reads known v tail fits ends is =
+    let (all, v_is, text_is) = is_array tail known.args.text.now v fits.1 (sym is) in
+    let all_fit = array_fits known.args.outer all (subst (Fits known.args.outer) v_is fits) in
+    absurd (omega only (all_fit.0, known.if-outer-ge64.is))
+
+pub base-json-array-returns-then-next-eq93-clause-reads {𝓁} :
+    base-json-array-returns-then-next-eq93-clause-reads-goal {𝓁}
+base-json-array-returns-then-next-eq93-clause-reads known v tail fits ends is =
+    let (all, v_is, text_is) = is_array tail known.args.text.now v fits.1 (sym is) in
+    let all_fit = array_fits known.args.outer all (subst (Fits known.args.outer) v_is fits) in
+    let starts : known.skip-rest.result.now ≡ 93 ∷ known.in-Some.field-0.1.now =
+      grind_qf only (known.next.ensures.value, known.in-Some.is, known.if-next-eq93.is) in
+    let (none, after_is) = closes_items (known.args.outer + 1) all tail known.in-Some.field-0.1.now all_fit
+          (ap skip (sym text_is) ∙ sym known.skip-rest.ensures.value ∙ starts) in
+    grind_qf only (v_is, none, after_is, known.new-items.ensures.value)
+
+pub base-json-array-each-init {𝓁} : base-json-array-each-init-goal {𝓁}
+base-json-array-each-init known =
+    let none = known.new-items.ensures.value in
+    ((grind only (none, known.if-outer-ge64.is), grind only none), λ all tail fits is.
+      subst (λ it. ItemsLeft (known.args.outer + 1) all it known.skip-rest.result.now tail) (sym none)
+        (items_start (known.args.outer + 1) all known.skip-rest.result.now tail fits
+          (known.skip-rest.ensures.value ∙ ap skip is) (λ closes. elim known.not-in-Some.branch [
+            | inl way ↦ absurd (grind_qf only (known.next.ensures.value, way.in-None.is, closes))
+            | inr way ↦ absurd (grind_qf only (known.next.ensures.value, way.in-Some.is, way.if-next-eq93.is, closes))
+          ])))
+
+pub base-json-array-returns-in_err-item-clause-reads {𝓁} : base-json-array-returns-in_err-item-clause-reads-goal {𝓁}
+base-json-array-returns-in_err-item-clause-reads known v tail fits ends is =
+    let (all, v_is, text_is) = is_array tail known.args.text.now v fits.1 (sym is) in
+    let all_fit = array_fits known.args.outer all (subst (Fits known.args.outer) v_is fits) in
+    let (item, rest, read, some, goes) =
+      items_go_on (known.args.outer + 1) all known.each.items known.each.rest.now tail
+          known.value-item.result (known.each.invariant.1 all tail all_fit text_is) known.value-item.ensures.reads in
+    absurd (cc only (read, known.in_err-item.is))
+
+pub base-json-array-returns-else-next-clause-reads {𝓁} : base-json-array-returns-else-next-clause-reads-goal {𝓁}
+base-json-array-returns-else-next-clause-reads known v tail fits ends is =
+    let (all, v_is, text_is) = is_array tail known.args.text.now v fits.1 (sym is) in
+    let all_fit = array_fits known.args.outer all (subst (Fits known.args.outer) v_is fits) in
+    let (item, rest, read, some, goes) =
+      items_go_on (known.args.outer + 1) all known.each.items known.each.rest.now tail
+          known.value-item.result (known.each.invariant.1 all tail all_fit text_is) known.value-item.ensures.reads in
+    let got : known.in_ok-item.field-0 ≡ (item, at rest) = cc only (read, known.in_ok-item.is) in
+    let skipped : known.skip.result.now ≡ skip rest = known.skip.ensures.value ∙ ap (λ it. skip it.1.now) got in
+    absurd (some (sym skipped ∙ grind_qf only (known.next-byte.ensures.value, known.in-None-next.is)))
+
+pub base-json-array-returns-then-byte-eq93-clause-reads {𝓁} :
+    base-json-array-returns-then-byte-eq93-clause-reads-goal {𝓁}
+base-json-array-returns-then-byte-eq93-clause-reads known v tail fits ends is =
+    let (all, v_is, text_is) = is_array tail known.args.text.now v fits.1 (sym is) in
+    let all_fit = array_fits known.args.outer all (subst (Fits known.args.outer) v_is fits) in
+    let (item, rest, read, some, goes) =
+      items_go_on (known.args.outer + 1) all known.each.items known.each.rest.now tail
+          known.value-item.result (known.each.invariant.1 all tail all_fit text_is) known.value-item.ensures.reads in
+    let got : known.in_ok-item.field-0 ≡ (item, at rest) = cc only (read, known.in_ok-item.is) in
+    let skipped : known.skip.result.now ≡ skip rest = known.skip.ensures.value ∙ ap (λ it. skip it.1.now) got in
+    let starts : skip rest ≡ known.in-Some-next.field-0.0 ∷ known.in-Some-next.field-0.1.now =
+      sym skipped ∙ grind_qf only (known.next-byte.ensures.value, known.in-Some-next.is) in
+    let pushed : known.borrow-push.new ≡ known.each.items ++ [ item ] =
+      known.push.ensures.value ∙ ap (λ it. known.each.items ++ [ it.0 ]) got in
+    elim (goes known.in-Some-next.field-0.0 known.in-Some-next.field-0.1.now starts) [
+      | inl (all_is, _, after_is) ↦ grind_qf only (v_is, all_is, pushed, after_is)
+      | inr (comma, _) ↦ absurd (omega only (comma, known.if-byte-eq93.is))
+    ]
+
+pub base-json-array-returns-then-byte-ne44-clause-reads {𝓁} :
+    base-json-array-returns-then-byte-ne44-clause-reads-goal {𝓁}
+base-json-array-returns-then-byte-ne44-clause-reads known v tail fits ends is =
+    let (all, v_is, text_is) = is_array tail known.args.text.now v fits.1 (sym is) in
+    let all_fit = array_fits known.args.outer all (subst (Fits known.args.outer) v_is fits) in
+    let (item, rest, read, some, goes) =
+      items_go_on (known.args.outer + 1) all known.each.items known.each.rest.now tail
+          known.value-item.result (known.each.invariant.1 all tail all_fit text_is) known.value-item.ensures.reads in
+    let got : known.in_ok-item.field-0 ≡ (item, at rest) = cc only (read, known.in_ok-item.is) in
+    let skipped : known.skip.result.now ≡ skip rest = known.skip.ensures.value ∙ ap (λ it. skip it.1.now) got in
+    let starts : skip rest ≡ known.in-Some-next.field-0.0 ∷ known.in-Some-next.field-0.1.now =
+      sym skipped ∙ grind_qf only (known.next-byte.ensures.value, known.in-Some-next.is) in
+    let pushed : known.borrow-push.new ≡ known.each.items ++ [ item ] =
+      known.push.ensures.value ∙ ap (λ it. known.each.items ++ [ it.0 ]) got in
+    elim (goes known.in-Some-next.field-0.0 known.in-Some-next.field-0.1.now starts) [
+      | inl (_, closes, _) ↦ absurd (known.if-byte-eq93.is closes)
+      | inr (comma, _) ↦ absurd (known.if-byte-ne44.is comma)
+    ]
+
+pub base-json-array-returns-then-byte-eq93-clause-gives {𝓁} :
+    base-json-array-returns-then-byte-eq93-clause-gives-goal {𝓁}
+base-json-array-returns-then-byte-eq93-clause-gives known v rest is =
+    let fine =
+      known.value-item.ensures.gives known.in_ok-item.field-0.0 known.in_ok-item.field-0.1 known.in_ok-item.is in
+    let all_fine : ItemsFit (known.args.outer + 1) (back_items known.borrow-push.new) =
+      subst (λ it. ItemsFit (known.args.outer + 1) (back_items it)) (sym known.push.ensures.value)
+        (one_more_fits (known.args.outer + 1) known.each.items known.in_ok-item.field-0.0
+            known.each.invariant.0 fine) in
+    let same : Arr (back_items known.borrow-push.new) ≡ v = cc only is in
+    subst (Fits known.args.outer) same (omega only all_fine.0, all_fine.1)
+
+pub base-json-array-each-preserved {𝓁} : base-json-array-each-preserved-goal {𝓁}
+base-json-array-each-preserved known =
+    let fine =
+      known.value-item.ensures.gives known.in_ok-item.field-0.0 known.in_ok-item.field-0.1 known.in_ok-item.is in
+    let all_fine : ItemsFit (known.args.outer + 1) (back_items known.borrow-push.new) =
+      subst (λ it. ItemsFit (known.args.outer + 1) (back_items it)) (sym known.push.ensures.value)
+        (one_more_fits (known.args.outer + 1) known.each.items known.in_ok-item.field-0.0
+            known.each.invariant.0 fine) in
+    (all_fine, λ all tail all_fit text_is.
+    let (item, rest, read, some, goes) =
+      items_go_on (known.args.outer + 1) all known.each.items known.each.rest.now tail
+          known.value-item.result (known.each.invariant.1 all tail all_fit text_is) known.value-item.ensures.reads in
+    let got : known.in_ok-item.field-0 ≡ (item, at rest) = cc only (read, known.in_ok-item.is) in
+    let skipped : known.skip.result.now ≡ skip rest = known.skip.ensures.value ∙ ap (λ it. skip it.1.now) got in
+    let starts : skip rest ≡ known.in-Some-next.field-0.0 ∷ known.in-Some-next.field-0.1.now =
+      sym skipped ∙ grind_qf only (known.next-byte.ensures.value, known.in-Some-next.is) in
+    let pushed : known.borrow-push.new ≡ known.each.items ++ [ item ] =
+      known.push.ensures.value ∙ ap (λ it. known.each.items ++ [ it.0 ]) got in
+    elim (goes known.in-Some-next.field-0.0 known.in-Some-next.field-0.1.now starts) [
+      | inl (_, closes, _) ↦ absurd (known.if-byte-eq93.is closes)
+      | inr (_, left) ↦ subst (λ it. ItemsLeft (known.args.outer + 1) all it known.in-Some-next.field-0.1.now tail)
+          (sym pushed) left
+    ])
+
+-- ---- object, in the same way
+
+pub base-json-object-returns-then-outer-ge64-clause-reads {𝓁} :
+    base-json-object-returns-then-outer-ge64-clause-reads-goal {𝓁}
+base-json-object-returns-then-outer-ge64-clause-reads known v tail fits ends is =
+    let (all, v_is, text_is) = is_object tail known.args.text.now v fits.1 (sym is) in
+    let all_fit = object_fits known.args.outer all (subst (Fits known.args.outer) v_is fits) in
+    absurd (omega only (all_fit.0, known.if-outer-ge64.is))
+
+pub base-json-object-returns-then-next-eq125-clause-reads {𝓁} :
+    base-json-object-returns-then-next-eq125-clause-reads-goal {𝓁}
+base-json-object-returns-then-next-eq125-clause-reads known v tail fits ends is =
+    let (all, v_is, text_is) = is_object tail known.args.text.now v fits.1 (sym is) in
+    let all_fit = object_fits known.args.outer all (subst (Fits known.args.outer) v_is fits) in
+    let starts : known.skip-rest.result.now ≡ 125 ∷ known.in-Some.field-0.1.now =
+      grind_qf only (known.next.ensures.value, known.in-Some.is, known.if-next-eq125.is) in
+    let (none, after_is) = closes_members all tail known.in-Some.field-0.1.now
+          (ap skip (sym text_is) ∙ sym known.skip-rest.ensures.value ∙ starts) in
+    grind_qf only (v_is, none, after_is, known.new-members.ensures.value)
+
+pub base-json-object-each-init {𝓁} : base-json-object-each-init-goal {𝓁}
+base-json-object-each-init known =
+    let none = known.new-members.ensures.value in
+    ((grind only (none, known.if-outer-ge64.is), grind only none), λ all tail fits is.
+      subst (λ it. MembersLeft (known.args.outer + 1) all it known.skip-rest.result.now tail) (sym none)
+        (members_start (known.args.outer + 1) all known.skip-rest.result.now tail fits
+          (known.skip-rest.ensures.value ∙ ap skip is) (λ closes. elim known.not-in-Some.branch [
+            | inl way ↦ absurd (grind_qf only (known.next.ensures.value, way.in-None.is, closes))
+            | inr way ↦ absurd (grind_qf only (known.next.ensures.value, way.in-Some.is, way.if-next-eq125.is, closes))
+          ])))
+
+pub base-json-object-returns-in_err-member-clause-reads {𝓁} :
+    base-json-object-returns-in_err-member-clause-reads-goal {𝓁}
+base-json-object-returns-in_err-member-clause-reads known v tail fits ends is =
+    let (all, v_is, text_is) = is_object tail known.args.text.now v fits.1 (sym is) in
+    let all_fit = object_fits known.args.outer all (subst (Fits known.args.outer) v_is fits) in
+    let (item, rest, read, some, goes) =
+      members_go_on (known.args.outer + 1) all known.each.members known.each.rest.now tail
+          known.member-member.result (known.each.invariant.1 all tail all_fit text_is)
+            known.member-member.ensures.reads in
+    absurd (cc only (read, known.in_err-member.is))
+
+pub base-json-object-returns-else-next-clause-reads {𝓁} : base-json-object-returns-else-next-clause-reads-goal {𝓁}
+base-json-object-returns-else-next-clause-reads known v tail fits ends is =
+    let (all, v_is, text_is) = is_object tail known.args.text.now v fits.1 (sym is) in
+    let all_fit = object_fits known.args.outer all (subst (Fits known.args.outer) v_is fits) in
+    let (item, rest, read, some, goes) =
+      members_go_on (known.args.outer + 1) all known.each.members known.each.rest.now tail
+          known.member-member.result (known.each.invariant.1 all tail all_fit text_is)
+            known.member-member.ensures.reads in
+    let got : known.in_ok-member.field-0 ≡ (item, at rest) = cc only (read, known.in_ok-member.is) in
+    let skipped : known.skip.result.now ≡ skip rest = known.skip.ensures.value ∙ ap (λ it. skip it.1.now) got in
+    absurd (some (sym skipped ∙ grind_qf only (known.next-byte.ensures.value, known.in-None-next.is)))
+
+pub base-json-object-returns-then-byte-eq125-clause-reads {𝓁} :
+    base-json-object-returns-then-byte-eq125-clause-reads-goal {𝓁}
+base-json-object-returns-then-byte-eq125-clause-reads known v tail fits ends is =
+    let (all, v_is, text_is) = is_object tail known.args.text.now v fits.1 (sym is) in
+    let all_fit = object_fits known.args.outer all (subst (Fits known.args.outer) v_is fits) in
+    let (item, rest, read, some, goes) =
+      members_go_on (known.args.outer + 1) all known.each.members known.each.rest.now tail
+          known.member-member.result (known.each.invariant.1 all tail all_fit text_is)
+            known.member-member.ensures.reads in
+    let got : known.in_ok-member.field-0 ≡ (item, at rest) = cc only (read, known.in_ok-member.is) in
+    let skipped : known.skip.result.now ≡ skip rest = known.skip.ensures.value ∙ ap (λ it. skip it.1.now) got in
+    let starts : skip rest ≡ known.in-Some-next.field-0.0 ∷ known.in-Some-next.field-0.1.now =
+      sym skipped ∙ grind_qf only (known.next-byte.ensures.value, known.in-Some-next.is) in
+    let pushed : known.borrow-push.new ≡ known.each.members ++ [ item ] =
+      known.push.ensures.value ∙ ap (λ it. known.each.members ++ [ it.0 ]) got in
+    elim (goes known.in-Some-next.field-0.0 known.in-Some-next.field-0.1.now starts) [
+      | inl (all_is, _, after_is) ↦ grind_qf only (v_is, all_is, pushed, after_is)
+      | inr (comma, _) ↦ absurd (omega only (comma, known.if-byte-eq125.is))
+    ]
+
+pub base-json-object-returns-then-byte-ne44-clause-reads {𝓁} :
+    base-json-object-returns-then-byte-ne44-clause-reads-goal {𝓁}
+base-json-object-returns-then-byte-ne44-clause-reads known v tail fits ends is =
+    let (all, v_is, text_is) = is_object tail known.args.text.now v fits.1 (sym is) in
+    let all_fit = object_fits known.args.outer all (subst (Fits known.args.outer) v_is fits) in
+    let (item, rest, read, some, goes) =
+      members_go_on (known.args.outer + 1) all known.each.members known.each.rest.now tail
+          known.member-member.result (known.each.invariant.1 all tail all_fit text_is)
+            known.member-member.ensures.reads in
+    let got : known.in_ok-member.field-0 ≡ (item, at rest) = cc only (read, known.in_ok-member.is) in
+    let skipped : known.skip.result.now ≡ skip rest = known.skip.ensures.value ∙ ap (λ it. skip it.1.now) got in
+    let starts : skip rest ≡ known.in-Some-next.field-0.0 ∷ known.in-Some-next.field-0.1.now =
+      sym skipped ∙ grind_qf only (known.next-byte.ensures.value, known.in-Some-next.is) in
+    let pushed : known.borrow-push.new ≡ known.each.members ++ [ item ] =
+      known.push.ensures.value ∙ ap (λ it. known.each.members ++ [ it.0 ]) got in
+    elim (goes known.in-Some-next.field-0.0 known.in-Some-next.field-0.1.now starts) [
+      | inl (_, closes, _) ↦ absurd (known.if-byte-eq125.is closes)
+      | inr (comma, _) ↦ absurd (known.if-byte-ne44.is comma)
+    ]
+
+pub base-json-object-returns-then-byte-eq125-clause-gives {𝓁} :
+    base-json-object-returns-then-byte-eq125-clause-gives-goal {𝓁}
+base-json-object-returns-then-byte-eq125-clause-gives known v rest is =
+    let fine =
+      known.member-member.ensures.gives known.in_ok-member.field-0.0 known.in_ok-member.field-0.1
+          known.in_ok-member.is in
+    let all_fine : MembersFit (known.args.outer + 1) (back_members known.borrow-push.new) =
+      subst (λ it. MembersFit (known.args.outer + 1) (back_members it)) (sym known.push.ensures.value)
+        (one_more_member_fits (known.args.outer + 1) known.each.members known.in_ok-member.field-0.0
+            known.each.invariant.0 fine) in
+    let same : Obj (back_members known.borrow-push.new) ≡ v = cc only is in
+    subst (Fits known.args.outer) same (omega only all_fine.0, all_fine.1)
+
+pub base-json-object-each-preserved {𝓁} : base-json-object-each-preserved-goal {𝓁}
+base-json-object-each-preserved known =
+    let fine =
+      known.member-member.ensures.gives known.in_ok-member.field-0.0 known.in_ok-member.field-0.1
+          known.in_ok-member.is in
+    let all_fine : MembersFit (known.args.outer + 1) (back_members known.borrow-push.new) =
+      subst (λ it. MembersFit (known.args.outer + 1) (back_members it)) (sym known.push.ensures.value)
+        (one_more_member_fits (known.args.outer + 1) known.each.members known.in_ok-member.field-0.0
+            known.each.invariant.0 fine) in
+    (all_fine, λ all tail all_fit text_is.
+    let (item, rest, read, some, goes) =
+      members_go_on (known.args.outer + 1) all known.each.members known.each.rest.now tail
+          known.member-member.result (known.each.invariant.1 all tail all_fit text_is)
+            known.member-member.ensures.reads in
+    let got : known.in_ok-member.field-0 ≡ (item, at rest) = cc only (read, known.in_ok-member.is) in
+    let skipped : known.skip.result.now ≡ skip rest = known.skip.ensures.value ∙ ap (λ it. skip it.1.now) got in
+    let starts : skip rest ≡ known.in-Some-next.field-0.0 ∷ known.in-Some-next.field-0.1.now =
+      sym skipped ∙ grind_qf only (known.next-byte.ensures.value, known.in-Some-next.is) in
+    let pushed : known.borrow-push.new ≡ known.each.members ++ [ item ] =
+      known.push.ensures.value ∙ ap (λ it. known.each.members ++ [ it.0 ]) got in
+    elim (goes known.in-Some-next.field-0.0 known.in-Some-next.field-0.1.now starts) [
+      | inl (_, closes, _) ↦ absurd (known.if-byte-eq125.is closes)
+      | inr (_, left) ↦ subst (λ it. MembersLeft (known.args.outer + 1) all it known.in-Some-next.field-0.1.now tail)
+          (sym pushed) left
+    ])
+
+-- ---- string
+
+pub base-json-string-returns-else-from_utf8-clause-reads {𝓁} :
+    base-json-string-returns-else-from_utf8-clause-reads-goal {𝓁}
+base-json-string-returns-else-from_utf8-clause-reads known text tail fine ends is =
+    let (left, all_is, rest_is) = known.each.invariant text tail fine is in
+    let starts : known.each.rest.now ≡ known.in-Some.field-0.0 ∷ known.in-Some.field-0.1.now =
+      grind_qf only (known.next-byte.ensures.value, known.in-Some.is) in
+    elim (string_goes_on left tail known.in-Some.field-0.0 known.in-Some.field-0.1.now (sym rest_is ∙ starts)) [
+      | inl (none_left, quote, after_is) ↦
+          let text_is : text ≡ known.each.bytes =
+            all_is ∙ ap (known.each.bytes ++◌) none_left ∙ append-nil known.each.bytes in
+          let refused : IsUtf8 known.each.bytes → ⊥ =
+            grind_qf only (known.from_utf8-s.ensures.value, known.in-Err.is) in
+          absurd (refused (subst IsUtf8 text_is fine))
+      | inr (inl (one, more, left_is, one_is, plain, after_is)) ↦ absurd (plain.2 (sym one_is ∙ known.if-byte-eq34.is))
+      | inr (inr (one, more, left_is, slash, escape)) ↦ absurd (grind_qf only (slash, known.if-byte-eq34.is))
+    ]
+
+pub base-json-string-returns-then-byte-eq34-clause-reads {𝓁} :
+    base-json-string-returns-then-byte-eq34-clause-reads-goal {𝓁}
+base-json-string-returns-then-byte-eq34-clause-reads known text tail fine ends is =
+    let (left, all_is, rest_is) = known.each.invariant text tail fine is in
+    let starts : known.each.rest.now ≡ known.in-Some.field-0.0 ∷ known.in-Some.field-0.1.now =
+      grind_qf only (known.next-byte.ensures.value, known.in-Some.is) in
+    elim (string_goes_on left tail known.in-Some.field-0.0 known.in-Some.field-0.1.now (sym rest_is ∙ starts)) [
+      | inl (none_left, quote, after_is) ↦
+          let text_is : text ≡ known.each.bytes =
+            all_is ∙ ap (known.each.bytes ++◌) none_left ∙ append-nil known.each.bytes in
+          let read : known.in-Ok.field-0 ≡ known.each.bytes =
+            grind_qf only (known.from_utf8-s.ensures.value, known.in-Ok.is) in
+          grind_qf only (text_is, read, after_is)
+      | inr (inl (one, more, left_is, one_is, plain, after_is)) ↦ absurd (plain.2 (sym one_is ∙ known.if-byte-eq34.is))
+      | inr (inr (one, more, left_is, slash, escape)) ↦ absurd (grind_qf only (slash, known.if-byte-eq34.is))
+    ]
+
+pub base-json-string-returns-then-byte-lt32-clause-reads {𝓁} :
+    base-json-string-returns-then-byte-lt32-clause-reads-goal {𝓁}
+base-json-string-returns-then-byte-lt32-clause-reads known text tail fine ends is =
+    let (left, all_is, rest_is) = known.each.invariant text tail fine is in
+    let starts : known.each.rest.now ≡ known.in-Some.field-0.0 ∷ known.in-Some.field-0.1.now =
+      grind_qf only (known.next-byte.ensures.value, known.in-Some.is) in
+    elim (string_goes_on left tail known.in-Some.field-0.0 known.in-Some.field-0.1.now (sym rest_is ∙ starts)) [
+      | inl (none_left, quote, after_is) ↦ absurd (omega only (quote, known.if-byte-lt32.is))
+      | inr (inl (one, more, left_is, one_is, plain, after_is)) ↦
+          absurd (omega only (one_is, plain.1, known.if-byte-lt32.is))
+      | inr (inr (one, more, left_is, slash, escape)) ↦ absurd (omega only (slash, known.if-byte-lt32.is))
+    ]
+
+pub base-json-string-returns-in_err-rest-clause-reads {𝓁} : base-json-string-returns-in_err-rest-clause-reads-goal {𝓁}
+base-json-string-returns-in_err-rest-clause-reads known text tail fine ends is =
+    let (left, all_is, rest_is) = known.each.invariant text tail fine is in
+    let starts : known.each.rest.now ≡ known.in-Some.field-0.0 ∷ known.in-Some.field-0.1.now =
+      grind_qf only (known.next-byte.ensures.value, known.in-Some.is) in
+    elim (string_goes_on left tail known.in-Some.field-0.0 known.in-Some.field-0.1.now (sym rest_is ∙ starts)) [
+      | inl (none_left, quote, after_is) ↦ absurd (omega only (quote, known.if-byte-eq92.is))
+      | inr (inl (one, more, left_is, one_is, plain, after_is)) ↦ absurd (plain.3 (sym one_is ∙ known.if-byte-eq92.is))
+      | inr (inr (one, more, left_is, slash, escape)) ↦
+          let read = known.escape-rest.ensures.value one (closed more ++ tail) escape in
+          absurd (cc only (read.0, known.in_err-rest.is))
+    ]
+
+pub base-json-string-each-preserved {𝓁} : base-json-string-each-preserved-goal {𝓁}
+base-json-string-each-preserved known text tail fine is =
+    let (left, all_is, rest_is) = known.each.invariant text tail fine is in
+    let starts : known.each.rest.now ≡ known.in-Some.field-0.0 ∷ known.in-Some.field-0.1.now =
+      grind_qf only (known.next-byte.ensures.value, known.in-Some.is) in
+    elim (string_goes_on left tail known.in-Some.field-0.0 known.in-Some.field-0.1.now (sym rest_is ∙ starts)) [
+      | inl (none_left, quote, after_is) ↦ absurd (known.if-byte-eq34.is quote)
+      | inr (inl (one, more, left_is, one_is, plain, after_is)) ↦
+          let text_is : text ≡ (known.each.bytes ++ [ one ]) ++ more =
+            all_is ∙ ap (known.each.bytes ++◌) left_is ∙ sym (append_assoc known.each.bytes [ one ] more) in
+          elim known.if-byte-eq92.branch [
+            | inl way ↦ absurd (plain.3 (sym one_is ∙ way.if-byte-eq92.is))
+            | inr way ↦
+                let bytes_are : known.if-byte-eq92.bytes ≡ known.each.bytes ++ [ one ] =
+                  way.bytes-is ∙ way.push.ensures.value ∙ ap (λ it. known.each.bytes ++ [ it ]) one_is in
+                (more, text_is ∙ ap (◌++ more) (sym bytes_are), ap (λ it. it.now) way.rest-is ∙ after_is)
+          ]
+      | inr (inr (one, more, left_is, slash, escape)) ↦
+          let text_is : text ≡ (known.each.bytes ++ [ one ]) ++ more =
+            all_is ∙ ap (known.each.bytes ++◌) left_is ∙ sym (append_assoc known.each.bytes [ one ] more) in
+          elim known.if-byte-eq92.branch [
+            | inl way ↦
+                let read = way.escape-rest.ensures.value one (closed more ++ tail) escape in
+                let bytes_are : known.if-byte-eq92.bytes ≡ known.each.bytes ++ [ one ] = way.bytes-is ∙ read.1 in
+                let rest_is : known.if-byte-eq92.rest.now ≡ closed more ++ tail =
+                  grind_qf only (way.rest-is, way.in_ok-rest.is, read.0) in
+                (more, text_is ∙ ap (◌++ more) (sym bytes_are), rest_is)
+            | inr way ↦ absurd (way.if-byte-eq92.is slash)
+          ]
+    ]
+
+-- ---- code
+
+pub base-json-code-returns-in_err-high {𝓁} : base-json-code-returns-in_err-high-goal {𝓁}
+base-json-code-returns-in_err-high known byte tail few is =
+    let read = known.hex-high.ensures.reads 0 0 (byte / 16) (byte % 16) tail omega omega omega omega is in
+    let same : byte / 16 * 16 + byte % 16 ≡ byte = omega in
+    grind only (few, same, read, known.in_err-high.is)
+
+pub base-json-code-returns-then-high-gt56319 {𝓁} : base-json-code-returns-then-high-gt56319-goal {𝓁}
+base-json-code-returns-then-high-gt56319 known byte tail few is =
+    let read = known.hex-high.ensures.reads 0 0 (byte / 16) (byte % 16) tail omega omega omega omega is in
+    let same : byte / 16 * 16 + byte % 16 ≡ byte = omega in
+    grind only (few, same, read, known.in_ok-high.is, known.character.ensures.value)
+
+pub base-json-code-returns-else-word {𝓁} : base-json-code-returns-else-word-goal {𝓁}
+base-json-code-returns-else-word known byte tail few is =
+    let read = known.hex-high.ensures.reads 0 0 (byte / 16) (byte % 16) tail omega omega omega omega is in
+    let same : byte / 16 * 16 + byte % 16 ≡ byte = omega in
+    grind only (few, same, read, known.in_ok-high.is, known.if-high-lt55296.is)
+
+pub base-json-code-returns-in_err-low {𝓁} : base-json-code-returns-in_err-low-goal {𝓁}
+base-json-code-returns-in_err-low known byte tail few is =
+    let read = known.hex-high.ensures.reads 0 0 (byte / 16) (byte % 16) tail omega omega omega omega is in
+    let same : byte / 16 * 16 + byte % 16 ≡ byte = omega in
+    grind only (few, same, read, known.in_ok-high.is, known.if-high-lt55296.is)
+
+pub base-json-code-returns-then-low-gt57343 {𝓁} : base-json-code-returns-then-low-gt57343-goal {𝓁}
+base-json-code-returns-then-low-gt57343 known byte tail few is =
+    let read = known.hex-high.ensures.reads 0 0 (byte / 16) (byte % 16) tail omega omega omega omega is in
+    let same : byte / 16 * 16 + byte % 16 ≡ byte = omega in
+    grind only (few, same, read, known.in_ok-high.is, known.if-high-lt55296.is)
+
+pub base-json-code-returns {𝓁} : base-json-code-returns-goal {𝓁}
+base-json-code-returns known byte tail few is =
+    let read = known.hex-high.ensures.reads 0 0 (byte / 16) (byte % 16) tail omega omega omega omega is in
+    let same : byte / 16 * 16 + byte % 16 ≡ byte = omega in
+    grind only (few, same, read, known.in_ok-high.is, known.if-high-lt55296.is)
+
+-- ---- character
+
+pub base-json-character-returns-else-from_u32 {𝓁} : base-json-character-returns-else-from_u32-goal {𝓁}
+base-json-character-returns-else-from_u32 known small =
+    let is_some = (known.from_u32-c.ensures.value known.args.n).1 (refl, inl omega) in
+    absurd (cc only (is_some, known.in-None.is))
+
+pub base-json-character-returns {𝓁} : base-json-character-returns-goal {𝓁}
+base-json-character-returns known small =
+    let same : known.in-Some.field-0 ≡ known.args.n =
+      ((known.from_u32-c.ensures.value known.in-Some.field-0).0 known.in-Some.is).0 in
+    let encoded = encode_ascii {c = known.in-Some.field-0} (omega only (same, small)) in
+    (refl, grind (auto, same, encoded))
+
+-- ---- number
+
+pub base-json-number-split_at-front-requires {𝓁} : base-json-number-split_at-front-requires-goal {𝓁}
+base-json-number-split_at-front-requires known =
+    grind_qf only (known.run.ensures.value, run_is_within known.args.text.now)
+
+pub base-json-number-returns-then-not-is_number-clause-reads {𝓁} :
+    base-json-number-returns-then-not-is_number-clause-reads-goal {𝓁}
+base-json-number-returns-then-not-is_number-clause-reads known v tail fine ends is =
+    let front = split_number v tail known.args.text.now known.run.result fine ends is known.run.ensures.value in
+    let front_is : known.split_at-front.result.0.now ≡ written v = known.split_at-front.ensures.front ∙ front.0 in
+    let is_one : is_number known.split_at-front.result.0.now ≡ true =
+      ap is_number front_is ∙ numeric_is_number v fine in
+    absurd (cc only (is_one, known.is_number.ensures.value, known.if-not-is_number.is))
+
+pub base-json-number-returns-in-Some-clause-reads {𝓁} : base-json-number-returns-in-Some-clause-reads-goal {𝓁}
+base-json-number-returns-in-Some-clause-reads known v tail fine ends is =
+    let front = split_number v tail known.args.text.now known.run.result fine ends is known.run.ensures.value in
+    let front_is : known.split_at-front.result.0.now ≡ written v = known.split_at-front.ensures.front ∙ front.0 in
+    let rest_is : known.split_at-front.result.1.now ≡ tail = known.split_at-front.ensures.rest ∙ front.1 in
+    let n = known.in-Some.field-0 in
+    let gives = known.whole.ensures.gives n known.in-Some.is in
+    let v_is = is_int v n fine (sym front_is ∙ gives.1) gives.0 (λ m small same.
+      let read = known.whole.ensures.reads m small (front_is ∙ same) in cc only (read, known.in-Some.is)) in
+    grind_qf only (v_is, rest_is)
+
+pub base-json-number-returns-else-from_utf8-clause-reads {𝓁} :
+    base-json-number-returns-else-from_utf8-clause-reads-goal {𝓁}
+base-json-number-returns-else-from_utf8-clause-reads known v tail fine ends is =
+    let front = split_number v tail known.args.text.now known.run.result fine ends is known.run.ensures.value in
+    let front_is : known.split_at-front.result.0.now ≡ written v = known.split_at-front.ensures.front ∙ front.0 in
+    let is_utf8 = in_is_utf8 (written v) (number_is_in (written v) (numeric_is_number v fine)) in
+    let copied : known.borrow-extend_from_slice.new ≡ written v = grind (auto, front_is) in
+    let refused : IsUtf8 known.borrow-extend_from_slice.new → ⊥ =
+      grind_qf only (known.from_utf8-raw.ensures.value, known.in-Err.is) in
+    absurd (refused (subst IsUtf8 (sym copied) is_utf8))
+
+pub base-json-number-returns-clause-reads {𝓁} : base-json-number-returns-clause-reads-goal {𝓁}
+base-json-number-returns-clause-reads known v tail fine ends is =
+    let front = split_number v tail known.args.text.now known.run.result fine ends is known.run.ensures.value in
+    let front_is : known.split_at-front.result.0.now ≡ written v = known.split_at-front.ensures.front ∙ front.0 in
+    let rest_is : known.split_at-front.result.1.now ≡ tail = known.split_at-front.ensures.rest ∙ front.1 in
+    let v_is = is_raw v fine (λ m small same.
+      let read = known.whole.ensures.reads m small (front_is ∙ same) in cc only (read, known.in-None.is)) in
+    let copied : known.borrow-extend_from_slice.new ≡ written v = grind (auto, front_is) in
+    let read : known.in-Ok.field-0 ≡ known.borrow-extend_from_slice.new =
+      grind_qf only (known.from_utf8-raw.ensures.value, known.in-Ok.is) in
+    grind_qf only (v_is, rest_is, copied, read)
+
+-- ---- whole
+
+pub base-json-whole-returns-else-from_utf8-clause-reads {𝓁} :
+    base-json-whole-returns-else-from_utf8-clause-reads-goal {𝓁}
+base-json-whole-returns-else-from_utf8-clause-reads known n small is =
+    let refused : IsUtf8 known.args.text.now → ⊥ = grind_qf only (known.from_utf8-s.ensures.checks, known.in-Err.is) in
+    absurd (refused (subst IsUtf8 (sym is) (integer_is_utf8 n)))
+
+pub base-json-whole-returns-else-parse-clause-reads {𝓁} : base-json-whole-returns-else-parse-clause-reads-goal {𝓁}
+base-json-whole-returns-else-parse-clause-reads known n small is =
+    let text_is : known.in-Ok.field-0.now ≡ known.args.text.now =
+      grind_qf only (known.from_utf8-s.ensures.checks, known.in-Ok.is) in
+    let read = reads_integer known.parse-n.ensures.value n (text_is ∙ is)
+          (grind only (integers, small.0)) (grind only (integers, small.1)) in
+    absurd (cc only (read, known.in-Err-parse.is))
+
+pub base-json-whole-returns-then-n-gt-clause-reads {𝓁} : base-json-whole-returns-then-n-gt-clause-reads-goal {𝓁}
+base-json-whole-returns-then-n-gt-clause-reads known n small is =
+    let text_is : known.in-Ok.field-0.now ≡ known.args.text.now =
+      grind_qf only (known.from_utf8-s.ensures.checks, known.in-Ok.is) in
+    let read = reads_integer known.parse-n.ensures.value n (text_is ∙ is)
+          (grind only (integers, small.0)) (grind only (integers, small.1)) in
+    let same : n ≡ known.in-Ok-parse.field-0 = cc only (read, known.in-Ok-parse.is) in
+    absurd (grind only (integers, same, small, known.after-if-n-2.branch))
+
+pub base-json-whole-returns-then-not-eq-clause-reads {𝓁} : base-json-whole-returns-then-not-eq-clause-reads-goal {𝓁}
+base-json-whole-returns-then-not-eq-clause-reads known n small is =
+    let text_is : known.in-Ok.field-0.now ≡ known.args.text.now =
+      grind_qf only (known.from_utf8-s.ensures.checks, known.in-Ok.is) in
+    let read = reads_integer known.parse-n.ensures.value n (text_is ∙ is)
+          (grind only (integers, small.0)) (grind only (integers, small.1)) in
+    let same : n ≡ known.in-Ok-parse.field-0 = cc only (read, known.in-Ok-parse.is) in
+    let written_is : known.as_bytes.result.now ≡ of_integer known.in-Ok-parse.field-0 =
+      known.as_bytes.ensures.same ∙ known.as_str.ensures.value ∙ known.to_string.ensures.value in
+    let equal : known.eq.result ≡ true =
+      known.eq.ensures.value ∙ ap (list_eq _ known.as_bytes.result.now) (is ∙ ap of_integer same ∙ sym written_is)
+      ∙ list_eq_itself _ known.as_bytes.result.now (λ n. grind) in
+    absurd (cc only (equal, known.if-not-eq.is))
+
+pub base-json-whole-returns-clause-reads {𝓁} : base-json-whole-returns-clause-reads-goal {𝓁}
+base-json-whole-returns-clause-reads known n small is =
+    let text_is : known.in-Ok.field-0.now ≡ known.args.text.now =
+      grind_qf only (known.from_utf8-s.ensures.checks, known.in-Ok.is) in
+    let read = reads_integer known.parse-n.ensures.value n (text_is ∙ is)
+          (grind only (integers, small.0)) (grind only (integers, small.1)) in
+    let same : n ≡ known.in-Ok-parse.field-0 = cc only (read, known.in-Ok-parse.is) in
+    ap Some (sym same)
+
+pub base-json-whole-returns-clause-gives {𝓁} : base-json-whole-returns-clause-gives-goal {𝓁}
+base-json-whole-returns-clause-gives known n is =
+    let written_is : known.as_bytes.result.now ≡ of_integer known.in-Ok-parse.field-0 =
+      known.as_bytes.ensures.same ∙ known.as_str.ensures.value ∙ known.to_string.ensures.value in
+    let same : known.in-Ok-parse.field-0 ≡ n = cc only is in
+    let equal = same_if_list_eq _ known.as_bytes.result.now known.args.text.now
+          (sym known.eq.ensures.value ∙ known.if-not-eq.is) (λ x y alike. grind) in
+    ((grind only (integers, same, known.if-n.is), grind only (integers, same, known.if-n-gt.is)),
+      sym equal ∙ written_is ∙ ap of_integer same)
+
+-- ---- write
+
+pub base-json-write-returns-clause-one_line {𝓁} : base-json-write-returns-clause-one_line-goal {𝓁}
+base-json-write-returns-clause-one_line known = written_is_line known.args.v.now

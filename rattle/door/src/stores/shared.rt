@@ -1,0 +1,440 @@
+//! Two whole files that a command of the operator writes too: `residents.json`, the homes that are listed (`ResidentStore` in src/door/residents.ts), and `web-blocks.json`, the homes that get no web address (`WebBlocks` in
+//! src/door/web-blocks.ts), which the door only reads.
+//!
+//! Each is looked at before each use, and read again if it is another since, so what `charter-door residents remove` or `charter-door web block` did counts at once. **A file that can't be read is an error of that use, and never an empty one**; the
+//! door starts all the same, as the one in TypeScript.
+//!
+//! Neither command takes a lock. A change of the residents looks once more just before the new file gets its name, and begins again if the file is another, so that what a command did is not lost but for the moment of a rename.
+
+use std::io::{self, ErrorKind};
+use std::sync::Mutex;
+
+use crate::base::json::{self, Json};
+use crate::base::members::{Members, add, add_number, count, needed, number, object, string, take, text, with_other};
+use crate::base::store;
+use crate::base::whole::{self, Kept, Unsaved, cannot};
+use crate::ledger::{Stamp, make_folder, path_of, shown, wrong};
+
+pub const RESIDENTS: &str = "residents.json";
+pub const WEB_BLOCKS: &str = "web-blocks.json";
+
+/// How often a change begins again when a command came in between.
+const TRIES: u32 = 5;
+
+fn unread() -> io::Error {
+    io::Error::from(ErrorKind::InvalidData)
+}
+
+/// Whether two looks at a file found the same writing, or none both times.
+fn is_same(a: &Option<Stamp>, b: &Option<Stamp>) -> bool {
+    match a {
+        Some(it) => it.is(b),
+        None => b.is_none(),
+    }
+}
+
+/// A list of objects.
+fn list(it: Option<Json>) -> Result<Vec<Json>, String> {
+    match it {
+        None => Ok(Vec::new()),
+        Some(Json::Arr(items)) => Ok(items),
+        Some(_) => Err("it is not a list".to_string()),
+    }
+}
+
+// ---- The residents
+
+/// A home that is listed.
+#[derive(Drop, Clone)]
+pub struct Resident {
+    pub home_id: String,
+    pub lease_id: String,
+    /// The home's web address, as the door makes it.
+    pub web: String,
+    pub category: String,
+    /// In lower case.
+    pub wallet: String,
+    pub listed_at: u64,
+    /// The hours that the door has seen paid from `wallet` since.
+    pub self_paid_hours: u64,
+    /// When its card last answered.
+    pub card_seen_at: Option<u64>,
+    /// When the card first failed since then.
+    pub card_failing_since: Option<u64>,
+    pub other: Members,
+}
+
+fn read_resident(v: Json) -> Result<Resident, String> {
+    let mut from = object(v, "form")?;
+    Ok(Resident {
+        home_id: needed(string(&mut from, "homeId")?, "homeId")?,
+        lease_id: needed(string(&mut from, "leaseId")?, "leaseId")?,
+        web: needed(string(&mut from, "web")?, "web")?,
+        category: needed(string(&mut from, "category")?, "category")?,
+        wallet: needed(string(&mut from, "wallet")?, "wallet")?,
+        listed_at: needed(count(&mut from, "listedAt")?, "listedAt")?,
+        self_paid_hours: needed(count(&mut from, "selfPaidHours")?, "selfPaidHours")?,
+        card_seen_at: count(&mut from, "cardSeenAt")?,
+        card_failing_since: count(&mut from, "cardFailingSince")?,
+        other: from,
+    })
+}
+
+pub fn resident_json(it: &Resident) -> Option<Json> {
+    let mut out: Members = Vec::new();
+    add(&mut out, "homeId", text(&it.home_id));
+    add(&mut out, "leaseId", text(&it.lease_id));
+    add(&mut out, "web", text(&it.web));
+    add(&mut out, "category", text(&it.category));
+    add(&mut out, "wallet", text(&it.wallet));
+    add(&mut out, "listedAt", number(it.listed_at)?);
+    add(&mut out, "selfPaidHours", number(it.self_paid_hours)?);
+    add_number(&mut out, "cardSeenAt", it.card_seen_at)?;
+    add_number(&mut out, "cardFailingSince", it.card_failing_since)?;
+    Some(with_other(out, &it.other))
+}
+
+/// The list. There are few, so a change that has to be undone puts the whole of it back.
+#[derive(Drop, Clone)]
+pub struct Contents {
+    items: Vec<Resident>,
+    /// Whether anything was changed.
+    is_changed: bool,
+}
+
+impl Contents {
+    pub fn all(&self) -> &[Resident] {
+        self.items.as_slice()
+    }
+
+    pub fn get(&self, home_id: &str) -> Option<&Resident> {
+        for it in self.items.as_slice() {
+            if it.home_id.as_str() == home_id {
+                return Some(it);
+            }
+        }
+        None
+    }
+
+    pub fn by_lease(&self, lease_id: &str) -> Option<&Resident> {
+        for it in self.items.as_slice() {
+            if it.lease_id.as_str() == lease_id {
+                return Some(it);
+            }
+        }
+        None
+    }
+
+    fn edit(&mut self, home_id: &str) -> Option<&mut Resident> {
+        for it in self.items.as_mut_slice() {
+            if it.home_id.as_str() == home_id {
+                self.is_changed = true;
+                return Some(it);
+            }
+        }
+        None
+    }
+
+    /// Lists a home, or lists it anew in its place.
+    pub fn put(&mut self, mut new: Resident) {
+        new.wallet = new.wallet.to_ascii_lowercase();
+        if let Some(it) = self.edit(new.home_id.as_str()) {
+            *it = new;
+            return;
+        }
+        self.items.push(new);
+        self.is_changed = true;
+    }
+
+    /// False if it was not listed.
+    pub fn remove(&mut self, home_id: &str) -> bool {
+        if self.get(home_id).is_none() {
+            return false;
+        }
+        let mut rest: Vec<Resident> = Vec::new();
+        for it in std::mem::replace(&mut self.items, Vec::new()) {
+            if it.home_id.as_str() != home_id {
+                rest.push(it);
+            }
+        }
+        self.items = rest;
+        self.is_changed = true;
+        true
+    }
+
+    /// Counts a paid hour of a lease, if the listed wallet paid it.
+    pub fn count_tick(&mut self, lease_id: &str, payer: Option<&str>) {
+        let Some(payer) = payer else { return; };
+        let home_id = match self.by_lease(lease_id) {
+            Some(it) if it.wallet.as_str() == payer.to_ascii_lowercase().as_str() => it.home_id.clone(),
+            _ => return,
+        };
+        if let Some(it) = self.edit(home_id.as_str()) {
+            it.self_paid_hours = it.self_paid_hours.saturating_add(1);
+        }
+    }
+
+    pub fn card_ok(&mut self, home_id: &str, at: u64) {
+        if let Some(it) = self.edit(home_id) {
+            it.card_seen_at = Some(at);
+            it.card_failing_since = None;
+        }
+    }
+
+    /// Only the first failure since the card last answered is noted.
+    pub fn card_failed(&mut self, home_id: &str, at: u64) {
+        match self.get(home_id) {
+            Some(it) if it.card_failing_since.is_none() => {}
+            _ => return,
+        }
+        if let Some(it) = self.edit(home_id) {
+            it.card_failing_since = Some(at);
+        }
+    }
+}
+
+#[derive(Drop)]
+pub struct Residents {
+    held: Mutex<HeldResidents>,
+}
+
+#[derive(Drop)]
+struct HeldResidents {
+    path: String,
+    contents: Contents,
+    /// Which writing of the file is in memory. The outer None: none is.
+    seen: Option<Option<Stamp>>,
+}
+
+impl Residents {
+    /// It reads nothing yet.
+    #[unconfined]
+    pub fn open(data_dir: &str) -> Result<Residents, String> {
+        make_folder(data_dir)?;
+        let contents = Contents { items: Vec::new(), is_changed: false };
+        Ok(Residents { held: Mutex::new(HeldResidents { path: path_of(data_dir, RESIDENTS), contents, seen: None }) })
+    }
+
+    /// What the function makes of the list as it is in the file.
+    #[unconfined]
+    pub fn with<T: Drop, F: FnOnce(&Contents) -> T + Unconditional + Drop>(&self, f: F) -> io::Result<T> {
+        let mut held = self.held.lock();
+        held.look_again()?;
+        Ok(f(&held.contents))
+    }
+
+    /// As `Ledger::change`. The function is called again if a command wrote the file meanwhile, on the list as it is then, so it may do nothing but change the list.
+    #[unconfined]
+    pub fn change<T: Drop, E: Drop, F: Fn(&mut Contents) -> Result<T, E> + Unconditional + Drop>(&self, f: F) -> Result<T, Unsaved<E>> {
+        let mut held = self.held.lock();
+        let mut tries: u32 = 0;
+        loop {
+            if let Err(error) = held.look_again() {
+                return Err(Unsaved::Unwritten(error));
+            }
+            let mut next = held.contents.clone();
+            let given = match f(&mut next) {
+                Ok(it) => it,
+                Err(refusal) => return Err(Unsaved::Declined(refusal)),
+            };
+            if !next.is_changed {
+                return Ok(given);
+            }
+            tries = tries.saturating_add(1);
+            match held.write(next, tries < TRIES) {
+                Ok(true) => return Ok(given),
+                Ok(false) => {}
+                Err(error) => return Err(Unsaved::Unwritten(error)),
+            }
+        }
+    }
+}
+
+impl HeldResidents {
+    #[unconfined]
+    fn look_again(&mut self) -> io::Result<()> {
+        let now = Stamp::of(self.path.as_str());
+        if let Some(seen) = &self.seen {
+            if is_same(&now, seen) {
+                return Ok(());
+            }
+        }
+        self.seen = None;
+        let Ok(items) = read_residents(whole::load(self.path.as_str())?) else { return Err(unread()); };
+        self.contents = Contents { items, is_changed: false };
+        self.seen = Some(now);
+        Ok(())
+    }
+
+    /// Writes the list and keeps it. False if the file is another than the list was made from, and `may_wait`: then nothing is written.
+    #[unconfined]
+    fn write(&mut self, mut next: Contents, may_wait: bool) -> io::Result<bool> {
+        let text = text_of(&next)?;
+        let ready = store::prepare(self.path.as_str(), text.as_slice())?;
+        let now = Stamp::of(self.path.as_str());
+        let is_mine = match &self.seen {
+            Some(seen) => is_same(&now, seen),
+            None => false,
+        };
+        if !is_mine && may_wait {
+            ready.discard();
+            return Ok(false);
+        }
+        // Looked at under its first name, which nobody else writes: under the other one a command may have put its own by then.
+        let mine = Stamp::of(ready.temporary());
+        // Unless all goes well, the file is read again.
+        self.seen = None;
+        if let Err((error, is_there)) = ready.place() {
+            if is_there && is_same(&Stamp::of(self.path.as_str()), &mine) {
+                // Its name may not be on the disk. The old list goes back, so that a caller who tries again changes nothing twice.
+                let _ = store::replace(self.path.as_str(), text_of(&self.contents)?.as_slice());
+            }
+            return Err(error);
+        }
+        next.is_changed = false;
+        self.contents = next;
+        self.seen = if mine.is_some() { Some(mine) } else { None };
+        Ok(true)
+    }
+}
+
+fn text_of(all: &Contents) -> io::Result<Vec<u8>> {
+    let mut items: Vec<Json> = Vec::new();
+    for it in all.items.as_slice() {
+        items.push(resident_json(it).ok_or(io::Error::from(ErrorKind::InvalidInput))?);
+    }
+    let mut text: Vec<u8> = Vec::new();
+    json::write(&Json::Arr(items), &mut text);
+    Ok(text)
+}
+
+/// Of two with one home the last counts, in the place of the first. `Err` is what is wrong.
+fn read_residents(it: Option<Json>) -> Result<Vec<Resident>, String> {
+    let mut out = Contents { items: Vec::new(), is_changed: false };
+    let mut at: usize = 0;
+    for v in list(it)? {
+        at = at.saturating_add(1);
+        let new = match read_resident(v) {
+            Ok(it) => it,
+            Err(member) => return Err(wrong("record", at, member.as_str())),
+        };
+        match out.edit(new.home_id.as_str()) {
+            Some(old) => *old = new,
+            None => out.items.push(new),
+        }
+    }
+    Ok(out.items)
+}
+
+// ---- The blocks
+
+#[derive(Drop)]
+pub struct WebBlocks {
+    held: Mutex<HeldBlocks>,
+}
+
+#[derive(Drop)]
+struct HeldBlocks {
+    path: String,
+    /// Each home, and whether it is blocked: false is a block that was lifted.
+    all: Vec<(String, bool)>,
+    seen: Option<Option<Stamp>>,
+}
+
+impl WebBlocks {
+    /// It reads nothing yet.
+    pub fn open(data_dir: &str) -> WebBlocks {
+        WebBlocks { held: Mutex::new(HeldBlocks { path: path_of(data_dir, WEB_BLOCKS), all: Vec::new(), seen: None }) }
+    }
+
+    /// Whether the home gets no web address. If that can't be read it is an error, which must not count as no.
+    #[unconfined]
+    pub fn blocked(&self, home_id: &str) -> io::Result<bool> {
+        for (id, is_blocked) in self.all()? {
+            if id.as_str() == home_id {
+                return Ok(is_blocked);
+            }
+        }
+        Ok(false)
+    }
+
+    #[unconfined]
+    pub fn all(&self) -> io::Result<Vec<(String, bool)>> {
+        let mut held = self.held.lock();
+        let now = Stamp::of(held.path.as_str());
+        let is_known = match &held.seen {
+            Some(seen) => is_same(&now, seen),
+            None => false,
+        };
+        if !is_known {
+            held.seen = None;
+            let Ok(all) = read_blocks(whole::load(held.path.as_str())?) else { return Err(unread()); };
+            held.all = all;
+            held.seen = Some(now);
+        }
+        Ok(held.all.clone())
+    }
+}
+
+fn read_blocks(it: Option<Json>) -> Result<Vec<(String, bool)>, String> {
+    let mut out: Vec<(String, bool)> = Vec::new();
+    let mut at: usize = 0;
+    for v in list(it)? {
+        at = at.saturating_add(1);
+        let found = match object(v, "form") {
+            Ok(mut from) => match string(&mut from, "homeId") {
+                // As in TypeScript, only `true` blocks.
+                Ok(Some(id)) => Some((id, matches!(take(&mut from, "blocked"), Some(Json::Bool(true))))),
+                _ => None,
+            },
+            Err(_) => None,
+        };
+        let Some((id, is_blocked)) = found else { return Err(wrong("record", at, "homeId")); };
+        let mut is_known = false;
+        for (other, was) in out.as_mut_slice() {
+            if other.as_str() == id.as_str() {
+                *was = is_blocked;
+                is_known = true;
+            }
+        }
+        if !is_known {
+            out.push((id, is_blocked));
+        }
+    }
+    Ok(out)
+}
+
+// ---- Looking
+
+#[unconfined]
+pub fn look_residents(data_dir: &str) -> Result<Option<Members>, String> {
+    let (_, it) = Kept::open(data_dir, RESIDENTS)?;
+    if it.is_none() {
+        return Ok(None);
+    }
+    let all = read_residents(it).map_err(|why| cannot(RESIDENTS, why.as_str()))?;
+    let (mut hours, mut failing): (u64, u64) = (0, 0);
+    for it in all.as_slice() {
+        hours = hours.saturating_add(it.self_paid_hours);
+        if it.card_failing_since.is_some() {
+            failing = failing.saturating_add(1);
+        }
+    }
+    Ok(Some(shown(&[("residents", all.len() as u64), ("selfPaidHours", hours), ("cardsFailing", failing)])))
+}
+
+#[unconfined]
+pub fn look_blocks(data_dir: &str) -> Result<Option<Members>, String> {
+    let (_, it) = Kept::open(data_dir, WEB_BLOCKS)?;
+    if it.is_none() {
+        return Ok(None);
+    }
+    let all = read_blocks(it).map_err(|why| cannot(WEB_BLOCKS, why.as_str()))?;
+    let mut blocked: u64 = 0;
+    for (_, is_blocked) in all.as_slice() {
+        if *is_blocked {
+            blocked = blocked.saturating_add(1);
+        }
+    }
+    Ok(Some(shown(&[("homes", all.len() as u64), ("blocked", blocked)])))
+}

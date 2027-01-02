@@ -1,0 +1,46 @@
+//! What a day may cost the door: `UNPAID_DAILY_CAP` of src/door/server.ts, which is for what no renter paid, and `CHARTER_HOST_DAILY_LOSS`, which is for one host. What is promised is specs/Day.antt.
+//!
+//! These two add up the day themselves. That what they are given are the sums of that day, and all that is under way, is only tested: src/rattle-door/ticks.test.ts.
+
+ghost { use Rattle.job.specs.Day as day };
+
+/// Whether the door may sell one more hour: `spent` is what this day has cost it so far, and `undecided` what is under way, each of which may still become a cost. The price of the hour itself is not asked for.
+#[total]
+pub fn may_spend(spent: &[u64], undecided: &[u64], cap: u64) -> bool
+    ensures under { result ≡ true → day.total spent.now + day.total undecided.now < cap }
+{
+    let Some(open) = added(undecided, 0) else { return false; };
+    match added(spent, open) {
+        Some(all) => all < cap,
+        None => false,
+    }
+}
+
+/// Whether a host may cost the door this much more on a day on which it has cost it `lost`.
+#[total]
+pub fn may_lose(lost: &[u64], amount: u64, cap: u64) -> bool
+    ensures within { result ≡ true → day.total lost.now + amount ≤ cap }
+{
+    match added(lost, amount) {
+        Some(all) => all <= cap,
+        None => false,
+    }
+}
+
+/// All of these and `more`. None if that is over 64 bits.
+#[total]
+fn added(amounts: &[u64], more: u64) -> Option<u64>
+    ensures some { (n : ℕ) → result ≡ Some n → n ≡ day.total amounts.now + more }
+{
+    let mut rest = amounts;
+    let mut sum: u64 = more;
+    while rest.len() >= 1 {
+        let one = rest[0];
+        if one > u64::MAX - sum {
+            return None;
+        }
+        sum = sum + one;
+        rest = rest.split_at(1).1;
+    }
+    Some(sum)
+}

@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdtempSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AllowanceStore, BadMove, EXPIRE_MS, billerView, ownerView, pageView, permissionKey, validatePermission, validateRequest } from './allowances.js';
+import { ALLOWANCES_MAX_BYTES, AllowanceStore, BadMove, EXPIRE_MS, billerView, ownerView, pageView, permissionKey, validatePermission, validateRequest } from './allowances.js';
 
 const KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@host';
 const SPENDER = '0x1111111111111111111111111111111111aAaAaA';
@@ -257,4 +257,78 @@ test('validatePermission rejects permissions where end <= start even when end is
   pValid.permission.end = nowSec + 301;
   const valid = validatePermission(pValid, opts);
   assert.equal(valid.ok, true);
+});
+
+test('isFull: true while the records need more bytes than the bound, each counted once and as it is now', () => {
+  const { s, file, now } = store();
+  const a = s.add(req(), 'tok');
+  const bytes = () => Buffer.byteLength(JSON.stringify(s.get(a.allowanceId))) + 1;
+  const at = (max: number) => new AllowanceStore(file, () => now.t, max).isFull();
+  assert.equal(at(bytes()), false, 'exactly the bound');
+  assert.equal(at(bytes() - 1), true);
+  s.update(a.allowanceId, { state: 'approved' });
+  for (let i = 1; i <= 20; i++) s.update(a.allowanceId, { hoursPaid: i });
+  assert.equal(at(bytes()), false);
+  assert.equal(at(bytes() - 1), true);
+  const small = new AllowanceStore(file, () => now.t, bytes());
+  small.update(a.allowanceId, { reason: 'longer' });
+  assert.equal(small.isFull(), true, 'without a reload');
+  assert.equal(ALLOWANCES_MAX_BYTES, 16 * 1024 * 1024);
+});
+
+test('a full store still takes every change to an allowance it has, and expires a waiting one', () => {
+  const { file, now } = store();
+  const s = new AllowanceStore(file, () => now.t, 1);
+  const a = s.add(req(), 'a');
+  const b = s.add(req(), 'b');
+  assert.equal(s.isFull(), true);
+  s.update(a.allowanceId, { state: 'approved', signed: perm(), account: ACCOUNT });
+  s.update(a.allowanceId, { state: 'active', hoursPaid: 2 });
+  now.t += EXPIRE_MS + 1;
+  assert.equal(s.liveForHome(a.homeId)!.allowanceId, a.allowanceId);
+  const again = new AllowanceStore(file, () => now.t, 1);
+  assert.equal(again.get(a.allowanceId)!.hoursPaid, 2);
+  assert.equal(again.get(b.allowanceId)!.state, 'expired');
+});
+
+test('dropExpiredKeys drops the key lines of expired allowances, writes the file anew, and changes nothing else', () => {
+  const { s, file, now } = store();
+  const expired = s.add(req(), 'a');
+  s.update(expired.allowanceId, { state: 'expired' });
+  const waiting = s.add(req(), 'b');
+  const ended = s.add(req(), 'c');
+  s.update(ended.allowanceId, { state: 'approved', signed: perm(), account: ACCOUNT });
+  s.update(ended.allowanceId, { state: 'active' });
+  s.update(ended.allowanceId, { state: 'ended', endReason: 'stopped' });
+  const view = ownerView(s.get(expired.allowanceId)!, SPENDER);
+  const others = [s.get(waiting.allowanceId), s.get(ended.allowanceId)];
+  const tight = new AllowanceStore(file, () => now.t, s.all().reduce((n, a) => n + Buffer.byteLength(JSON.stringify(a)) + 1, 0) - 1);
+  assert.equal(tight.isFull(), true);
+  tight.dropExpiredKeys();
+  assert.equal(tight.isFull(), false);
+  assert.equal(readFileSync(file, 'utf8').trimEnd().split('\n').length, 3, 'one line for each record');
+  for (const x of [tight, new AllowanceStore(file, () => now.t)]) {
+    assert.deepEqual(x.get(expired.allowanceId)!.sshKeys, []);
+    assert.deepEqual(ownerView(x.get(expired.allowanceId)!, SPENDER), view, 'its owner reads the same');
+    assert.equal(x.tokenOk(expired.allowanceId, 'a'), true);
+    assert.deepEqual([x.get(waiting.allowanceId), x.get(ended.allowanceId)], others);
+    assert.equal(x.permissionHolder(ACCOUNT, perm().permission.salt), ended.allowanceId);
+  }
+});
+
+test('dropExpiredKeys: a rewrite that failed is made at the next call, and then no more', () => {
+  const { s, file } = store();
+  const a = s.add(req(), 'a');
+  s.update(a.allowanceId, { state: 'expired' });
+  const before = readFileSync(file, 'utf8');
+  mkdirSync(`${file}.tmp`); // a folder in the way of the new file: the write fails
+  assert.throws(() => s.dropExpiredKeys());
+  assert.equal(readFileSync(file, 'utf8'), before, 'the old file is whole');
+  assert.throws(() => s.dropExpiredKeys(), 'still due, so tried again');
+  rmdirSync(`${file}.tmp`);
+  s.dropExpiredKeys();
+  assert.equal(readFileSync(file, 'utf8'), JSON.stringify({ ...s.get(a.allowanceId), sshKeys: [] }) + '\n');
+  const { ino } = statSync(file);
+  s.dropExpiredKeys();
+  assert.equal(statSync(file).ino, ino, 'nothing is due: the file is left alone');
 });

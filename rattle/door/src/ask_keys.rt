@@ -1,0 +1,212 @@
+//! The questions of `charter-door ask` to a key program (keys.rt). `k` is `[data folder, socket, daily loss of a host]`, and opens the three records that its events are booked in. `K` is `[name, ..]`: one function of `Keys`, and what it gave, or the name
+//! of its error: `NotSent`, `Unknown`, or the word of the key program. `H` is `[name, offer, ..]`: one function of host_api.rt, with the offer as a host says it.
+
+use std::sync::Arc;
+use std::thread;
+
+use crate::ask::SHAPE;
+use crate::base::json::{Json, get};
+use crate::base::members::{Members, add, name, number};
+use crate::books::Books;
+use crate::keys::{Coinbase, End, Keys, KeysBad, Next, OptinKind, Said, Tick, refused_name, word_name};
+use crate::host_api::{self, Bad, Read, Way, Web};
+use crate::ledger::{Ledger, MOST_PAYMENTS};
+use crate::offer::from_host;
+use crate::registry::Registry;
+use crate::reqlog::now;
+use crate::stores::papers::part_json;
+use crate::stores::referrals::Referrals;
+use crate::way_out::{Caller, WayOut};
+
+#[unconfined]
+pub fn open(items: &[Json]) -> Result<Keys, String> {
+    let [Json::Str(dir), Json::Str(socket), Json::Int(loss)] = items else { return Err(SHAPE.to_string()); };
+    let dir = dir.as_str();
+    let (ledger, _) = Ledger::open(dir, MOST_PAYMENTS, now().unwrap_or(0))?;
+    let books = Books::new(dir, ledger, Registry::open(dir)?, Referrals::open(dir)?, u64::try_from(*loss).unwrap_or(0));
+    Ok(Keys::new(socket.as_str(), Arc::new(books)))
+}
+
+/// So many threads that book at the same time, up to 64: what each booked, or what was wrong.
+#[unconfined]
+fn book_at_once(threads: i64, keys: &Keys) -> Json {
+    thread::scope(|scope| {
+        let mut all = Vec::new();
+        let mut count: i64 = 0;
+        while count < threads && count < 64 {
+            count += 1;
+            all.push(scope.spawn(move || keys.book_events()));
+        }
+        let mut out: Vec<Json> = Vec::new();
+        for it in all {
+            out.push(match it.join() {
+                Ok(n) => written(n),
+                Err(why) => Json::Str(why),
+            });
+        }
+        Json::Arr(out)
+    })
+}
+
+#[unconfined]
+pub fn asked(items: &[Json], keys: &Keys) -> Result<Json, String> {
+    let Some((Json::Str(function), rest)) = items.split_first() else { return Err(SHAPE.to_string()); };
+    let given = match (function.as_str(), rest) {
+        // Its error is a text.
+        ("book", []) => return keys.book_events().map(|n| written(n)),
+        ("bookAtOnce", [Json::Int(threads)]) => return Ok(book_at_once(*threads, keys)),
+        ("who", []) => keys.who().map(|it| {
+            let mut out: Members = Vec::new();
+            add(&mut out, "payer", Json::Str(it.payer));
+            add(&mut out, "claimAuthorizer", Json::Str(it.claim_authorizer));
+            Json::Obj(out)
+        }),
+        ("books", []) => keys.books().map(|it| {
+            let mut hosts: Vec<Json> = Vec::new();
+            for host in it {
+                let mut one: Members = Vec::new();
+                add(&mut one, "hostId", Json::Str(host.host_id));
+                add(&mut one, "deposited", written(host.deposited));
+                add(&mut one, "charged", written(host.charged));
+                add(&mut one, "atRisk", written(host.at_risk));
+                add(&mut one, "waiting", Json::Bool(host.is_waiting));
+                hosts.push(Json::Obj(one));
+            }
+            Json::Arr(hosts)
+        }),
+        ("waits", [Json::Str(host)]) => keys.waits(host.as_str()).map(|it| Json::Bool(it)),
+        ("sign", [Json::Str(host), Json::Str(method), Json::Str(path), Json::Str(body)]) => keys.sign(host.as_str(), method.as_str(), path.as_str(), body.as_str()).map(|it| pairs(it)),
+        ("tick", [Json::Str(host), Json::Str(lease), Json::Int(index), Json::Int(price), deadline]) => {
+            let deadline = match deadline {
+                Json::Int(at) => u64::try_from(*at).ok(),
+                _ => None,
+            };
+            keys.tick(Tick { host_id: host.as_str(), lease_id: lease.as_str(), index: u64::try_from(*index).unwrap_or(0), price: u64::try_from(*price).unwrap_or(0), deadline, begin_by: None }).map(|it| next(it))
+        }
+        ("lost", [Json::Str(call)]) => keys.report(call.as_str(), Said::Lost).map(|it| next(it)),
+        ("report", [Json::Str(call), Json::Int(status), required, response, Json::Str(body)]) => {
+            let said = Said::Answer { status: u16::try_from(*status).unwrap_or(0), required: text(required), response: text(response), body: body.as_bytes() };
+            keys.report(call.as_str(), said).map(|it| next(it))
+        }
+        ("reap", [Json::Arr(due)]) => {
+            let mut hosts: Vec<String> = Vec::new();
+            for it in due {
+                if let Json::Str(it) = it {
+                    hosts.push(it.clone());
+                }
+            }
+            keys.reap(hosts.as_slice()).map(|_| Json::Null)
+        }
+        ("payouts", []) => keys.payouts().map(|_| Json::Null),
+        ("sweep", []) => keys.sweep().map(|_| Json::Null),
+        ("receipt", [it]) => keys.receipt(it.clone()),
+        ("optin", [Json::Str(kind), Json::Str(id)]) => keys.optin(if kind.as_str() == "grant" { OptinKind::Grant } else { OptinKind::Lease }, id.as_str()).map(|it| Json::Str(it)),
+        ("coinbase", [Json::Str(to)]) => keys.coinbase(if to.as_str() == "settle" { Coinbase::Settle } else { Coinbase::Verify }).map(|it| Json::Str(it)),
+        _ => return Err(SHAPE.to_string()),
+    };
+    given.map_err(|why| match why {
+        KeysBad::NotSent => "NotSent",
+        KeysBad::Unknown => "Unknown",
+        KeysBad::Refused(word) => word_name(word),
+    }.to_string())
+}
+
+#[unconfined]
+pub fn of_host(items: &[Json], keys: &Keys, out: &WayOut) -> Result<Json, String> {
+    let [Json::Str(function), offer, rest @ ..] = items else { return Err(SHAPE.to_string()); };
+    let Some(offer) = from_host(offer.clone()) else { return Err(SHAPE.to_string()); };
+    let way = Way { out, keys, who: Caller::Paid, offer: &offer };
+    let given = match (function.as_str(), rest) {
+        ("open", [job]) => host_api::open(way, job.clone()).map(|it| it.unwrap_or(Json::Null)),
+        ("status", [Json::Str(id)]) => host_api::status(way, id.as_str(), || Ok(())).map(|it| match it {
+            Read::Null => Json::Null,
+            Read::Lease(it) => it.unwrap_or(Json::Null),
+        }),
+        ("forbidden", [Json::Str(id)]) => host_api::status(way, id.as_str(), || Err(Bad::Budget)).map(|_| Json::Null),
+        ("output", [Json::Str(id), Json::Int(part)]) => host_api::output_part(way, id.as_str(), u64::try_from(*part).unwrap_or(0), || Ok(())).map(|it| part_json(&it).unwrap_or(Json::Null)),
+        ("web", [Json::Str(id), to]) => host_api::web(way, id.as_str(), match to {
+            Json::Bool(true) => Web::On,
+            Json::Bool(false) => Web::Off,
+            _ => Web::Static,
+        }).map(|_| Json::Null),
+        ("sleep", [Json::Str(id), ask]) => host_api::sleep(way, id.as_str(), ask.clone()),
+        ("wake", [Json::Str(id)]) => host_api::wake(way, id.as_str()),
+        _ => return Err(SHAPE.to_string()),
+    };
+    given.map_err(|why| match why {
+        Bad::Capacity => "Capacity".to_string(),
+        Bad::Budget => "Budget".to_string(),
+        Bad::Unsaved => "Unsaved".to_string(),
+        Bad::Refused { status, word, body } => {
+            let mut out = status.to_string();
+            out.push(' ');
+            out.push_str(word.as_str());
+            // Of what the host said beside its word, this alone is passed on.
+            if let Some(Json::Int(ticks)) = get(&body, "ticksNeeded") {
+                out.push(' ');
+                out.push_str(ticks.to_string().as_str());
+            }
+            out
+        }
+        Bad::BadAnswer => "BadAnswer".to_string(),
+        Bad::Timeout => "Timeout".to_string(),
+        Bad::NotAsked { .. } => "NotAsked".to_string(),
+        Bad::NoAddress { .. } => "NoAddress".to_string(),
+        Bad::Unreachable => "Unreachable".to_string(),
+    })
+}
+
+fn text(it: &Json) -> Option<&str> {
+    match it {
+        Json::Str(it) => Some(it.as_str()),
+        _ => None,
+    }
+}
+
+fn written(n: u64) -> Json {
+    number(n).unwrap_or(Json::Null)
+}
+
+fn pairs(headers: Vec<(String, String)>) -> Json {
+    let mut out: Members = Vec::new();
+    for (key, value) in headers {
+        out.push((key, Json::Str(value)));
+    }
+    Json::Obj(out)
+}
+
+/// In the form of `Next` in src/door/keys/calls.ts, but that an amount is a number.
+fn next(it: Next) -> Json {
+    let mut out: Members = Vec::new();
+    match it {
+        Next::Send(it) => {
+            let mut send: Members = Vec::new();
+            add(&mut send, "call", Json::Str(it.call));
+            add(&mut send, "method", Json::Str(it.method));
+            add(&mut send, "path", Json::Str(it.path));
+            add(&mut send, "headers", pairs(it.headers));
+            add(&mut send, "body", Json::Str(it.body));
+            add(&mut send, "ms", written(it.ms));
+            add(&mut out, "send", Json::Obj(send));
+        }
+        Next::Done(it) => {
+            let mut done: Members = Vec::new();
+            add(&mut done, "cost", written(it.cost));
+            match it.end {
+                End::Paid { paid_intervals, paid_through, is_duplicate } => {
+                    let mut result: Members = Vec::new();
+                    add(&mut result, "paidIntervals", written(paid_intervals));
+                    add(&mut result, "paidThrough", written(paid_through));
+                    add(&mut result, "duplicate", Json::Bool(is_duplicate));
+                    add(&mut done, "result", Json::Obj(result));
+                }
+                End::Refused(word) => add(&mut done, "refused", name(refused_name(word))),
+            }
+            if let Some(status) = it.status {
+                add(&mut done, "status", Json::Int(status as i64));
+            }
+            add(&mut out, "done", Json::Obj(done));
+        }
+    }
+    Json::Obj(out)
+}

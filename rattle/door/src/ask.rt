@@ -1,0 +1,473 @@
+//! `charter-door ask`: answers questions about the rules and the calls of the door, one after another, so that a test can compare them with the door in TypeScript (src/rattle-door/ask.ts). It listens
+//! nowhere, and reads no setting: what it needs is in its arguments (main.rt). Of files it opens only the records in a folder that a question names (ask_records.rt, ask_stores.rt, ask_keys.rt). What a question and an answer are is in base/src/framed.rt.
+//!
+//! A new operation goes in `answer`. The refusal of any other is `op`, and of a question of another shape `shape`.
+
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::thread;
+use std::time::Instant;
+
+use crate::address::{Net, host_url, is_allowed};
+use crate::ask_keys;
+use crate::ask_paid;
+use crate::ask_records::{self, Books};
+use crate::ask_rules;
+use crate::base::base64;
+use crate::base::framed;
+use crate::base::http::head::Request;
+use crate::base::http::server::Answer;
+use crate::base::json::{self, Json};
+use crate::campaign::Campaign;
+use crate::door;
+use crate::jobs;
+use crate::keys::Keys;
+use crate::limit::Limit;
+use crate::link;
+use crate::names::{NameBad, Names, resolve};
+use crate::offers::{Listing, is_for_late, success_rate};
+use crate::receipt::canonical_cid;
+use crate::reqlog::now;
+use crate::routes::{Asked, open_reads};
+use crate::settling::Journal;
+use crate::share;
+use crate::statuses::{Said, Statuses};
+use crate::texts;
+use crate::timers::Times;
+use crate::way_out::{self, Caller, OutBad, Service, WayOut};
+
+/// Answers until the input ends. 2 if it ends in a question, or can't be read, or an answer can't be written.
+#[unconfined]
+pub fn serve(out: Option<&WayOut>, names: &Names) -> u8 {
+    let mut books: Option<Books> = None;
+    let mut keys: Option<Keys> = None;
+    loop {
+        let (operation, bytes) = match framed::question() {
+            Ok(Some(it)) => it,
+            Ok(None) => return 0,
+            Err(_) => return 2,
+        };
+        let is_sent = match answer(operation, bytes.as_slice(), out, names, &mut books, &mut keys) {
+            Ok(v) => {
+                let mut text: Vec<u8> = Vec::new();
+                json::write(&v, &mut text);
+                framed::reply(0, text.as_slice())
+            }
+            Err(why) => framed::reply(1, why.as_bytes()),
+        };
+        if !is_sent {
+            return 2;
+        }
+    }
+}
+
+#[unconfined]
+fn answer(operation: u8, bytes: &[u8], out: Option<&WayOut>, names: &Names, books: &mut Option<Books>, keys: &mut Option<Keys>) -> Result<Json, String> {
+    let Ok(Json::Arr(items)) = json::read(bytes) else { return Err(SHAPE.to_string()); };
+    let items = items.as_slice();
+    let it = match operation {
+        b'c' => return ask_records::settings(items),
+        b'b' => {
+            // The last ones go first, so that there is one writer for each file.
+            *books = None;
+            let (opened, notes) = ask_records::open(items)?;
+            *books = Some(opened);
+            return Ok(notes);
+        }
+        b'S' => rates(items),
+        b'B' => bounds(items),
+        b'l' | b'R' | b'q' | b'G' | b'g' | b'T' | b't' | b'x' | b'M' => return match books {
+            Some(books) => ask_records::asked(operation, items, books),
+            None => Err("books".to_string()),
+        },
+        b'k' => {
+            *keys = None;
+            *keys = Some(ask_keys::open(items)?);
+            return Ok(Json::Null);
+        }
+        b'K' => return match keys {
+            Some(keys) => ask_keys::asked(items, keys),
+            None => Err("keys".to_string()),
+        },
+        b'H' => return match (keys, out) {
+            (Some(keys), Some(out)) => ask_keys::of_host(items, keys, out),
+            _ => Err("keys".to_string()),
+        },
+        b'C' => return Ok(rows(items)),
+        b'p' => return ask_paid::required(items),
+        b'P' => return ask_paid::payments(items),
+        b'u' => return match books {
+            Some(books) => ask_paid::used(items, books),
+            None => Err("books".to_string()),
+        },
+        b'v' => return match (keys, out) {
+            (Some(keys), Some(out)) => ask_paid::facilitator(items, out, keys),
+            _ => Err("keys".to_string()),
+        },
+        b'D' => ask_paid::day(items),
+        b'N' => ask_paid::hour(items),
+        b'z' => return ask_records::histories(items),
+        b'i' => return Ok(cids(items)),
+        b'd' => return ask_rules::residents(items),
+        b'e' => return ask_rules::bounties(items),
+        b'V' => return ask_rules::views(items),
+        b'a' => return ask_paid::arrival(items, out.ok_or("ports".to_string())?),
+        b'L' => return offers_at_once(items, out.ok_or("ports".to_string())?),
+        b'J' => return journal(items),
+        b'j' => return Ok(jobs_of(items)),
+        b'f' => shares(items),
+        b'w' => return Ok(links(items)),
+        b'y' => return Ok(Times::REAL.json()),
+        b'Y' => return ask_rules::due(items),
+        b'm' => return ask_rules::digests(items),
+        b'Z' => return match books {
+            Some(books) => ask_rules::held(items, books),
+            None => Err("books".to_string()),
+        },
+        b'n' => allowed(items),
+        b'h' => url(items),
+        b'r' => addresses(items, names),
+        b'o' => host(items, out.ok_or("ports".to_string())?),
+        b'O' => at_once(items, out.ok_or("ports".to_string())?),
+        b's' => service(items, out.ok_or("ports".to_string())?),
+        _ => Err("op"),
+    };
+    it.map_err(|name| name.to_string())
+}
+
+pub const SHAPE: &str = "shape";
+
+/// The CIDs as they are signed, for `[text, ..]`: for each the one form, or null.
+fn cids(items: &[Json]) -> Json {
+    let mut out: Vec<Json> = Vec::new();
+    for item in items {
+        out.push(match item {
+            Json::Str(it) => canonical_cid(it.as_str()).map_or(Json::Null, |it| Json::Str(it)),
+            _ => Json::Null,
+        });
+    }
+    Json::Arr(out)
+}
+
+/// The rows that lines of the request log make, for `[line, ..]`.
+fn rows(items: &[Json]) -> Json {
+    let campaign = Campaign::new("");
+    let mut out: Vec<Json> = Vec::new();
+    for item in items {
+        if let Some(row) = campaign.row(item) {
+            out.push(row);
+        }
+    }
+    Json::Arr(out)
+}
+
+/// The jobs that bodies ask for, `[body, ..]`: for each null, or `[image, args, home id or null]`.
+fn jobs_of(items: &[Json]) -> Json {
+    let mut out: Vec<Json> = Vec::new();
+    for item in items {
+        out.push(match jobs::from_body(item) {
+            None => Json::Null,
+            Some(job) => {
+                let home = jobs::home_id(&job).map_or(Json::Null, |it| Json::Str(it));
+                let mut all: Vec<Json> = Vec::new();
+                all.push(Json::Str(job.image));
+                all.push(Json::Obj(job.args));
+                all.push(home);
+                Json::Arr(all)
+            }
+        });
+    }
+    Json::Arr(out)
+}
+
+/// What a referrer gets of paid hours, for `[[price, fee, bps, whether the host is a listed one], ..]`.
+fn shares(items: &[Json]) -> Result<Json, &'static str> {
+    let mut out: Vec<Json> = Vec::new();
+    for item in items {
+        let Json::Arr(item) = item else { return Err(SHAPE); };
+        let [Json::Str(paid), Json::Str(fee), bps, Json::Bool(is_listed)] = item.as_slice() else { return Err(SHAPE); };
+        let (Ok(paid), Ok(fee), Ok(bps)) = (paid.parse::<u64>(), fee.parse::<u64>(), u16::try_from(count(bps)?)) else { return Err(SHAPE); };
+        out.push(Json::Str(share::of(paid, fee, bps, *is_listed).to_string()));
+    }
+    Ok(Json::Arr(out))
+}
+
+/// What is kept of the links in pitches, `[text, ..]`: for each the URL, or 0 for none with `https`, and 1 for one with a user.
+fn links(items: &[Json]) -> Json {
+    let mut out: Vec<Json> = Vec::new();
+    for item in items {
+        out.push(match item {
+            Json::Str(it) => match link::href(it.as_str()) {
+                Ok(it) => Json::Str(it),
+                Err(link::Bad::NotHttps) => Json::Int(0),
+                Err(link::Bad::HasUser) => Json::Int(1),
+            },
+            _ => Json::Null,
+        });
+    }
+    Json::Arr(out)
+}
+
+/// Opens a journal of paid hours, ends one of its lines, takes a file away, and ends another: `[folder, name, number, file, number]`.
+#[unconfined]
+fn journal(items: &[Json]) -> Result<Json, String> {
+    let [Json::Str(folder), Json::Str(name), Json::Int(first), Json::Str(away), Json::Int(second)] = items else { return Err(SHAPE.to_string()); };
+    let it = Journal::open(folder.as_str(), name.as_str())?;
+    it.end(u64::try_from(*first).unwrap_or(0), "not_paid", None);
+    let _ = std::fs::remove_file(away.as_str());
+    it.end(u64::try_from(*second).unwrap_or(0), "not_paid", None);
+    Ok(Json::Null)
+}
+
+/// The success rates of a host for all counts of leases up to `[most]`: for each count that ended well, those with 0, 1, .. that did not. With `"text"` after it as one text.
+fn rates(items: &[Json]) -> Result<Json, &'static str> {
+    let (Some(most), as_text) = (items.first(), items.len() > 1) else { return Err(SHAPE); };
+    let most = count(most)?;
+    let mut all: Vec<Json> = Vec::new();
+    for finished in 0..=most {
+        let mut row: Vec<Json> = Vec::new();
+        for failed in 0..=most.saturating_sub(finished) {
+            row.push(Json::Raw(success_rate(finished, failed)));
+        }
+        all.push(Json::Arr(row));
+    }
+    if !as_text {
+        return Ok(Json::Arr(all));
+    }
+    let mut text: Vec<u8> = Vec::new();
+    json::write(&Json::Arr(all), &mut text);
+    Ok(Json::Str(String::from_utf8(text).map_err(|_| SHAPE)?))
+}
+
+/// What is kept with small bounds. `["limit", so many, in so many ms, names, [[name, time], ..]]`: whether each is let through (limit.rt). `["kept", bytes, [["keep", id, lease] or ["read", id], ..]]`: what each read gives,
+/// or null (statuses.rt). `["late", when the list of offers was made, or null, now]`: whether those who come late still get it (offers.rt).
+#[unconfined]
+fn bounds(items: &[Json]) -> Result<Json, &'static str> {
+    let size = |v: &Json| usize::try_from(count(v)?).map_err(|_| SHAPE);
+    let mut out: Vec<Json> = Vec::new();
+    match items {
+        [Json::Str(what), at, now] if what.as_str() == "late" => return Ok(Json::Bool(!matches!(at, Json::Null) && is_for_late(count(at)?, count(now)?))),
+        [Json::Str(what), most, ms, names, Json::Arr(steps)] if what.as_str() == "limit" => {
+            let limit = Limit::among(size(most)?, count(ms)?, size(names)?);
+            for step in steps {
+                let Json::Arr(step) = step else { return Err(SHAPE); };
+                let [Json::Str(name), at] = step.as_slice() else { return Err(SHAPE); };
+                out.push(Json::Bool(limit.allows(name.as_str(), count(at)?)));
+            }
+        }
+        [Json::Str(what), most, Json::Arr(steps)] if what.as_str() == "kept" => {
+            let kept = Statuses::among(size(most)?);
+            for step in steps {
+                let Json::Arr(step) = step else { return Err(SHAPE); };
+                out.push(match step.as_slice() {
+                    [Json::Str(what), Json::Str(id), lease] if what.as_str() == "keep" => {
+                        kept.keep(id.as_str(), Arc::new(Said::of(Some(lease.clone()), 0)));
+                        Json::Null
+                    }
+                    [Json::Str(what), Json::Str(id)] if what.as_str() == "read" => kept.last(id.as_str()).and_then(|it| it.lease()).unwrap_or(Json::Null),
+                    _ => return Err(SHAPE),
+                });
+            }
+        }
+        _ => return Err(SHAPE),
+    }
+    Ok(Json::Arr(out))
+}
+
+/// Whether an address may be called, for `[address, [own, ..]]`. What is no address may not.
+fn allowed(items: &[Json]) -> Result<Json, &'static str> {
+    let [Json::Str(ip), own] = items else { return Err(SHAPE); };
+    let own = nets(own)?;
+    Ok(Json::Bool(match ip.parse::<IpAddr>() {
+        Ok(ip) => is_allowed(ip, own.as_slice()),
+        Err(_) => false,
+    }))
+}
+
+/// The URL of a host in the form of the records, or null, for `[text, [own, ..]]`.
+fn url(items: &[Json]) -> Result<Json, &'static str> {
+    let [Json::Str(text), own] = items else { return Err(SHAPE); };
+    let own = nets(own)?;
+    Ok(match host_url(text.as_str(), own.as_slice()) {
+        Some(it) => Json::Str(it.text()),
+        None => Json::Null,
+    })
+}
+
+fn nets(v: &Json) -> Result<Vec<Net>, &'static str> {
+    let Json::Arr(items) = v else { return Err(SHAPE); };
+    let mut out = Vec::new();
+    for item in items {
+        let Json::Str(text) = item else { return Err(SHAPE); };
+        out.push(Net::read(text.as_str()).ok_or("own")?);
+    }
+    Ok(out)
+}
+
+/// The addresses of a name, for `[name, ms]`.
+#[unconfined]
+fn addresses(items: &[Json], names: &Names) -> Result<Json, &'static str> {
+    let [Json::Str(name), ms] = items else { return Err(SHAPE); };
+    match resolve(names, Caller::Paid, name.as_str(), count(ms)?) {
+        Ok(found) => {
+            let mut out: Vec<Json> = Vec::new();
+            for ip in found {
+                out.push(Json::Str(ip.to_string()));
+            }
+            Ok(Json::Arr(out))
+        }
+        Err(NameBad::NoAddress | NameBad::CantTell) => Err("NoAddress"),
+        Err(NameBad::Late) => Err("Late"),
+        Err(NameBad::Busy) => Err("Busy"),
+    }
+}
+
+/// The rest of a call, after whom it is for: `method, path, [[name, value], ..], body in base64, ms, limit`.
+#[derive(Drop)]
+struct Call<'a> {
+    method: &'a str,
+    path: &'a str,
+    headers: Vec<(&'a str, &'a str)>,
+    body: Vec<u8>,
+    ms: u64,
+    limit: usize,
+}
+
+fn call_of(items: &[Json]) -> Result<(&str, Call<'_>), &'static str> {
+    let [Json::Str(to), Json::Str(method), Json::Str(path), Json::Arr(pairs), Json::Str(body), ms, limit] = items else { return Err(SHAPE); };
+    let mut headers: Vec<(&str, &str)> = Vec::new();
+    for pair in pairs {
+        let Json::Arr(pair) = pair else { return Err(SHAPE); };
+        let [Json::Str(name), Json::Str(value)] = pair.as_slice() else { return Err(SHAPE); };
+        headers.push((name.as_str(), value.as_str()));
+    }
+    let body = base64::decode(body.as_str()).ok_or(SHAPE)?;
+    let Ok(limit) = usize::try_from(count(limit)?) else { return Err(SHAPE); };
+    Ok((to.as_str(), Call { method: method.as_str(), path: path.as_str(), headers, body, ms: count(ms)?, limit }))
+}
+
+/// The answer of a host, `[status, headers, body in base64]`, for `[url, ..]`. With `"free"` after all of it the call is for one who pays nothing.
+#[unconfined]
+fn host(items: &[Json], out: &WayOut) -> Result<Json, &'static str> {
+    let (who, items) = match items {
+        [rest @ .., Json::Str(it)] if it.as_str() == "free" => (Caller::Free, rest),
+        _ => (Caller::Paid, items),
+    };
+    let (url, it) = call_of(items)?;
+    let url = out.url(url).ok_or("url")?;
+    written(way_out::ask(out, who, &url, it.method, it.path, it.headers.as_slice(), it.body.as_slice(), it.ms, it.limit))
+}
+
+/// `GET /v1/offers` from so many at once, in a door with these settings whose last list is empty and so old: `[[[name, value], ..], folder of the texts, age in ms, how many]`. For each the status and the body. It opens the records of that door, which may not run, and what that says at its start is dropped, since the answers go there.
+#[unconfined]
+fn offers_at_once(items: &[Json], out: &WayOut) -> Result<Json, String> {
+    let [Json::Arr(pairs), Json::Str(folder), age, many] = items else { return Err(SHAPE.to_string()); };
+    let mut env: Vec<(String, String)> = Vec::new();
+    for pair in pairs {
+        let Json::Arr(pair) = pair else { return Err(SHAPE.to_string()); };
+        let [Json::Str(name), Json::Str(value)] = pair.as_slice() else { return Err(SHAPE.to_string()); };
+        env.push((name.clone(), value.clone()));
+    }
+    let (age, many) = (count(age)?, count(many)?);
+    let at = now().unwrap_or(0);
+    let (config, _) = door::settings(env.as_slice(), true)?;
+    let mut door = door::open(config, texts::load(folder.as_str())?, out.again(), at, &|_: &str| ())?;
+    door.listing = Listing::made_at(at.saturating_sub(age));
+    let (door, asked) = (&door, &Asked::new(Request { method: "GET".to_string(), target: "/v1/offers".to_string(), headers: Vec::new(), is_old: false }, None, String::new(), at));
+    Ok(Json::Arr(thread::scope(|scope| {
+        let mut threads = Vec::new();
+        for _ in 0..many {
+            threads.push(scope.spawn(move || open_reads::offers(door, asked)));
+        }
+        let mut all: Vec<Json> = Vec::new();
+        for it in threads {
+            let answer = it.join();
+            let mut one: Vec<Json> = Vec::new();
+            one.push(Json::Int(answer.status as i64));
+            one.push(json::read(answer.body.as_slice()).unwrap_or(Json::Null));
+            all.push(Json::Arr(one));
+        }
+        all
+    })))
+}
+
+/// The same for many at once, each in a thread: for each `[how long it took, its answer or the name of the refusal]`.
+#[unconfined]
+fn at_once(items: &[Json], out: &WayOut) -> Result<Json, &'static str> {
+    let all = thread::scope(|scope| {
+        let mut threads = Vec::new();
+        for item in items {
+            threads.push(scope.spawn(move || timed(item, out)));
+        }
+        let mut all: Vec<Json> = Vec::new();
+        for it in threads {
+            all.push(it.join());
+        }
+        all
+    });
+    Ok(Json::Arr(all))
+}
+
+#[unconfined]
+fn timed(item: &Json, out: &WayOut) -> Json {
+    let start = Instant::try_now().ok();
+    let it = match item {
+        Json::Arr(items) => host(items.as_slice(), out),
+        _ => Err(SHAPE),
+    };
+    let it = match it {
+        Ok(it) => it,
+        Err(name) => Json::Str(name.to_string()),
+    };
+    let took = match (start, Instant::try_now()) {
+        (Some(start), Ok(end)) => i64::try_from(end.saturating_duration_since(start).as_millis()).unwrap_or(0),
+        _ => 0,
+    };
+    let mut pair: Vec<Json> = Vec::new();
+    pair.push(Json::Int(took));
+    pair.push(it);
+    Json::Arr(pair)
+}
+
+/// The same as `host` for `payai`, `coinbase` or `rpc` in the place of the URL.
+#[unconfined]
+fn service(items: &[Json], out: &WayOut) -> Result<Json, &'static str> {
+    let (to, it) = call_of(items)?;
+    let to = match to {
+        "payai" => Service::PayAi,
+        "coinbase" => Service::Coinbase,
+        "rpc" => Service::Rpc,
+        _ => return Err(SHAPE),
+    };
+    written(way_out::service(out, to, it.method, it.path, it.headers.as_slice(), it.body.as_slice(), it.ms, it.limit))
+}
+
+fn written(it: Result<Answer, OutBad>) -> Result<Json, &'static str> {
+    let answer = match it {
+        Ok(answer) => answer,
+        Err(OutBad::NotAllowed { is_forbidden: true }) => return Err("NotAllowed"),
+        Err(OutBad::NotAllowed { is_forbidden: false }) => return Err("NoName"),
+        Err(OutBad::NotSent { is_by_name: false }) => return Err("NotSent"),
+        Err(OutBad::NotSent { is_by_name: true }) => return Err("NameLate"),
+        Err(OutBad::NoAnswer) => return Err("NoAnswer"),
+        Err(OutBad::Redirect) => return Err("Redirect"),
+        Err(OutBad::TooLong) => return Err("TooLong"),
+    };
+    let mut headers: Vec<Json> = Vec::new();
+    for (name, value) in answer.headers {
+        let mut pair: Vec<Json> = Vec::new();
+        pair.push(Json::Str(name));
+        pair.push(Json::Str(value));
+        headers.push(Json::Arr(pair));
+    }
+    let mut out: Vec<Json> = Vec::new();
+    out.push(Json::Int(answer.status as i64));
+    out.push(Json::Arr(headers));
+    out.push(Json::Str(base64::encode(answer.body.as_slice())));
+    Ok(Json::Arr(out))
+}
+
+pub fn count(v: &Json) -> Result<u64, &'static str> {
+    let Json::Int(n) = v else { return Err(SHAPE); };
+    u64::try_from(*n).map_err(|_| SHAPE)
+}

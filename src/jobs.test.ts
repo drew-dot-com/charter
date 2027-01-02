@@ -1,9 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FETCH_IMAGE, HOME_IMAGES, JOB_IMAGES, MAX_SCRIPT_BYTES, MAX_URLS, PYTHON_IMAGE, fetchJob, homeIdOf, homeJob, isScript, jobFromBody, normalizeSshKeys, pythonJob } from './jobs.js';
+import type { AddressInfo } from 'node:net';
+import express from 'express';
+import { rawJson } from './door-auth.js';
+import { FETCH_IMAGE, HOME_IMAGES, JOB_IMAGES, MAX_RATTLE_BYTES, MAX_RATTLE_FILES, MAX_SCRIPT_BYTES, MAX_URLS, PYTHON_IMAGE, RATTLE_IMAGE, fetchJob, homeIdOf, homeJob, isScript, jobFromBody, normalizeSshKeys, pythonJob } from './jobs.js';
 
 test('the job images are the only ones a renter can ask for', () => {
-  assert.deepEqual(JOB_IMAGES, ['charter-job-fetch', 'charter-job-python', 'charter-home', 'charter-hermes']);
+  assert.deepEqual(JOB_IMAGES, ['charter-job-fetch', 'charter-job-python', 'charter-job-rattle', 'charter-home', 'charter-hermes', 'charter-rattle-home']);
   assert.deepEqual(fetchJob(['https://a.com', 'http://b.com/x?y=1']), { image: FETCH_IMAGE, args: { URLS: 'https://a.com,http://b.com/x?y=1' } });
   assert.deepEqual(pythonJob('print(1)'), { image: PYTHON_IMAGE, args: { SCRIPT: 'print(1)' } });
 });
@@ -145,6 +148,39 @@ test('normalizeSshKeys refuses a base64 payload that is not an SSH key', () => {
   ] as const) assert.equal(normalizeSshKeys(v as unknown), null, why);
 });
 
+test('normalizeSshKeys refuses an RSA key sshd would refuse', () => {
+  // sshd's authorized_keys floor: odd exponent >= 3, odd modulus of at least 1024 bits.
+  // A junk key that passes is hashed into a homeId and the renter pays for a box they cannot log into (#1601).
+  const field = (b: Buffer) => {
+    const h = Buffer.alloc(4);
+    h.writeUInt32BE(b.length, 0);
+    return Buffer.concat([h, b]);
+  };
+  const rsa = (e: Buffer, n: Buffer) =>
+    'ssh-rsa ' + Buffer.concat([field(Buffer.from('ssh-rsa')), field(e), field(n)]).toString('base64');
+  const e = Buffer.from([1, 0, 1]);
+  const n1024 = Buffer.concat([Buffer.from([0x00, 0x80]), Buffer.alloc(126, 1)]);
+  const n1023 = Buffer.concat([Buffer.from([0x7f]), Buffer.alloc(127, 0xff)]);
+  const real =
+    'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQC8yoPDCF7LDYWpIV2PQypz2RbO1JJfrmw6rbphmEcZ0CB0XT4dzM1RBfOIZ/LkcNdg+H6ZRBoJCmyMYPHuc8fKy0dPSFlcvYkco85F0NZJcaHSDAbG/X2Sf8ccb+qGRAb/8OsZqSi2qgw0OV5VK0pM3u7XIZCDoBuzJPxJGSNZHQ==';
+  assert.deepEqual(normalizeSshKeys([real]), [real], 'a real 1024-bit RSA key still passes');
+  const short =
+    'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAQQD/AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQED';
+  for (const [why, v] of [
+    ['a 512-bit modulus', [short]],
+    ['a 1023-bit modulus', [rsa(e, n1023)]],
+    ['a negative exponent', [rsa(Buffer.from([0x80]), n1024)]],
+    ['a negative modulus', [rsa(e, Buffer.concat([Buffer.from([0x80]), Buffer.alloc(127, 1)]))]],
+    ['a zero exponent', [rsa(Buffer.from([0]), n1024)]],
+    ['a zero modulus', [rsa(e, Buffer.alloc(128, 0))]],
+    ['an exponent of 1', [rsa(Buffer.from([1]), n1024)]],
+    ['an even exponent', [rsa(Buffer.from([2]), n1024)]],
+    ['an even 1024-bit modulus', [rsa(e, Buffer.concat([Buffer.from([0x00, 0x80]), Buffer.alloc(125, 1), Buffer.from([0])]))]],
+  ] as const) assert.equal(normalizeSshKeys(v as unknown), null, why);
+  // A live home opened before this check: the host re-validates with checkBlob: false.
+  assert.deepEqual(normalizeSshKeys([short], { checkBlob: false }), [short]);
+});
+
 test('jobFromBody: { home: { sshKeys } } is a home job and excludes the other two', () => {
   const ok = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGx1bWFueXJhbmRvbWJ5dGVzMTIzNDU2Nzg5MDEyMzQ1 c';
   assert.deepEqual(jobFromBody({ home: { sshKeys: [ok] } }), homeJob(normalizeSshKeys([ok])!));
@@ -162,5 +198,49 @@ test('jobFromBody: home.image picks the hermes image, defaults to the home, and 
   for (const image of ['charter-job-python', '', 5, null, 'charter-hermes ']) {
     assert.equal(jobFromBody({ home: { sshKeys: [ok], image } }), null, String(image));
   }
-  assert.deepEqual(HOME_IMAGES, ['charter-home', 'charter-hermes']);
+  assert.deepEqual(HOME_IMAGES, ['charter-home', 'charter-hermes', 'charter-rattle-home']);
+});
+
+test('jobFromBody: { rattle: { files, prove? } } is a Rattle job, its files sorted so one crate is one job', () => {
+  const files = { 'src/main.rt': 'fn main() {}', 'proofs/Lib.antt': 'p', 'specs/a/B.antt': 's' };
+  const job = jobFromBody({ rattle: { files } })!;
+  assert.equal(job.image, RATTLE_IMAGE);
+  assert.equal(job.args.PROVE, '1');
+  assert.deepEqual(JSON.parse(job.args.FILES!), files);
+  assert.deepEqual(jobFromBody({ rattle: { files: Object.fromEntries(Object.entries(files).reverse()) } }), job);
+  assert.equal(jobFromBody({ rattle: { files, prove: false } })!.args.PROVE, '0');
+});
+
+test('jobFromBody refuses a Rattle crate with a build file, a path outside its folders, no single root, or too much in it', () => {
+  const root = { 'src/main.rt': 'fn main() {}' };
+  const bad: [string, unknown][] = [
+    ['no files', {}], ['an array', { files: [] }], ['empty', { files: {} }], ['no root', { files: { 'src/lib.rt': '' } }],
+    ['two roots', { files: { ...root, 'src/main.rs': '' } }], ['a build file', { files: { ...root, 'BUILD.bazel': '' } }],
+    ['a build file in src', { files: { ...root, 'src/BUILD.bazel': '' } }], ['a climb', { files: { ...root, 'src/../x.rt': '' } }],
+    ['absolute', { files: { ...root, '/src/x.rt': '' } }], ['a newline', { files: { ...root, 'src/x.rt\n': '' } }],
+    ['names that differ by case', { files: { ...root, 'src/A.rt': '', 'src/a.rt': '' } }],
+    ['a NUL', { files: { 'src/main.rt': 'a\0' } }], ['not text', { files: { 'src/main.rt': 5 } }],
+    ['too many', { files: { ...root, ...Object.fromEntries(Array.from({ length: MAX_RATTLE_FILES }, (_, i) => [`src/f${i}.rt`, ''])) } }],
+    ['too big', { files: { 'src/main.rt': 'x'.repeat(MAX_RATTLE_BYTES) } }],
+    ['prove not a boolean', { files: root, prove: 'no' }], ['an unknown option', { files: root, axioms: ['x'] }],
+  ];
+  for (const [why, rattle] of bad) assert.equal(jobFromBody({ rattle }), null, why);
+  assert.equal(jobFromBody({ rattle: { files: root }, python: { script: 'print(1)' } }), null, 'one job per lease');
+});
+
+test('the largest crate, escaped twice on its way to the host, fits the body a host reads', async () => {
+  // A quote is the worst case: two bytes in FILES, four in the body.
+  const text = '"'.repeat(32_700);
+  const job = jobFromBody({ rattle: { files: { 'src/main.rt': text } } })!;
+  const app = express().use(rawJson).post('/', (req, res) => void res.json(req.body));
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  try {
+    const body = JSON.stringify({ job });
+    assert.ok(body.length > 130_000);
+    const r = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+    assert.deepEqual(await r.json(), { job });
+  } finally {
+    server.close();
+  }
 });

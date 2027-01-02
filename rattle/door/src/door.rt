@@ -1,0 +1,393 @@
+//! `charter-door door`: the whole door. It reads its settings, takes the lock, reads the records in the order of src/door/main.ts, books what the key program left for it if that one answers, listens, and ends in order on SIGTERM or SIGINT.
+//!
+//! **One door for one data folder**, of either kind: it locks `door.lock` in it with `flock(2)`, as `flock` does in the image of the TypeScript door (deploy/door/Dockerfile), and ends with 75 if another has it. It never takes `keys.lock`, which is the key
+//! program's. It starts and serves without the key program and without the way out. No contract speaks of any of this: src/rattle-door/door.test.ts tests it.
+
+use std::fs::{File, OpenOptions};
+use std::io::{ErrorKind, Read};
+use std::marker::Unconditional;
+use std::net::{SocketAddr, TcpListener};
+use std::os::fd::{AsFd, AsRawFd};
+use std::os::linux;
+use std::os::unix::fs::OpenOptionsExt;
+use std::signal::{Signal, Signals};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, Builder};
+use std::time::Duration;
+
+use crate::api::Api;
+use crate::base::framed::{ERRORS, OUTPUT, write_all};
+use crate::base::http::server::STACK;
+use crate::books::Books;
+use crate::campaign::Campaign;
+use crate::config::{self, Config};
+use crate::files;
+use crate::jobs::trimmed;
+use crate::keys::Keys;
+use crate::limit::{HOUR_MS, Limit, MINUTE_MS};
+use crate::ledger::{Ledger, MOST_PAYMENTS, make_folder, path_of};
+use crate::offers::Listing;
+use crate::registry::Registry;
+use crate::rent::Renting;
+use crate::reqlog::{Log, Room, now};
+use crate::routes::grants::Links;
+use crate::routes::mcp::Tools;
+use crate::routes::receipts::Signing;
+use crate::routes::residents::Cards;
+use crate::routes::sleep::Calls;
+use crate::serving::{self, Site};
+use crate::seats::{REGISTERS, Seats};
+use crate::statuses::Statuses;
+use crate::stores::allowances::{ALLOWANCES, Allowances};
+use crate::stores::bounties::{Bounties, CLAIMS};
+use crate::stores::codes::OptinCodes;
+use crate::stores::grants::{GRANTS, Grants};
+use crate::stores::referrals::{Payouts, Referrals};
+use crate::stores::shared::{Residents, WebBlocks};
+use crate::texts::{self, Texts};
+use crate::ticks::{self, Desk};
+use crate::timers::{self, Times};
+use crate::way_out::WayOut;
+
+/// What the image has `flock` end with, `EX_TEMPFAIL`.
+pub const IS_LOCKED: u8 = 75;
+const LOCK: &str = "door.lock";
+const REQUESTS: &str = "requests.jsonl";
+
+/// The longest word that the fund or the biller shows.
+const MOST_TOKEN: u64 = 4096;
+
+/// How long a stop waits for the requests that it has: as long as the slowest call to a host, a tick with a deposit, and a little for its end.
+const STOP_MS: u64 = 75000;
+/// And for the lines of the logs after that.
+const LOG_MS: u64 = 2000;
+const LOOK_MS: u64 = 10;
+
+/// All that a handler works with. The records are behind locks of their own, which nobody can hold during a call (ledger.rt).
+#[derive(Drop)]
+pub struct Door {
+    pub config: Config,
+    /// The ledger, the hosts and the referrers.
+    pub books: Arc<Books>,
+    pub grants: Grants,
+    pub allowances: Allowances,
+    pub residents: Residents,
+    pub blocks: WebBlocks,
+    pub payouts: Payouts,
+    /// None if there are no bounties.
+    pub bounties: Option<Bounties>,
+    /// None if no code is shown.
+    pub codes: Option<OptinCodes>,
+    /// The words that the fund and the biller show. None: their routes are off.
+    pub fund_token: Option<String>,
+    pub allow_token: Option<String>,
+    pub texts: Texts,
+    pub listing: Listing,
+    pub statuses: Statuses,
+    pub limits: Limits,
+    /// What is under way with money.
+    pub desk: Desk,
+    /// The payers with a rent under way.
+    pub renting: Renting,
+    /// The links that the owners of grants were given (routes/grants.rt).
+    pub links: Links,
+    /// Held while the fund's report is written, since two at once would write one temporary file.
+    pub reporting: Mutex<()>,
+    /// Those that wait for a host that registers (routes/hosts.rt).
+    pub registering: Seats,
+    /// What is under way to put homes to sleep and to wake them.
+    pub sleeps: Calls,
+    /// The receipts that are being signed.
+    pub signing: Signing,
+    /// Those that wait for the card of a home.
+    pub cards: Cards,
+    /// What the tools of `/mcp` have under way.
+    pub tools: Tools,
+    /// To hosts, facilitators and the RPC.
+    pub out: WayOut,
+    /// To the key program.
+    pub keys: Keys,
+}
+
+/// How often one client may do what costs it nothing, by its address. Each is that of the other door.
+#[derive(Drop)]
+pub struct Limits {
+    /// Hosts registered by one address, and the same host by whomever, since each writes the file of all hosts.
+    pub registers: Limit,
+    pub registers_of_one: Limit,
+    /// Every `GET` under `/v1/leases`, and what a referrer sees.
+    pub gets: Limit,
+    /// Every tick, paid or not: each may cost the door a read of the host.
+    pub ticks: Limit,
+    /// Opens and paid rents by one address, also those that are refused.
+    pub opens: Limit,
+    /// And those of the whole door for which a host is asked: nobody pays for an open.
+    pub door_opens: Limit,
+    /// Pitches and asks for an allowance by one address, together, also those that are refused.
+    pub pitches: Limit,
+    /// Claims for a bounty by one address, also those that are refused.
+    pub claims: Limit,
+    /// Posts to `/mcp` by one address.
+    pub mcp: Limit,
+}
+
+impl Limits {
+    fn new() -> Limits {
+        Limits { registers: Limit::new(10, HOUR_MS), registers_of_one: Limit::new(1, HOUR_MS), gets: Limit::new(120, MINUTE_MS), ticks: Limit::new(30, MINUTE_MS), opens: Limit::new(10, HOUR_MS), door_opens: Limit::new(30, HOUR_MS), pitches: Limit::new(5, HOUR_MS), claims: Limit::new(20, HOUR_MS), mcp: Limit::new(60, MINUTE_MS) }
+    }
+}
+
+/// What the command is given beside the settings.
+#[derive(Drop)]
+pub struct Given {
+    /// The folder with the website.
+    pub website: String,
+    /// And that with the texts of the API.
+    pub texts: String,
+    pub out: WayOut,
+    /// An option for tests was given, so nobody else may reach it.
+    pub is_test: bool,
+    pub limits: serving::Limits,
+    /// For the whole body of a request.
+    pub body_ms: u64,
+    pub room: Room,
+    /// For what it does by the clock.
+    pub times: Times,
+}
+
+/// Why the door does not run.
+#[derive(Drop)]
+pub enum Bad {
+    Locked,
+    Why(String),
+}
+
+impl From<String> for Bad {
+    fn from(why: String) -> Bad {
+        Bad::Why(why)
+    }
+}
+
+fn why(text: &str) -> Bad {
+    Bad::Why(text.to_string())
+}
+
+/// The settings with which a door may listen where they say. **With an option for tests only on this machine**: such a door calls addresses that no other may.
+pub fn settings(env: &[(String, String)], is_test: bool) -> Result<(Config, SocketAddr), String> {
+    let config = config::read(env)?;
+    let mut at = config.host.clone();
+    if at.as_str().contains(':') && !at.starts_with("[") {
+        at = "[".to_string();
+        at.push_str(config.host.as_str());
+        at.push(']');
+    }
+    at.push(':');
+    at.push_str(config.port.to_string().as_str());
+    let Ok(address) = at.parse::<SocketAddr>() else { return Err("CHARTER_DOOR_HOST must be an IP address".to_string()); };
+    if is_test && !address.ip().is_loopback() {
+        return Err("CHARTER_DOOR_HOST must be an address of this machine with an option for tests".to_string());
+    }
+    Ok((config, address))
+}
+
+/// Runs until it is told to stop. It returns when it was, or with why it can't.
+#[unconfined]
+pub fn run(env: &[(String, String)], given: Given) -> Result<(), Bad> {
+    // Before any thread. What comes from here on waits until it is looked for.
+    let Ok(signals) = Signals::new(&[Signal::Terminate, Signal::Interrupt]) else { return Err(why("can't wait for signals")); };
+    let (config, address) = settings(env, given.is_test)?;
+    let Given { website, texts, out, limits, body_ms, room, times, .. } = given;
+    let files = match files::load(website.as_str()) {
+        Ok(it) => it,
+        Err(what) => return Err(Bad::Why(joined(&["the folder of the website", what.as_str()]))),
+    };
+    let texts = match texts::load(texts.as_str()) {
+        Ok(it) => it,
+        Err(what) => return Err(Bad::Why(joined(&["the folder of the texts: ", what.as_str(), " is not there or is not one of them"]))),
+    };
+    // It is held until this process has ended, as until then a thread may write a record.
+    std::mem::forget(lock(config.data_dir.as_str())?);
+    let Some(at) = now() else { return Err(why("the clock can't be read")); };
+    let door = open(config, texts, out, at, &|line: &str| say(line))?;
+
+    // Before anybody can pay by the same channels.
+    ticks::settle_left(&door);
+
+    let data_dir = door.config.data_dir.as_str();
+    let has_log = door.config.has_request_log;
+    let site = Arc::new(Site {
+        files,
+        rattle_page: door.config.has_rattle_page,
+        log: if has_log { Some(Log::new("charter-door", data_dir, REQUESTS, room)) } else { None },
+        campaign: if has_log { Some(Campaign::new(data_dir)) } else { None },
+        trust: door.config.trust,
+    });
+    let Ok(listener) = TcpListener::bind(address) else { return Err(why("CHARTER_DOOR_HOST: can't listen there")); };
+    let (true, Ok(waker)) = (serving::bound(&listener), listener.try_clone()) else { return Err(why("can't bound the buffers of its connections")); };
+    let Some(api) = Api::new(door, site.clone(), body_ms) else { return Err(why("there is no memory for its places")); };
+    let api = Arc::new(api);
+
+    let (served, serves) = (site.clone(), api.clone());
+    let started = Builder::new().stack_size(STACK).spawn(move || {
+        serving::serve(listener, served, limits, Some(serves.clone()));
+        if !serves.is_stopping() {
+            tell("can't serve");
+            std::process::exit(1);
+        }
+    });
+    // The paid hours have two threads of their own. The first ends once PayAI has said which payments it takes.
+    let (first, second) = (api.clone(), api.clone());
+    let beside = Builder::new().stack_size(STACK).spawn(move || ticks::ask_supported(&first.door, times.again)).is_ok() && Builder::new().stack_size(STACK).spawn(move || ticks::look_for_late(&second.door)).is_ok();
+    if started.is_err() || !beside || !timers::start(&api, times) {
+        return Err(why("can't start its threads"));
+    }
+    say(joined(&["charter-door listening on ", address.to_string().as_str()]).as_str());
+
+    let _ = signals.wait();
+    api.stop();
+    // Ends the wait for the next connection: SHUT_RDWR.
+    let _ = linux::shutdown(waker.as_fd().as_raw_fd().cast_unsigned(), 2);
+    wait_while(STOP_MS, || api.is_busy());
+    wait_while(LOG_MS, || site.log.as_ref().is_some_and(|it| it.is_behind()) || site.campaign.as_ref().is_some_and(|it| it.rows.is_behind()));
+    Ok(())
+}
+
+#[unconfined]
+fn wait_while<F: Fn() -> bool + Unconditional + Drop>(ms: u64, f: F) {
+    let mut left = ms;
+    while left > 0 && f() {
+        let _ = thread::try_sleep(Duration::from_millis(LOOK_MS));
+        left = left.saturating_sub(LOOK_MS);
+    }
+}
+
+/// Takes the lock, or says that another door has it. Linux lets go of it when the file closes: when this process ends, however it does.
+#[unconfined]
+fn lock(data_dir: &str) -> Result<File, Bad> {
+    make_folder(data_dir)?;
+    let path = path_of(data_dir, LOCK);
+    let opened = match File::open(path.as_str()) {
+        Err(error) if error.kind() == ErrorKind::NotFound => OpenOptions::new().read(true).write(true).create(true).mode(0o600).open(path.as_str()),
+        it => it,
+    };
+    let Ok(file) = opened else { return Err(why("door.lock can't be opened")); };
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(Bad::Locked),
+        Err(_) => Err(why("door.lock can't be locked")),
+    }
+}
+
+/// Opens the records, and books what the key program left. `say` gets the lines for the operator. What is wrong with one stops the door, as it stops the other, and of two that are wrong it is the same.
+#[unconfined]
+pub fn open<F: Fn(&str) + Unconditional>(config: Config, texts: Texts, out: WayOut, at: u64, say: &F) -> Result<Door, String> {
+    let data_dir = config.data_dir.clone();
+    let dir = data_dir.as_str();
+    let (ledger, notes) = Ledger::open(dir, MOST_PAYMENTS, at)?;
+    for note in notes {
+        tell(note.as_str());
+    }
+    if let Some(length) = ledger.alert_length() {
+        tell(joined(&["door-ledger.json has ", length.to_string().as_str(), " bytes. Over 64 MiB it can't be written, and the door takes no more leases"]).as_str());
+    }
+    let long = |file: &str, length: Option<usize>| {
+        if let Some(length) = length {
+            tell(joined(&[file, " has ", length.to_string().as_str(), " bytes. Over 64 MiB it can't be read, and the door does not start"]).as_str());
+        }
+    };
+    let (desk, note) = Desk::open(dir, &ledger, at)?;
+    if let Some(note) = note {
+        tell(note.as_str());
+    }
+    let grants = Grants::open(dir)?;
+    long(GRANTS.file, grants.alert_length());
+    let blocks = WebBlocks::open(dir);
+    let residents = Residents::open(dir)?;
+    drop_pitches(&grants, at);
+    let fund_token = token("CHARTER_FUND_TOKEN_FILE", &config.fund_token_file)?;
+    let referrals = Referrals::open(dir)?;
+    let registry = Registry::open(dir)?;
+    let books = Arc::new(Books::new(dir, ledger, registry, referrals, config.funding.host_daily_loss));
+    // First of all: what follows rests on these records.
+    let keys = Keys::new(config.keys_socket.as_str(), books.clone());
+    let left = keys.start()?;
+    if left > 0 {
+        say(joined(&["charter-door: ", left.to_string().as_str(), " events of the key program booked"]).as_str());
+    }
+    keys.look_at_start();
+    let hosts = config.referral.hosts.len().to_string();
+    if config.referral.bps > 0 {
+        say(joined(&["charter-door: referrals pay ", config.referral.bps.to_string().as_str(), " bps, ", hosts.as_str(), " listed hosts"]).as_str());
+    } else {
+        say(joined(&["charter-door: referrals off (CHARTER_REFERRAL_BPS 0), ", hosts.as_str(), " listed hosts"]).as_str());
+    }
+    let allow_token = token("CHARTER_ALLOW_TOKEN_FILE", &config.allow_token_file)?;
+    let allowances = Allowances::open(dir)?;
+    long(ALLOWANCES.file, allowances.alert_length());
+    drop_keys(&allowances);
+    let bounties = if config.bounties_open_at.is_some() { Some(Bounties::open(dir)?) } else { None };
+    long(CLAIMS.file, bounties.as_ref().and_then(|it| it.alert_length()));
+    let codes = if config.social_handle.is_some() {
+        let (codes, note) = OptinCodes::open(dir)?;
+        if let Some(note) = note {
+            tell(note.as_str());
+        }
+        Some(codes)
+    } else {
+        None
+    };
+    Ok(Door { config, books, grants, allowances, residents, blocks, payouts: Payouts::open(dir), bounties, codes, fund_token, allow_token, texts, listing: Listing::new(), statuses: Statuses::new(), limits: Limits::new(), desk, renting: Renting::new(), links: Links::new(), reporting: Mutex::new(()), registering: Seats::new(REGISTERS, REGISTERS), sleeps: Calls::new(), signing: Signing::new(), cards: Cards::new(), tools: Tools::new(), out, keys })
+}
+
+/// The word in a file, without the space around it. It is no key.
+#[unconfined]
+fn token(setting: &str, path: &Option<String>) -> Result<Option<String>, String> {
+    let Some(path) = path else { return Ok(None); };
+    let mut text = String::new();
+    let is_read = match File::open(path.as_str()) {
+        Ok(file) => file.take(MOST_TOKEN).read_to_string(&mut text).is_ok(),
+        Err(_) => false,
+    };
+    if !is_read {
+        return Err(joined(&[setting, " names a file that can't be read"]));
+    }
+    // A byte order mark too, as JavaScript does.
+    let word = trimmed(text.as_str());
+    if word.len() == 0 { Err(joined(&[setting, " names an empty file"])) } else { Ok(Some(word.to_string())) }
+}
+
+/// Takes the pitches out that the fund never answered.
+#[unconfined]
+pub fn drop_pitches(grants: &Grants, at: u64) {
+    if grants.drop_old_pitches(at).is_err() {
+        tell("old pitches can't be taken out of grants.jsonl");
+    }
+}
+
+/// Takes the key lines of expired allowances out.
+#[unconfined]
+pub fn drop_keys(allowances: &Allowances) {
+    if allowances.drop_expired_keys().is_err() {
+        tell("allowances.jsonl not rewritten");
+    }
+}
+
+fn joined(parts: &[&str]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        out.push_str(*part);
+    }
+    out
+}
+
+/// A line for the operator.
+#[unconfined]
+pub fn say(line: &str) {
+    let _ = write_all(OUTPUT, joined(&[line, "\n"]).as_bytes());
+}
+
+/// One that something is wrong.
+#[unconfined]
+pub fn tell(what: &str) {
+    let _ = write_all(ERRORS, joined(&["charter-door: ", what, "\n"]).as_bytes());
+}

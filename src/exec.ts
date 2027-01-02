@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 
 export type Exec = (
   args: string[],
@@ -22,5 +22,45 @@ export function execFileExec(bin: string): Exec {
           resolve({ code, stdout, stderr: stderr || err.message });
         },
       );
+    });
+}
+
+export type ExecBytes = (
+  args: string[],
+  limits: { maxBytes: number; timeoutMs: number },
+) => Promise<{ code: number; stdout: Buffer; stderr: string; over: boolean }>;
+
+/**
+ * Run `bin` and hand back its raw stdout. A program that writes past `maxBytes` (`over`) or runs past
+ * `timeoutMs` is killed. Never throws, as execFileExec.
+ */
+export function execBytes(bin: string): ExecBytes {
+  return (args, { maxBytes, timeoutMs }) =>
+    new Promise((resolve) => {
+      const p = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      const chunks: Buffer[] = [];
+      let size = 0;
+      let stderr = '';
+      let over = false;
+      const timer = setTimeout(() => p.kill('SIGKILL'), timeoutMs);
+      const done = (code: number) => {
+        clearTimeout(timer);
+        resolve({ code, stdout: over ? Buffer.alloc(0) : Buffer.concat(chunks), stderr, over });
+      };
+      p.stdout.on('data', (c: Buffer) => {
+        if (over) return;
+        size += c.length;
+        if (size > maxBytes) {
+          over = true;
+          chunks.length = 0;
+          p.kill('SIGKILL');
+        } else chunks.push(c);
+      });
+      p.stderr.on('data', (c: Buffer) => (stderr = (stderr + c.toString('utf8')).slice(-4000)));
+      p.on('error', (e) => {
+        stderr ||= e.message;
+        done(127);
+      });
+      p.on('close', (code) => done(code ?? 1));
     });
 }

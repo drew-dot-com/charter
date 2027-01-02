@@ -1,0 +1,260 @@
+//! A renter's payment on a channel, for one hour: it is judged and holds its channel (`hold`), and is charged once the host was paid (`charge`), or lets go of it (`free`). As `paid` of the host (rattle/host/src/routes.rt) has it, but that anybody may
+//! pay here, so that PayAI is asked about each. The records are those of the library, in the folder that the TypeScript door has them in.
+//!
+//! **Nothing is charged by `hold`.** No lock of the door is held during any of these: each record has a lock of its own, for some milliseconds. No contract speaks of any of this: src/rattle-door/ticks.test.ts asks both doors.
+
+use std::thread::{self, Builder};
+use std::time::Duration;
+
+use crate::base::json::Json;
+use crate::base::members::{Members, add};
+use crate::base::signer::checksummed;
+use crate::base::x402::channels::{self, Charged, Place, Record, Reservation, Trouble};
+use crate::base::x402::facilitator::{Deposited, PayBad};
+use crate::base::x402::payment::{self, Kind, NETWORK, Numbers, Payment, Refusal, Terms, Verdict, Verified, channel_id, judge, number, write_id};
+use crate::door::tell;
+use crate::exact::address_text;
+use crate::payments::{settle_deposit, verify_channel};
+use crate::reqlog::now;
+use crate::way_out::WayOut;
+
+/// How often a payment is judged when the channel's record changes under it.
+const TRIES: u8 = 3;
+/// The pause before a reservation that could not be ended is tried again.
+const FREE_EVERY_MS: u64 = 1000;
+
+/// The reasons of the library (`Err..` of @x402/evm 2.28.0).
+const MISMATCH: &str = "invalid_batch_settlement_evm_cumulative_amount_mismatch";
+const BUSY: &str = "invalid_batch_settlement_evm_channel_busy";
+
+/// Why a payment does not hold its channel.
+#[derive(Drop)]
+pub enum NotHeld {
+    /// The 402 says this, and with a record what the door has of the channel, so that the client finds back to it.
+    No(String, Option<Record>),
+    /// PayAI was not asked, for a reason of the door's own.
+    NotAsked,
+    /// It said nothing of use. Nothing was charged.
+    NoAnswer,
+    /// The channel's record can't be read or written: 500.
+    Broken,
+}
+
+/// Whether the renter has asked for the channel's money back. Then it pays no hour: it would be gone before the door collects. An error if the record can't be read.
+#[unconfined]
+pub fn is_withdrawing(place: &Place, payment: &Payment) -> Result<bool, ()> {
+    match channels::load(place, &payment.named) {
+        Ok(record) => Ok(record.is_some_and(|it| it.standing.numbers.withdraw_requested_at > 0)),
+        Err(trouble) => {
+            failed(&payment.named, name_of(trouble));
+            Err(())
+        }
+    }
+}
+
+/// Whether the door has charged this channel up to `total`. An error if the record can't be read.
+#[unconfined]
+pub fn has_charged(place: &Place, channel: &[u8; 32], total: u64) -> Result<bool, ()> {
+    match channels::load(place, channel) {
+        Ok(record) => Ok(record.is_some_and(|it| it.standing.charged >= total)),
+        Err(trouble) => {
+            failed(channel, name_of(trouble));
+            Err(())
+        }
+    }
+}
+
+/// Judges a payment, PayAI asked, and holds its channel for it.
+#[unconfined]
+pub fn hold(out: &WayOut, place: &Place, terms: &Terms, payment: &Payment) -> Result<Reservation, NotHeld> {
+    let id = channel_id(&payment.channel);
+    let mut seen: Option<Verified> = None;
+    for _ in 0..TRIES {
+        let record = channels::load(place, &id).map_err(|it| broken(&id, it))?;
+        let at = now().ok_or(NotHeld::Broken)?;
+        match judge(terms, payment, record.as_ref().map(|it| it.standing), seen, at) {
+            Ok(Verdict::Charge(_)) => {}
+            Ok(Verdict::Ask) => match verify_channel(out, terms, payment) {
+                Ok(it) => seen = Some(it),
+                Err(PayBad::No(reason)) => return Err(NotHeld::No(reason, None)),
+                Err(PayBad::NotSent(why)) => {
+                    failed(&id, why);
+                    return Err(NotHeld::NotAsked);
+                }
+                Err(PayBad::Failed(why)) => {
+                    failed(&id, why);
+                    return Err(NotHeld::NoAnswer);
+                }
+            },
+            // A reserved record has the balance from before what it is reserved for, and that may be a deposit which is on the chain by now.
+            Err(Refusal::Balance) if is_reserved(record.as_ref(), at) => return Err(no(BUSY)),
+            Err(refusal) => return Err(refused(refusal, record)),
+        }
+        // The question may have taken long.
+        let at = now().ok_or(NotHeld::Broken)?;
+        match channels::reserve(place, terms, payment, record.is_some(), seen, at) {
+            Ok(it) => return Ok(it),
+            Err(Trouble::Busy) => return Err(no(BUSY)),
+            // The record is another one by now.
+            Err(Trouble::Changed | Trouble::Ask) => {}
+            Err(Trouble::Refused(refusal)) => {
+                let record = channels::load(place, &id).map_err(|it| broken(&id, it))?;
+                return Err(refused(refusal, record));
+            }
+            Err(trouble) => return Err(broken(&id, trouble)),
+        }
+    }
+    failed(&id, "its record kept changing");
+    Err(NotHeld::Broken)
+}
+
+fn is_reserved(record: Option<&Record>, now: u64) -> bool {
+    record.and_then(|it| it.pending.as_ref()).is_some_and(|it| it.expires_at > now)
+}
+
+/// Why nothing was charged. A deposit may be on the chain all the same, in the renter's own channel, where it pays for their next hours.
+#[derive(Drop)]
+pub enum NotCharged {
+    /// What the facilitator said to the deposit.
+    Deposit(PayBad),
+    Record,
+}
+
+/// Puts a deposit on the chain, if the payment is one, and charges what was reserved. It gives what `PAYMENT-RESPONSE` says.
+#[unconfined]
+pub fn charge(out: &WayOut, place: &Place, reservation: &Reservation, terms: &Terms, payment: &Payment) -> Result<Json, NotCharged> {
+    let deposited = match payment.kind {
+        Kind::Voucher => None,
+        Kind::Deposit { .. } => Some(settle_deposit(out, terms, payment).map_err(|it| NotCharged::Deposit(it))?),
+    };
+    let settled = deposited.as_ref().and_then(|it| it.settled);
+    let at = now().ok_or(NotCharged::Record)?;
+    match channels::commit(place, reservation, terms, payment, settled, at) {
+        Ok(charged) => Ok(receipt(terms, payment, &reservation.channel, charged, deposited)),
+        Err(trouble) => {
+            failed(&reservation.channel, name_of(trouble));
+            Err(NotCharged::Record)
+        }
+    }
+}
+
+/// Ends a reservation with nothing charged. If that fails a thread goes on trying until the reservation has run out, 5 minutes after it was made. Until then the channel takes no other payment.
+#[unconfined]
+pub fn free(place: &Place, reservation: Reservation) {
+    let Err(why) = try_to_free(place, &reservation) else { return; };
+    failed(&reservation.channel, why);
+    let place = place.another();
+    let _ = Builder::new().spawn(move || {
+        loop {
+            let _ = thread::try_sleep(Duration::from_millis(FREE_EVERY_MS));
+            let Some(at) = now() else { return; };
+            if at >= reservation.expires_at || try_to_free(&place, &reservation).is_ok() {
+                return;
+            }
+        }
+    });
+}
+
+#[unconfined]
+fn try_to_free(place: &Place, reservation: &Reservation) -> Result<(), &'static str> {
+    let Some(at) = now() else { return Err("the clock can't be read"); };
+    match channels::clear(place, reservation, at) {
+        // Without a reservation there is nothing to end.
+        Ok(()) | Err(Trouble::NotReserved) => Ok(()),
+        Err(trouble) => Err(name_of(trouble)),
+    }
+}
+
+// ---- Words
+
+fn no(reason: &str) -> NotHeld {
+    NotHeld::No(reason.to_string(), None)
+}
+
+fn refused(refusal: Refusal, record: Option<Record>) -> NotHeld {
+    no(match refusal {
+        Refusal::Amount => return NotHeld::No(MISMATCH.to_string(), record),
+        Refusal::Terms => "No matching payment requirements",
+        Refusal::Channel => "invalid_batch_settlement_evm_channel_id_mismatch",
+        Refusal::Receiver => "invalid_batch_settlement_evm_receiver_mismatch",
+        Refusal::Claimer => "invalid_batch_settlement_evm_receiver_authorizer_mismatch",
+        Refusal::Token => "invalid_batch_settlement_evm_token_mismatch",
+        Refusal::Delay => "invalid_batch_settlement_evm_withdraw_delay_mismatch",
+        // Of one whom anybody may be the facilitator says who signed.
+        Refusal::Payer | Refusal::Signature => "invalid_batch_settlement_evm_voucher_signature",
+        Refusal::Balance => "invalid_batch_settlement_evm_cumulative_exceeds_balance",
+        Refusal::Claimed => "invalid_batch_settlement_evm_cumulative_below_claimed",
+    })
+}
+
+#[unconfined]
+fn broken(id: &[u8; 32], trouble: Trouble) -> NotHeld {
+    failed(id, name_of(trouble));
+    NotHeld::Broken
+}
+
+/// A channel's id is on the chain, and says nothing of a lease.
+#[unconfined]
+fn failed(id: &[u8; 32], why: &str) {
+    let mut line = "a payment on channel ".to_string();
+    line.push_str(write_id(id).as_str());
+    line.push_str(": ");
+    line.push_str(why);
+    tell(line.as_str());
+}
+
+fn name_of(trouble: Trouble) -> &'static str {
+    match trouble {
+        Trouble::Busy => "another payment holds it",
+        Trouble::Ask => "its numbers are too old",
+        Trouble::Refused(_) => "the payment does not pay any more",
+        Trouble::Changed => "its record came or went",
+        Trouble::OtherPayment => "another payment is in its record",
+        Trouble::NotReserved => "the reservation is gone",
+        Trouble::Locked => "its record stayed locked",
+        Trouble::Unreadable => "its record can't be read",
+        Trouble::File(_) => "its record's file failed",
+    }
+}
+
+/// The two members that the library adds to `extra` of its entry in a 402 for another total: what the door has on record, with the voucher that the renter signed for it.
+pub fn states(record: &Record) -> Option<(Json, Json)> {
+    let mut voucher: Members = Vec::new();
+    for name in ["signedMaxClaimable", "signature"] {
+        add(&mut voucher, name, Json::Str(payment::text(&record.whole, name)?.to_string()));
+    }
+    let id = payment::parse_id(payment::text(&record.whole, "channelId")?.to_ascii_lowercase().as_str())?;
+    Some((state(&id, record.standing.numbers, record.standing.charged), Json::Obj(voucher)))
+}
+
+fn state(id: &[u8; 32], numbers: Numbers, charged: u64) -> Json {
+    let mut out: Members = Vec::new();
+    add(&mut out, "channelId", Json::Str(write_id(id)));
+    add(&mut out, "balance", Json::Str(numbers.balance.to_string()));
+    add(&mut out, "totalClaimed", Json::Str(numbers.claimed.to_string()));
+    add(&mut out, "withdrawRequestedAt", number(numbers.withdraw_requested_at));
+    add(&mut out, "refundNonce", Json::Str(numbers.refund_nonce.to_string()));
+    add(&mut out, "chargedCumulativeAmount", Json::Str(charged.to_string()));
+    Json::Obj(out)
+}
+
+fn receipt(terms: &Terms, payment: &Payment, id: &[u8; 32], charged: Charged, deposited: Option<Deposited>) -> Json {
+    // The library writes the payer in lower case, but for a deposit as the facilitator does.
+    let (payer, transaction, amount) = match deposited {
+        Some(it) => (checksummed(&payment.channel.payer), it.transaction, it.amount),
+        None => (address_text(&payment.channel.payer), String::new(), Some(String::new())),
+    };
+    let mut extra: Members = Vec::new();
+    add(&mut extra, "channelState", state(id, charged.numbers, charged.total));
+    add(&mut extra, "chargedAmount", Json::Str(terms.price.to_string()));
+    let mut out: Members = Vec::new();
+    add(&mut out, "success", Json::Bool(true));
+    add(&mut out, "payer", Json::Str(payer));
+    add(&mut out, "transaction", Json::Str(transaction));
+    add(&mut out, "network", Json::Str(NETWORK.to_string()));
+    if let Some(amount) = amount {
+        add(&mut out, "amount", Json::Str(amount));
+    }
+    add(&mut out, "extra", Json::Obj(extra));
+    Json::Obj(out)
+}

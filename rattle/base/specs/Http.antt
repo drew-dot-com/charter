@@ -1,0 +1,150 @@
+-- What a head is and how long a body is, for src/http. A text, a name and a value are each a list of bytes.
+
+from Rattle.core.specs.Numbers.Decimal use IsNumeral, of_natural
+from Rattle.job.types use
+    Chunked, Data, Fixed, None as NotSaid, base-http-body-BodyBad as BodyBad, base-http-body-Chunks as Chunks,
+    base-http-body-Length as Length, base-http-body-Place as Place
+from RattleGenerated.Prelude use
+    Bool, List, None, Ok, Option, Result, Some, [], cond, eqb, false, leb, length, true, ⊤, ℕ, ◌&&◌, ◌+◌, ◌++◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌
+from RattleOwnership.References use RefValue
+from text.TextBytes use bytes
+
+abbrev pub Slice : Type 0
+Slice = RefValue (List ℕ)
+
+-- ---- The lines of a head
+
+-- The lines of a text, cut as the most lenient reader would: at each line feed (10), and at each carriage return (13)
+-- too, where the two together, in this order, end one line and not two. What follows the last end is a line only if
+-- there is some.
+abbrev pub rest_of : (line : List ℕ) → List (List ℕ)
+rest_of [] = []
+rest_of (byte ∷ line) = [ byte ∷ line ]
+
+abbrev pub cut : (after_return : Bool) (line : List ℕ) → List ℕ → List (List ℕ)
+cut _ line [] = rest_of line
+cut after_return line (byte ∷ rest) =
+    cond (eqb byte 10)
+      (cond after_return (cut false line rest) (line ∷ cut false [] rest))
+      (cond (eqb byte 13) (line ∷ cut true [] rest) (cut false (line ++ [ byte ]) rest))
+
+abbrev pub lines : List ℕ → List (List ℕ)
+lines text = cut false [] text
+
+-- A header as its writer gives it: a name and a value.
+abbrev pub Header : Type 0
+Header = Slice × Slice
+
+abbrev pub header_line : Header → List ℕ
+header_line it = it.0.now ++ (bytes ": " ++ it.1.now)
+
+abbrev pub header_lines : List Header → List (List ℕ)
+header_lines [] = []
+header_lines (it ∷ rest) = header_line it ∷ header_lines rest
+
+abbrev pub length_line : ℕ → List ℕ
+length_line n = bytes "Content-Length: " ++ of_natural n
+
+abbrev pub status_line : ℕ → List ℕ
+status_line status = bytes "HTTP/1.1 " ++ (of_natural status ++ [ 32 ])
+
+abbrev pub request_line : (method target : List ℕ) → List ℕ
+request_line method target = method ++ (32 ∷ (target ++ bytes " HTTP/1.1"))
+
+-- All the lines of a head: the first, one for each header, the length, and the blank one that ends it.
+abbrev pub head : (first : List ℕ) → List Header → (body_len : ℕ) → List (List ℕ)
+head first headers body_len = first ∷ header_lines headers ++ [ length_line body_len, [] ]
+
+-- Lines, each with the end that a writer gives it: a carriage return and a line feed.
+abbrev pub joined : List (List ℕ) → List ℕ
+joined [] = []
+joined (line ∷ rest) = line ++ 13 ∷ 10 ∷ joined rest
+
+-- ---- Which headers say a length
+
+abbrev pub lower : ℕ → ℕ
+lower byte = cond (leb 65 byte && leb byte 90) (byte + 32) byte
+
+-- Whether a name is `key`, in any case. `key` is in lower case.
+abbrev pub is_called : (name key : List ℕ) → Bool
+is_called [] [] = true
+is_called [] (_ ∷ _) = false
+is_called (_ ∷ _) [] = false
+is_called (byte ∷ name) (other ∷ key) = eqb (lower byte) other && is_called name key
+
+abbrev pub names_length : List ℕ → Bool
+names_length name = is_called name (bytes "content-length") || is_called name (bytes "transfer-encoding")
+
+-- What stands before the first colon of a line, without its spaces (32) and tabs (9), which some readers pass over.
+abbrev pub name_of : List ℕ → List ℕ
+name_of [] = []
+name_of (byte ∷ rest) =
+    cond (eqb byte 58) [] (cond (eqb byte 32 || eqb byte 9) (name_of rest) (byte ∷ name_of rest))
+
+-- Those lines whose name is `Content-Length` or `Transfer-Encoding`.
+abbrev pub length_lines : List (List ℕ) → List (List ℕ)
+length_lines [] = []
+length_lines (line ∷ rest) = cond (names_length (name_of line)) (line ∷ length_lines rest) (length_lines rest)
+
+-- ---- One length, said in one way
+
+-- The value of each header with that name, in order.
+abbrev pub values : (key : List ℕ) → List (List ℕ × List ℕ) → List (List ℕ)
+values key [] = []
+values key (it ∷ rest) = cond (is_called it.0 key) (it.1 ∷ values key rest) (values key rest)
+
+abbrev pub lengths : List (List ℕ × List ℕ) → List (List ℕ)
+lengths = values (bytes "content-length")
+
+abbrev pub codings : List (List ℕ × List ℕ) → List (List ℕ)
+codings = values (bytes "transfer-encoding")
+
+-- `Fixed n`: one `Content-Length`, whose value is digits alone that write n, within the limit, and no
+-- `Transfer-Encoding`. `Chunked`: one `Transfer-Encoding`, which is `chunked` in any case, and no `Content-Length`.
+-- `None`: neither.
+abbrev pub Says : List (List ℕ × List ℕ) → (limit : ℕ) → Length → Type 0
+Says headers limit (Fixed n) =
+    ((text : List ℕ) × (lengths headers ≡ [ text ]) × IsNumeral text n) × (codings headers ≡ []) × (n ≤ limit)
+Says headers limit Chunked =
+    ((text : List ℕ) × (codings headers ≡ [ text ]) × (is_called text (bytes "chunked") ≡ true)) × (lengths headers ≡ [])
+Says headers limit NotSaid = (lengths headers ≡ []) × (codings headers ≡ [])
+
+abbrev pub LengthIsOne : List (List ℕ × List ℕ) → (limit : ℕ) → Result Length BodyBad → Type 0
+LengthIsOne headers limit result = (said : Length) → result ≡ Ok said → Says headers limit said
+
+-- ---- What private functions promise
+
+-- No byte in it ends a line.
+abbrev pub Clean : List ℕ → Type 0
+Clean [] = ⊤
+Clean (byte ∷ rest) = ((byte ≢ 10) × (byte ≢ 13)) × Clean rest
+
+-- And none ends a name, or is passed over in one.
+abbrev pub InName : ℕ → Type 0
+InName byte = (byte ≢ 10) × (byte ≢ 13) × (byte ≢ 58) × (byte ≢ 32) × (byte ≢ 9)
+
+abbrev pub IsName : List ℕ → Type 0
+IsName [] = ⊤
+IsName (byte ∷ rest) = InName byte × IsName rest
+
+-- Headers that a head may have beside its length.
+abbrev pub AreFine : List Header → Type 0
+AreFine [] = ⊤
+AreFine (it ∷ rest) = (IsName it.0.now × Clean it.1.now × (names_length it.0.now ≡ false)) × AreFine rest
+
+-- What `length_of` has found so far.
+abbrev pub found : Option Slice → List (List ℕ)
+found None = []
+found (Some value) = [ value.now ]
+
+-- ---- A body in chunks
+
+-- How many bytes of a chunk are still to come.
+abbrev pub waits : Place → ℕ
+waits (Data count) = count
+waits _ = 0
+
+-- What came, with what is still to come of a chunk that was let in, is within the limit, and so is what is left for
+-- extensions and trailers.
+abbrev pub Fits : (limit : ℕ) → Chunks → Type 0
+Fits limit it = (it.limit ≡ limit) × (length it.body + waits it.place ≤ limit) × (it.spare ≤ 8192)

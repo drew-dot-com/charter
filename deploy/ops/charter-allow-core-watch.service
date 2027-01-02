@@ -1,0 +1,14 @@
+[Unit]
+Description=Watch charter-core while it is in charge of the Charter allowance biller's pulls (alerts via charter-alert.sh)
+After=network-online.target docker.service
+
+# Not installed by install-box.sh: install it by hand before CHARTER_CORE_PULL or CHARTER_CORE_REFUND is set to shadow or on, so its alerts reach the operator (docs/ops.md, "charter-core in charge").
+[Service]
+Environment=CHARTER_CORE_KEY=allow-core
+Environment=CHARTER_CORE_DATA=/root/charter-allow/data
+ExecStart=/usr/local/bin/charter-core-check.sh --watch
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

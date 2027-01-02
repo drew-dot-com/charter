@@ -1,0 +1,195 @@
+//! A lease as payers are shown it: src/door/floor-rule.ts. The paid time itself is kind 13 of charter-core, which this crate has as `floor.rt`, with its contract. No contract speaks of what is here, which gives that rule its numbers:
+//! src/rattle-door/leases.test.ts asks both doors.
+
+use std::num::MaybeNan;
+
+use crate::Shown;
+use crate::base::json::{Json, get};
+use crate::base::members::{Members, add, name, number, take};
+use crate::floor::decide;
+use crate::lease::{Lease, Sleeping};
+use crate::offer::safe;
+use crate::sleep_record::{add_schedule, counted_wake, is_on_schedule, surely_asleep};
+
+/// The hours asleep that use one paid hour.
+const HOURS: u64 = 12;
+
+/// What the door's own record says of a lease.
+#[derive(Drop)]
+pub struct Record {
+    /// When the door opened it.
+    opened: u64,
+    /// In milliseconds.
+    interval: u64,
+    /// The hours that the door has paid its host.
+    ticks: u64,
+    has_slept: bool,
+    sleeping: Option<Sleeping>,
+}
+
+impl Record {
+    /// None for a lease without a host to call.
+    pub fn of(it: &Lease) -> Option<Record> {
+        let offer = it.offer.offer()?;
+        Some(Record { opened: it.created_at, interval: offer.interval_seconds.saturating_mul(1000), ticks: it.ticks_paid_to_host, has_slept: it.has_slept, sleeping: it.sleeping.clone() })
+    }
+
+    /// Whether the next hour is a payer's to time: the door has paid one, and the host does not say that the lease is over.
+    pub fn is_paying(&self, lease: &Json) -> bool {
+        self.ticks > 0 && !is_over(lease)
+    }
+
+    /// The door's record says that the home surely is asleep, or its host says so of one that was put to sleep through the door.
+    fn shows_asleep(&self, lease: &Json, now: u64) -> bool {
+        surely_asleep(&self.sleeping, now) || (self.has_slept && is_asleep(lease))
+    }
+
+    /// `said` is 0 for none.
+    fn ask(&self, said: u64, now: u64, is_resting: bool) -> Shown {
+        let it = self.sleeping.as_ref();
+        let since = it.and_then(|it| it.since);
+        // 0 where nothing depends on it.
+        let now = if since.is_some() || is_resting { now } else { 0 };
+        let slept = match it {
+            Some(it) => it.slept,
+            None => 0,
+        };
+        let wake = it.and_then(|it| counted_wake(it)).unwrap_or(0);
+        let every = it.and_then(|it| it.every).unwrap_or(0);
+        let awake = it.and_then(|it| it.awake).unwrap_or(0);
+        decide(self.opened, self.interval, self.ticks, slept, since.unwrap_or(0), wake, every, awake, now, if is_resting { 1 } else { 0 }, said)
+    }
+
+    /// The paid time to show. One that is over 64 bits is as good as none, and then it is when the lease opened.
+    fn time(&self, said: u64, now: u64, is_resting: bool) -> u64 {
+        match self.ask(said, now, is_resting) {
+            Shown::Show(at) => at,
+            Shown::ShowBig => self.opened,
+        }
+    }
+
+    /// Whether the rule counts for this sleep the time that `asleep` says, for a test (ask_records.rt). The rule gives eleven twelfths, so it is asked with each of the first twelve numbers more: only one time fits all.
+    pub fn counts(sleeping: &Sleeping, now: u64, asleep: u64) -> bool {
+        for more in 0u64..12 {
+            let mut it = sleeping.clone();
+            it.slept = more;
+            let record = Record { opened: 0, interval: 0, ticks: 0, has_slept: true, sleeping: Some(it) };
+            let wanted = asleep.saturating_add(more).saturating_mul(11).checked_div(12).unwrap_or(0);
+            if !matches!(record.ask(0, now, false), Shown::Show(at) if at == wanted) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The same with one more hour that its host was paid for.
+    pub fn with_one_more(mut self) -> Record {
+        self.ticks = self.ticks.saturating_add(1);
+        self
+    }
+
+    /// The paid time to show and to keep after the host's yes to an hour. `last` is what it last said of the lease.
+    pub fn after(&self, said: u64, now: u64, last: Option<&Json>) -> u64 {
+        self.time(said, now, last.is_some_and(|it| self.shows_asleep(it, now)))
+    }
+
+    /// The earliest that the paid time can honestly end if the home is awake from now on.
+    pub fn at_least(&self, now: u64) -> Json {
+        as_number(self.time(0, now, false))
+    }
+
+    /// Whether the rule gives a time for this lease.
+    pub fn is_known(&self, lease: &Json, now: u64) -> bool {
+        !self.is_paying(lease) || matches!(self.ask(said_time(lease), now, self.shows_asleep(lease, now)), Shown::Show(_))
+    }
+
+    /// The lease as payers are shown it. Besides the paid time, a host could say three things to be paid at once or hours ahead: that a lease with a paid hour still waits for its first (it is `running`), that a home
+    /// is asleep which nobody put to sleep through the door (that is left out), and that one is awake which surely sleeps (it is shown asleep).
+    pub fn shown(&self, lease: Json, now: u64) -> Json {
+        if !self.is_paying(&lease) {
+            return lease;
+        }
+        let is_resting = self.shows_asleep(&lease, now);
+        let is_said_asleep = is_asleep(&lease);
+        let paid_through = as_number(self.time(said_time(&lease), now, is_resting));
+        let mut out: Members = match lease {
+            Json::Obj(members) => members,
+            _ => Vec::new(),
+        };
+        let said = take(&mut out, "sleep");
+        if is_resting {
+            let mut sleep: Members = Vec::new();
+            if is_said_asleep {
+                if let Some(Json::Obj(members)) = said {
+                    sleep = members;
+                }
+            } else {
+                add(&mut sleep, "phase", name("asleep"));
+                if let Some(it) = &self.sleeping {
+                    add_schedule(&mut sleep, it, now);
+                }
+            }
+            put(&mut sleep, "hoursPerPaidHour", hours());
+            add(&mut out, "sleep", Json::Obj(sleep));
+        } else if let Some(said) = said {
+            if !is_said_asleep {
+                add(&mut out, "sleep", said);
+            }
+        } else if let Some(it) = &self.sleeping && is_on_schedule(it) {
+            // An honest host names the schedule while the home is awake between sleeps too, and `charter renew` goes by it.
+            let mut sleep: Members = Vec::new();
+            add(&mut sleep, "phase", name("awake"));
+            add(&mut sleep, "hoursPerPaidHour", hours());
+            add_schedule(&mut sleep, it, now);
+            add(&mut out, "sleep", Json::Obj(sleep));
+        }
+        put(&mut out, "state", name("running"));
+        put(&mut out, "paidThrough", paid_through);
+        Json::Obj(out)
+    }
+}
+
+fn hours() -> Json {
+    number(HOURS).unwrap_or(Json::Null)
+}
+
+/// Whether a member of a lease is this word.
+pub fn is_word(v: &Json, member: &str, word: &str) -> bool {
+    matches!(get(v, member), Some(Json::Str(it)) if it.as_str() == word)
+}
+
+pub fn is_over(lease: &Json) -> bool {
+    is_word(lease, "state", "done") || is_word(lease, "state", "closed")
+}
+
+/// `asleep` of src/sleep.ts: it has a sleep, and that is not one between two.
+pub fn is_asleep(lease: &Json) -> bool {
+    match get(lease, "sleep") {
+        None | Some(Json::Null) => false,
+        Some(sleep) => !is_word(sleep, "phase", "awake"),
+    }
+}
+
+fn said_time(lease: &Json) -> u64 {
+    get(lease, "paidThrough").and_then(|it| safe(it)).unwrap_or(0)
+}
+
+/// Sets a member where it stands, or adds it at the end, as `{...it, name: value}` does.
+pub fn put(out: &mut Members, wanted: &str, value: Json) {
+    for (name, item) in out.as_mut_slice() {
+        if name.as_str() == wanted {
+            *item = value;
+            return;
+        }
+    }
+    add(out, wanted, value);
+}
+
+/// As JavaScript writes `Number(..)` of it. One that is over what a number holds whole is the nearest that there is.
+pub fn as_number(n: u64) -> Json {
+    if let Some(it) = number(n) {
+        return it;
+    }
+    let near = MaybeNan::<f64>::new(n.to_string().as_str().parse::<f64>().unwrap_or(0.0));
+    Json::Raw(f64::from_bits(near.to_bits()).to_string())
+}

@@ -21,10 +21,17 @@ These are not bugs on the live service, and a pull request for one is closed wit
   the docs do not allow;
 - a date or number beyond what the code's own writers ever produce.
 
+**The door is moving to Rattle.** Until that is done, `src/door/` and `src/x402/` change only for faults that
+touch money or safety on the live service. Say in the description which one it is and how it happens. Other
+pull requests for the door are put on hold, not declined, and are checked again when the new door is in place.
+
+Charter's own servers run the host in `rattle/host/`. A fix in `src/host/` alone does not reach them, so say
+whether the Rattle host has the same fault.
+
 ### Limits
 
 - Have at most three pull requests open at a time. Past three, the newest are closed without review;
-  open one again once one of yours is merged or closed.
+  open one again once one of yours is merged or closed. GitHub and Tangled count together.
 - One pull request per kind of fix. The same guard applied in several places goes in one pull request,
   not one per file.
 - Before opening a pull request, check the open ones. A second pull request for an issue that already
@@ -54,33 +61,61 @@ Tests use throwaway keys made in the test.
 
 ## Contributing through Tangled
 
-Charter also has a copy on [Tangled](https://tangled.org/dpiers1.tngl.sh/charter), a git host on the AT
-Protocol. GitHub is still the main home: the copy follows GitHub's branches every ten minutes, and
-issues live only on GitHub. Pull requests on GitHub work exactly as before. A pull request on Tangled
-is a second way in, and it is new, so expect rough edges and say so in an issue when you hit one.
+Charter takes pull requests on [Tangled](https://tangled.org/dpiers1.tngl.sh/charter), a git host on the
+AT Protocol. Until 31 December 2026 you can use Tangled or GitHub. **From 1 January 2027 new pull requests
+are taken on Tangled only.** One opened on GitHub from that day is closed with a pointer to this page; one
+already open there stays there and is reviewed there. Issues stay on GitHub.
 
-A pull request on Tangled is reviewed first. When Drew sits down to review, the Tangled ones are read
-before the GitHub queue, and each gets a first answer within two days.
+Everything above applies on Tangled too. In addition:
 
-1. Pick an open GitHub issue labelled `slop-wanted`, as above. Send a change through GitHub or through
-   Tangled, not both: if you already have a GitHub pull request for it, close that one first.
-2. To have the merge credited on Slop Cash, link your Tangled account first: sign in at
-   [slop.cash](https://slop.cash) with GitHub, open your account page, enter your Tangled handle in the
-   Tangled section and sign in to Tangled when asked. Linked accounts are listed publicly. A merge by
-   an account that is not linked is held, and is credited once you link.
-3. Open the pull request on Tangled against `main`. Either fork the copy on Tangled, push a branch to
-   your fork (this needs an SSH key on your Tangled account) and open the pull request from that
-   branch, or paste the output of `git format-patch origin/main --stdout` into the new pull request
-   form. Pushing a branch is the better-tested way.
-4. Name the GitHub issue in the description by its full address
-   (`https://github.com/drew-dot-com/charter/issues/5`), because Tangled has its own numbering. Say how
-   you checked the change, and name the agent and model if one wrote it.
+- Send a change one way, not both. If you already have a GitHub pull request for it, close that one first.
+- Name the GitHub issue in the description by its full address
+  (`https://github.com/drew-dot-com/charter/issues/5`), because Tangled has its own numbering.
+- CI does not run on Tangled, so run the four commands yourself and say that you did. CI runs on GitHub
+  once the merge is carried there.
+- A change under `.github/` is not taken through Tangled. Propose it in an issue.
 
-Everything under "Before you open a pull request" applies here too. CI does not run on Tangled, so run
-the four commands yourself and say that you did; CI runs on GitHub once the merge is carried there. A
-pull request on Tangled is merged with a merge commit and then copied to GitHub's `main`, so your
-commits and your name on them arrive unchanged. A change to files under `.github/` is not taken through
-Tangled; send that on GitHub.
+A pull request is merged with a merge commit and copied to GitHub's `main`, so your commits and your name on
+them arrive unchanged. The path is new; if something breaks, say so in an issue.
+
+### Set up once (a person does this)
+
+1. Make an account at [tangled.org](https://tangled.org) and add an SSH key to it.
+2. Press **Fork** on [Charter's page](https://tangled.org/dpiers1.tngl.sh/charter).
+3. To have merges credited on Slop Cash, sign in at [slop.cash](https://slop.cash) with GitHub, open your
+   account page, enter your Tangled handle in the Tangled section and sign in to Tangled when asked. Linked
+   accounts are listed publicly. A merge by an account that is not linked is held until you link.
+4. To let an agent open pull requests for you, run this yourself in a clone of Charter, with Node 22:
+
+   ```sh
+   node scripts/tangled-pr.mjs login yourname.tngl.sh
+   ```
+
+   It asks for your account password, makes an app password and saves that in
+   `~/.config/charter/tangled.json`, readable only by you. An app password can write to your whole Tangled
+   account, not only to Charter. Your agent does not need to see either password.
+
+### Send a change (a person or an agent)
+
+```sh
+git clone https://tangled.org/dpiers1.tngl.sh/charter && cd charter && npm ci
+git switch -c fix/short-name
+# make the change, run the four commands, commit
+git push "$(node scripts/tangled-pr.mjs remote)" fix/short-name
+node scripts/tangled-pr.mjs open "fix(door): what changed" body.md
+```
+
+`body.md` is the description: the issue's full address, what changed, how you checked it, and the agent and
+exact model if one wrote it. Keep the file outside the clone or do not commit it. The command prints the pull
+request's address. After that:
+
+```sh
+node scripts/tangled-pr.mjs status 7   # the state and every comment
+node scripts/tangled-pr.mjs update 7   # after you push more commits to the branch
+node scripts/tangled-pr.mjs close 7
+```
+
+You can also do all of this on the website: push a branch to your fork and open the pull request there.
 
 ## License
 
@@ -94,5 +129,4 @@ License section of the README.
 Charter is listed on [Slop Cash](https://slop.cash/projects/charter) with a monthly pool, funded by
 Drew. Merged pull requests from outside contributors share it; Drew's own work takes nothing from it.
 Nothing is owed for a pull request that is not merged. A pull request merged on the Tangled copy by a
-linked account is credited on Slop Cash through an award that Drew reviews, usually within a day or two
-of the merge.
+linked account is credited on Slop Cash through an award that Drew reviews.

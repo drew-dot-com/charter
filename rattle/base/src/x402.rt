@@ -1,0 +1,10 @@
+//! Payments by x402's `batch-settlement`, for one who is paid: a host by the door, and the door by renters.
+
+/// The record of each channel, a file each, which the x402 library reads and writes too.
+pub mod channels;
+
+/// What is asked of a payment facilitator.
+pub mod facilitator;
+
+/// What a payment says, what is asked for, and whether the one pays the other.
+pub mod payment;

@@ -1,0 +1,76 @@
+//! Kind 13: the earliest paid time a host may be shown to say. What the rule means is specs/Floor.antt.
+
+use crate::Shown;
+
+/// How long the home has slept since `since` (0 for not at all): all of the time until `wake` (0 for no wake), and after it all
+/// but the first `awake` of each `every`. None when it is 2^64 or more.
+#[total]
+fn stretch(since: u64, wake: u64, every: u64, awake: u64, now: u64) -> Option<u64>
+    ensures some { (n : ℕ) → result ≡ Some n → n ≡ specs.stretch since wake every awake now }
+    ensures none { result ≡ None → 2 ^ 64 ≤ specs.stretch since wake every awake now }
+{
+    if since == 0 || now <= since {
+        return Some(0);
+    }
+    if wake == 0 || now <= wake {
+        return Some(now - since);
+    }
+    if wake < since {
+        return Some(0);
+    }
+    let first = wake - since;
+    if every <= awake {
+        return Some(first);
+    }
+    let late = now - wake;
+    let Some(periods) = (late / every).checked_mul(every - awake) else { return None; };
+    let into = late % every;
+    let over = if into > awake { into - awake } else { 0 };
+    if first > u64::MAX - periods {
+        return None;
+    }
+    let whole = first + periods;
+    if whole > u64::MAX - over {
+        return None;
+    }
+    Some(whole + over)
+}
+
+/// The rule. `opened` is when the door opened the lease, `interval` the offer's interval in milliseconds, `ticks` how many
+/// ticks the door has paid the host on it, `slept` how long the home surely slept before `since`, `since`, `wake`, `every` and
+/// `awake` the sleep being counted, `now` the time, `resting` 0 when the home is shown awake, and `said` the paid time the
+/// host names (0 when it names none).
+#[total]
+pub fn decide(opened: u64, interval: u64, ticks: u64, slept: u64, since: u64, wake: u64, every: u64, awake: u64, now: u64, resting: u64, said: u64) -> Shown
+    ensures decides { result ≡ specs.decide_floor opened interval ticks (specs.asleep_for slept since wake every awake now) now resting said }
+    ensures shows { (until : ℕ) → result ≡ types.Show until → specs.Shows opened interval ticks (specs.asleep_for slept since wake every awake now) now resting said until }
+{
+    let Some(run) = stretch(since, wake, every, awake, now) else { return Shown::ShowBig; };
+    if slept > u64::MAX - run {
+        return Shown::ShowBig;
+    }
+    let Some(saved) = (slept + run).checked_mul(11) else { return Shown::ShowBig; };
+    let Some(paid) = interval.checked_mul(ticks) else { return Shown::ShowBig; };
+    if opened > u64::MAX - paid {
+        return Shown::ShowBig;
+    }
+    let bought = opened + paid;
+    let more = saved / 12;
+    if bought > u64::MAX - more {
+        return Shown::ShowBig;
+    }
+    let end = bought + more;
+    let floor = if resting != 0 && end > now {
+        let Some(left) = (end - now).checked_mul(12) else { return Shown::ShowBig; };
+        if now > u64::MAX - left {
+            return Shown::ShowBig;
+        }
+        now + left
+    } else {
+        end
+    };
+    if said > floor {
+        return Shown::Show(said);
+    }
+    Shown::Show(floor)
+}

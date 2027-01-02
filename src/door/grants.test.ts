@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { appendFileSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BadMove, GrantStore, ownerView, publicView, validatePitch } from './grants.js';
+import { BadMove, GRANTS_MAX_BYTES, GrantStore, ownerView, publicView, validatePitch } from './grants.js';
 
 const KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@host';
 const KEY2 = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGkqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl';
@@ -238,6 +238,74 @@ test('dropOldPitches removes pitch text older than 30 days and keeps summary and
   assert.ok(again.get(fresh.grantId)?.pitch);
 });
 
+test('isFull: true while the records need more bytes than the bound, each counted once and as it is now', () => {
+  const { s, file, now } = store();
+  const a = s.add(pitch({ ...good(), pitch: 'é'.repeat(1000) }), 'a');
+  const bytesOf = (id: string) => Buffer.byteLength(JSON.stringify(s.get(id))) + 1;
+  const at = (max: number) => new GrantStore(file, () => now.t, max).isFull();
+  assert.equal(at(bytesOf(a.grantId)), false, 'exactly the bound');
+  assert.equal(at(bytesOf(a.grantId) - 1), true);
+  // Twenty more lines in the file, still one record.
+  for (let i = 1; i <= 20; i++) s.update(a.grantId, { reason: 'r'.repeat(i) });
+  assert.equal(at(bytesOf(a.grantId)), false);
+  assert.equal(at(bytesOf(a.grantId) - 1), true);
+  assert.equal(s.isFull(), false);
+  assert.equal(GRANTS_MAX_BYTES, 16 * 1024 * 1024);
+});
+
+test('isFull follows add, update and dropOldPitches without a reload', () => {
+  const { file, now } = store();
+  const probe = new GrantStore(file, () => now.t);
+  const one = Buffer.byteLength(JSON.stringify(probe.add(pitch(good()), 'a'))) + 1;
+  const s = new GrantStore(file + '2', () => now.t, one + 10);
+  const g = s.add(pitch(good()), 'a');
+  assert.equal(s.isFull(), false);
+  s.update(g.grantId, { state: 'declined', reason: 'a reason longer than ten bytes' });
+  assert.equal(s.isFull(), true, 'the update made the record longer');
+  now.t += 31 * 86_400_000;
+  s.dropOldPitches();
+  assert.equal(s.isFull(), false, 'the pitch text is gone');
+  s.add(pitch({ ...good(), sshKeys: [KEY2] }), 'b');
+  assert.equal(s.isFull(), true);
+});
+
+test('a full store still takes every change to a grant it has', () => {
+  const { file, now } = store();
+  const s = new GrantStore(file, () => now.t, 1);
+  const g = s.add(pitch(good()), 'a');
+  assert.equal(s.isFull(), true);
+  s.update(g.grantId, { state: 'approved_waiting' });
+  s.update(g.grantId, { state: 'active', leaseId: 'a'.repeat(32) });
+  s.update(g.grantId, { paidHours: 3 });
+  s.update(g.grantId, { state: 'completed' });
+  const again = new GrantStore(file, () => now.t, 1).get(g.grantId)!;
+  assert.equal(again.state, 'completed');
+  assert.equal(again.paidHours, 3);
+});
+
+test('dropOldPitches also drops the key lines of a declined pitch, and of no other grant', () => {
+  const { s, file, now } = store();
+  const declined = s.add(pitch(good()), 'a');
+  s.update(declined.grantId, { state: 'declined', reason: 'why' });
+  const active = s.add(pitch({ ...good(), sshKeys: [KEY2] }), 'b');
+  s.update(active.grantId, { state: 'approved_waiting' });
+  s.update(active.grantId, { state: 'active' });
+  const queued = s.add(pitch(good()), 'c');
+  s.dropOldPitches();
+  assert.equal(s.get(declined.grantId)!.sshKeys.length, 1, 'not before 30 days');
+  const before = publicView(s.get(declined.grantId)!);
+  now.t += 31 * 86_400_000;
+  s.dropOldPitches();
+  for (const x of [s, new GrantStore(file, () => now.t)]) {
+    assert.deepEqual(x.get(declined.grantId)!.sshKeys, []);
+    assert.equal(x.get(declined.grantId)!.homeId, declined.homeId);
+    assert.deepEqual(publicView(x.get(declined.grantId)!), before, 'what anyone may see is the same');
+    assert.equal(x.tokenOk(declined.grantId, 'a'), true);
+    assert.deepEqual(x.get(active.grantId)!.sshKeys, active.sshKeys);
+    assert.deepEqual(x.get(queued.grantId)!.sshKeys, queued.sshKeys);
+  }
+});
+
 test('homeIdOnGrant: true only while the fund has approved or is paying a grant on that home', () => {
   const { s } = store();
   const g = s.add(pitch(good()), 'tok');
@@ -263,14 +331,14 @@ test('foundVia is optional, trimmed, capped, stored, and never public', () => {
   assert.equal((ownerView(g) as Record<string, unknown>).foundVia, undefined);
 });
 
-test('grantWeb: off while a grant is live and unpaid by the grantee, on once they paid an hour, none after', () => {
+test('grantWeb: static while a grant is live and unpaid by the grantee, on once they paid an hour, none after', () => {
   const { s } = store();
   const g = s.add(pitch(good()), 'tok');
   assert.equal(s.grantWeb(g.homeId), undefined, 'queued');
   s.update(g.grantId, { state: 'approved_waiting' });
-  assert.equal(s.grantWeb(g.homeId), 'off');
+  assert.equal(s.grantWeb(g.homeId), 'static');
   s.update(g.grantId, { state: 'active' });
-  assert.equal(s.grantWeb(g.homeId), 'off');
+  assert.equal(s.grantWeb(g.homeId), 'static');
   s.update(g.grantId, { renewedByGrantee: true });
   assert.equal(s.grantWeb(g.homeId), 'on');
   s.update(g.grantId, { state: 'completed' });

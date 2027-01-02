@@ -1,0 +1,10 @@
+-- The number that a line's field reads is the one the spec names.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, [], Option, Some, ℕ, ◌∷◌, ◌≡◌
+from native.List use get_elem?, get_or
+
+pub read_field : (l : List ℕ) (i v : ℕ) → get_elem? l i ≡ Some v → v ≡ get_or l i 0
+read_field [] i v e = grind_qf only (e)
+read_field (a ∷ l) zero v e = grind_qf only (e)
+read_field (a ∷ l) (suc i) v e = read_field l i v e

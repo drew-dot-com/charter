@@ -1,0 +1,13 @@
+-- What a referrer gets of one paid hour.
+--
+-- Amounts are in micro-USDC, and `bps` is in ten-thousandths. Both sides are multiplied, so that nothing is said about how a part of a micro-USDC is rounded.
+
+from RattleGenerated.Prelude use false, Bool, ℕ, ◌*◌, ◌≡◌, ◌≤◌
+
+-- It is at most that part of what was paid.
+abbrev pub WithinPart : (share paid bps : ℕ) → Type 0
+WithinPart share paid bps = share * 10000 ≤ paid * bps
+
+-- On a host that is not on the operator's list it is at most what the door itself earns, its fee.
+abbrev pub WithinFee : (share fee : ℕ) → Bool → Type 0
+WithinFee share fee is_listed = is_listed ≡ false → share ≤ fee

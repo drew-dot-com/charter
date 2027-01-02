@@ -40,7 +40,9 @@ export async function verifyDoorRequest(o: {
   }
 }
 
+/** 160kb: a Rattle crate (MAX_RATTLE_BYTES) is a JSON string inside the job's JSON, so its quotes and newlines are escaped twice. */
 export const rawJson = express.json({
+  limit: '160kb',
   verify: (req, _res, buf) => { (req as unknown as { rawBody?: string }).rawBody = buf.toString('utf8'); },
 });
 

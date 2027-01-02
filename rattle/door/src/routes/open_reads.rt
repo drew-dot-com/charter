@@ -1,0 +1,237 @@
+//! What anybody may read: who the door is, its offers, its newest leases, and the document for indexes. No contract speaks of any of this: src/rattle-door/reads.test.ts asks both doors.
+
+use crate::base::http::server::Answer;
+use crate::base::json::{self, Json};
+use crate::base::members::{Members, add, add_text, name, text};
+use crate::config::LARGE_MAX_TICK;
+use crate::door::Door;
+use crate::offers::{MAX_TICK, NoList, Wanted, amount, rentable, shown};
+use crate::reqlog::now;
+use crate::paid_time::put;
+use crate::routes::Asked;
+use crate::statuses::is_true;
+
+/// Base, as x402 names it.
+const NETWORK: &str = "eip155:8453";
+/// How many leases `/v1/recent` has.
+const RECENT: usize = 12;
+
+/// `GET /v1/door`. The address is that of the key program. One that never answered since the start leaves nothing to say.
+#[unconfined]
+pub fn door(door: &Door, _: &Asked) -> Answer {
+    let Some(payer) = door.keys.payer() else { return Answer::error(503, "retry_later"); };
+    let mut out: Members = Vec::new();
+    add(&mut out, "payTo", text(&payer));
+    add(&mut out, "network", name(NETWORK));
+    add(&mut out, "payer", text(&payer));
+    add(&mut out, "receiptSigner", text(&payer));
+    if door.config.referral.bps > 0 {
+        let mut referral: Members = Vec::new();
+        add(&mut referral, "bps", amount(door.config.referral.bps as u64));
+        add(&mut referral, "how", text(&door.texts.referral_how));
+        add(&mut out, "referral", Json::Obj(referral));
+    }
+    add(&mut out, "homeTerms", door.texts.home_terms.clone());
+    Answer::json(200, &Json::Obj(out))
+}
+
+#[unconfined]
+pub fn offers(door: &Door, _: &Asked) -> Answer {
+    match door.listing.offers(door, Wanted::Soon) {
+        Ok(list) => Answer::json(200, &shown(door, list.as_slice(), now().unwrap_or(0))),
+        Err(NoList::Unwritten) => Answer::error(502, "offers_unavailable"),
+        Err(NoList::Busy) => Answer::error(503, "capacity"),
+    }
+}
+
+/// `GET /v1/recent`: the newest leases that a renter paid for, with the start of the id only, since a whole one reads the lease.
+#[unconfined]
+pub fn recent(door: &Door, _: &Asked) -> Answer {
+    let found = door.books.ledger.with(|books| {
+        // The newest first, and of two of the same time the one that came first.
+        let mut order: Vec<(u64, usize)> = Vec::new();
+        let mut at: usize = 0;
+        for lease in books.leases() {
+            if lease.ticks_paid_by_renter > 0 {
+                order.push((u64::MAX - lease.created_at, at));
+            }
+            at = at.saturating_add(1);
+        }
+        order.sort();
+        order.truncate(RECENT);
+        let mut rows: Vec<(String, Members)> = Vec::new();
+        for (_, at) in order {
+            let Some(lease) = books.leases().get(at) else { continue; };
+            let mut row: Members = Vec::new();
+            let id = lease.lease_id.as_str();
+            add(&mut row, "id", name(id.split_at_checked(8).map_or(id, |(start, _)| start)));
+            add(&mut row, "createdAt", amount(lease.created_at));
+            add(&mut row, "ticks", amount(lease.ticks_paid_by_renter));
+            add_text(&mut row, "payer", &lease.payer);
+            rows.push((lease.lease_id.clone(), row));
+        }
+        rows
+    });
+    let mut rows: Vec<Json> = Vec::new();
+    for (id, mut row) in found {
+        // What its host last said, if somebody read it since the door started.
+        if let Some(lease) = door.statuses.last(id.as_str()).and_then(|it| it.lease()) {
+            if let Some(state) = json::get(&lease, "state") {
+                put(&mut row, "state", state.clone());
+            }
+            if let Some(landing) = json::get(&lease, "landing") && is_true(landing) {
+                put(&mut row, "landing", landing.clone());
+            }
+        }
+        rows.push(Json::Obj(row));
+    }
+    Answer::json(200, &Json::Arr(rows))
+}
+
+/// `GET /openapi.json`: the text around the operator's email and the price now. Without offers it is the range up to the most that the door takes.
+#[unconfined]
+pub fn open_api(door: &Door, _: &Asked) -> Answer {
+    let fee = door.config.funding.door_fee;
+    let mut prices: Vec<u64> = Vec::new();
+    match door.listing.offers(door, Wanted::Soon) {
+        Ok(list) => {
+            for offer in rentable(door, list.as_slice(), now().unwrap_or(0)) {
+                prices.push(offer.tick_price.micro().saturating_add(fee));
+            }
+        }
+        Err(NoList::Unwritten) => {}
+        Err(NoList::Busy) => return Answer::error(503, "capacity"),
+    }
+    prices.sort();
+    let most = if door.config.funding.large_hosts.len() > 0 { LARGE_MAX_TICK } else { MAX_TICK };
+    let (low, high) = match (prices.first(), prices.last()) {
+        (Some(low), Some(high)) => (*low, *high),
+        _ => (1, most.saturating_add(fee)),
+    };
+    let mut price: Members = Vec::new();
+    add(&mut price, "mode", name(if prices.len() > 0 && low == high { "fixed" } else { "dynamic" }));
+    add(&mut price, "currency", name("USD"));
+    if prices.len() > 0 && low == high {
+        add(&mut price, "amount", Json::Str(usdc(low)));
+    } else {
+        add(&mut price, "min", Json::Str(usdc(low)));
+        add(&mut price, "max", Json::Str(usdc(high)));
+    }
+
+    let texts = door.texts.open_api(door.config.can_sleep);
+    let mut body: Vec<u8> = Vec::new();
+    body.extend_from_slice(texts.start.as_bytes());
+    if let Some(email) = &door.config.contact_email {
+        body.extend_from_slice(b",\"email\":");
+        json::write(&text(email), &mut body);
+    }
+    body.extend_from_slice(texts.middle.as_bytes());
+    json::write(&Json::Obj(price), &mut body);
+    body.extend_from_slice(texts.end.as_bytes());
+    let mut headers: Vec<(String, String)> = Vec::new();
+    headers.push(("Content-Type".to_string(), "application/json; charset=utf-8".to_string()));
+    headers.push(("Access-Control-Allow-Origin".to_string(), "*".to_string()));
+    Answer { status: 200, headers, body }
+}
+
+/// Micro-USDC as `microToUsdc` writes it, with six digits after the point.
+fn usdc(micro: u64) -> String {
+    let mut out = micro.checked_div(1000000).unwrap_or(0).to_string();
+    out.push('.');
+    let rest = (micro % 1000000).to_string();
+    for _ in rest.len()..6 {
+        out.push('0');
+    }
+    out.push_str(rest.as_str());
+    out
+}
+
+// ---- /moltbook
+
+const PLAIN: &str = "Found. Redirecting to /agents";
+const HTML: &str = "<!DOCTYPE html><head><title>Found</title></head><body><p>Found. Redirecting to /agents</p></body>";
+
+/// `res.redirect(302, '/agents')` of Express, with its few words as plain text, as HTML or not at all, by what the client takes.
+pub fn moltbook(_: &Door, asked: &Asked) -> Answer {
+    let (kind, body) = match asked.header("accept") {
+        None | Some("") => (Some("text/plain; charset=utf-8"), PLAIN),
+        Some(accept) => match (judged(accept, "plain"), judged(accept, "html")) {
+            (None, None) => (None, ""),
+            (Some(plain), Some(html)) if html > plain => (Some("text/html; charset=utf-8"), HTML),
+            (None, Some(_)) => (Some("text/html; charset=utf-8"), HTML),
+            _ => (Some("text/plain; charset=utf-8"), PLAIN),
+        },
+    };
+    let mut headers: Vec<(String, String)> = Vec::new();
+    headers.push(("Location".to_string(), "/agents".to_string()));
+    headers.push(("Vary".to_string(), "Accept".to_string()));
+    if let Some(kind) = kind {
+        headers.push(("Content-Type".to_string(), kind.to_string()));
+    }
+    Answer { status: 302, headers, body: body.as_bytes().to_vec() }
+}
+
+/// How much an `Accept` wants `text/<kind>`: its quality, how exactly it names it, and how early, so that more is better. None if it does not take it. As the package `negotiator` has it: the most exact part decides
+/// the quality.
+fn judged(accept: &str, kind: &str) -> Option<(u64, u8, usize)> {
+    let mut best: Option<(u8, u64, usize)> = None;
+    let mut place = usize::MAX;
+    for part in accept.split(',') {
+        place = place.saturating_sub(1);
+        let mut parts = part.split(';');
+        let Some((group, one)) = parts.next().unwrap_or("").trim_ascii().split_once('/') else { continue; };
+        let mut exact: u8 = 0;
+        if group.eq_ignore_ascii_case("text") {
+            exact = exact.saturating_add(4);
+        } else if group != "*" {
+            continue;
+        }
+        if one.eq_ignore_ascii_case(kind) {
+            exact = exact.saturating_add(2);
+        } else if one != "*" {
+            continue;
+        }
+        let mut quality: u64 = 1000000;
+        let mut is_for_this = true;
+        let mut has_more = false;
+        for more in parts {
+            let (name, value) = more.split_once('=').unwrap_or((more, ""));
+            let value = value.trim_ascii().trim_matches('"');
+            if name.trim_ascii().eq_ignore_ascii_case("q") {
+                quality = millionths(value);
+            } else if name.trim_ascii().len() > 0 {
+                has_more = true;
+                is_for_this = is_for_this && (value == "*" || value == "");
+            }
+        }
+        if !is_for_this {
+            continue;
+        }
+        if has_more {
+            exact = exact.saturating_add(1);
+        }
+        let it = (exact, quality, usize::MAX - place);
+        if best.is_none_or(|before| it > before) {
+            best = Some(it);
+        }
+    }
+    match best {
+        Some((exact, quality, late)) if quality > 0 => Some((quality, exact, usize::MAX - late)),
+        _ => None,
+    }
+}
+
+/// A quality such as `0.8`, as millionths.
+fn millionths(text: &str) -> u64 {
+    let (before, after) = text.split_once('.').unwrap_or((text, ""));
+    let mut out: u64 = before.parse::<u64>().unwrap_or(0);
+    let mut digits = after.bytes();
+    for _ in 0..6 {
+        let digit = match digits.next() {
+            Some(byte) if byte.is_ascii_digit() => byte.saturating_sub(b'0'),
+            _ => 0,
+        };
+        out = out.saturating_mul(10).saturating_add(digit as u64);
+    }
+    out
+}

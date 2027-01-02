@@ -10,6 +10,8 @@ import {
   PayError,
   firstFitOffer,
   extend,
+  sleepHome,
+  wakeHome,
   grantStatus,
   lease,
   microToUsdc,
@@ -19,6 +21,7 @@ import {
   allowanceLink,
   allowanceStatus,
   allowanceStop,
+  isSshKeyLine,
   rent,
   referralStatus,
   sshHow,
@@ -363,6 +366,18 @@ test('a home\'s lease view keeps the https address and the onion way in the host
   assert.ok(!('http' in p) && !('onion' in p), 'no access.http or access.onion: the view has neither');
 });
 
+test('a lease read says when a home is asleep and when it wakes, so paidThrough is not read as time awake', async () => {
+  const read = async (sleep: unknown) =>
+    (await lease(fake({ [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals: 3, sleep } } } }), ID)).view.asleep;
+  assert.deepEqual(await read({ phase: 'asleep', wakeAt: Date.UTC(2026, 11, 19, 8) }), { wakeAt: '2026-12-19T08:00:00Z' });
+  // A lease that ran out in its sleep keeps the record; it is over, not asleep.
+  const over = await lease(fake({ [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'closed', closedReason: 'missed_tick', paidIntervals: 3, sleep: { phase: 'asleep' } } } } }), ID);
+  assert.equal(over.view.asleep, undefined);
+  assert.deepEqual(await read({ phase: 'stopping' }), { wakeAt: null });
+  assert.equal(await read({ phase: 'awake', wakeAt: 1 }), undefined);
+  assert.equal(await read(undefined), undefined);
+});
+
 test('a lease read shows the paid time left and a home\'s way in', async () => {
   const through = Date.UTC(2026, 10, 18, 12, 40);
   const d = fake({
@@ -492,6 +507,17 @@ test('fetch output drops the screenshots and long text is cut', async () => {
   await assert.rejects(output(d, ID, MAX_PARTS + 1), new RegExp(`at most ${MAX_PARTS} are read`));
   await assert.rejects(output(d, ID, 1e9), new RegExp(`at most ${MAX_PARTS} are read`));
   assert.equal(d.gets.length, 5);
+  // A host's output is relayed as stored: a null page entry reads as an empty page, not a TypeError
+  // the agent is told to retry for ever (the door's own copy, src/door/mcp.ts, already reads it so).
+  const withNull = Buffer.from(JSON.stringify({ pages: [null, { url: 'https://b.example', text: 'hi' }] }));
+  const dn = fake({
+    [`/v1/leases/${ID}/output/0`]: { status: 200, body: { part: 0, parts: 1, data: withNull.toString('base64') } },
+  });
+  const outNull = (await output(dn, ID, 1)) as { pages: any[] };
+  assert.deepEqual(outNull.pages, [
+    { url: undefined, text: '', screenshot: 'none' },
+    { url: 'https://b.example', text: 'hi', screenshot: 'none' },
+  ]);
 });
 
 test('an output the host may store whole, past 3 MiB, is read in every part the door serves', async () => {
@@ -561,6 +587,32 @@ test('extend refuses a lease that is over and pays nothing', async () => {
 
 const KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL6GHRl6kuACvtyvt4Dact1/vOFOty0ZmRPBMUeSCR2k test@charter';
 const JUNK_KEY = 'ssh-ed25519 AAAA one';
+const RSA_1024 = 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQC8yoPDCF7LDYWpIV2PQypz2RbO1JJfrmw6rbphmEcZ0CB0XT4dzM1RBfOIZ/LkcNdg+H6ZRBoJCmyMYPHuc8fKy0dPSFlcvYkco85F0NZJcaHSDAbG/X2Sf8ccb+qGRAb/8OsZqSi2qgw0OV5VK0pM3u7XIZCDoBuzJPxJGSNZHQ==';
+test('isSshKeyLine refuses an RSA key sshd would refuse', () => {
+  const field = (b: Buffer) => {
+    const h = Buffer.alloc(4);
+    h.writeUInt32BE(b.length, 0);
+    return Buffer.concat([h, b]);
+  };
+  const rsa = (e: Buffer, n: Buffer) =>
+    'ssh-rsa ' + Buffer.concat([field(Buffer.from('ssh-rsa')), field(e), field(n)]).toString('base64');
+  const e = Buffer.from([1, 0, 1]);
+  const n1024 = Buffer.concat([Buffer.from([0x00, 0x80]), Buffer.alloc(126, 1)]);
+  assert.equal(isSshKeyLine(RSA_1024), true, 'a real 1024-bit RSA key still passes');
+  const short =
+    'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAQQD/AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQED';
+  for (const [why, line] of [
+    ['a 512-bit modulus', short],
+    ['a 1023-bit modulus', rsa(e, Buffer.concat([Buffer.from([0x7f]), Buffer.alloc(127, 0xff)]))],
+    ['a negative exponent', rsa(Buffer.from([0x80]), n1024)],
+    ['a negative modulus', rsa(e, Buffer.concat([Buffer.from([0x80]), Buffer.alloc(127, 1)]))],
+    ['a zero exponent', rsa(Buffer.from([0]), n1024)],
+    ['a zero modulus', rsa(e, Buffer.alloc(128, 0))],
+    ['an exponent of 1', rsa(Buffer.from([1]), n1024)],
+    ['an even exponent', rsa(Buffer.from([2]), n1024)],
+    ['an even 1024-bit modulus', rsa(e, Buffer.concat([Buffer.from([0x00, 0x80]), Buffer.alloc(125, 1), Buffer.from([0])]))],
+  ] as const) assert.equal(isSshKeyLine(line), false, why);
+});
 test('the door\'s 409 busy is a payment already in flight, not a full machine; the host\'s busy still says full', async () => {
   const notFull = (e: unknown) => !/slot is taken/.test((e as Error).message);
   // The door's tick guard: another payment on this lease has not answered yet (src/door/server.ts tickGuard).
@@ -757,4 +809,50 @@ test('referralStatus refuses a bad address before any request and maps the door\
   await assert.rejects(referralStatus(bad, REF), /referral address was refused/);
   const other = fake({ [`/v1/referrals/${REF}`]: { status: 500, body: {} } });
   await assert.rejects(referralStatus(other, REF), /answered 500/);
+});
+
+const asleepBody = (wakeAt?: number): Answer => ({ status: 200, body: { lease: { id: ID, state: 'running', paidIntervals: 3, paidThrough: Date.UTC(2026, 10, 19, 12), sleep: { phase: 'stopping', hoursPerPaidHour: 12, ...(wakeAt === undefined ? {} : { wakeAt }) } } } });
+
+test('sleepHome sends the door an absolute wake time and shows the lease asleep; it never pays', async () => {
+  const d = fake({}, () => assert.fail('paid'));
+  const at = d.now() + 480 * 60_000;
+  d.postAnswer = asleepBody(at);
+  const v = await sleepHome(d, ID, { wakeInMinutes: 480, everyMinutes: 1440, awakeMinutes: 30 });
+  assert.deepEqual(v.asleep, { wakeAt: '2026-11-18T20:00:00Z' });
+  assert.equal(v.minutesLeft, 1440);
+  d.postAnswer = asleepBody();
+  assert.deepEqual((await sleepHome(d, ID)).asleep, { wakeAt: null });
+  await sleepHome(d, ID, { wakeAt: '2026-11-19T01:00:00+01:00' });
+  assert.deepEqual(d.posts, [
+    { path: `/v1/leases/${ID}/sleep`, json: { wakeAt: at, everyMinutes: 1440, awakeMinutes: 30 } },
+    { path: `/v1/leases/${ID}/sleep`, json: {} },
+    { path: `/v1/leases/${ID}/sleep`, json: { wakeAt: Date.UTC(2026, 10, 19, 0) } },
+  ]);
+  assert.equal(d.paid.length, 0);
+});
+
+test('sleepHome sends nothing for half a schedule, two wake times, or a time with no zone', async () => {
+  const d = fake({});
+  for (const ask of [{ everyMinutes: 60 }, { wakeInMinutes: 5, everyMinutes: 60 }, { everyMinutes: 60, awakeMinutes: 5 }, { wakeInMinutes: 5, wakeAt: '2027-01-01T00:00:00Z' }, { wakeAt: '2027-01-01T00:00:00' }, { wakeAt: 'soon' }, { wakeInMinutes: 1 }]) {
+    await assert.rejects(sleepHome(d, ID, ask), /nothing was changed/, JSON.stringify(ask));
+  }
+  await assert.rejects(sleepHome(d, '../x'), /32 lowercase hex/);
+  assert.deepEqual(d.posts, []);
+});
+
+test('sleep and wake refusals are said in words, and a lost answer is not called a refusal', async () => {
+  const d = fake({});
+  const says = async (status: number, body: unknown, want: RegExp) => {
+    d.postAnswer = { status, body } as Answer;
+    await assert.rejects(sleepHome(d, ID), want);
+  };
+  await says(409, { error: 'not_enough_paid', ticksNeeded: 2 }, /Pay 2 more hours first/);
+  await says(409, { error: 'not_enough_paid', ticksNeeded: 1 }, /Pay 1 more hour first/);
+  await says(409, { error: 'grant_home' }, /paid by a grant cannot sleep.*Nothing was changed/);
+  await says(409, { error: 'sleep_full' }, /sleep place/);
+  await says(502, { error: 'host_unreachable' }, /may or may not have changed/);
+  d.postAnswer = { status: 200, body: { lease: { id: ID, state: 'running', paidIntervals: 3, paidThrough: d.now() } } };
+  const v = await wakeHome(d, ID);
+  assert.equal(v.asleep, undefined);
+  assert.deepEqual(d.posts.at(-1), { path: `/v1/leases/${ID}/wake`, json: {} });
 });

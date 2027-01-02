@@ -1,0 +1,63 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.job.crate.given use
+    kind_of-given, numbers-given, rules-ranges-in_order-given, rules-ranges-left_of-given,
+    rules-risk-total_of-given, scan-given, serve-given, take_in-given, write_all-given
+from Rattle.job.specs use AllAnswered, Owes, Prompt, SameInput, answers, at_risk, held_after, left, ordered, ordered_after
+from Rattle.job.specs.Text use Seen, kind_from, see_all
+from Rattle.std.specs.System.Io use bytes_in
+from RattleGenerated.Prelude use List, None, [], length, take, ℕ, ◌+◌, ◌++◌, ◌≡◌
+
+abbrev pub scan {𝓁} : scan-given {𝓁, _}
+scan = record {
+  loop-byte = λ now. see_all now.done now.last now.byte-iterator ≡ see_all [] None now.args.line.now;
+}
+
+abbrev pub numbers {𝓁} : numbers-given {𝓁, _}
+numbers = record {
+  loop-byte = λ now. see_all now.done now.last now.byte-iterator ≡ see_all [] None now.args.line.now;
+}
+
+abbrev pub rules-ranges-in_order {𝓁} : rules-ranges-in_order-given {𝓁, _}
+rules-ranges-in_order = record {
+  loop-rest = λ now. ordered_after now.last now.rest.now ≡ ordered now.args.mine.now;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub rules-ranges-left_of {𝓁} : rules-ranges-left_of-given {𝓁, _}
+rules-ranges-left_of = record {
+  loop-rest = λ now. now.sum + left now.floor now.voucher now.rest.now ≡ left now.floor now.voucher now.args.mine.now;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub rules-risk-total_of {𝓁} : rules-risk-total_of-given {𝓁, _}
+rules-risk-total_of = record {
+  loop-rest = λ now. now.sum + at_risk now.rest.now ≡ now.args.before + at_risk now.args.pairs.now;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub kind_of {𝓁} : kind_of-given {𝓁, _}
+kind_of = record {
+  loop-byte = λ now. kind_from now.kind now.byte-iterator ≡ kind_from None now.args.line.now;
+}
+
+abbrev pub take_in {𝓁} : take_in-given {𝓁, _}
+take_in = record {
+  loop-byte = λ now. (before : List ℕ) → now.args.held.old ≡ take 513 before
+      → (so_far : List ℕ) × (now.held.old ≡ take 513 so_far)
+        × (held_after so_far now.byte-iterator ≡ held_after before now.bytes.now)
+        × (now.out.old ++ answers so_far now.byte-iterator ≡ now.args.out.old ++ answers before now.bytes.now);
+}
+
+abbrev pub write_all {𝓁} : write_all-given {𝓁, _}
+write_all = record {
+  loop-bytes = λ now. Owes now.io.now now.bytes.now × Prompt now.io.now × SameInput now.io.old now.io.now;
+}
+
+abbrev pub serve {𝓁} : serve-given {𝓁, _}
+serve = record {
+  loop-count = λ now. AllAnswered now.io.now × Prompt now.io.now
+      × (length now.buffer ≡ 4096)
+      × (now.held ≡ take 513 (held_after [] (bytes_in 0 now.io.now)));
+}

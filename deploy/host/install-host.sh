@@ -25,6 +25,11 @@
 # It ends by printing the steps left: the claim key, the env, the build, the unit, and the
 # install-home.sh line that uses the pinned anon.
 #
+# Last it builds or pulls the images that the host runs: those of CHARTER_ALLOW_IMAGES in the env, and charter-disk, which the Rattle
+# host needs for homes. That host pulls none by itself. On a server that is set up already, that part alone, as any user who may use Docker:
+#   bash deploy/host/install-host.sh images
+# It leaves an image that is there as it is.
+#
 # Trust: every repository key is checked against the fingerprint below before apt is
 # told about it, and each key is trusted for its own repository only (signed-by),
 # never for the whole system. apt then checks every package against the repository's
@@ -64,6 +69,41 @@ here=$(cd "$(dirname "$0")" && pwd)
 
 say() { echo "install-host: $*"; }
 die() { echo "install-host: $*" >&2; exit 1; }
+
+# images <env file>: builds or pulls each image that the env names and is not there. An image named charter-* is ours and is never pulled.
+images() {
+  local list name repo missing=0
+  [ -r "$1" ] || die "there is no env file $1 that can be read, so which images it allows is not known. CHARTER_ENV_FILE names another"
+  repo=$(cd "$here/../.." && pwd)
+  list=$(sed -n 's/^CHARTER_ALLOW_IMAGES=//p' "$1" 2>/dev/null | tail -1 | tr -d "\"'" | tr ',' ' ')
+  for name in charter-disk $list; do
+    if docker image inspect "$name" >/dev/null 2>&1; then continue; fi
+    say "no image $name yet"
+    # The host's network, since charter-job-egress drops what a build would fetch over docker0.
+    case "$name" in
+      charter-disk) docker build -q --network host -t "$name" "$repo/jobs/disk" >/dev/null ;;
+      charter-home) docker build -q --network host -t "$name" "$repo/jobs/home" >/dev/null ;;
+      charter-job-python|charter-job-fetch) docker build -q --network host -t "$name" "$repo/jobs/${name#charter-job-}" >/dev/null ;;
+      charter-*) false ;;
+      *) docker pull -q "$name" >/dev/null ;;
+    esac || { say "$name is not made here: docs/ops.md says how"; missing=1; }
+  done
+  [ "$missing" = 0 ] || return 1
+  say "the images are all there"
+}
+# job_bridge_foreign: container names on stdin, the ones that are not Charter jobs on stdout.
+# A job is charter-<leaseId> with a 32-hex lease id; any other charter-* name (charter-caddy,
+# a tenant's charter-foo) is foreign, not a job. Also runnable alone, for its test:
+#   printf '%s\n' name... | bash deploy/host/install-host.sh job-bridge-foreign
+job_bridge_foreign() { awk 'NF && $0 !~ /^charter-[0-9a-f]{32}$/'; }
+if [ "${1:-}" = images ]; then
+  images "${CHARTER_ENV_FILE:-$HOME/.config/charter/env}"
+  exit
+fi
+if [ "${1:-}" = job-bridge-foreign ]; then
+  job_bridge_foreign
+  exit
+fi
 
 [ "$(id -u)" = 0 ] || die "run as root (sudo bash install-host.sh)"
 # shellcheck disable=SC1091
@@ -172,6 +212,32 @@ fi
 runtimes=$(docker info --format '{{json .Runtimes}}')
 case "$runtimes" in *'"runsc"'*) ;; *) die "docker does not list the runsc runtime" ;; esac
 
+# The job bridge's firewall: forwarded traffic from docker0 to private,
+# link-local and metadata ranges is dropped, and the host answers a job
+# container only on the gateway services it is handed, so a fetch job's DNS
+# rebinding cannot connect where its guard refused (charter-job-net.sh).
+# Before docker, fail closed (the unit is RequiredBy=docker.service).
+# The rules bind the whole bridge, so refuse to install while a container
+# that is not a Charter job (charter-<32-hex leaseId>, src/host/runner.ts) sits on
+# it: it would lose private egress and host access without being asked.
+# Homes live on the charter-home bridge, not here. An empty bridge (a fresh
+# host) passes; move the named containers to their own network and rerun.
+foreign=$(docker network inspect bridge --format '{{range .Containers}}{{.Name}}{{"\n"}}{{end}}' 2>/dev/null | job_bridge_foreign || true)
+[ -z "$foreign" ] || die "docker0 holds non-charter containers ($(echo $foreign | tr '\n' ' ')); the job bridge firewall would cut their private egress and host access. Move them to their own docker network, then rerun."
+jobnet_changed=0
+if put "$here/charter-job-net.sh" /usr/local/bin/charter-job-net.sh 0755; then jobnet_changed=1; fi
+if put "$here/charter-job-net.service" /etc/systemd/system/charter-job-net.service 0644; then jobnet_changed=1; fi
+systemctl daemon-reload
+systemctl enable charter-job-net.service >/dev/null 2>&1
+# Started, never restarted: docker Requires it once enabled, so a restart of it restarts docker and every home.
+systemctl start charter-job-net.service
+# Active from an earlier run, a start does nothing: what changed is applied by the script itself (safe to run again), with the unit's settings.
+if [ "$jobnet_changed" = 1 ]; then
+  # shellcheck disable=SC2046 # one word per setting, each an address or a name
+  env $(systemctl show -p Environment --value charter-job-net.service) /usr/local/bin/charter-job-net.sh
+fi
+say "job bridge firewall: private/metadata egress from docker0 dropped"
+
 # Node 22.
 apt-get install -y -q nodejs
 node_v=$(node --version)
@@ -240,7 +306,15 @@ CADDY
 # Written by install-host.sh: TLS for https://$HOST_NAME, in front of charter-host.
 $HOST_NAME {
 	header -Server
-	reverse_proxy 127.0.0.1:$HOST_PORT
+	# A request goes to the host once all of its body is here, so a stranger who sends one slowly holds none of the host's places. 160KiB is the
+	# most that the host reads. The buffer is larger, or a body of just that length would go on before its end.
+	request_body {
+		max_size 160KiB
+		read_timeout 30s
+	}
+	reverse_proxy 127.0.0.1:$HOST_PORT {
+		request_buffers 164KiB
+	}
 }
 CADDY
   if [ -n "$HOME_WEB_DOMAIN" ]; then
@@ -302,13 +376,16 @@ elif [ -f "$here/env.example" ]; then
   say "wrote $env_file from env.example: set CHARTER_HOST_PAY_TO and check the rest"
 fi
 
+images "$env_file" || true
+
 echo
 say "done: $(docker --version), $(runsc --version | sed -n 1p), node $node_v, $anon_v"
 echo "Next, as $HOST_USER (README.md, \"Run a host\"):"
-echo "  npm ci && npm run build && npm install -g --prefix ~/.local . && docker build -t charter-job-python jobs/python"
+echo "  npm ci && npm run build && npm install -g --prefix ~/.local ."
 echo "  node deploy/door/new-claim-key.mjs $host_home/.config/charter/claim-key   # the x402 claim key, holds no funds"
 echo "  edit $env_file   # CHARTER_HOST_URL, CHARTER_HOST_PAY_TO (your Base address), the rest as docs/env.md says"
 echo "  mkdir -p ~/.config/systemd/user && cp deploy/host/charter-host.service ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now charter-host"
+echo "For the Rattle host in its place (docs/ops.md, \"Switching a server to the Rattle host\"): its program and units, then switch-host.sh"
 echo "For homes, from this directory as root (the anon below is copied, so an upgrade of the package never touches the running one):"
 echo "  SUDO_USER=$HOST_USER ANON_BIN=$anon_bin ANON_GEOIP=$geoip ANON_GEOIP6=$geoip6 ./install-home.sh"
 echo "With ANON_BIN set, install-home.sh also writes charter-socks.service's drop-in (CHARTER_SOCKS_UPSTREAM=127.0.0.1:9152)."

@@ -1,127 +1,256 @@
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { win32 } from "node:path";
+
 /**
- * One charter-mcp server, run by this plugin over stdio, and the tool calls made to it.
- *
- * charter-mcp (`mcp/` in this repository, published on npm) holds the wallet key, signs the payments,
- * checks that only the door's own payee in exact USDC on Base is paid, and keeps the day's spend
- * ledger. This plugin starts it with the agent's caps in its environment and asks it for things;
- * it never signs, never opens the key file and never talks to the door itself.
+ * The plugin talks to Charter through the `charter-mcp` command line, not
+ * over HTTP: charter-mcp already holds the wallet key, signs only exact
+ * USDC payments on Base to the payee the door names, and keeps its own
+ * spend book. The plugin adds the agent's caps on top and refuses before
+ * any paid command runs.
  */
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+export const CHARTER_MCP = "charter-mcp@0.15.0";
 
-export const PLUGIN_NAME = 'charter-elizaos-plugin';
-export const PLUGIN_VERSION = '0.1.0';
-
-/** A free read (offers, a lease) answers in seconds. A paid one waits for the host to open the lease; charter-mcp allows 90 s. */
-export const FREE_CALL_TIMEOUT_MS = 45_000;
-export const PAID_CALL_TIMEOUT_MS = 120_000;
-const CONNECT_TIMEOUT_MS = 60_000;
-
-export type ToolAnswer = { ok: true; value: unknown } | { ok: false; error: string };
-
-export interface ConnectOptions {
-  /** The command and its arguments, as `CHARTER_MCP_COMMAND` splits. */
-  command: string[];
-  /** The child's whole environment (see `charterEnv`). */
-  env: Record<string, string>;
-  /** charter-mcp's own log lines (its stderr). */
-  log?: (line: string) => void;
-  callTimeoutMs?: number;
+export interface CharterRunner {
+  /** Run one charter-mcp command; resolves with its parsed JSON document. */
+  run(args: string[], env: Record<string, string>): Promise<Record<string, unknown>>;
 }
 
-interface RawToolResult {
-  content?: unknown;
-  isError?: boolean;
+export class CharterRefusal extends Error {}
+
+const FORWARDED_ENV = [
+  "PATH",
+  "HOME",
+  "LANG",
+  "LC_ALL",
+  "SSL_CERT_FILE",
+  "NODE_EXTRA_CA_CERTS",
+  "NODE_USE_ENV_PROXY",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "all_proxy",
+  "no_proxy",
+  "Path",
+  "PATHEXT",
+  "SystemRoot",
+  "APPDATA",
+  "USERPROFILE",
+  "TEMP",
+  "TMP",
+  // The CHARTER_* names charter-mcp@0.15.0 itself reads. Any other
+  // CHARTER_* variable in the agent's environment (a secret an operator
+  // happens to keep under that prefix) stays out of the npx subprocess.
+  "CHARTER_BASE_RPC",
+  "CHARTER_DOOR_URL",
+  "CHARTER_MAX_USDC_PER_DAY",
+  "CHARTER_MAX_USDC_PER_HOUR",
+  "CHARTER_MCP_KEY_FILE",
+  "CHARTER_MCP_NO_NEW_KEY",
+  "CHARTER_MCP_SPEND_FILE",
+];
+
+/** Only runtime basics plus charter-mcp's own settings reach the subprocess. */
+export function serverEnv(extra: Record<string, string>): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined) continue;
+    if (FORWARDED_ENV.includes(key)) env[key] = value;
+  }
+  return { ...env, ...extra };
 }
 
-export class CharterMcpClient {
-  private closed = false;
-  private constructor(
-    private readonly client: Client,
-    private readonly transport: StdioClientTransport,
-    private readonly callTimeoutMs: number,
-    /** The environment the server was started with; the caps it reports must match it. */
-    readonly env: Record<string, string>,
-  ) {}
+export interface NpxLauncher {
+  command: string;
+  prefixArgs: string[];
+}
 
-  /** Starts charter-mcp and completes the MCP handshake. Rejects when the command cannot run. */
-  static async connect(o: ConnectOptions): Promise<CharterMcpClient> {
-    const [cmd, ...args] = o.command;
-    if (!cmd) throw new Error('no command runs charter-mcp');
-    const transport = new StdioClientTransport({ command: cmd, args, env: o.env, stderr: 'pipe' });
-    const client = new Client({ name: PLUGIN_NAME, version: PLUGIN_VERSION }, { capabilities: {} });
-    const wrap = (e: unknown): Error =>
-      new Error(
-        `cannot start charter-mcp with \`${o.command.join(' ')}\`: ${e instanceof Error ? e.message : String(e)}. ` +
-          'Install it (npm i -g charter-mcp) or set CHARTER_MCP_COMMAND to a command that runs it.',
+/**
+ * How to start npx. On Windows the launcher on PATH is npx.cmd, which
+ * execFile cannot spawn directly, so run npm's npx-cli.js with this Node
+ * instead: beside node.exe in a standard install, or beside an npx.cmd on
+ * PATH. Null when no npm CLI script is found, so the caller can say so
+ * instead of reporting a launch failure as unreadable output.
+ */
+export function npxLauncher(
+  platform: string = process.platform,
+  execPath: string = process.execPath,
+  pathEnv: string = process.env.PATH ?? process.env.Path ?? "",
+  exists: (path: string) => boolean = existsSync,
+): NpxLauncher | null {
+  if (platform !== "win32") return { command: "npx", prefixArgs: [] };
+  const dirs = [win32.dirname(execPath), ...pathEnv.split(";").filter(Boolean)];
+  for (const dir of dirs) {
+    const cli = win32.join(dir, "node_modules", "npm", "bin", "npx-cli.js");
+    if (exists(cli)) return { command: execPath, prefixArgs: [cli] };
+  }
+  return null;
+}
+
+export const cliRunner: CharterRunner = {
+  run(args, env) {
+    return new Promise((resolve, reject) => {
+      const launcher = npxLauncher();
+      if (!launcher) {
+        reject(
+          new CharterRefusal(
+            "could not find npm's npx-cli.js beside Node or on PATH; charter-mcp was not started",
+          ),
+        );
+        return;
+      }
+      execFile(
+        launcher.command,
+        [...launcher.prefixArgs, "-y", CHARTER_MCP, ...args],
+        { env: serverEnv(env), timeout: 240_000, maxBuffer: 4 * 1024 * 1024 },
+        (error, stdout) => {
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(stdout.trim());
+          } catch {
+            reject(
+              new CharterRefusal(
+                `charter-mcp ${args[0]} answered no readable JSON${error ? `: ${error.message}` : ""}`,
+              ),
+            );
+            return;
+          }
+          if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+            reject(new CharterRefusal(`charter-mcp ${args[0]} answered no JSON object`));
+            return;
+          }
+          const doc = parsed as Record<string, unknown>;
+          if (typeof doc.error === "string" && doc.error) {
+            reject(new CharterRefusal(doc.error));
+            return;
+          }
+          if (error) {
+            reject(new CharterRefusal(`charter-mcp ${args[0]} failed: ${error.message}`));
+            return;
+          }
+          resolve(doc);
+        },
       );
-    let connected: CharterMcpClient;
-    try {
-      await client.connect(transport);
-      connected = new CharterMcpClient(client, transport, o.callTimeoutMs ?? PAID_CALL_TIMEOUT_MS, { ...o.env });
-    } catch (e) {
-      await transport.close().catch(() => undefined);
-      throw wrap(e);
-    }
-    transport.onerror = (e) => {
-      connected.closed = true;
-      o.log?.(`charter-mcp error: ${e.message}`);
-    };
-    transport.onclose = () => {
-      connected.closed = true;
-    };
-    transport.stderr?.on('data', (chunk: Buffer) => {
-      for (const line of chunk.toString('utf8').split('\n')) if (line.trim() !== '') o.log?.(line);
     });
-    return connected;
-  }
+  },
+};
 
-  /** False once the server has gone; the service starts a new one. */
-  get alive(): boolean {
-    return !this.closed;
-  }
+export interface SpendCaps {
+  perActionUsdc: number;
+  perDayUsdc: number;
+}
 
-  /**
-   * One tool call. Never retried: a second paid call could pay twice. A refusal the server reports
-   * (`isError`, which is how charter-mcp answers "Nothing was paid") comes back as `ok: false` with
-   * its text; so does a timeout, saying that whether a payment was signed is unknown.
-   */
-  async call(name: string, args: Record<string, unknown>): Promise<ToolAnswer> {
-    if (this.closed) return { ok: false, error: 'charter-mcp is not running; nothing was sent or paid' };
-    try {
-      const result = (await this.client.callTool({ name, arguments: args }, undefined, { timeout: this.callTimeoutMs })) as RawToolResult;
-      return parseResult(result);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      const timedOut = /timed out|timeout/i.test(msg);
-      return {
-        ok: false,
-        error: timedOut
-          ? `charter-mcp did not answer ${name} within ${Math.round(this.callTimeoutMs / 1000)} s. Whether a payment was signed is unknown: read the wallet before paying again.`
-          : `charter-mcp failed ${name}: ${msg}`,
-      };
-    }
+/**
+ * Read one cap from the agent's settings. Missing, unreadable, or
+ * non-positive caps refuse paid actions (fail closed): a cap the operator
+ * did not set is not permission to spend.
+ */
+export function readCap(value: string | boolean | number | null): number | null {
+  // A string cap must be a plain decimal as written: Number() alone would
+  // read "0x10" as 16, "1e2" as 100, and silently round a long decimal.
+  if (typeof value === "string") {
+    const micro = usdcToMicro(value);
+    return micro !== null && micro > 0n ? Number(value) : null;
   }
+  const n = typeof value === "number" ? value : NaN;
+  return usdcToMicro(n) !== null && n > 0 ? n : null;
+}
 
-  async close(): Promise<void> {
-    this.closed = true;
-    await this.client.close().catch(() => undefined);
-    await this.transport.close().catch(() => undefined);
+export interface Offer {
+  offerId: string;
+  usdcPerInterval: string;
+  intervalSeconds: number;
+  home: { slots: number; free: number } | null;
+  [key: string]: unknown;
+}
+
+export interface OffersView {
+  offers: Offer[];
+  spentTodayUsdc: string;
+  [key: string]: unknown;
+}
+
+/**
+ * The cheapest offer that can take a home, or null when none can. With
+ * hourlyOnly, only one-hour intervals count: the paid actions buy one
+ * hour, and a shorter interval at the same per-interval price would cost
+ * more per hour than the caps were checked against.
+ */
+export function cheapestHomeOffer(view: OffersView, hourlyOnly = false): Offer | null {
+  const homes = view.offers.filter(
+    (o) =>
+      o.home !== null &&
+      typeof o.home === "object" &&
+      (o.home.free ?? 0) > 0 &&
+      (!hourlyOnly || o.intervalSeconds === 3600) &&
+      usdcToMicro(o.usdcPerInterval) !== null,
+  );
+  if (homes.length === 0) return null;
+  return homes.reduce((best, o) =>
+    (usdcToMicro(o.usdcPerInterval) as bigint) < (usdcToMicro(best.usdcPerInterval) as bigint)
+      ? o
+      : best,
+  );
+}
+
+/**
+ * Refuse before any payment when the price breaks either cap. The same
+ * caps are also handed to charter-mcp (CHARTER_MAX_USDC_PER_HOUR /
+ * CHARTER_MAX_USDC_PER_DAY), so the server enforces them again at signing
+ * time with the exact price; this check is the plugin's own gate and the
+ * one that produces the refusal the agent reports.
+ */
+/**
+ * A USDC amount as integer micro-USDC, or null when it is not a plain
+ * non-negative decimal with at most six places (the same shape
+ * charter-mcp's own parser accepts). Comparing floats instead would
+ * refuse exact fits: 0.024 + 0.012 is 0.036000000000000004, over a
+ * 0.036 daily cap.
+ */
+export function usdcToMicro(value: number | string): bigint | null {
+  const m = /^(\d{1,9})(?:\.(\d{1,6}))?$/.exec(typeof value === "string" ? value : String(value));
+  if (!m) return null;
+  return BigInt(m[1] as string) * 1_000_000n + BigInt((m[2] ?? "").padEnd(6, "0"));
+}
+
+export function checkCaps(priceUsdc: number | string, spentTodayUsdc: number | string, caps: SpendCaps): void {
+  const priceMicro = usdcToMicro(priceUsdc);
+  if (priceMicro === null || priceMicro <= 0n) {
+    throw new CharterRefusal("the offer price could not be read; nothing was paid");
+  }
+  const perActionMicro = usdcToMicro(caps.perActionUsdc);
+  if (perActionMicro === null) {
+    throw new CharterRefusal("the per-action cap could not be read; nothing was paid");
+  }
+  if (priceMicro > perActionMicro) {
+    throw new CharterRefusal(
+      `one interval costs ${priceUsdc} USDC, over the per-action cap of ${caps.perActionUsdc} USDC; nothing was paid`,
+    );
+  }
+  const spentMicro = usdcToMicro(spentTodayUsdc);
+  if (spentMicro === null) {
+    throw new CharterRefusal("today's spend could not be read; nothing was paid");
+  }
+  const perDayMicro = usdcToMicro(caps.perDayUsdc);
+  if (perDayMicro === null) {
+    throw new CharterRefusal("the daily cap could not be read; nothing was paid");
+  }
+  if (spentMicro + priceMicro > perDayMicro) {
+    throw new CharterRefusal(
+      `${spentTodayUsdc} USDC spent today plus ${priceUsdc} USDC is over the daily cap of ${caps.perDayUsdc} USDC; nothing was paid`,
+    );
   }
 }
 
-/** What charter-mcp answers: one JSON document as text, or `Error: ...` with `isError` when it refused. */
-export function parseResult(result: RawToolResult | undefined): ToolAnswer {
-  const content = Array.isArray(result?.content) ? result.content : [];
-  const text = content
-    .filter((c): c is { type: 'text'; text: string } => !!c && typeof c === 'object' && (c as { type?: unknown }).type === 'text' && typeof (c as { text?: unknown }).text === 'string')
-    .map((c) => c.text)
-    .join('\n');
-  if (result?.isError) return { ok: false, error: text.replace(/^Error:\s*/, '') };
-  if (text.trim() === '') return { ok: false, error: 'charter-mcp answered nothing' };
-  try {
-    return { ok: true, value: JSON.parse(text) };
-  } catch {
-    return { ok: true, value: text };
-  }
+export function capEnv(caps: SpendCaps, checkedPriceUsdc?: string): Record<string, string> {
+  return {
+    // For rent, the checked cheapest price is the ceiling handed to
+    // charter-mcp, so the CLI cannot sign a dearer offer than the one
+    // checkCaps approved if prices or slots move between the two calls.
+    CHARTER_MAX_USDC_PER_HOUR: checkedPriceUsdc ?? String(caps.perActionUsdc),
+    CHARTER_MAX_USDC_PER_DAY: String(caps.perDayUsdc),
+  };
 }

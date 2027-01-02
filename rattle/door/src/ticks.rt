@@ -1,0 +1,2132 @@
+//! A paid hour: `POST /v1/leases/:id/ticks`, as `tickGuard`, `booked`, `tick` and `payHostTick` of src/door/server.ts have it. The first hour of a rent (rent.rt) is sold here too.
+//!
+//! **Each step is one that `hour::next` names**, so a payment is settled only once the host's yes to this very hour is on record. In order: the payment is judged, and noted as used. The host is read. The hour is paid by the key program. The host's yes is
+//! booked. The payment is settled. The hour is booked as the renter's, or as a loss.
+//!
+//! What is under way with money is in two files before it begins (settling.rt), and here in memory (`Money`), where it counts against the day's cap. **No lock is held during a call.** An error that leaves open whether money moved never ends an hour:
+//! it is asked for again, or looked for on the chain or in the key program's own answers (`look_for_unclear`), and until then the lease answers `retry_later`.
+//!
+//! **A host has one hour under way at a time** (`Turn`), as the key program pays it one at a time anyway. The others wait here for a while, with no room of the day taken, so that no host can take all of it.
+//!
+//! **At a start** the ledger decides first (`is_booked`), so that no hour is booked twice. Of what it does not have, an hour in asked.jsonl is one of which nobody knows how it ended, as above. One in settling.jsonl was the host's already: it is the renter's if the
+//! payment went through, and else its price is the door's own. The same hour may be in both files. Then the host's yes is in the ledger, which ends the first line, and the second decides.
+//!
+//! What moved money and can't be written is kept (`Entry`) and tried again until it is. Until then this door takes no payment. No contract speaks of what is here: src/rattle-door/ticks.test.ts asks both doors.
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::thread;
+use std::time::Duration;
+
+use crate::Timed;
+use crate::base::base64;
+use crate::base::http::head::is_called;
+use crate::base::http::server::Answer;
+use crate::base::json::{self, Json, get};
+use crate::base::members::{Members, add, count, is_hex, name, number, string};
+use crate::base::sha256::{hex, sha256};
+use crate::base::signer::{Address, parse_address};
+use crate::base::x402::channels::{Place, Reservation};
+use crate::base::x402::facilitator::PayBad;
+use crate::base::x402::payment::{NETWORK, Payment as ByChannel, parse_id, text, write_id};
+use crate::base::whole::Unsaved;
+use crate::arrival::{Arrival, BLOCK_MS, LOOK_BACK, arrived};
+use crate::config::digits;
+use crate::day::may_spend;
+use crate::door::{Door, say, tell};
+use crate::exact::{Exact, address_text};
+use crate::host_api::{self, Bad, Read, Way, word_of};
+use crate::hour::{self, HostIs, Hour, Settled, SoFar, Step};
+use crate::keys::{self, Done, End, KeysBad, Next, Refused, Said, Send, Tick, Word, word_name};
+use crate::lease::{LossKind, Outcome};
+use crate::ledger::{Ledger, NoLease};
+use crate::offer::{Offer, safe};
+use crate::offers::share_of;
+use crate::paid_time::{Record, as_number, is_word};
+use crate::payments::{Chosen, PayRefusal, Paying, is_payer_fault, payment_of, settle_exact, verify_exact};
+use crate::reqlog::now;
+use crate::rent::{self, NotOpened, Opened, Wish};
+use crate::routes::{Asked, path_of};
+use crate::settling::{ASKED, Journal, Open, SETTLING};
+use crate::sha1::tag;
+use crate::statuses::{DAILY_CAP, seen};
+use crate::terms::{Offered, Payee, Route, offered};
+use crate::timeout;
+use crate::used::{Held as Payment, Used};
+use crate::vouchers::{self, NotCharged, NotHeld};
+use crate::way_out::{Caller, Fault, OutBad, Service, WayOut, ask, service};
+
+const SCHEME: &str = "batch-settlement";
+
+/// With less than this until its deadline nothing is sent to a host: `MIN_SEND_MS`.
+const LEAST_MS: u64 = 5000;
+/// How long before a payment lapses the host has to be paid, and how long a voucher is taken to last: `SETTLE_MARGIN_SECONDS` and `MAX_TIMEOUT_SECONDS`.
+const MARGIN_S: u64 = 15;
+const VOUCHER_S: u64 = 300;
+/// The most bytes of a host's answer to a tick.
+const ANSWER_BYTES: usize = 131072;
+/// How long the key program is asked again for an hour of which nobody knows how it ended, and how often.
+const AGAIN_MS: u64 = 30000;
+const AGAIN_EVERY_MS: u64 = 1000;
+/// What a call to a host may take, without a deposit: `HOST_TIMEOUT_MS` of src/door/pay/tick.ts.
+const HOST_MS: u64 = 30000;
+/// By when the turn of a tick at its host has to come, here and then once more at the key program.
+const BEGIN_MS: u64 = 80000;
+/// How long a tick may take from there on: 60 seconds for a host that puts a deposit on the chain, 30 for the checks of the door's own that its clock stands still for (`withTimeout` of src/door/pay/tick.ts), and some for the disk. With `BEGIN_MS` it
+/// is less than what the door waits for an answer of the key program (`TICK_MS` of keys.rt).
+const ENDS_MS: u64 = 95000;
+/// How many hours of one host wait here for the one that is under way, and how often each looks.
+const MOST_WAITING: usize = 8;
+/// How many requests wait in a paid place while they are not at a host for a paid hour: ticks that wait for their turn, opens, and rents until their hour begins. The door has 32 paid places (api.rt), so 16 are left for the hours that are at a host.
+const MOST_IN_ALL: usize = 16;
+/// How many of those are opens and rents.
+const MOST_OPENING: usize = 8;
+const TURN_EVERY_MS: u64 = 10;
+/// Between two tries of a settlement that did not go out.
+const SETTLE_EVERY_MS: u64 = 3000;
+
+/// `ASK_EVERY_MS`, `AFTER_WINDOW_MS` and `QUESTION_MS` of src/door/late-settle.ts.
+const LOOK_EVERY_MS: u64 = 5000;
+const AFTER_WINDOW_MS: u64 = 30000;
+const LOOK_FOR_MS: u64 = 600000;
+/// How often the worker looks whether there is something to look for.
+const TURN_MS: u64 = 200;
+
+/// For `GET /supported`: `FACILITATOR_PROBE_TIMEOUT_MS`.
+const SUPPORTED_MS: u64 = 10000;
+const SUPPORTED: usize = 65536;
+const NOT_KNOWN: u8 = 0;
+const YES: u8 = 1;
+const NO: u8 = 2;
+
+// ---- What is under way
+
+/// Money that the door has paid a host for a lease, or may have, and for which no renter has paid yet. A lease has one at the most.
+#[derive(Clone, Copy)]
+struct Money {
+    /// In micro-USDC.
+    amount: u64,
+    is: State,
+}
+
+#[derive(Clone, Copy)]
+enum State {
+    /// A request has it in its hands.
+    UnderWay,
+    /// The key program did not say how the hour ended. `Hands::unclear` has it. The next request for this hour asks again, or else `look_for_unclear` finds out.
+    Unclear,
+    /// Whether the renter's payment went through is looked for, on the chain or in the record of its channel.
+    Late,
+    /// It is to be written down.
+    Waiting,
+    /// It does not fit the ledger. Somebody has to look.
+    Left,
+}
+
+/// What moved money, and has to get into the ledger.
+#[derive(Drop, Clone)]
+struct Entry {
+    deal: Deal,
+    /// When it was so. The sums of a day go by it.
+    at: u64,
+    what: What,
+}
+
+#[derive(Drop, Clone)]
+enum What {
+    /// The host's yes. `own`: what of it no renter will pay.
+    HostYes { through: Option<u64>, own: u64 },
+    /// The renter's payment settled, by this transaction if it is one of its own.
+    Hour { tx: Option<String> },
+    /// It did not.
+    Unsettled(LossKind),
+    /// The host was paid, or may have been, and gave nothing for it. The lease gets no further hour.
+    Lost { cost: u64, whose: Whose },
+    /// The hour is on record, and its price is the door's own.
+    Own,
+}
+
+#[derive(Clone, Copy)]
+enum Whose {
+    Host,
+    /// The wait for a deposit: the door's own the first time in a day, and within `CHARTER_DEPOSIT_TIMEOUT_DAILY_CAP`.
+    Wait,
+    /// Nothing went out to the host.
+    Door,
+}
+
+/// One hour for one renter.
+#[derive(Drop, Clone)]
+struct Deal {
+    id: String,
+    index: u64,
+    host_id: String,
+    /// What the host gets.
+    price: u64,
+    /// In lower case.
+    payer: String,
+    /// Its lines in the two files.
+    asked: u64,
+    settling: u64,
+}
+
+/// An hour of which the key program did not say how it ended.
+#[derive(Drop, Clone)]
+struct Unclear {
+    deal: Deal,
+    /// By then it has ended, and its answer is kept if it had a cost or a result.
+    until: u64,
+    /// What the door itself has of its host.
+    heard: Heard,
+}
+
+/// A payment by `exact` whose settlement ended in nothing that says whether it went through.
+#[derive(Drop)]
+struct Late {
+    so_far: SoFar,
+    deal: Deal,
+    pay_to: Address,
+    from: Address,
+    nonce: [u8; 32],
+    value: u64,
+    /// In seconds.
+    before: u64,
+    next: u64,
+    ends: u64,
+    why: Option<&'static str>,
+    /// How many blocks to look back.
+    back: u64,
+    /// An earlier start of the door left it. If it did not go through its price is the door's own, and nobody is blocked or stopped for it: it may never have been sent.
+    is_left: bool,
+    /// How a line for the operator names it: as the other door does, by the hash of the lease's id, which itself reads the lease.
+    what: String,
+}
+
+/// A payment by a channel that an earlier start of the door left while it was charged.
+#[derive(Drop)]
+struct Signed {
+    so_far: SoFar,
+    deal: Deal,
+    channel: [u8; 32],
+    /// What the channel is charged if it went through.
+    total: u64,
+    ends: u64,
+}
+
+#[derive(Drop)]
+struct Hands {
+    /// The leases of which a request has a tick in its hands.
+    busy: Vec<String>,
+    money: BTreeMap<String, Money>,
+    entries: Vec<Entry>,
+    late: Vec<Late>,
+    unclear: Vec<Unclear>,
+    signed: Vec<Signed>,
+}
+
+/// Who waits for which host. The first has its turn, and after it comes the one whose deadline is nearest, as in src/door/host-queue.ts.
+#[derive(Drop)]
+struct Turns {
+    last: u64,
+    of: BTreeMap<String, Vec<InLine>>,
+    /// Opens, and rents whose hour has not begun, also those that are in a line.
+    opening: usize,
+}
+
+#[derive(Clone, Copy)]
+struct InLine {
+    deadline: u64,
+    number: u64,
+    /// It is in `opening` already.
+    is_rent: bool,
+}
+
+impl Turns {
+    /// All that share `MOST_IN_ALL`.
+    fn held(&self) -> usize {
+        let mut all = self.opening;
+        for (_, line) in &self.of {
+            all = all.saturating_add(line.iter().skip(1).filter(|it| !it.is_rent).count());
+        }
+        all
+    }
+}
+
+/// All that this route keeps beside the records.
+#[derive(Drop)]
+pub struct Desk {
+    used: Used,
+    place: Place,
+    asked: Journal,
+    settling: Journal,
+    hands: Mutex<Hands>,
+    /// Held while entries are written, and never together with a call.
+    writing: Mutex<()>,
+    turns: Mutex<Turns>,
+    /// settling.jsonl could not be written. No host is paid before it can be: its renter could not be charged.
+    is_stuck: AtomicBool,
+    /// It was said that the key program's answers do not read.
+    is_told: AtomicBool,
+    /// Whether PayAI takes `batch-settlement`.
+    batch: AtomicU8,
+}
+
+struct Claim<'a> {
+    desk: &'a Desk,
+    id: String,
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        let id = self.id.as_str();
+        self.desk.hands.lock().busy.retain(|it| it.as_str() != id);
+    }
+}
+
+/// The turn of one tick at its host, from before that is read until it was paid.
+struct Turn<'a> {
+    desk: &'a Desk,
+    host_id: String,
+    mine: u64,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut turns = self.desk.turns.lock();
+        let mine = self.mine;
+        let is_last = match turns.of.get_mut(self.host_id.as_str()) {
+            Some(line) => {
+                line.retain(|it| it.number != mine);
+                line.len() == 0
+            }
+            None => false,
+        };
+        if is_last {
+            let _ = turns.of.remove(self.host_id.as_str());
+        }
+    }
+}
+
+/// The place of an open, or of a rent until its hour begins.
+pub struct Opening<'a>(&'a Desk);
+
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        let mut turns = self.0.turns.lock();
+        turns.opening = turns.opening.saturating_sub(1);
+    }
+}
+
+/// What the ledger has of the lease of an open line.
+#[derive(Drop)]
+struct Found {
+    next: u64,
+    /// How many hours its renter paid for.
+    paid: u64,
+    /// It is stopped, and a loss is on record. One that is only stopped may have been by the TypeScript door, which found out that this very hour is paid and has not booked it.
+    is_lost: bool,
+    payer: Option<String>,
+    host_id: Option<String>,
+}
+
+impl Found {
+    #[unconfined]
+    fn of(ledger: &Ledger, line: &Open) -> Option<Found> {
+        let id = line.lease_id.as_str();
+        ledger.with(|books| books.lease(id).map(|it| Found { next: it.next_index, paid: it.ticks_paid_by_renter, is_lost: it.is_stopped && it.losses > 0, payer: it.payer.clone(), host_id: it.offer.offer().map(|it| it.host_id.clone()) }))
+    }
+
+    fn deal(self, line: &Open, asked: u64, settling: u64) -> Option<Deal> {
+        Some(Deal { id: line.lease_id.clone(), index: line.index, host_id: self.host_id?, price: line.price, payer: self.payer.unwrap_or(String::new()), asked, settling })
+    }
+}
+
+/// Whether the ledger has how the renter's part of the hour of this line ended. Each hour that a renter paid for is counted, and one whose payment did not settle, or for which the host gave nothing, is a loss that stops the lease. Only the TypeScript door can have sold hours since: it does
+/// not know the line, and so there have to be as many more.
+fn is_booked(by: &Found, line: &Open) -> bool {
+    let Ok(Some(before)) = count(&mut line.whole.clone(), "paidBefore") else { return false; };
+    let since = by.next.saturating_sub(line.index).saturating_sub(1);
+    by.paid.saturating_add(if by.is_lost { 1 } else { 0 }) > before.saturating_add(since)
+}
+
+#[derive(Drop)]
+enum LeftBy {
+    Exact(Late),
+    Channel(Signed),
+}
+
+/// What to look for, for a line of settling.jsonl. None if it can't be: `Run::line` did not write it.
+fn left_of(by: Found, line: &Open, at: u64) -> Option<LeftBy> {
+    let mut all = line.whole.clone();
+    let _ = count(&mut all, "paidBefore").ok()??;
+    let (scheme, payer) = (string(&mut all, "scheme").ok()??, string(&mut all, "payer").ok()??);
+    let began = count(&mut all, "at").ok()??;
+    let mut deal = by.deal(line, 0, line.n)?;
+    deal.payer = payer;
+    let ends = at.saturating_add(LOOK_FOR_MS);
+    let wanted = Hour::of(line.lease_id.as_str(), line.index)?;
+    let so_far = SoFar { wanted, is_good: true, host: HostIs::Paid, booked: Some(wanted), settled: Settled::NotYet, is_over: false };
+    if scheme.as_str() == SCHEME {
+        let channel = parse_id(string(&mut all, "channelId").ok()??.as_str())?;
+        let total = digits(string(&mut all, "signed").ok()??.as_str())?;
+        return Some(LeftBy::Channel(Signed { so_far, deal, channel, total, ends }));
+    }
+    let mut address = |name: &str| parse_address(string(&mut all, name).ok()??.as_str());
+    let (pay_to, from) = (address("payTo")?, address("from")?);
+    let (nonce, value) = (parse_id(string(&mut all, "nonce").ok()??.as_str())?, digits(string(&mut all, "value").ok()??.as_str())?);
+    let before = count(&mut all, "validBefore").ok()??;
+    let what = what_of(&deal);
+    Some(LeftBy::Exact(Late { so_far, deal, pay_to, from, nonce, value, before, next: at, ends, why: None, back: LOOK_BACK.saturating_add(at.saturating_sub(began) / BLOCK_MS), is_left: true, what }))
+}
+
+impl Desk {
+    /// Reads the two files, and ends the lines of what the ledger has. The lease of each other one answers `retry_later`, and its amount counts against the day, until it is found out how it ended. The second is what the operator is to be told.
+    #[unconfined]
+    pub fn open(data_dir: &str, ledger: &Ledger, at: u64) -> Result<(Desk, Option<String>), String> {
+        let asked = Journal::open(data_dir, ASKED)?;
+        let settling = Journal::open(data_dir, SETTLING)?;
+        let mut hands = Hands { busy: Vec::new(), money: BTreeMap::new(), entries: Vec::new(), late: Vec::new(), unclear: Vec::new(), signed: Vec::new() };
+        let mut unfit: u64 = 0;
+        let paying = settling.left_open();
+        for it in asked.left_open() {
+            let found = Found::of(ledger, &it);
+            let is_hosts = found.as_ref().is_some_and(|by| by.next > it.index);
+            // One that went on to settle, or that a later hour of the lease came after, only lost its end.
+            if found.as_ref().is_some_and(|by| is_booked(by, &it)) || settling.highest(&it.lease_id).is_some_and(|last| last >= it.index) {
+                asked.end(it.n, "booked", None);
+                continue;
+            }
+            let Some(deal) = found.and_then(|by| by.deal(&it, it.n, 0)) else {
+                unfit = unfit.saturating_add(1);
+                let _ = hands.money.insert(it.lease_id, Money { amount: it.price, is: State::Left });
+                continue;
+            };
+            if is_hosts {
+                // The host's yes was written down, and the door ended before it could begin to settle.
+                let _ = hands.money.insert(it.lease_id, Money { amount: it.price, is: State::Waiting });
+                hands.entries.push(Entry { deal, at, what: What::Own });
+                continue;
+            }
+            let _ = hands.money.insert(it.lease_id, Money { amount: it.price, is: State::Unclear });
+            // The door that ended may have asked until just now, whatever the line says.
+            hands.unclear.push(Unclear { deal, until: at.saturating_add(BEGIN_MS + ENDS_MS), heard: Heard::Before });
+        }
+        for it in paying {
+            let found = Found::of(ledger, &it);
+            // No later hour begins before this one is over.
+            if found.as_ref().is_some_and(|by| is_booked(by, &it)) || asked.highest(&it.lease_id).is_some_and(|last| last > it.index) {
+                settling.end(it.n, "booked", None);
+                continue;
+            }
+            let is = match found.and_then(|by| left_of(by, &it, at)) {
+                Some(LeftBy::Exact(late)) => {
+                    hands.late.push(late);
+                    State::Late
+                }
+                Some(LeftBy::Channel(signed)) => {
+                    hands.signed.push(signed);
+                    State::Late
+                }
+                None => {
+                    unfit = unfit.saturating_add(1);
+                    State::Left
+                }
+            };
+            let _ = hands.money.insert(it.lease_id, Money { amount: it.price, is });
+        }
+        // Only now: until here their lines say more than those that are open.
+        asked.tidy(ASKED)?;
+        settling.tidy(SETTLING)?;
+        let count = hands.money.len();
+        let note = if count == 0 {
+            None
+        } else {
+            let mut line = count.to_string();
+            line.push_str(" paid hours were under way when the door ended. It finds out how they did, and until then their leases answer retry_later");
+            if unfit > 0 {
+                line.push_str(". Of ");
+                line.push_str(unfit.to_string().as_str());
+                line.push_str(" it can't: they do not fit the ledger. See asked.jsonl and settling.jsonl");
+            }
+            Some(line)
+        };
+        let turns = Mutex::new(Turns { last: 0, of: BTreeMap::new(), opening: 0 });
+        Ok((Desk { used: Used::new(), place: Place::new(data_dir), asked, settling, hands: Mutex::new(hands), writing: Mutex::new(()), turns, is_stuck: AtomicBool::new(false), is_told: AtomicBool::new(false), batch: AtomicU8::new(NOT_KNOWN) }, note))
+    }
+
+    /// None if another request has a tick of this lease.
+    fn claim(&self, id: &str) -> Option<Claim<'_>> {
+        let mut hands = self.hands.lock();
+        if hands.busy.iter().any(|it| it.as_str() == id) {
+            return None;
+        }
+        hands.busy.push(id.to_string());
+        Some(Claim { desk: self, id: id.to_string() })
+    }
+
+    /// Whether nobody knows yet how the last hour of this lease ended, and no request can find out.
+    fn is_undecided(&self, id: &str) -> bool {
+        matches!(self.hands.lock().money.get(id), Some(Money { is: State::Late | State::Waiting | State::Left, .. }))
+    }
+
+    /// Whether the day has room for one more hour, before anything is done for it: `overCap` of src/door/server.ts. An hour of the same lease that is asked for again does not count against itself. Not to be called with the ledger held.
+    #[unconfined]
+    pub fn has_room(&self, door: &Door, id: &str, at: u64) -> bool {
+        let hands = self.hands.lock();
+        let mut open: Vec<u64> = Vec::new();
+        for (lease, it) in &hands.money {
+            let is_same = lease.as_str() == id && matches!(it.is, State::Unclear);
+            if !is_same && !matches!(it.is, State::UnderWay) {
+                open.push(it.amount);
+            }
+        }
+        let spent = door.books.ledger.with(|books| books.unpaid_today(at));
+        may_spend(&[spent], open.as_slice(), DAILY_CAP)
+    }
+
+    /// Takes room for an hour in the day, all that is under way counted. If this hour was asked for before it gives what is known of that: it is the caller's now. The error is the word for the renter: without room only for what others have under way it is `retry_later`.
+    #[unconfined]
+    fn reserve(&self, door: &Door, id: &str, price: u64, at: u64) -> Result<Option<Unclear>, &'static str> {
+        let mut hands = self.hands.lock();
+        let (mut open, mut others): (Vec<u64>, Vec<u64>) = (Vec::new(), Vec::new());
+        for (lease, it) in &hands.money {
+            if lease.as_str() == id {
+                continue;
+            }
+            others.push(it.amount);
+            if !matches!(it.is, State::UnderWay) {
+                open.push(it.amount);
+            }
+        }
+        // Under this lock: what goes from here into the ledger is in both for a moment, and never in neither.
+        let spent = [door.books.ledger.with(|books| books.unpaid_today(at))];
+        if !may_spend(&spent, others.as_slice(), DAILY_CAP) {
+            return Err(if may_spend(&spent, open.as_slice(), DAILY_CAP) { "retry_later" } else { "capacity" });
+        }
+        let earlier = hands.unclear.iter().find(|one| one.deal.id.as_str() == id).cloned();
+        hands.unclear.retain(|one| one.deal.id.as_str() != id);
+        let _ = hands.money.insert(id.to_string(), Money { amount: price, is: State::UnderWay });
+        Ok(earlier)
+    }
+
+    fn set(&self, id: &str, amount: u64, is: State) {
+        let _ = self.hands.lock().money.insert(id.to_string(), Money { amount, is });
+    }
+
+    fn release(&self, id: &str) {
+        let _ = self.hands.lock().money.remove(id);
+    }
+
+    /// Nobody knows how it ended. From here on it is anybody's to find out.
+    fn leave_unclear(&self, it: Unclear) {
+        let mut hands = self.hands.lock();
+        let _ = hands.money.insert(it.deal.id.clone(), Money { amount: it.deal.price, is: State::Unclear });
+        hands.unclear.push(it);
+    }
+
+    /// A place for an open or a rent, from before anything is done for it. None if there is none.
+    pub fn opening(&self) -> Option<Opening<'_>> {
+        let mut turns = self.turns.lock();
+        if turns.opening >= MOST_OPENING || turns.held() >= MOST_IN_ALL {
+            return None;
+        }
+        turns.opening = turns.opening.saturating_add(1);
+        Some(Opening(self))
+    }
+
+    /// Waits for the turn at a host. None if too many wait already, or it did not come in time. A rent has its place while it waits.
+    #[unconfined]
+    fn turn(&self, host_id: &str, deadline: u64, is_rent: bool) -> Option<Turn<'_>> {
+        let began = now()?;
+        let turn = {
+            let mut turns = self.turns.lock();
+            let mine = turns.last.saturating_add(1);
+            turns.last = mine;
+            let is_all_held = !is_rent && turns.held() >= MOST_IN_ALL;
+            let mut line = turns.of.remove(host_id).unwrap_or(Vec::new());
+            let is_full = line.len() > MOST_WAITING || (line.len() > 0 && is_all_held);
+            if !is_full {
+                let behind = line.iter().skip(1).filter(|it| it.deadline > deadline).count();
+                line.insert(line.len().saturating_sub(behind), InLine { deadline, number: mine, is_rent });
+            }
+            // One that is full is not empty, so it stays.
+            let _ = turns.of.insert(host_id.to_string(), line);
+            if is_full {
+                return None;
+            }
+            Turn { desk: self, host_id: host_id.to_string(), mine }
+        };
+        loop {
+            if self.turns.lock().of.get(host_id).and_then(|line| line.first().map(|it| it.number)) == Some(turn.mine) {
+                return Some(turn);
+            }
+            if now().is_none_or(|at| at >= began.saturating_add(BEGIN_MS)) {
+                return None;
+            }
+            pause(TURN_EVERY_MS);
+        }
+    }
+
+    /// Whether a renter's payment can be noted before it is settled. Asked only after it once could not.
+    #[unconfined]
+    pub fn can_settle(&self) -> bool {
+        // Or it is found out only once the host is paid.
+        if self.settling.is_behind() && !self.settling.is_writable() {
+            return false;
+        }
+        if !self.is_stuck.load(Ordering::SeqCst) {
+            return true;
+        }
+        if !self.settling.is_writable() {
+            return false;
+        }
+        self.is_stuck.store(false, Ordering::SeqCst);
+        say("charter-door: settling.jsonl can be written again");
+        true
+    }
+}
+
+// ---- Writing down
+
+/// What became of an entry.
+#[derive(Clone, Copy)]
+enum Written {
+    /// It is in the ledger. With the host's yes: the index of the hour that it is for, as the ledger had it.
+    Yes(Option<u64>),
+    /// It could not be written, and nothing has changed. It is tried again.
+    NotYet,
+    /// The ledger has no such lease, or is not at this hour. Its line stays open, and its price counts, until somebody has looked.
+    Never,
+}
+
+/// Lines for the operator, which are said once nothing is locked any more.
+type Notes = Vec<&'static str>;
+
+const NOT_FITTING: &str = "a paid hour does not fit the ledger, and is not booked. Its lease answers retry_later. See asked.jsonl and settling.jsonl";
+
+fn amount_of(it: &Entry) -> u64 {
+    match &it.what {
+        What::Hour { .. } => 0,
+        What::Lost { cost, .. } => *cost,
+        _ => it.deal.price,
+    }
+}
+
+/// Writes an entry. One that can't be written is kept.
+#[unconfined]
+fn book(door: &Door, mut it: Entry) -> Written {
+    let desk = &door.desk;
+    let mut notes: Notes = Vec::new();
+    let written = {
+        let _writing = desk.writing.lock();
+        let written = write(door, &it, &mut notes);
+        if matches!(written, Written::NotYet) {
+            if let What::HostYes { own, .. } = &mut it.what {
+                // Without the host's yes on record the renter's payment is not settled.
+                *own = it.deal.price;
+            }
+            desk.set(it.deal.id.as_str(), amount_of(&it), State::Waiting);
+            desk.hands.lock().entries.push(it);
+            notes.push("a paid hour can't be written to the ledger. The door takes no payment before it is");
+        }
+        written
+    };
+    tell_all(notes);
+    written
+}
+
+#[unconfined]
+fn tell_all(notes: Notes) {
+    for note in notes {
+        tell(note);
+    }
+}
+
+/// Writes what is still to be written, the oldest first. False if something is left. A timer calls it too.
+#[unconfined]
+pub fn book_left(door: &Door) -> bool {
+    let desk = &door.desk;
+    if desk.hands.lock().entries.len() == 0 {
+        return true;
+    }
+    let mut notes: Notes = Vec::new();
+    let is_done = {
+        let _writing = desk.writing.lock();
+        loop {
+            let Some(it) = desk.hands.lock().entries.first().cloned() else { break true; };
+            if matches!(write(door, &it, &mut notes), Written::NotYet) {
+                break false;
+            }
+            let mut hands = desk.hands.lock();
+            if hands.entries.len() > 0 {
+                let _ = hands.entries.remove(0);
+            }
+        }
+    };
+    tell_all(notes);
+    if is_done {
+        say("charter-door: the ledger has every paid hour again");
+    }
+    is_done
+}
+
+/// The caller holds `writing`.
+#[unconfined]
+fn write(door: &Door, it: &Entry, notes: &mut Notes) -> Written {
+    let (id, at) = (it.deal.id.as_str(), it.at);
+    let (price, payer) = (it.deal.price, it.deal.payer.as_str());
+    let host_id = it.deal.host_id.as_str();
+    let cap = door.config.funding.deposit_timeout_daily_cap;
+    let first = if matches!(&it.what, What::Hour { .. }) { first_hour(door, id) } else { None };
+    let index = it.deal.index;
+    let written = door.books.ledger.change(|books| {
+        let mut booked = None;
+        match &it.what {
+            What::HostYes { through, own } => {
+                let next = books.lease(id).ok_or(NoLease)?.next_index;
+                if next != index {
+                    return Err(NoLease);
+                }
+                booked = Some(next);
+                books.host_tick(id, at, *through)?;
+                books.add_unpaid(*own, at);
+            }
+            What::Hour { .. } => books.renter_tick(id, Some(payer))?,
+            What::Unsettled(kind) => {
+                books.loss(id, price, *kind, at, Some(payer))?;
+                books.stop(id)?;
+            }
+            What::Lost { cost, whose } => {
+                if *cost > 0 {
+                    match whose {
+                        Whose::Door => books.add_unpaid(*cost, at),
+                        Whose::Host => books.loss(id, *cost, LossKind::HostRefused, at, Some(payer))?,
+                        Whose::Wait => {
+                            let is_first = books.count_deposit_timeout(host_id, at) == 1;
+                            let is_ours = is_first && matches!(timeout::decide(books.deposit_timeout_spend_today(at), *cost, cap), Timed::InCap);
+                            books.loss(id, *cost, if is_ours { LossKind::DepositTimeout } else { LossKind::HostRefused }, at, Some(payer))?;
+                        }
+                    }
+                }
+                books.stop(id)?;
+            }
+            What::Own => books.add_unpaid(price, at),
+        }
+        Ok::<Option<u64>, NoLease>(booked)
+    });
+    let booked = match written {
+        Ok(it) => it,
+        Err(Unsaved::Unwritten(_)) => return Written::NotYet,
+        Err(Unsaved::Declined(_)) => {
+            door.desk.set(id, amount_of(it), State::Left);
+            notes.push(NOT_FITTING);
+            return Written::Never;
+        }
+    };
+    if booked.is_some() && !has_home(door, id, host_id) {
+        notes.push("the host of a home can't be written");
+    }
+    match &it.what {
+        // The request goes on with it.
+        What::HostYes { own: 0, .. } => return Written::Yes(booked),
+        What::Own if it.deal.settling > 0 => door.desk.settling.end_for_sure(it.deal.settling, "own", None),
+        What::HostYes { .. } | What::Own => door.desk.asked.end_for_sure(it.deal.asked, "booked", Some(price)),
+        What::Lost { cost, .. } => {
+            door.desk.asked.end(it.deal.asked, if *cost > 0 { "booked" } else { "not_paid" }, if *cost > 0 { Some(*cost) } else { None });
+            let _ = door.books.hide_if_costly(host_id, at);
+        }
+        What::Hour { tx } => {
+            follow(door, &it.deal, first, at, notes);
+            if let Some(tx) = tx {
+                door.books.ledger.tick_tx(id, tx.as_str(), at);
+            }
+            door.desk.settling.end(it.deal.settling, "booked", None);
+        }
+        What::Unsettled(_) => door.desk.settling.end(it.deal.settling, "loss", None),
+    }
+    door.desk.release(id);
+    Written::Yes(booked)
+}
+
+/// The disk of a home is on the host that its first paid hour reached. False if that can't be written.
+#[unconfined]
+fn has_home(door: &Door, id: &str, host_id: &str) -> bool {
+    let home = door.books.ledger.with(|books| books.lease(id).filter(|it| it.ticks_paid_to_host == 1).and_then(|it| it.home_id.clone()));
+    let Some(home) = home else { return true; };
+    let home = home.as_str();
+    let noted = door.books.registry.change(|hosts| {
+        if hosts.home_host(home) == Some(host_id) {
+            return Err(());
+        }
+        hosts.set_home_host(home, host_id);
+        Ok(())
+    });
+    !matches!(noted, Err(Unsaved::Unwritten(_)))
+}
+
+/// The home and its referrer, if this is the first paid hour of a home that belongs to nobody yet.
+#[unconfined]
+fn first_hour(door: &Door, id: &str) -> Option<(String, String)> {
+    let (home, by) = door.books.ledger.with(|books| {
+        let it = books.lease(id)?;
+        let (home, by) = (it.home_id.clone()?, it.referral.clone()?);
+        if books.home_has_paid_hour(home.as_str()) { None } else { Some((home, by)) }
+    })?;
+    if door.books.referrals.with(|all| all.home_referrer(home.as_str()).is_some()) { None } else { Some((home, by)) }
+}
+
+/// What a paid hour is told to beside the ledger: the residents, and the referrer. Neither can undo it, so an error is only said.
+#[unconfined]
+fn follow(door: &Door, deal: &Deal, first: Option<(String, String)>, at: u64, notes: &mut Notes) {
+    let (id, payer) = (deal.id.as_str(), deal.payer.as_str());
+    let counted = door.residents.change(|all| {
+        // Without this it would write the file for each hour of a lease that nobody listed.
+        if all.by_lease(id).is_none() {
+            return Err(());
+        }
+        all.count_tick(id, Some(payer));
+        Ok(())
+    });
+    if matches!(counted, Err(Unsaved::Unwritten(_))) {
+        notes.push("an hour of a resident can't be counted");
+    }
+    let facts = door.books.ledger.with(|books| {
+        let it = books.lease(id)?;
+        Some((it.home_id.clone(), it.referral.clone(), it.fee.unwrap_or(0), it.offer.offer()?.clone()))
+    });
+    let Some((home, by, fee, offer)) = facts else { return; };
+    let share = if is(&door.config.fund_address, payer) { 0 } else { share_of(&door.config, &offer, fee) };
+    let shared = door.books.referrals.change(|all| {
+        let mut has_changed = false;
+        if let Some((home, by)) = &first {
+            has_changed = all.bind_home(home.as_str(), by.as_str());
+        }
+        let earner = match &home {
+            Some(home) => all.home_referrer(home.as_str()).map(|it| it.to_string()),
+            None => by.clone(),
+        };
+        if let Some(earner) = earner && share > 0 {
+            all.accrue(earner.as_str(), share, at);
+            has_changed = true;
+        }
+        if has_changed { Ok(()) } else { Err(()) }
+    });
+    if matches!(shared, Err(Unsaved::Unwritten(_))) {
+        notes.push("the share of a referrer can't be booked");
+    }
+}
+
+fn is(it: &Option<String>, wanted: &str) -> bool {
+    it.as_ref().is_some_and(|it| it.eq_ignore_ascii_case(wanted))
+}
+
+#[unconfined]
+fn host_failed(door: &Door, deal: &Deal) {
+    lease_failed(door, deal.host_id.as_str(), deal.id.as_str());
+}
+
+/// Counts a lease against its host, once.
+#[unconfined]
+pub fn lease_failed(door: &Door, host_id: &str, id: &str) {
+    if door.books.registry.with(|hosts| hosts.host(host_id).is_none()) {
+        return;
+    }
+    let noted = door.books.ledger.change(|books| match books.outcome(id, Outcome::HostFailed) {
+        Ok(true) => Ok(()),
+        _ => Err(()),
+    });
+    let is_unwritten = match noted {
+        Ok(()) => matches!(door.books.registry.change(|hosts| hosts.lease_host_failed(host_id)), Err(Unsaved::Unwritten(_))),
+        Err(it) => matches!(it, Unsaved::Unwritten(_)),
+    };
+    if is_unwritten {
+        tell("that a host failed a lease can't be written");
+    }
+}
+
+// ---- The route
+
+fn later() -> Answer {
+    Answer::error(503, "retry_later")
+}
+
+fn internal() -> Answer {
+    Answer::error(500, "internal")
+}
+
+/// Of the ledger, what an hour goes by.
+#[derive(Drop)]
+struct Facts {
+    next: u64,
+    is_stopped: bool,
+    fee: u64,
+    offer: Option<Offer>,
+}
+
+/// `POST /v1/leases/:id/ticks`. All that can be refused before the renter is asked to pay comes first, in the order of the other door.
+#[unconfined]
+pub fn tick(door: &Door, asked: &Asked) -> Answer {
+    let (desk, id, at) = (&door.desk, asked.part(2), asked.now);
+    if !door.limits.ticks.allows(asked.client.as_str(), at) {
+        return Answer::error(429, "rate_limited");
+    }
+    // Before the ledger is read, so that what it says stays so.
+    let claim = desk.claim(id);
+    let facts = if is_hex(id, 32) {
+        door.books.ledger.with(|books| books.lease(id).map(|it| Facts { next: it.next_index, is_stopped: it.is_stopped, fee: it.fee.unwrap_or(0), offer: it.offer.offer().cloned() }))
+    } else {
+        None
+    };
+    let index = asked.body.as_ref().and_then(|it| get(it, "index")).and_then(|it| safe(it));
+    if !desk.has_room(door, id, at) {
+        // The next hour of a lease whose own payment is undecided is not turned away for the cap: that payment may clear in a moment.
+        let is_next = index.is_some() && index == facts.as_ref().map(|it| it.next);
+        return if is_next && desk.is_undecided(id) { later() } else { Answer::error(503, "capacity") };
+    }
+    let Some(facts) = facts else { return Answer::error(404, "not_found"); };
+    let Some(index) = index else { return Answer::error(400, "bad_request"); };
+    if facts.is_stopped {
+        return Answer::error(409, "stopped");
+    }
+    // The host said already that this lease is over.
+    if let Some(over) = door.statuses.last(id).and_then(|it| it.lease()).and_then(|it| over(&it)) {
+        return Answer::error(409, over);
+    }
+    if index != facts.next {
+        let mut out: Members = Vec::new();
+        add(&mut out, "error", name("out_of_order"));
+        add(&mut out, "expected", number(facts.next).unwrap_or(Json::Null));
+        return Answer::json(409, &Json::Obj(out));
+    }
+    let Some(_claim) = claim else { return Answer::error(409, "busy"); };
+    if desk.is_undecided(id) || !book_left(door) || !desk.can_settle() {
+        return later();
+    }
+
+    let brought = match brought(door, payment_of(&asked.request, at)) {
+        Ok(it) => it,
+        Err(answer) => return answer,
+    };
+    if let Err(answer) = brought.stays(door) {
+        return answer;
+    }
+    // One from before hosts had an address has nobody to pay.
+    let (Some(offer), Some(wanted)) = (facts.offer, Hour::of(id, index)) else { return Answer::error(502, "host_unreachable"); };
+    sell(door, asked, brought, Sale { route: Route::Tick(path_of(asked.request.target.as_str())), id: id.to_string(), wanted, offer, fee: facts.fee, wish: None, opening: None })
+}
+
+/// The payment that a request brings, if any, which no other request can bring meanwhile.
+#[derive(Drop)]
+pub struct Brought<'a> {
+    /// Without one that is by the name of the header: what came by the old name, which is taken like one until the renter is told what to pay.
+    paying: Result<Paying, Option<Paying>>,
+    held: Option<Payment<'a>>,
+}
+
+/// `admitPayment` of the other door.
+#[unconfined]
+pub fn brought(door: &Door, given: Result<Paying, PayRefusal>) -> Result<Brought<'_>, Answer> {
+    let paying = match given {
+        Ok(it) => Ok(it),
+        Err(PayRefusal::Bad) => return Err(Answer::error(400, "bad_payment")),
+        Err(PayRefusal::Window) => return Err(Answer::error(400, "authorization_window")),
+        Err(PayRefusal::Missing) => Err(None),
+        Err(PayRefusal::OldName(it)) => Err(Some(it)),
+    };
+    let mut held = None;
+    if let Ok(Paying::Exact(it)) | Err(Some(Paying::Exact(it))) = &paying {
+        held = Some(door.desk.used.hold(&door.books.ledger, it.key()).ok_or(Answer::error(409, "payment_reused"))?);
+    }
+    Ok(Brought { paying, held })
+}
+
+impl Brought<'_> {
+    pub fn payer(&self) -> Option<String> {
+        match &self.paying {
+            Ok(Paying::Exact(it)) | Err(Some(Paying::Exact(it))) => Some(address_text(&it.from)),
+            Ok(Paying::Channel(it)) | Err(Some(Paying::Channel(it))) => Some(address_text(&it.channel.payer)),
+            Err(None) => None,
+        }
+    }
+
+    /// Refuses one by a channel whose money is asked back.
+    #[unconfined]
+    pub fn stays(&self, door: &Door) -> Result<(), Answer> {
+        match &self.paying {
+            Ok(Paying::Channel(it)) | Err(Some(Paying::Channel(it))) => stays(door, it),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[unconfined]
+fn stays(door: &Door, it: &ByChannel) -> Result<(), Answer> {
+    match vouchers::is_withdrawing(&door.desk.place, it) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(Answer::error(409, "channel_withdrawing")),
+        Err(()) => Err(internal()),
+    }
+}
+
+/// An hour that is for sale.
+#[derive(Drop)]
+pub struct Sale<'a> {
+    pub route: Route<'a>,
+    /// Of its lease. Nothing for a rent, whose lease is opened once its payment is good.
+    pub id: String,
+    pub wanted: Hour,
+    pub offer: Offer,
+    pub fee: u64,
+    /// What a rent opens.
+    pub wish: Option<Wish>,
+    /// The place of a rent, until its hour begins.
+    pub opening: Option<Opening<'a>>,
+}
+
+/// Says what the hour costs, or sells it for the payment. All that is refused before that was looked at.
+#[unconfined]
+pub fn sell(door: &Door, asked: &Asked, brought: Brought<'_>, sale: Sale<'_>) -> Answer {
+    let (desk, at) = (&door.desk, asked.now);
+    let Brought { paying, held } = brought;
+    let Sale { route, id, wanted, offer, fee, wish, opening } = sale;
+    let price = offer.tick_price.micro();
+    let Some((pay_to, claim_address)) = door.keys.addresses() else { return later(); };
+    let (Some(claims), Some(paid_to)) = (parse_address(claim_address.to_ascii_lowercase().as_str()), parse_address(pay_to.to_ascii_lowercase().as_str())) else { return internal(); };
+    let payee = Payee { pay_to: pay_to.as_str(), claim: claims, has_batch: desk.has_batch() };
+    let Some(offered) = offered(&door.texts, route, payee, price.saturating_add(fee), url_of(door, asked).as_str()) else { return internal(); };
+    let paying = match paying {
+        Ok(it) => it,
+        Err(_) => return offered.answer("Payment required"),
+    };
+    let (from, before) = match &paying {
+        Paying::Exact(it) => (it.from, Some(it.window.before)),
+        Paying::Channel(it) => (it.channel.payer, it.window.map(|it| it.before)),
+    };
+    let deadline = before.unwrap_or((at / 1000).saturating_add(VOUCHER_S)).saturating_sub(MARGIN_S).saturating_mul(1000);
+    let deal = Deal { id, index: wanted.index, host_id: offer.host_id.clone(), price, payer: address_text(&from), asked: 0, settling: 0 };
+    let mut run = Run { door, deal, offer, offered: &offered, paying: &paying, pay_to: paid_to, deadline, at, turn: None, until: 0, held, chosen: None, reservation: None, through: None, answer: None, tx: None, kind: LossKind::SettleFailedTransient, so_far: SoFar::new(wanted), wish, opening, opened: None, claim: None };
+    let answer = run.all();
+    run.leave();
+    if let Some(it) = run.reservation.take() {
+        vouchers::free(&desk.place, it);
+    }
+    match &run.opened {
+        // A 402 has no lease in the other door either.
+        Some(it) if answer.status != 200 && answer.status != 402 => named(answer, it.id.as_str()),
+        _ => answer,
+    }
+}
+
+/// The same error, with the lease that is there all the same.
+fn named(answer: Answer, id: &str) -> Answer {
+    let Ok(Json::Obj(mut out)) = json::read(answer.body.as_slice()) else { return answer; };
+    add(&mut out, "leaseId", name(id));
+    Answer::json(answer.status, &Json::Obj(out))
+}
+
+/// Why a lease that its host calls over gets no hour.
+fn over(lease: &Json) -> Option<&'static str> {
+    if is_word(lease, "state", "done") {
+        Some("lease_done")
+    } else if is_word(lease, "state", "closed") {
+        Some("not_running")
+    } else {
+        None
+    }
+}
+
+/// The address of the request as Express puts it together: `X-Forwarded-Proto` counts if the first hop is trusted.
+fn url_of(door: &Door, asked: &Asked) -> String {
+    let mut out = String::new();
+    let said = if door.config.trust.is_some() { asked.header("x-forwarded-proto").filter(|it| it.len() > 0) } else { None };
+    out.push_str(said.unwrap_or("http").split(',').next().unwrap_or("").trim());
+    out.push_str("://");
+    out.push_str(asked.header("host").unwrap_or("undefined"));
+    out.push_str(asked.request.target.as_str());
+    out
+}
+
+// ---- One hour, step by step
+
+#[derive(Drop)]
+struct Run<'a> {
+    door: &'a Door,
+    deal: Deal,
+    offer: Offer,
+    offered: &'a Offered,
+    paying: &'a Paying,
+    /// The door's address.
+    pay_to: Address,
+    /// In milliseconds. After it nothing is sent to the host.
+    deadline: u64,
+    /// When the clock was last read.
+    at: u64,
+    turn: Option<Turn<'a>>,
+    /// When the key program is through with the hour for certain.
+    until: u64,
+    held: Option<Payment<'a>>,
+    chosen: Option<Chosen>,
+    reservation: Option<Reservation>,
+    /// The paid time that the host's yes gives: what the ledger gets.
+    through: Option<u64>,
+    /// What the renter gets if nothing goes wrong from here on.
+    answer: Option<Answer>,
+    /// The transaction of the renter's payment.
+    tx: Option<String>,
+    /// What a loss is called.
+    kind: LossKind,
+    so_far: SoFar,
+    wish: Option<Wish>,
+    /// The place of a rent, until its turn has come.
+    opening: Option<Opening<'a>>,
+    /// The lease of a rent, once it waits for this hour.
+    opened: Option<Opened>,
+    /// Its place among those that have an hour under way. A tick has its own before this.
+    claim: Option<Claim<'a>>,
+}
+
+/// What a host last did with a tick.
+#[derive(Drop, Clone)]
+enum Heard {
+    /// It was not asked by this request. The key program kept how an earlier one ended.
+    Before,
+    /// Nothing went out to it. `is_allowed`: not since its name has no address that may be called.
+    Nothing { is_allowed: bool, fault: Fault },
+    /// `is_long`: it had the longer time that a call with a deposit gets.
+    NoAnswer { is_late: bool, is_long: bool },
+    Said { status: u16, word: String },
+}
+
+/// What came of the calls of one hour.
+#[derive(Drop)]
+struct Talk {
+    heard: Heard,
+    /// The host's good yes to this hour, if the key program could not be told of it: the intervals, and until when they are paid.
+    yes: Option<(u64, u64)>,
+    /// When the key program was last asked something. One that hangs has used up the time for asking again.
+    last: Option<u64>,
+}
+
+/// Why nobody can say how a tick ended.
+#[derive(Clone, Copy)]
+enum Stuck {
+    /// Nothing was paid.
+    NotPaid(&'static str),
+    /// It may have been.
+    Unclear,
+}
+
+impl Run<'_> {
+    /// Does what `hour::next` says until there is nothing more. A step that ends the hour gives the answer as its error.
+    #[unconfined]
+    fn all(&mut self) -> Answer {
+        loop {
+            let done = match hour::next(&self.so_far) {
+                Step::Verify => self.verify(),
+                Step::AskHost => self.ask_host(),
+                Step::PayHost => self.pay_host(),
+                Step::BookHost => self.book_host(),
+                Step::Settle => self.settle(),
+                Step::BookHour | Step::BookLoss => {
+                    conclude(self.door, &self.so_far, self.deal.clone(), self.tx.take(), self.kind);
+                    self.so_far.is_over = true;
+                    Ok(())
+                }
+                Step::Refuse => return self.answer.take().unwrap_or_else(|| internal()),
+            };
+            if let Err(answer) = done {
+                return answer;
+            }
+        }
+    }
+
+    /// The time, or when it was last known: what moved money is booked in any case.
+    #[unconfined]
+    fn time(&mut self) -> u64 {
+        if let Some(at) = now() {
+            self.at = at;
+        }
+        self.at
+    }
+
+    /// Ends what this request still has under way, however it ended itself. No step leaves anything today.
+    #[unconfined]
+    fn leave(&self) {
+        let (desk, id) = (&self.door.desk, self.deal.id.as_str());
+        if !matches!(desk.hands.lock().money.get(id), Some(Money { is: State::UnderWay, .. })) {
+            return;
+        }
+        if self.deal.settling == 0 && self.deal.asked > 0 {
+            desk.leave_unclear(Unclear { deal: self.deal.clone(), until: self.until, heard: Heard::Before });
+        } else {
+            desk.set(id, self.deal.price, State::Left);
+        }
+        tell("a request ended with an hour under way. Its lease answers retry_later");
+    }
+
+    #[unconfined]
+    fn verify(&mut self) -> Result<(), Answer> {
+        let door = self.door;
+        match self.paying {
+            Paying::Exact(it) => {
+                if let Some(error) = self.offered.refuses_exact(it) {
+                    return Err(self.offered.answer(error));
+                }
+                match verify_exact(&door.out, &door.keys, &self.offered.exact, it) {
+                    Ok(who) => self.chosen = Some(who),
+                    Err(PayBad::No(reason)) => return Err(self.offered.answer(reason.as_str())),
+                    // Without the key program there is no pass for Coinbase. That is no fault of the payment.
+                    Err(PayBad::NotSent(why)) => {
+                        told("a payment can't be verified: ", why);
+                        return Err(later());
+                    }
+                    Err(PayBad::Failed(why)) => {
+                        told("a payment can't be verified: ", why);
+                        return Err(self.offered.answer("facilitator_unavailable"));
+                    }
+                }
+            }
+            Paying::Channel(it) => {
+                if let Some(error) = self.offered.refuses_channel(it) {
+                    return Err(self.offered.answer(error));
+                }
+                let Some(terms) = &self.offered.channel else { return Err(internal()); };
+                match vouchers::hold(&door.out, &door.desk.place, terms, it) {
+                    Ok(it) => self.reservation = Some(it),
+                    Err(NotHeld::No(reason, record)) => return Err(self.offered.answer_with(reason.as_str(), record.and_then(|it| vouchers::states(&it)))),
+                    Err(NotHeld::NotAsked) => return Err(later()),
+                    Err(NotHeld::NoAnswer) => return Err(self.offered.answer("facilitator_unavailable")),
+                    Err(NotHeld::Broken) => return Err(internal()),
+                }
+            }
+        }
+        if self.wish.is_some() && let Err(answer) = self.welcome().and_then(|()| self.open()) {
+            // As at the other door it is used, unless the fault is this door's own.
+            self.keep()?;
+            return Err(answer);
+        }
+        // Before the payment is noted as used: one that is sent away may be sent again. A rent has its lease by now. To open one takes its host a while, and the hours of others don't wait for that.
+        self.turn = Some(door.desk.turn(self.deal.host_id.as_str(), self.deadline, self.opening.is_some()).ok_or(later())?);
+        self.opening = None;
+        // The one before it may have found out that a file can't be written.
+        if !book_left(door) || !door.desk.can_settle() {
+            return Err(later());
+        }
+        // From now on it is used, whatever happens next.
+        self.keep()?;
+        self.welcome()?;
+        self.so_far.is_good = true;
+        Ok(())
+    }
+
+    #[unconfined]
+    fn keep(&self) -> Result<(), Answer> {
+        if let Some(held) = &self.held && held.keep(&self.door.books.ledger).is_err() {
+            tell("a payment can't be noted as used, so nothing is done for it");
+            return Err(later());
+        }
+        Ok(())
+    }
+
+    /// What is refused although the payment is good.
+    #[unconfined]
+    fn welcome(&self) -> Result<(), Answer> {
+        let door = self.door;
+        let payer = self.deal.payer.as_str();
+        let at = now().ok_or(later())?;
+        // The fund and the biller are never turned away. Their losses are booked.
+        if !is(&door.config.fund_address, payer) && !is(&door.config.allow_address, payer) && door.books.ledger.with(|books| books.is_blocked(payer, at)) {
+            return Err(Answer::error(403, "payer_blocked"));
+        }
+        match self.paying {
+            Paying::Channel(it) => stays(door, it),
+            Paying::Exact(_) => Ok(()),
+        }
+    }
+
+    /// Opens the lease of a rent. From then on this is an hour as any other, its first, but for one thing: the host has just said how the lease stands, and is not asked again.
+    #[unconfined]
+    fn open(&mut self) -> Result<(), Answer> {
+        let door = self.door;
+        let Some(wish) = &self.wish else { return Err(internal()); };
+        let opened = match rent::begin(door, &self.offer, wish, Caller::Paid) {
+            Ok(it) => it,
+            Err(NotOpened::Said(answer)) => return Err(answer),
+            Err(NotOpened::Null) => return Err(internal()),
+            Err(NotOpened::NotNow) => {
+                // It is not noted, and this gives it back.
+                self.held = None;
+                return Err(later());
+            }
+        };
+        if let Some(answer) = opened.is_over() {
+            return Err(answer);
+        }
+        let id = opened.id.clone();
+        self.opened = Some(opened);
+        // Somebody whom its host told of it may be faster.
+        self.claim = Some(door.desk.claim(id.as_str()).ok_or(Answer::error(409, "busy"))?);
+        self.so_far = SoFar::new(Hour::of(id.as_str(), 0).ok_or(internal())?);
+        self.so_far.host = HostIs::Open;
+        self.deal.id = id;
+        Ok(())
+    }
+
+    /// One fresh read just before paying, so that a lease which has just ended is not paid an hour.
+    #[unconfined]
+    fn ask_host(&mut self) -> Result<(), Answer> {
+        let door = self.door;
+        let at = now().ok_or(later())?;
+        if self.deadline.saturating_sub(at) < LEAST_MS {
+            return Err(later());
+        }
+        let id = self.deal.id.as_str();
+        let way = Way { out: &door.out, keys: &door.keys, who: Caller::Paid, offer: &self.offer };
+        let lease = match host_api::status(way, id, || Ok(())) {
+            Ok(Read::Lease(Some(it))) => it,
+            Ok(_) => {
+                host_failed(door, &self.deal);
+                return Err(Answer::error(502, "host_unreachable"));
+            }
+            Err(Bad::NotAsked { .. }) => return Err(later()),
+            Err(Bad::NoAddress { .. }) => return Err(Answer::error(502, "host_unreachable")),
+            Err(why) => {
+                host_failed(door, &self.deal);
+                return Err(match why {
+                    Bad::Timeout => Answer::error(502, "host_timeout"),
+                    Bad::Refused { word, .. } => Answer::error(502, word.as_str()),
+                    _ => Answer::error(502, "host_unreachable"),
+                });
+            }
+        };
+        let ends = over(&lease);
+        if seen(door, id, Some(lease)).is_err() {
+            return Err(later());
+        }
+        if let Some(word) = ends {
+            return Err(Answer::error(409, word));
+        }
+        self.so_far.host = HostIs::Open;
+        Ok(())
+    }
+
+    #[unconfined]
+    fn pay_host(&mut self) -> Result<(), Answer> {
+        let (door, desk) = (self.door, &self.door.desk);
+        let at = now().ok_or(later())?;
+        let id = self.deal.id.clone();
+        let id = id.as_str();
+        // The calls before took their time, so the lease is read again. No other tick of it has gone on meanwhile.
+        if door.books.ledger.with(|books| books.lease(id).is_none_or(|it| it.is_stopped || it.next_index != self.deal.index)) {
+            return Err(later());
+        }
+        let earlier = desk.reserve(door, id, self.deal.price, at).map_err(|word| Answer::error(503, word))?;
+        let begin_by = at.saturating_add(BEGIN_MS);
+        let until = begin_by.saturating_add(ENDS_MS);
+        self.until = match &earlier {
+            Some(it) if it.until > until => it.until,
+            _ => until,
+        };
+        self.deal.asked = match &earlier {
+            Some(it) => it.deal.asked,
+            None => match desk.asked.begin(at, id, self.deal.index, self.deal.price, || paid_before(door, id)) {
+                Ok(it) => it,
+                Err(_) => {
+                    desk.release(id);
+                    tell("asked.jsonl can't be written, so no host is paid");
+                    return Err(later());
+                }
+            },
+        };
+        let hour = Asking { door, url: self.offer.url.as_str(), host_id: self.deal.host_id.as_str(), id, index: self.deal.index, price: self.deal.price, deadline: Some(self.deadline), begin_by };
+        let (given, talk) = hour.ask_keys(earlier.is_some());
+        let has_end = matches!(&given, Ok(Done { end: End::Paid { is_duplicate: false, .. }, .. }));
+        if let Some((intervals, through)) = talk.yes && !has_end {
+            // The host counted this hour, and said so here. What the key program makes of its voucher is in its own books.
+            tell("a host said yes to an hour, and the key program ended before it was told. The hour is booked by the host's word");
+            let at = self.time();
+            self.answer = Some(self.yes(intervals, through, at));
+            self.so_far.host = HostIs::Paid;
+            return Ok(());
+        }
+        // What an earlier try heard of the host stands, if this one did not get through to it.
+        let heard = match (talk.heard, earlier) {
+            (Heard::Before | Heard::Nothing { .. }, Some(Unclear { heard, .. })) if matches!(heard, Heard::NoAnswer { .. } | Heard::Said { .. }) => heard,
+            (heard, _) => heard,
+        };
+        let done = match given {
+            Ok(it) => it,
+            Err(Stuck::NotPaid(why)) => {
+                desk.asked.end(self.deal.asked, "not_paid", None);
+                desk.release(id);
+                told("a host was not paid: the key program: ", why);
+                return Err(later());
+            }
+            Err(Stuck::Unclear) => {
+                desk.leave_unclear(Unclear { deal: self.deal.clone(), until: self.until, heard });
+                tell("the key program does not say whether a host was paid. The hour is asked for again with the renter's next try, or looked for in key-answers.json");
+                return Err(later());
+            }
+        };
+        match done.end {
+            End::Paid { paid_intervals, paid_through, is_duplicate: false } => {
+                self.answer = Some(self.yes(paid_intervals, paid_through, now().unwrap_or(at)));
+                self.so_far.host = HostIs::Paid;
+                Ok(())
+            }
+            End::Paid { .. } => {
+                Err(counted_before(door, &self.deal, done.cost))
+            }
+            End::Refused(why) => Err(refused(door, &self.deal, why, &done, &heard)),
+        }
+    }
+
+    /// What the renter gets for the host's yes, if their payment settles.
+    #[unconfined]
+    fn yes(&mut self, intervals: u64, said: u64, at: u64) -> Answer {
+        let through = through_of(self.door, self.deal.id.as_str(), said, at);
+        self.through = Some(through);
+        let mut out: Members = Vec::new();
+        add(&mut out, "paidIntervals", number(intervals).unwrap_or(Json::Null));
+        // The other door writes it where the host had it, or at the end.
+        if said > 0 {
+            add(&mut out, "paidThrough", as_number(through));
+        }
+        add(&mut out, "duplicate", Json::Bool(false));
+        if said == 0 {
+            add(&mut out, "paidThrough", as_number(through));
+        }
+        if let Some(it) = &self.opened {
+            out = it.rented(self.door, &self.offer, out);
+        }
+        Answer::json(200, &Json::Obj(out))
+    }
+
+    #[unconfined]
+    fn book_host(&mut self) -> Result<(), Answer> {
+        let at = self.time();
+        match book(self.door, Entry { deal: self.deal.clone(), at, what: What::HostYes { through: self.through, own: 0 } }) {
+            Written::Yes(Some(index)) => {
+                self.so_far.booked = Hour::of(self.deal.id.as_str(), index);
+                Ok(())
+            }
+            _ => Err(later()),
+        }
+    }
+
+    #[unconfined]
+    fn settle(&mut self) -> Result<(), Answer> {
+        let (door, desk) = (self.door, &self.door.desk);
+        let at = self.time();
+        let can_be = match self.paying {
+            Paying::Exact(_) => self.chosen.is_some(),
+            Paying::Channel(_) => self.offered.channel.is_some() && self.reservation.is_some(),
+        };
+        if !can_be {
+            let _ = book(door, Entry { deal: self.deal.clone(), at, what: What::Own });
+            return Err(internal());
+        }
+        let id = self.deal.id.as_str();
+        let begun = desk.settling.begin(at, id, self.deal.index, self.deal.price, || self.line(paid_before(door, id)));
+        match begun {
+            Ok(it) => self.deal.settling = it,
+            Err(_) => {
+                desk.is_stuck.store(true, Ordering::SeqCst);
+                tell("settling.jsonl can't be written, so a renter's payment is not settled. No host is paid before it can be");
+                let _ = book(door, Entry { deal: self.deal.clone(), at, what: What::Own });
+                return Err(later());
+            }
+        }
+        // Only now does the next hour at this host begin: it would be paid by nobody if this one could not be written down.
+        self.turn = None;
+        // Only now, so that a door which ends in between leaves one line open at the least.
+        desk.asked.end(self.deal.asked, "booked", Some(self.deal.price));
+        match self.paying {
+            Paying::Exact(it) => self.settle_exact(it),
+            Paying::Channel(it) => {
+                let (Some(terms), Some(reservation)) = (&self.offered.channel, &self.reservation) else { return Err(internal()); };
+                match vouchers::charge(&door.out, &desk.place, reservation, terms, it) {
+                    Ok(receipt) => {
+                        self.reservation = None;
+                        self.went(receipt);
+                    }
+                    Err(NotCharged::Deposit(why)) => self.failed(&why, address_text(&it.channel.payer).as_str()),
+                    Err(NotCharged::Record) => self.failed(&PayBad::Failed("its record"), ""),
+                }
+                Ok(())
+            }
+        }
+    }
+
+    #[unconfined]
+    fn settle_exact(&mut self, it: &Exact) -> Result<(), Answer> {
+        let door = self.door;
+        let Some(chosen) = self.chosen else { return Err(internal()); };
+        // It may be sent as long as it can be settled, and is not held for longer than a voucher lasts.
+        let ends = it.window.before.saturating_mul(1000);
+        let most = now().unwrap_or(0).saturating_add(VOUCHER_S * 1000);
+        let ends = if ends < most { ends } else { most };
+        let given = loop {
+            match settle_exact(&door.out, &door.keys, chosen, &self.offered.exact, it) {
+                Err(PayBad::NotSent(_)) if now().is_some_and(|at| at.saturating_add(SETTLE_EVERY_MS) < ends) => pause(SETTLE_EVERY_MS),
+                given => break given,
+            }
+        };
+        // As the client wrote it.
+        let payer = get(&it.whole, "payload").and_then(|it| get(it, "authorization")).and_then(|it| text(it, "from")).unwrap_or("");
+        let why = match given {
+            Ok(paid) => {
+                let mut out: Members = Vec::new();
+                add(&mut out, "success", Json::Bool(true));
+                add(&mut out, "payer", name(payer));
+                add(&mut out, "transaction", name(paid.transaction.as_str()));
+                add(&mut out, "network", name(NETWORK));
+                self.went(Json::Obj(out));
+                if paid.transaction.strip_prefix("0x").is_some_and(|it| is_hex(it.to_ascii_lowercase().as_str(), 64)) {
+                    self.tx = Some(paid.transaction);
+                }
+                return Ok(());
+            }
+            Err(why) => why,
+        };
+        self.failed(&why, payer);
+        if matches!(why, PayBad::NotSent(_)) || is_payer_fault(&why) {
+            return Ok(());
+        }
+        // It may have gone through all the same. The renter has their answer, and the lease waits.
+        let at = self.time();
+        let what = what_of(&self.deal);
+        let mut line = "charter-door: looking for a payment whose settlement failed: ".to_string();
+        line.push_str(what.as_str());
+        say(line.as_str());
+        self.so_far.settled = Settled::NotYet;
+        let late = Late {
+            so_far: self.so_far, deal: self.deal.clone(), pay_to: self.pay_to, from: it.from, nonce: it.nonce, value: it.value, before: it.window.before, next: at, ends: at.saturating_add(LOOK_FOR_MS), why: None, back: LOOK_BACK, is_left: false, what,
+        };
+        {
+            let mut hands = door.desk.hands.lock();
+            let _ = hands.money.insert(self.deal.id.clone(), Money { amount: self.deal.price, is: State::Late });
+            hands.late.push(late);
+        }
+        Err(self.answer.take().unwrap_or_else(|| internal()))
+    }
+
+    /// What settling.jsonl has of the payment.
+    fn line(&self, mut out: Members) -> Members {
+        add(&mut out, "payer", name(self.deal.payer.as_str()));
+        match self.paying {
+            Paying::Exact(it) => {
+                add(&mut out, "scheme", name("exact"));
+                add(&mut out, "payTo", Json::Str(address_text(&self.pay_to)));
+                add(&mut out, "from", Json::Str(address_text(&it.from)));
+                add(&mut out, "nonce", Json::Str(write_id(&it.nonce)));
+                add(&mut out, "value", Json::Str(it.value.to_string()));
+                add(&mut out, "validBefore", number(it.window.before).unwrap_or(Json::Null));
+            }
+            Paying::Channel(it) => {
+                add(&mut out, "scheme", name(SCHEME));
+                add(&mut out, "channelId", Json::Str(write_id(&it.named)));
+                add(&mut out, "signed", Json::Str(it.signed.to_string()));
+            }
+        }
+        out
+    }
+
+    fn went(&mut self, receipt: Json) {
+        self.so_far.settled = Settled::Went;
+        if let Some(answer) = &mut self.answer {
+            answer.headers.push(("PAYMENT-RESPONSE".to_string(), packed(&receipt)));
+            answer.headers.push(("Cache-Control".to_string(), "private".to_string()));
+        }
+    }
+
+    /// The renter's payment did not settle. The 402 has the tag of the answer in whose place it stands, as the library leaves it.
+    fn failed(&mut self, why: &PayBad, payer: &str) {
+        self.so_far.settled = Settled::Failed;
+        if is_payer_fault(why) {
+            self.kind = LossKind::SettleFailed;
+        }
+        let mut out: Members = Vec::new();
+        add(&mut out, "success", Json::Bool(false));
+        match why {
+            PayBad::No(reason) => {
+                add(&mut out, "errorReason", name(reason.as_str()));
+                add(&mut out, "payer", name(payer));
+                add(&mut out, "transaction", name(""));
+                add(&mut out, "network", name(NETWORK));
+            }
+            PayBad::NotSent(_) | PayBad::Failed(_) => {
+                add(&mut out, "errorReason", name("settlement_unclear"));
+                add(&mut out, "errorMessage", name("settlement_unclear"));
+                add(&mut out, "network", name(NETWORK));
+                add(&mut out, "transaction", name(""));
+            }
+        }
+        let etag = self.answer.as_ref().map(|it| tag(it.body.as_slice()));
+        let mut answer = Answer::json(402, &Json::Obj(Vec::new()));
+        answer.headers.push(("PAYMENT-RESPONSE".to_string(), packed(&Json::Obj(out))));
+        answer.headers.push(("Cache-Control".to_string(), "no-store".to_string()));
+        if let Some(etag) = etag {
+            answer.headers.push(("ETag".to_string(), etag));
+        }
+        self.answer = Some(answer);
+    }
+}
+
+/// One hour that a host is to be paid, of a lease or of a probe.
+#[derive(Clone, Copy)]
+struct Asking<'a> {
+    door: &'a Door,
+    /// The host's.
+    url: &'a str,
+    host_id: &'a str,
+    /// The lease.
+    id: &'a str,
+    index: u64,
+    price: u64,
+    /// After which nothing more is sent to the host. None: whenever its turn has come.
+    deadline: Option<u64>,
+    begin_by: u64,
+}
+
+impl Asking<'_> {
+    /// Asks the key program for the hour, and sends the host what it gives, until it says how that ended.
+    ///
+    /// **Once it may have paid, only a `Done` ends this.** Until then the very same hour is asked for again, with pauses.
+    #[unconfined]
+    fn ask_keys(&self, mut is_unclear: bool) -> (Result<Done, Stuck>, Talk) {
+        let door = self.door;
+        let tick = Tick { host_id: self.host_id, lease_id: self.id, index: self.index, price: self.price, deadline: self.deadline, begin_by: Some(self.begin_by) };
+        let mut talk = Talk { heard: Heard::Before, yes: None, last: now() };
+        let mut until: Option<u64> = None;
+        let mut given = door.keys.tick(tick);
+        loop {
+            let why = match given {
+                Ok(Next::Done(done)) => return (Ok(done), talk),
+                Ok(Next::Send(it)) => {
+                    // A voucher may be in it.
+                    is_unclear = true;
+                    given = self.send(&it, &mut talk);
+                    if given.is_err() {
+                        // To tell it took its own time. Asking again has as much once more.
+                        talk.last = now();
+                        until = None;
+                    }
+                    continue;
+                }
+                Err(KeysBad::NotSent) => "it is away",
+                Err(KeysBad::Unknown) => {
+                    is_unclear = true;
+                    "no answer"
+                }
+                // This hour, or too many others.
+                Err(KeysBad::Refused(Word::Busy)) => "busy",
+                Err(KeysBad::Refused(word)) if !is_unclear => return (Err(Stuck::NotPaid(word_name(word))), talk),
+                Err(KeysBad::Refused(word)) => word_name(word),
+            };
+            let stuck = if is_unclear { Stuck::Unclear } else { Stuck::NotPaid(why) };
+            if matches!(given, Err(KeysBad::NotSent)) && !is_unclear {
+                return (Err(stuck), talk);
+            }
+            let Some(at) = now() else { return (Err(stuck), talk); };
+            let ends = until.unwrap_or(talk.last.unwrap_or(at).saturating_add(AGAIN_MS));
+            until = Some(ends);
+            if at >= ends || self.deadline.is_some_and(|it| at >= it) {
+                return (Err(stuck), talk);
+            }
+            pause(AGAIN_EVERY_MS);
+            talk.last = now();
+            given = door.keys.tick(tick);
+        }
+    }
+
+    /// Sends one call to the host, and reports what came back.
+    #[unconfined]
+    fn send(&self, it: &Send, talk: &mut Talk) -> Result<Next, KeysBad> {
+        let door = self.door;
+        let Some(url) = door.out.url(self.url) else {
+            talk.heard = Heard::Nothing { is_allowed: false, fault: Fault::Host };
+            return report(door, it, Said::Lost);
+        };
+        let mut headers: Vec<(&str, &str)> = Vec::new();
+        for (name, value) in &it.headers {
+            headers.push((name.as_str(), value.as_str()));
+        }
+        let began = now();
+        let given = ask(&door.out, Caller::Paid, &url, it.method.as_str(), it.path.as_str(), headers.as_slice(), it.body.as_bytes(), it.ms, ANSWER_BYTES);
+        talk.last = now();
+        let answer = match given {
+            Ok(it) => it,
+            Err(why) => {
+                talk.heard = match why {
+                    OutBad::NotAllowed { .. } => Heard::Nothing { is_allowed: false, fault: why.fault().unwrap_or(Fault::Door) },
+                    OutBad::NotSent { .. } => Heard::Nothing { is_allowed: true, fault: why.fault().unwrap_or(Fault::Door) },
+                    // The way out does not say why there is no answer, so the clock does.
+                    _ => Heard::NoAnswer { is_late: matches!((began, now()), (Some(began), Some(at)) if at.saturating_sub(began).saturating_add(500) >= it.ms), is_long: it.ms > HOST_MS },
+                };
+                return report(door, it, Said::Lost);
+            }
+        };
+        let (required, response) = (header(&answer, "payment-required"), header(&answer, "payment-response"));
+        talk.heard = Heard::Said { status: answer.status, word: word_of(answer.body.as_slice(), response) };
+        let given = report(door, it, Said::Answer { status: answer.status, required, response, body: answer.body.as_slice() });
+        if given.is_err() && answer.status == 402 {
+            // A voucher may be signed by now that this host never got.
+            talk.heard = Heard::Before;
+        }
+        if given.is_err() && answer.status >= 200 && answer.status < 300 && let Some(yes) = yes_of(answer.body.as_slice(), self.index) {
+            // It stays, whatever the host says to the same hour once more.
+            talk.yes = Some(yes);
+        }
+        given
+    }
+}
+
+// ---- The hour of a probe
+
+/// How the one hour of a probe ended, for the probe.
+pub enum Probed {
+    /// The host answered well, whatever it said. The other door does not look at that either.
+    Well,
+    /// The host's fault, in the word of `probeHost`.
+    Failed(&'static str),
+    /// The door's own money is not enough.
+    NoCapital,
+    /// Nobody knows yet whether a deposit went through.
+    DepositPending,
+    /// Its name was not found, or not in time, so it did not get the call. Whose fault that is `probe::judge` finds out.
+    Unnamed,
+    /// Nothing to hold against the host: a voucher that could not be checked, a key program that did not answer, or a way out that did not take the call.
+    Nothing(&'static str),
+}
+
+/// Pays the first hour of a lease that is in no ledger, as `api.tick` in src/door/probe.ts does. What it costs is in the key program's books and in no other. It takes no turn of this door (`Turn`): that of the key program is enough, which it waits for as long as a renter's hour may.
+#[unconfined]
+pub fn pay_probe(door: &Door, offer: &Offer, id: &str) -> Probed {
+    let Some(at) = now() else { return Probed::Nothing("the clock can't be read"); };
+    let hour = Asking { door, url: offer.url.as_str(), host_id: offer.host_id.as_str(), id, index: 0, price: offer.tick_price.micro(), deadline: None, begin_by: at.saturating_add(BEGIN_MS) };
+    let (given, talk) = hour.ask_keys(false);
+    let done = match given {
+        Ok(it) => it,
+        // The host's word for it is enough here.
+        Err(_) if talk.yes.is_some() => return Probed::Well,
+        // The key program does not pay this price: it pays no more than the offer in hosts.json has. That was this price when the probe opened: if it is not now, the host lowered it meanwhile. If it is, the two programs of the door are not set alike, and that is no host's fault.
+        Err(Stuck::NotPaid(why)) if why == word_name(Word::BadPrice) => {
+            let has = door.books.registry.with(|hosts| hosts.host(offer.host_id.as_str()).and_then(|it| it.offer.as_ref().map(|it| it.tick_price.micro())));
+            return if has == Some(offer.tick_price.micro()) { Probed::Nothing("the key program does not pay the price of the offer") } else { Probed::Failed("host_error") };
+        }
+        // The ledger got a lease with this id since the probe looked there.
+        Err(Stuck::NotPaid(why)) if why == word_name(Word::BadIndex) || why == word_name(Word::LeaseStopped) => return Probed::Failed("host_error"),
+        Err(_) => return Probed::Nothing("the key program did not say how the hour ended"),
+    };
+    let why = match done.end {
+        End::Paid { .. } => return Probed::Well,
+        End::Refused(why) => why,
+    };
+    match (why, &talk.heard) {
+        // Before anything was signed. Else it is the host's failure.
+        (Refused::CapitalCap, _) if done.cost == 0 => Probed::NoCapital,
+        (Refused::DepositPending, _) if done.cost == 0 => Probed::DepositPending,
+        (Refused::NotChecked, _) => Probed::Nothing("voucher not checked"),
+        (Refused::CutOff, _) => Probed::Nothing("the key program was stopped"),
+        (Refused::NoAnswer | Refused::DepositTimeout, Heard::Nothing { fault: Fault::Host, .. }) => Probed::Failed("unreachable"),
+        (Refused::NoAnswer | Refused::DepositTimeout, Heard::Nothing { fault: Fault::Name, .. }) => Probed::Unnamed,
+        (Refused::NoAnswer | Refused::DepositTimeout, Heard::Nothing { fault: Fault::Door, .. }) => Probed::Nothing("the way out did not take the call"),
+        (Refused::NoAnswer | Refused::DepositTimeout, Heard::Before) => Probed::Nothing("the key program did not hear what the host said"),
+        (Refused::NoAnswer | Refused::DepositTimeout, _) => Probed::Failed("unreachable"),
+        // It was paid, and what it said is no yes to an hour.
+        (Refused::HostError, Heard::Said { status, .. }) if *status >= 200 && *status < 300 => Probed::Well,
+        _ => Probed::Failed("host_error"),
+    }
+}
+
+/// What both files have of an hour beside its price: how many the renter had paid for before it.
+#[unconfined]
+fn paid_before(door: &Door, id: &str) -> Members {
+    let mut out: Members = Vec::new();
+    add(&mut out, "paidBefore", number(door.books.ledger.with(|books| books.lease(id).map_or(0, |it| it.ticks_paid_by_renter))).unwrap_or(Json::Null));
+    out
+}
+
+/// Books what an hour cost for which the host gave nothing.
+#[unconfined]
+fn lose(door: &Door, deal: &Deal, cost: u64, whose: Whose) {
+    let at = now().unwrap_or(0);
+    let _ = book(door, Entry { deal: deal.clone(), at, what: What::Lost { cost, whose } });
+}
+
+/// The host was not paid, or not for an hour: the `catch` of `payHostTick`.
+#[unconfined]
+fn refused(door: &Door, deal: &Deal, why: Refused, done: &Done, heard: &Heard) -> Answer {
+    let cost = done.cost;
+    let (status, word) = match why {
+        // Nothing was signed.
+        Refused::NotChecked if cost == 0 => (503, "retry_later"),
+        // The door's own money is not enough.
+        Refused::CapitalCap | Refused::DepositPending if cost == 0 => (503, "capacity"),
+        Refused::UnexpectedPayment | Refused::VoucherKept | Refused::SentUnchecked => (502, "unexpected_payment"),
+        Refused::AlreadyPaid => (502, "already_paid"),
+        Refused::DepositTimeout => (502, "host_timeout"),
+        _ => match heard {
+            // Its 402 could not be read.
+            Heard::Said { .. } if matches!(why, Refused::NoAnswer) => (502, "host_unreachable"),
+            Heard::Said { status, .. } if *status >= 200 && *status < 300 => (502, "bad_host_answer"),
+            Heard::Said { status, word } => (if *status == 409 && matches!(word.as_str(), "lease_done" | "not_running") { 409 } else { 502 }, word.as_str()),
+            Heard::NoAnswer { is_late: true, .. } => (502, "host_timeout"),
+            Heard::Before | Heard::Nothing { is_allowed: true, .. } if cost == 0 && matches!(why, Refused::NoAnswer) => (503, "retry_later"),
+            Heard::Before | Heard::Nothing { .. } | Heard::NoAnswer { is_late: false, .. } => (502, "host_unreachable"),
+        },
+    };
+    // If only the key program knows what became of it, and that is nothing, then the host may not have been asked.
+    let has_gone_out = !matches!((heard, why), (Heard::Nothing { .. }, _) | (Heard::Before, Refused::NoAnswer | Refused::CutOff));
+    // It answered, and the key program was killed before it was told. Whatever the host said, the price is only there since nobody knows what became of the voucher.
+    // `NoAnswer` is not that: a host can say no so late that the key program's time is over, and would have the door pay for it.
+    let is_cut_off = matches!((heard, why), (Heard::Said { .. }, Refused::CutOff));
+    // A wait for a deposit is one also if the key program was killed meanwhile.
+    let is_wait = matches!((why, heard), (Refused::DepositTimeout, _) | (Refused::CutOff, Heard::NoAnswer { is_late: true, is_long: true }));
+    let whose = match why {
+        _ if !has_gone_out || is_cut_off => Whose::Door,
+        _ if is_wait => Whose::Wait,
+        _ => Whose::Host,
+    };
+    // Not for a wait that is the door's own, nor for a lease that is over.
+    if status == 502 && has_gone_out && !is_cut_off && !is_wait {
+        host_failed(door, deal);
+    }
+    let may_have_paid = matches!(why, Refused::AlreadyPaid) || matches!((why, heard), (Refused::NoAnswer, Heard::NoAnswer { is_late: true, .. }));
+    if cost > 0 || may_have_paid {
+        lose(door, deal, cost, whose);
+    } else {
+        door.desk.asked.end(deal.asked, "not_paid", None);
+        door.desk.release(deal.id.as_str());
+    }
+    Answer::error(status, word)
+}
+
+/// The host counted this hour before: it was paid for nothing, and the renter is not charged.
+#[unconfined]
+fn counted_before(door: &Door, deal: &Deal, cost: u64) -> Answer {
+    lose(door, deal, cost, Whose::Host);
+    if cost > 0 {
+        host_failed(door, deal);
+    }
+    Answer::error(409, "duplicate")
+}
+
+/// The paid time that a host's yes gives, with this hour on record.
+#[unconfined]
+fn through_of(door: &Door, id: &str, said: u64, at: u64) -> u64 {
+    let last = door.statuses.last(id).and_then(|it| it.lease());
+    match door.books.ledger.with(|books| books.lease(id).and_then(|it| Record::of(it))) {
+        Some(it) => it.with_one_more().after(said, at, last.as_ref()),
+        None => said,
+    }
+}
+
+/// A host's yes to this very hour: `doneOf` of src/door/keys/calls.ts.
+fn yes_of(body: &[u8], index: u64) -> Option<(u64, u64)> {
+    let said = json::read(body).ok()?;
+    let intervals = get(&said, "paidIntervals").and_then(|it| safe(it))?;
+    if !matches!(get(&said, "duplicate"), Some(Json::Bool(false))) || intervals <= index {
+        return None;
+    }
+    Some((intervals, get(&said, "paidThrough").and_then(|it| safe(it)).unwrap_or(0)))
+}
+
+/// Tells the key program what became of a call. If its answer doesn't come it is told the same again: only the first word counts there, and any other gets the same answer. **What the host said is in no other place.**
+#[unconfined]
+fn report(door: &Door, it: &Send, said: Said) -> Result<Next, KeysBad> {
+    let began = now();
+    loop {
+        let given = door.keys.report(it.call.as_str(), said);
+        let is_over = !matches!((began, now()), (Some(began), Some(at)) if at < began.saturating_add(AGAIN_MS));
+        if is_over || !matches!(given, Err(KeysBad::NotSent | KeysBad::Unknown)) {
+            return given;
+        }
+        pause(AGAIN_EVERY_MS);
+    }
+}
+
+/// Books how the payment for an hour went, if `hour::next` says that this is what comes now.
+#[unconfined]
+fn conclude(door: &Door, so_far: &SoFar, deal: Deal, tx: Option<String>, kind: LossKind) {
+    let what = match hour::next(so_far) {
+        Step::BookHour => What::Hour { tx },
+        Step::BookLoss => What::Unsettled(kind),
+        _ => return,
+    };
+    let at = now().unwrap_or(0);
+    let _ = book(door, Entry { deal, at, what });
+}
+
+/// A payment, for the operator.
+fn what_of(deal: &Deal) -> String {
+    let mut what = deal.price.to_string();
+    what.push_str(" micro-USDC, lease ref ");
+    what.push_str(lease_ref(deal.id.as_str()).as_str());
+    what
+}
+
+/// `leaseRefOf` of src/door/receipts.ts.
+fn lease_ref(id: &str) -> String {
+    let mut out = "charter-lease:".to_string();
+    out.push_str(id);
+    hex(&sha256(out.as_bytes()))
+}
+
+fn packed(v: &Json) -> String {
+    let mut bytes: Vec<u8> = Vec::new();
+    json::write(v, &mut bytes);
+    base64::encode(bytes.as_slice())
+}
+
+fn header<'a>(answer: &'a Answer, wanted: &str) -> Option<&'a str> {
+    for (name, value) in &answer.headers {
+        if is_called(name.as_bytes(), wanted.as_bytes()) {
+            return Some(value.as_str());
+        }
+    }
+    None
+}
+
+#[unconfined]
+fn pause(ms: u64) {
+    let _ = thread::try_sleep(Duration::from_millis(ms));
+}
+
+#[unconfined]
+fn told(what: &str, why: &str) {
+    let mut line = what.to_string();
+    line.push_str(why);
+    tell(line.as_str());
+}
+
+// ---- Beside the requests
+
+/// Finds out how those hours ended of which the key program did not say it and that no renter's try took up meanwhile, whatever became of their leases. A timer calls it.
+///
+/// **It never has a tick paid**, since nobody is there to pay for it. It waits until each has ended for certain, so that a renter who tries again can still pay for theirs, and then reads what the key program kept. An hour that is there is booked, once: a yes
+/// as the door's own spending, since its renter was not charged. One that is not there cost nothing only if the key program says so itself (`Keys::ended`): it may be away, or not have been able to write.
+#[unconfined]
+pub fn look_for_unclear(door: &Door) {
+    let desk = &door.desk;
+    let Some(at) = now() else { return; };
+    let due: Vec<Deal> = desk.hands.lock().unclear.iter().filter(|it| it.until < at).map(|it| it.deal.clone()).collect();
+    if due.len() == 0 {
+        return;
+    }
+    let Ok(mut kept) = keys::kept(door.config.data_dir.as_str()) else {
+        if !desk.is_told.swap(true, Ordering::SeqCst) {
+            tell("key-answers.json can't be read, so the door does not know how some hours ended. Their leases answer retry_later");
+        }
+        return;
+    };
+    desk.is_told.store(false, Ordering::SeqCst);
+    let mut is_away = false;
+    for deal in due {
+        let id = deal.id.clone();
+        let id = id.as_str();
+        let done = match kept.iter().position(|it| it.lease_id.as_str() == id && it.index == deal.index && it.host_id == deal.host_id) {
+            Some(place) if place < kept.len() => Some(kept.swap_remove(place).done),
+            // The others wait too, or each would take as long.
+            _ if is_away => continue,
+            // Nothing is held while it is asked. A renter's try that takes the hour up meanwhile has a later end.
+            _ => match door.keys.ended(Tick { host_id: deal.host_id.as_str(), lease_id: id, index: deal.index, price: deal.price, deadline: None, begin_by: None }) {
+                Ok(it) => it,
+                Err(_) => {
+                    is_away = true;
+                    continue;
+                }
+            },
+        };
+        // A renter's try that has it finds out itself.
+        let Some(_claim) = desk.claim(id) else { continue; };
+        let taken = {
+            let mut hands = desk.hands.lock();
+            match hands.unclear.iter().find(|it| it.deal.id.as_str() == id && it.until < at).cloned() {
+                Some(it) => {
+                    hands.unclear.retain(|one| one.deal.id.as_str() != id);
+                    let _ = hands.money.insert(id.to_string(), Money { amount: it.deal.price, is: State::UnderWay });
+                    Some(it)
+                }
+                None => None,
+            }
+        };
+        let Some(Unclear { deal, heard, .. }) = taken else { continue; };
+        let Some(done) = done else {
+            desk.asked.end(deal.asked, "not_paid", None);
+            desk.release(id);
+            continue;
+        };
+        match done.end {
+            End::Paid { paid_through, is_duplicate: false, .. } => {
+                let what = What::HostYes { through: Some(through_of(door, id, paid_through, at)), own: deal.price };
+                let _ = book(door, Entry { deal, at, what });
+            }
+            End::Paid { .. } => {
+                let _ = counted_before(door, &deal, done.cost);
+            }
+            End::Refused(why) => {
+                let _ = refused(door, &deal, why, &done, &heard);
+            }
+        }
+    }
+}
+
+/// Looks on the chain for payments whose settlement ended in nothing that says how: one look at a time for the whole door, since a look may take 33 MiB. It does not end.
+#[unconfined]
+pub fn look_for_late(door: &Door) {
+    loop {
+        let Some(at) = now() else {
+            pause(TURN_MS);
+            continue;
+        };
+        let due = {
+            let mut hands = door.desk.hands.lock();
+            let mut first: Option<(usize, u64)> = None;
+            for (place, it) in hands.late.iter().enumerate() {
+                if it.next <= at && first.is_none_or(|(_, next)| it.next < next) {
+                    first = Some((place, it.next));
+                }
+            }
+            match first {
+                Some((place, _)) if place < hands.late.len() => Some(hands.late.remove(place)),
+                _ => None,
+            }
+        };
+        let Some(mut it) = due else {
+            pause(TURN_MS);
+            continue;
+        };
+        // Once its time is over it gets one more look, however long the others took.
+        let is_last = at >= it.ends;
+        let given = arrived(&door.out, &it.pay_to, &it.from, &it.nonce, it.value, it.back);
+        let mut tx = None;
+        let went = match given {
+            Ok(Arrival::Arrived(by)) => {
+                tx = Some(by);
+                true
+            }
+            Ok(Arrival::Gone) => false,
+            // Judged by when the read began: a slow one may have looked before the window was over.
+            Ok(Arrival::None) if at >= it.before.saturating_mul(1000).saturating_add(AFTER_WINDOW_MS) => false,
+            other => {
+                if let Err(why) = other {
+                    it.why = Some(why.0);
+                }
+                if is_last {
+                    let mut line = "payment undecided, booked as a loss: ".to_string();
+                    line.push_str(it.what.as_str());
+                    line.push_str(": ");
+                    line.push_str(it.why.unwrap_or("it did not come"));
+                    tell(line.as_str());
+                    conclude_late(door, it, false, None);
+                    continue;
+                }
+                it.next = now().unwrap_or(at).saturating_add(LOOK_EVERY_MS);
+                door.desk.hands.lock().late.push(it);
+                continue;
+            }
+        };
+        conclude_late(door, it, went, tx);
+    }
+}
+
+#[unconfined]
+fn conclude_late(door: &Door, mut it: Late, went: bool, tx: Option<String>) {
+    if it.is_left && !went {
+        let _ = book(door, Entry { deal: it.deal, at: now().unwrap_or(0), what: What::Own });
+        return;
+    }
+    it.so_far.settled = if went { Settled::Went } else { Settled::Failed };
+    conclude(door, &it.so_far, it.deal, tx, LossKind::SettleFailedTransient);
+}
+
+/// Books what `Desk::open` found to be the door's own, and how those payments by a channel ended that an earlier start of the door left: the record of the channel says it. That is done before the door listens, and a timer calls it for a record that can't be read, for 10 minutes. Then the hour is the door's own.
+#[unconfined]
+pub fn settle_left(door: &Door) {
+    let desk = &door.desk;
+    let _ = book_left(door);
+    let Some(at) = now() else { return; };
+    let mut left = desk.hands.lock().signed.len();
+    while left > 0 {
+        left = left.saturating_sub(1);
+        let one = {
+            let mut hands = desk.hands.lock();
+            if hands.signed.len() == 0 { None } else { Some(hands.signed.remove(0)) }
+        };
+        let Some(mut it) = one else { return; };
+        match vouchers::has_charged(&desk.place, &it.channel, it.total) {
+            Ok(true) => {
+                it.so_far.settled = Settled::Went;
+                conclude(door, &it.so_far, it.deal, None, LossKind::SettleFailedTransient);
+            }
+            Err(()) if at < it.ends => desk.hands.lock().signed.push(it),
+            _ => {
+                let _ = book(door, Entry { deal: it.deal, at, what: What::Own });
+            }
+        }
+    }
+}
+
+impl Desk {
+    /// Whether renters may pay by a channel. A tick that comes before PayAI has said it waits for that: 10 seconds at the most.
+    #[unconfined]
+    fn has_batch(&self) -> bool {
+        let mut left = SUPPORTED_MS / 10;
+        while self.batch.load(Ordering::SeqCst) == NOT_KNOWN && left > 0 {
+            pause(10);
+            left = left.saturating_sub(1);
+        }
+        self.batch.load(Ordering::SeqCst) == YES
+    }
+}
+
+/// Asks PayAI whether it takes `batch-settlement`: `facilitatorOffersBatch` of src/x402/seller.ts. What it says counts until the next start. **No answer says nothing**: the way out may come up after the door. So it is asked again after `again` until it has said something, and until then no tick is by a channel.
+#[unconfined]
+pub fn ask_supported(door: &Door, again: u64) {
+    let told = |words: &str| {
+        let mut line = door.config.facilitator_url.clone();
+        line.push_str(words);
+        tell(line.as_str());
+    };
+    let mut is_told = false;
+    loop {
+        match offers_batch(&door.out) {
+            Some(true) => {
+                door.desk.batch.store(YES, Ordering::SeqCst);
+                if is_told {
+                    told(" takes batch-settlement on eip155:8453 after all");
+                }
+                return;
+            }
+            Some(false) => {
+                door.desk.batch.store(NO, Ordering::SeqCst);
+                told(" does not list batch-settlement on eip155:8453; ticks are exact only until a restart");
+                return;
+            }
+            None => {
+                // So that no tick waits for it.
+                door.desk.batch.store(NO, Ordering::SeqCst);
+                if !is_told {
+                    is_told = true;
+                    told(" does not say whether it takes batch-settlement on eip155:8453. Ticks are exact only until it does, and it is asked again each minute");
+                }
+            }
+        }
+        pause(again);
+    }
+}
+
+/// None if it said nothing that answers the question.
+#[unconfined]
+fn offers_batch(out: &WayOut) -> Option<bool> {
+    let answer = service(out, Service::PayAi, "GET", "/supported", &[], &[], SUPPORTED_MS, SUPPORTED).ok()?;
+    let said = json::read(answer.body.as_slice()).ok()?;
+    let Some(Json::Arr(kinds)) = get(&said, "kinds") else { return None; };
+    if answer.status != 200 {
+        return None;
+    }
+    Some(kinds.iter().any(|it| text(it, "scheme") == Some(SCHEME) && text(it, "network") == Some(NETWORK)))
+}

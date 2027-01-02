@@ -1,0 +1,821 @@
+//! The door's end of the key program (`charter-door keys`, src/door/keys/): one function for each of its paths, over its Unix socket. The door holds no key. What it wants signed or paid it asks for here, by the ids of its own records, which the
+//! key program reads for itself.
+//!
+//! **What an error says is what a caller that moves money has to act on** (`KeysBad`). Nothing here asks anything twice.
+//!
+//! **Until the first booking of its events has succeeded, no question that pays, or signs for more than a read of a host, goes out**, but only `who`, `books` and how far its events are: it is `NotSent`. So this door never pays by records that lack what was left for it.
+//!
+//! Each answer has a limit of length and of time. It is read strictly: one with a member that is missing, wrong or not known is as good as none, and `Unknown`. No contract speaks of any of this: src/rattle-door/keys.test.ts tests it
+//! against the real key program.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::base::framed::{ERRORS, write_all};
+use crate::base::http::client::{CallBad, To, call};
+use crate::base::json::{self, Json};
+use crate::base::store;
+use crate::base::members::{Members, add, count, is_hex, name, number, string, take, whole_pairs};
+use crate::books::{Books, NotBooked};
+use crate::config::{digits, is_address, is_host_id};
+use crate::ledger::path_of;
+use crate::reqlog::now;
+
+/// For an answer that the key program has at hand.
+const SHORT_MS: u64 = 10000;
+/// For the first question of all, which the start waits for. The timer asks again.
+const START_MS: u64 = 2000;
+/// For a step of a tick. The payment code may ask the chain and charter-core before it says what to send, and again after the host's answer.
+const TICK_MS: u64 = 180000;
+/// For taking back what lies in the channels of these hosts: a few transactions one after another.
+const REAP_MS: u64 = 900000;
+
+/// In the data folder.
+const ANSWERS: &str = "key-answers.json";
+
+/// The most bytes of an answer: a short one, one with a signature or a payment in it, and the books of all hosts.
+const SHORT: usize = 4096;
+const SIGNED: usize = 65536;
+/// That of a tick, which has the header `MOST_PAYMENT` and little beside it.
+const TICK: usize = MOST_PAYMENT + 8192;
+const BOOKS: usize = 4194304;
+
+/// Why there is no answer to go by.
+#[derive(Clone, Copy)]
+pub enum KeysBad {
+    /// The question did not get there: the key program is away, or this door has not booked yet what was left for it. Nothing was done.
+    NotSent,
+    /// It may have got there, and what became of it is not known: no answer, a part of one, one that makes no sense, or `internal`.
+    ///
+    /// **It may have paid.** A tick is then asked again with the same host, lease and index, and never with another: the key program gives how it ended if that cost anything or paid, each time the same. It says `Busy` while the tick is under way.
+    Unknown,
+    /// It said no to this question, in one word, before it did anything for it. But `Busy` says that this tick is under way, or too many are, and `UnknownCall` that it does not know what became of the call: ask for the tick again.
+    ///
+    /// **It says nothing of an earlier question.** The records are looked at before what is under way, so after an `Unknown` a tick that may have been paid can get `FactsUnreadable`, `Stopping` or any other word. Only a `Done` settles it.
+    Refused(Word),
+}
+
+/// The words of src/door/keys/server.ts, and `facts.ts`.
+#[derive(Clone, Copy)]
+pub enum Word {
+    BadRequest,
+    TooLarge,
+    NotFound,
+    /// It can't read the door's records.
+    FactsUnreadable,
+    Stopping,
+    Busy,
+    UnknownCall,
+    UnknownHost,
+    UnknownLease,
+    BadPrice,
+    BadIndex,
+    LeaseStopped,
+    NotAsRecorded,
+    NoCoinbaseKey,
+}
+
+/// `internal` is not here: a tick whose end could not be kept says it too, and that may have paid.
+const WORDS: [(&str, Word); 14] = [
+    ("bad_request", Word::BadRequest), ("too_large", Word::TooLarge), ("not_found", Word::NotFound), ("facts_unreadable", Word::FactsUnreadable), ("stopping", Word::Stopping), ("busy", Word::Busy),
+    ("unknown_call", Word::UnknownCall), ("unknown_host", Word::UnknownHost), ("unknown_lease", Word::UnknownLease), ("bad_price", Word::BadPrice), ("bad_index", Word::BadIndex), ("lease_stopped", Word::LeaseStopped),
+    ("not_as_recorded", Word::NotAsRecorded), ("no_coinbase_key", Word::NoCoinbaseKey),
+];
+
+pub fn word_name(it: Word) -> &'static str {
+    match it {
+        Word::BadRequest => "bad_request",
+        Word::TooLarge => "too_large",
+        Word::NotFound => "not_found",
+        Word::FactsUnreadable => "facts_unreadable",
+        Word::Stopping => "stopping",
+        Word::Busy => "busy",
+        Word::UnknownCall => "unknown_call",
+        Word::UnknownHost => "unknown_host",
+        Word::UnknownLease => "unknown_lease",
+        Word::BadPrice => "bad_price",
+        Word::BadIndex => "bad_index",
+        Word::LeaseStopped => "lease_stopped",
+        Word::NotAsRecorded => "not_as_recorded",
+        Word::NoCoinbaseKey => "no_coinbase_key",
+    }
+}
+
+/// Who pays, and who may claim: two addresses.
+#[derive(Drop)]
+pub struct Who {
+    pub payer: String,
+    pub claim_authorizer: String,
+}
+
+/// What lies in the channels of a host, in micro-USDC. A host that is not in the answer has nothing there, never had a channel, and does not wait.
+#[derive(Drop)]
+pub struct HostBooks {
+    pub host_id: String,
+    pub deposited: u64,
+    pub charged: u64,
+    pub at_risk: u64,
+    /// Its deposit waits for room under the cap.
+    pub is_waiting: bool,
+}
+
+/// The tick that is to be paid. The key program refuses it if the door's records say otherwise.
+#[derive(Clone, Copy)]
+pub struct Tick<'a> {
+    pub host_id: &'a str,
+    pub lease_id: &'a str,
+    pub index: u64,
+    /// In micro-USDC.
+    pub price: u64,
+    /// Milliseconds since 1970, after which nothing more is to be sent to the host.
+    pub deadline: Option<u64>,
+    /// The same, for the turn at its host: one whose turn has not come by then ends as `NotChecked`, with nothing signed.
+    pub begin_by: Option<u64>,
+}
+
+/// What the door does next for a tick.
+#[derive(Drop)]
+pub enum Next {
+    /// To send this to the host, within so many milliseconds, and then `report` what came back.
+    Send(Send),
+    Done(Done),
+}
+
+#[derive(Drop)]
+pub struct Send {
+    /// The name of this call, for `report`.
+    pub call: String,
+    pub method: String,
+    pub path: String,
+    pub headers: Vec<(String, String)>,
+    pub body: String,
+    pub ms: u64,
+}
+
+/// How a tick ended.
+#[derive(Drop)]
+pub struct Done {
+    /// What the door books for it, in micro-USDC. It may have a cost and no result.
+    pub cost: u64,
+    pub end: End,
+    /// What the host answered, if it said no.
+    pub status: Option<u16>,
+}
+
+#[derive(Clone, Copy)]
+pub enum End {
+    Paid { paid_intervals: u64, paid_through: u64, is_duplicate: bool },
+    Refused(Refused),
+}
+
+/// The words of `Refused` in src/door/keys/calls.ts.
+#[derive(Clone, Copy)]
+pub enum Refused {
+    CapitalCap,
+    UnexpectedPayment,
+    VoucherKept,
+    DepositTimeout,
+    DepositPending,
+    AlreadyPaid,
+    NotChecked,
+    SentUnchecked,
+    HostError,
+    /// Out of time there, or a connection that dropped. The host may have answered all the same, too late for it.
+    NoAnswer,
+    /// The key program was killed during the tick, so nobody told it what the host answered.
+    CutOff,
+}
+
+const REFUSED: [(&str, Refused); 11] = [
+    ("capital_cap", Refused::CapitalCap), ("unexpected_payment", Refused::UnexpectedPayment), ("voucher_kept", Refused::VoucherKept), ("deposit_timeout", Refused::DepositTimeout), ("deposit_pending", Refused::DepositPending),
+    ("already_paid", Refused::AlreadyPaid), ("not_checked", Refused::NotChecked), ("sent_unchecked", Refused::SentUnchecked), ("host_error", Refused::HostError), ("no_answer", Refused::NoAnswer), ("cut_off", Refused::CutOff),
+];
+
+/// What the host answered to a call. `Lost`: no whole answer, or it was not sent.
+#[derive(Clone, Copy)]
+pub enum Said<'a> {
+    Lost,
+    Answer {
+        status: u16,
+        /// Its two x402 headers.
+        required: Option<&'a str>,
+        response: Option<&'a str>,
+        body: &'a [u8],
+    },
+}
+
+/// What the key program takes of a host's answer (`saidOf` in server.ts).
+const MOST_HEADER: usize = 16384;
+/// The most characters of a header that the key program has the door send. **It has to have room for whatever answers a demand that the door let in**, or a host could end an hour by the length of its demand. The payment has what the host asked for in it, written once more: a byte that is no UTF-8 takes three
+/// then, and a number like `9e20` with its comma 22 in the place of 5, which is the most. So five times a demand, and 4096 for what the payment adds, of which it takes about 1000 for a voucher.
+const MOST_PAYMENT: usize = MOST_HEADER * 5 + 4096;
+const MOST_BODY: usize = 4096;
+/// The most bytes of a question, but for one to be signed.
+const MOST_QUESTION: usize = 65536;
+
+#[derive(Clone, Copy)]
+pub enum OptinKind {
+    Lease,
+    Grant,
+}
+
+#[derive(Clone, Copy)]
+pub enum Coinbase {
+    Verify,
+    Settle,
+}
+
+/// The most opt-in codes that are kept, some 200 bytes each. With more any of them goes, and is asked for again.
+const MOST_CODES: usize = 10000;
+
+/// The opt-in codes that the key program gave. Each is made of its key and the id (src/door/optin-codes.ts), so it stays the same for as long as the payer does.
+#[derive(Drop)]
+struct Codes {
+    /// The payer whose they are.
+    of: Option<String>,
+    /// By kind and id.
+    all: BTreeMap<String, String>,
+}
+
+#[derive(Drop)]
+pub struct Keys {
+    socket: String,
+    books: Arc<Books>,
+    /// The events that were left at the start are booked.
+    is_ready: AtomicBool,
+    /// What was last said of events that can't be booked, so that it is not said again and again.
+    told: Mutex<String>,
+    /// What it last said of itself and of the hosts, for the routes that only read, so that none of them waits for it.
+    who: Mutex<Option<(String, String)>>,
+    codes: Mutex<Codes>,
+    waiting: Mutex<Arc<Vec<String>>>,
+}
+
+impl Keys {
+    pub fn new(socket: &str, books: Arc<Books>) -> Keys {
+        Keys { socket: socket.to_string(), books, is_ready: AtomicBool::new(false), told: Mutex::new(String::new()), who: Mutex::new(None), codes: Mutex::new(Codes { of: None, all: BTreeMap::new() }), waiting: Mutex::new(Arc::new(Vec::new())) }
+    }
+
+    /// The first booking, before the door listens. An error if the files don't read or can't be written, and then the door does not start. **If the key program does not say how far it is, nothing is booked**, and the door starts all the same: whether that one is
+    /// away, starts or hangs looks alike from here.
+    #[unconfined]
+    pub fn start(&self) -> Result<u64, String> {
+        match self.book(START_MS) {
+            Err(NotBooked::Broken(why)) => Err(why),
+            Err(NotBooked::Unclear(why)) => {
+                self.tell(why.as_str());
+                Ok(0)
+            }
+            Ok(count) => Ok(count),
+        }
+    }
+
+    /// Books what the key program wrote for the door (books.rt), and gives how many events. An error is told to the operator, once, and to the caller. After each answer here that can have caused an event it is called already.
+    ///
+    /// It asks how far that one is, for up to 10 seconds, and holds nothing meanwhile. If the log is as long as what was booked it does not ask.
+    #[unconfined]
+    pub fn book_events(&self) -> Result<u64, String> {
+        match self.book(SHORT_MS) {
+            Ok(count) => {
+                self.told.lock().clear();
+                Ok(count)
+            }
+            Err(NotBooked::Broken(why) | NotBooked::Unclear(why)) => {
+                self.tell(why.as_str());
+                Err(why)
+            }
+        }
+    }
+
+    /// The order counts: first how far the key program is, then the log.
+    #[unconfined]
+    fn book(&self, ms: u64) -> Result<u64, NotBooked> {
+        self.books.check().map_err(|it| NotBooked::Broken(it))?;
+        if self.is_ready.load(Ordering::SeqCst) && !self.books.has_more() {
+            return Ok(0);
+        }
+        let Ok(there) = self.last_event(ms) else { return Err(NotBooked::Unclear("the key program does not say how far its events are".to_string())); };
+        let Some(now) = now() else { return Err(NotBooked::Unclear("the clock can't be read".to_string())); };
+        let count = self.books.book_up_to(there, now)?;
+        self.is_ready.store(true, Ordering::SeqCst);
+        Ok(count)
+    }
+
+    #[unconfined]
+    fn tell(&self, why: &str) {
+        let mut told = self.told.lock();
+        if told.as_str() == why {
+            return;
+        }
+        *told = why.to_string();
+        let mut line = "charter-door: ".to_string();
+        line.push_str(why);
+        line.push_str(if self.is_ready.load(Ordering::SeqCst) { ". The door books none of its events before that is mended\n" } else { ". The door pays nothing before that is mended\n" });
+        let _ = write_all(ERRORS, line.as_bytes());
+    }
+
+    /// Asks who it is and which hosts wait, and keeps that. What it does not say stays as it was. A timer does this every few seconds (door.rt), so what the routes show may be as old.
+    #[unconfined]
+    pub fn look(&self) {
+        if let Ok(who) = self.who() {
+            *self.who.lock() = Some((who.payer, who.claim_authorizer));
+        }
+        if let Ok(hosts) = self.books() {
+            let mut waiting: Vec<String> = Vec::new();
+            for one in hosts {
+                if one.is_waiting {
+                    waiting.push(one.host_id);
+                }
+            }
+            *self.waiting.lock() = Arc::new(waiting);
+        }
+    }
+
+    /// The same before the door listens, if the key program answered just now. If it did not, the start does not wait for it once more.
+    #[unconfined]
+    pub fn look_at_start(&self) {
+        if self.is_ready.load(Ordering::SeqCst) {
+            self.look();
+        }
+    }
+
+    /// Who pays hosts, is paid by renters and signs receipts. None if it has not answered since the start.
+    #[unconfined]
+    pub fn payer(&self) -> Option<String> {
+        self.addresses().map(|(payer, _)| payer)
+    }
+
+    /// The same, and who may collect from the channels of renters.
+    #[unconfined]
+    pub fn addresses(&self) -> Option<(String, String)> {
+        self.who.lock().clone()
+    }
+
+    /// The hosts whose deposit waits for room under the cap. None is said to wait before it has answered.
+    #[unconfined]
+    pub fn waiting(&self) -> Arc<Vec<String>> {
+        self.waiting.lock().clone()
+    }
+
+    #[unconfined]
+    pub fn who(&self) -> Result<Who, KeysBad> {
+        let mut it = self.ask("GET", "/v1/who", None, SHORT_MS, SHORT)?;
+        read(|| {
+            let who = Who { payer: text(&mut it, "payer")?, claim_authorizer: text(&mut it, "claimAuthorizer")? };
+            if is_address(who.payer.as_str()) && is_address(who.claim_authorizer.as_str()) && it.len() == 0 { Some(who) } else { None }
+        })
+    }
+
+    /// The number of the last event that it wrote. All booking and all paying rests on this answer, so it has nothing else in it: it is as short with any number of hosts.
+    #[unconfined]
+    fn last_event(&self, ms: u64) -> Result<u64, KeysBad> {
+        let mut it = self.ask("GET", "/v1/events", None, ms, SHORT)?;
+        read(|| {
+            let last = whole(&mut it, "last")?;
+            if it.len() == 0 { Some(last) } else { None }
+        })
+    }
+
+    /// Whether a host that is to be probed waits for room under the cap: it has none of the door's money, and there is none for it. Also of one that never passed a probe, which `books` leaves out.
+    #[unconfined]
+    pub fn waits(&self, host_id: &str) -> Result<bool, KeysBad> {
+        let mut out: Members = Vec::new();
+        add(&mut out, "hostId", name(host_id));
+        let mut it = self.ask("POST", "/v1/waits", Some(out), SHORT_MS, SHORT)?;
+        read(|| {
+            let waits = flag(&mut it, "waiting")?;
+            if it.len() == 0 { Some(waits) } else { None }
+        })
+    }
+
+    /// What it has at the hosts. Only the list of those that wait is made of it, so without this answer nothing else stands still.
+    #[unconfined]
+    pub fn books(&self) -> Result<Vec<HostBooks>, KeysBad> {
+        let mut it = self.ask("GET", "/v1/books", None, SHORT_MS, BOOKS)?;
+        read(|| {
+            let Some(Json::Arr(items)) = take(&mut it, "hosts") else { return None; };
+            let mut hosts: Vec<HostBooks> = Vec::new();
+            for item in items {
+                let Json::Obj(mut one) = item else { return None; };
+                let host = HostBooks {
+                    host_id: text(&mut one, "hostId")?,
+                    deposited: amount(&mut one, "deposited")?,
+                    charged: amount(&mut one, "charged")?,
+                    at_risk: amount(&mut one, "atRisk")?,
+                    is_waiting: flag(&mut one, "waiting")?,
+                };
+                if one.len() > 0 || !is_host_id(host.host_id.as_str()) {
+                    return None;
+                }
+                hosts.push(host);
+            }
+            if it.len() == 0 { Some(hosts) } else { None }
+        })
+    }
+
+    /// The headers that say to a host that this request is the door's.
+    #[unconfined]
+    pub fn sign(&self, host_id: &str, method: &str, path: &str, body: &str) -> Result<Vec<(String, String)>, KeysBad> {
+        let mut out: Members = Vec::new();
+        add(&mut out, "hostId", name(host_id));
+        add(&mut out, "method", name(method));
+        add(&mut out, "path", name(path));
+        add(&mut out, "body", name(body));
+        // A read of a host moves no money, so it does not wait until the events are booked, for which there may be no room.
+        let given = if method == "GET" { self.ask_now("POST", "/v1/sign", Some(out), SHORT_MS, SIGNED) } else { self.ask("POST", "/v1/sign", Some(out), SHORT_MS, SIGNED) };
+        let mut it = given?;
+        read(|| {
+            let headers = headers(&mut it)?;
+            if it.len() == 0 { Some(headers) } else { None }
+        })
+    }
+
+    /// Begins to pay a tick, or gives how it ended. **After `Unknown` only this same tick may be asked for again**, as `KeysBad` says.
+    #[unconfined]
+    pub fn tick(&self, tick: Tick) -> Result<Next, KeysBad> {
+        self.tick_within(tick, TICK_MS)
+    }
+
+    #[unconfined]
+    fn tick_within(&self, tick: Tick, ms: u64) -> Result<Next, KeysBad> {
+        let mut out: Members = Vec::new();
+        add(&mut out, "hostId", name(tick.host_id));
+        add(&mut out, "leaseId", name(tick.lease_id));
+        add(&mut out, "index", number(tick.index).ok_or(KeysBad::NotSent)?);
+        add(&mut out, "price", name(tick.price.to_string().as_str()));
+        if let Some(deadline) = tick.deadline {
+            add(&mut out, "deadline", number(deadline).ok_or(KeysBad::NotSent)?);
+        }
+        if let Some(by) = tick.begin_by {
+            add(&mut out, "beginBy", number(by).ok_or(KeysBad::NotSent)?);
+        }
+        let given = self.ask("POST", "/v1/ticks", Some(out), ms, TICK);
+        self.next(given)
+    }
+
+    /// How a tick ended that is under way no more, or None if it had no cost and no result. **It pays nothing**: the tick is asked for with a time to begin by that is long over, so that the key program can only say what it kept. That it says so also when it could
+    /// not write it down, and tries that again then, is why it is asked and `key-answers.json` is not enough. An error, also while it is away or still at it, says nothing.
+    #[unconfined]
+    pub fn ended(&self, tick: Tick) -> Result<Option<Done>, KeysBad> {
+        match self.tick_within(Tick { deadline: None, begin_by: Some(1), ..tick }, SHORT_MS) {
+            Ok(Next::Done(Done { cost: 0, end: End::Refused(_), .. })) => Ok(None),
+            Ok(Next::Done(it)) => Ok(Some(it)),
+            Ok(Next::Send(_)) => Err(KeysBad::Unknown),
+            Err(KeysBad::Refused(word)) if !matches!(word, Word::Busy | Word::Stopping | Word::FactsUnreadable) => Ok(None),
+            Err(why) => Err(why),
+        }
+    }
+
+    /// Says what the host answered to a call, and gives what is next. To say it again changes nothing, and gets the same answer. After `Unknown` the caller may do that, or ask for the tick again.
+    ///
+    /// The two headers are left out if the key program would refuse them, and the body is cut: it is only looked at for the host's own word for its error.
+    #[unconfined]
+    pub fn report(&self, call: &str, said: Said) -> Result<Next, KeysBad> {
+        if !is_hex(call, 32) {
+            return Err(KeysBad::NotSent);
+        }
+        let mut path = "/v1/ticks/".to_string();
+        path.push_str(call);
+        // A host may write an answer that is twice as long once it is JSON. Then the least needed goes first.
+        let mut out = said_as(said, true, true);
+        for (has_body, has_headers) in [(false, true), (false, false)] {
+            let mut text: Vec<u8> = Vec::new();
+            json::write(&Json::Obj(out.clone()), &mut text);
+            if text.len() <= MOST_QUESTION {
+                break;
+            }
+            out = said_as(said, has_body, has_headers);
+        }
+        let given = self.ask("POST", path.as_str(), Some(out), TICK_MS, TICK);
+        self.next(given)
+    }
+
+    /// Takes back what lies in the channels of hosts that are done with. It waits until that is over.
+    #[unconfined]
+    pub fn reap(&self, due: &[String]) -> Result<(), KeysBad> {
+        let mut hosts: Vec<Json> = Vec::new();
+        for id in due {
+            hosts.push(name(id.as_str()));
+        }
+        let mut out: Members = Vec::new();
+        add(&mut out, "due", Json::Arr(hosts));
+        let given = self.ask("POST", "/v1/reap", Some(out), REAP_MS, SHORT);
+        self.with_events(given)
+    }
+
+    /// Has the referrers paid what is due. The answer comes at once, and the payouts are heard of as events.
+    #[unconfined]
+    pub fn payouts(&self) -> Result<(), KeysBad> {
+        let given = self.ask("POST", "/v1/payouts", Some(Vec::new()), SHORT_MS, SHORT);
+        self.with_events(given)
+    }
+
+    /// Has what the door earned sent to `CHARTER_SWEEP_TO`. The answer comes at once.
+    #[unconfined]
+    pub fn sweep(&self) -> Result<(), KeysBad> {
+        let given = self.ask("POST", "/v1/sweep", Some(Vec::new()), SHORT_MS, SHORT);
+        self.with_events(given)
+    }
+
+    /// The receipt with its signature, as it is to be stored and served. It is not looked at here, but that it is an object.
+    #[unconfined]
+    pub fn receipt(&self, receipt: Json) -> Result<Json, KeysBad> {
+        let mut out: Members = Vec::new();
+        add(&mut out, "receipt", receipt);
+        Ok(Json::Obj(self.ask("POST", "/v1/receipt", Some(out), SHORT_MS, SIGNED)?))
+    }
+
+    /// The opt-in code of a lease or a grant, the same each time. It is asked for once: after that it needs nobody, also when the key program is silent.
+    #[unconfined]
+    pub fn optin(&self, kind: OptinKind, id: &str) -> Result<String, KeysBad> {
+        let kind = match kind {
+            OptinKind::Lease => "lease",
+            OptinKind::Grant => "grant",
+        };
+        let mut key = kind.to_string();
+        key.push(':');
+        key.push_str(id);
+        // Who pays is asked before the code. If another key came in between, the code is kept for the old payer, and goes with it.
+        let payer = self.payer();
+        if let Some(code) = self.kept_code(&payer, key.as_str()) {
+            return Ok(code);
+        }
+        let code = self.ask_optin(kind, id)?;
+        let mut codes = self.codes.lock();
+        if payer.is_some() && codes.of == payer {
+            if codes.all.len() >= MOST_CODES {
+                let _ = codes.all.pop_first();
+            }
+            let _ = codes.all.insert(key, code.clone());
+        }
+        Ok(code)
+    }
+
+    /// Those of another payer are forgotten.
+    #[unconfined]
+    fn kept_code(&self, payer: &Option<String>, key: &str) -> Option<String> {
+        let mut codes = self.codes.lock();
+        if codes.of != *payer {
+            codes.all.clear();
+            codes.of = payer.clone();
+        }
+        codes.all.get(key).cloned()
+    }
+
+    #[unconfined]
+    fn ask_optin(&self, kind: &str, id: &str) -> Result<String, KeysBad> {
+        let mut out: Members = Vec::new();
+        add(&mut out, "kind", name(kind));
+        add(&mut out, "id", name(id));
+        let mut it = self.ask("POST", "/v1/optin", Some(out), SHORT_MS, SHORT)?;
+        read(|| {
+            let code = text(&mut it, "code")?;
+            if it.len() == 0 && code.len() > 0 && is_header(code.as_str()) { Some(code) } else { None }
+        })
+    }
+
+    /// The `Authorization` for one call to Coinbase's facilitator.
+    #[unconfined]
+    pub fn coinbase(&self, to: Coinbase) -> Result<String, KeysBad> {
+        let mut out: Members = Vec::new();
+        add(&mut out, "path", name(match to {
+            Coinbase::Verify => "/verify",
+            Coinbase::Settle => "/settle",
+        }));
+        let mut it = self.ask("POST", "/v1/coinbase", Some(out), SHORT_MS, SIGNED)?;
+        read(|| {
+            let word = text(&mut it, "authorization")?;
+            if it.len() == 0 && word.len() > 0 && is_header(word.as_str()) { Some(word) } else { None }
+        })
+    }
+
+    /// Whatever the answer was, the events are booked: also after none, the key program may have written one.
+    #[unconfined]
+    fn next(&self, given: Result<Members, KeysBad>) -> Result<Next, KeysBad> {
+        if !matches!(&given, Err(KeysBad::NotSent)) {
+            let _ = self.book_events();
+        }
+        let mut it = given?;
+        read(|| next_of(&mut it))
+    }
+
+    #[unconfined]
+    fn with_events(&self, given: Result<Members, KeysBad>) -> Result<(), KeysBad> {
+        if !matches!(&given, Err(KeysBad::NotSent)) {
+            let _ = self.book_events();
+        }
+        if given?.len() == 0 { Ok(()) } else { Err(KeysBad::Unknown) }
+    }
+
+    /// Asks, and gives the members of the object that a 200 has.
+    #[unconfined]
+    fn ask(&self, method: &str, path: &str, body: Option<Members>, ms: u64, most: usize) -> Result<Members, KeysBad> {
+        if method != "GET" && !self.is_ready.load(Ordering::SeqCst) {
+            return Err(KeysBad::NotSent);
+        }
+        self.ask_now(method, path, body, ms, most)
+    }
+
+    /// The same, also before the events that were left at the start are booked.
+    #[unconfined]
+    fn ask_now(&self, method: &str, path: &str, body: Option<Members>, ms: u64, most: usize) -> Result<Members, KeysBad> {
+        let mut text: Vec<u8> = Vec::new();
+        if let Some(it) = body {
+            json::write(&Json::Obj(it), &mut text);
+        }
+        let headers: &[(&str, &str)] = &[("Content-Type", "application/json")];
+        let answer = match call(To::Unix(self.socket.as_str()), "charter-keys", method, path, headers, text.as_slice(), ms, most) {
+            Ok(it) => it,
+            Err(CallBad::Connect | CallBad::NotSent) => return Err(KeysBad::NotSent),
+            Err(_) => return Err(KeysBad::Unknown),
+        };
+        let Ok(Json::Obj(mut it)) = json::read(whole_pairs(answer.body.as_slice()).as_slice()) else { return Err(KeysBad::Unknown); };
+        if answer.status == 200 {
+            return Ok(it);
+        }
+        if let Ok(Some(word)) = string(&mut it, "error") {
+            for (known, word_is) in WORDS {
+                if word.as_str() == known && answer.status >= 400 {
+                    return Err(KeysBad::Refused(word_is));
+                }
+            }
+        }
+        Err(KeysBad::Unknown)
+    }
+}
+
+fn said_as(said: Said, has_body: bool, has_headers: bool) -> Members {
+    let mut out: Members = Vec::new();
+    match said {
+        Said::Lost => add(&mut out, "lost", Json::Bool(true)),
+        Said::Answer { status, required, response, body } => {
+            add(&mut out, "status", Json::Int(status as i64));
+            for (key, value) in [("required", required), ("response", response)] {
+                if let Some(value) = value && has_headers && is_header(value) {
+                    add(&mut out, key, name(value));
+                }
+            }
+            if has_body {
+                add(&mut out, "body", name(up_to(body, MOST_BODY).as_str()));
+            }
+        }
+    }
+    out
+}
+
+// ---- Reading
+
+/// What the function reads. If it can't, the question was answered, and nobody knows how.
+fn read<T: Drop, F: FnOnce() -> Option<T> + Unconditional + Drop>(f: F) -> Result<T, KeysBad> {
+    f().ok_or(KeysBad::Unknown)
+}
+
+/// How a tick ended that had a cost or a result, as the key program keeps it until the ledger is past it.
+#[derive(Drop)]
+pub struct Kept {
+    pub host_id: String,
+    pub lease_id: String,
+    pub index: u64,
+    pub done: Done,
+}
+
+/// All that the key program keeps (src/door/keys/answers.ts). It alone writes the file, each time anew, and this door only reads it. No file is none.
+#[unconfined]
+pub fn kept(data_dir: &str) -> Result<Vec<Kept>, ()> {
+    let Ok(given) = store::load(path_of(data_dir, ANSWERS).as_str()) else { return Err(()); };
+    let all = match given {
+        None => return Ok(Vec::new()),
+        Some(Json::Arr(it)) => it,
+        Some(_) => return Err(()),
+    };
+    let mut out: Vec<Kept> = Vec::new();
+    for one in all {
+        let Json::Obj(mut one) = one else { return Err(()); };
+        out.push(kept_of(&mut one).ok_or(())?);
+    }
+    Ok(out)
+}
+
+fn kept_of(one: &mut Members) -> Option<Kept> {
+    let (host_id, lease_id, index) = (text(one, "host")?, text(one, "lease")?, whole(one, "index")?);
+    let mut done: Members = Vec::new();
+    add(&mut done, "done", take(one, "done")?);
+    match next_of(&mut done)? {
+        Next::Done(done) => Some(Kept { host_id, lease_id, index, done }),
+        Next::Send(_) => None,
+    }
+}
+
+fn next_of(it: &mut Members) -> Option<Next> {
+    let (send, done) = (take(it, "send"), take(it, "done"));
+    if it.len() > 0 {
+        return None;
+    }
+    match (send, done) {
+        (Some(Json::Obj(mut one)), None) => {
+            let send = Send { call: text(&mut one, "call")?, method: text(&mut one, "method")?, path: text(&mut one, "path")?, headers: headers(&mut one)?, body: text(&mut one, "body")?, ms: whole(&mut one, "ms")? };
+            let is_good = one.len() == 0 && is_hex(send.call.as_str(), 32) && matches!(send.method.as_str(), "GET" | "POST") && send.path.starts_with("/") && is_header(send.path.as_str()) && send.ms > 0;
+            if is_good { Some(Next::Send(send)) } else { None }
+        }
+        (None, Some(Json::Obj(mut one))) => {
+            let cost = amount(&mut one, "cost")?;
+            let status = match take(&mut one, "status") {
+                None => None,
+                Some(Json::Int(n)) if n >= 100 && n <= 599 => Some(n as u16),
+                Some(_) => return None,
+            };
+            let end = match (take(&mut one, "result"), take(&mut one, "refused")) {
+                (Some(Json::Obj(mut it)), None) => {
+                    let end = End::Paid { paid_intervals: whole(&mut it, "paidIntervals")?, paid_through: whole(&mut it, "paidThrough")?, is_duplicate: flag(&mut it, "duplicate")? };
+                    if it.len() > 0 {
+                        return None;
+                    }
+                    end
+                }
+                (None, Some(Json::Str(word))) => End::Refused(crate::base::members::named(&REFUSED, word.as_str())?),
+                _ => return None,
+            };
+            if one.len() == 0 { Some(Next::Done(Done { cost, end, status })) } else { None }
+        }
+        _ => None,
+    }
+}
+
+pub fn refused_name(it: Refused) -> &'static str {
+    match it {
+        Refused::CapitalCap => "capital_cap",
+        Refused::UnexpectedPayment => "unexpected_payment",
+        Refused::VoucherKept => "voucher_kept",
+        Refused::DepositTimeout => "deposit_timeout",
+        Refused::DepositPending => "deposit_pending",
+        Refused::AlreadyPaid => "already_paid",
+        Refused::NotChecked => "not_checked",
+        Refused::SentUnchecked => "sent_unchecked",
+        Refused::HostError => "host_error",
+        Refused::NoAnswer => "no_answer",
+        Refused::CutOff => "cut_off",
+    }
+}
+
+fn headers(from: &mut Members) -> Option<Vec<(String, String)>> {
+    let Some(Json::Obj(members)) = take(from, "headers") else { return None; };
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (name, value) in members {
+        let Json::Str(value) = value else { return None; };
+        if name.len() == 0 || !is_header(name.as_str()) || !is_printable(value.as_str()) || value.len() > MOST_PAYMENT {
+            return None;
+        }
+        out.push((name, value));
+    }
+    Some(out)
+}
+
+fn text(from: &mut Members, name: &str) -> Option<String> {
+    string(from, name).ok()?
+}
+
+fn whole(from: &mut Members, name: &str) -> Option<u64> {
+    count(from, name).ok()?
+}
+
+fn flag(from: &mut Members, name: &str) -> Option<bool> {
+    match take(from, name) {
+        Some(Json::Bool(it)) => Some(it),
+        _ => None,
+    }
+}
+
+/// In micro-USDC, as digits.
+fn amount(from: &mut Members, name: &str) -> Option<u64> {
+    let text = text(from, name)?;
+    if text.len() == 0 { None } else { digits(text.as_str()) }
+}
+
+/// Printable ASCII, and not too much for a header.
+fn is_header(text: &str) -> bool {
+    text.len() <= MOST_HEADER && is_printable(text)
+}
+
+fn is_printable(text: &str) -> bool {
+    for &byte in text.as_bytes() {
+        if byte < b' ' || byte > b'~' {
+            return false;
+        }
+    }
+    true
+}
+
+/// The beginning of a body as text, with U+FFFD for what is not UTF-8, in at most so many bytes.
+fn up_to(body: &[u8], most: usize) -> String {
+    let some = body.split_at_checked(most).map_or(body, |(it, _)| it);
+    let text = String::from_utf8_lossy(some).into_owned();
+    let mut out = String::new();
+    for c in text.as_str().chars() {
+        if out.len().saturating_add(c.len_utf8()) > most {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}

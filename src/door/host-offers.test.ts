@@ -27,6 +27,7 @@ test('fetchHostOffer reads GET {url}/v1/offer and takes only an offer that names
     offerToJson(offerOf(URL_A, { openPrice: 1n })),
     offerToJson(offerOf(URL_A, { statusPrice: 1n })),
     offerToJson(offerOf(URL_A, { intervalSeconds: 60 })),
+    offerToJson(offerOf(URL_A, { firstTickGraceSeconds: 91 })),
     'not json',
   ]) assert.equal(await fetchHostOffer(URL_A, answer(bad)), 'bad_offer', bad);
   assert.equal(await fetchHostOffer(URL_A, answer(offerToJson(offerOf(URL_A)), 500)), 'bad_offer');
@@ -42,6 +43,40 @@ test('checkHostOffer refuses an offer whose tick is not one hour', async () => {
     );
   }
   assert.deepEqual(await checkHostOffer(URL_A, answer(offerToJson(offerOf(URL_A)))), offerOf(URL_A));
+});
+
+test('checkHostOffer refuses an offer whose firstTickGraceSeconds exceeds 90 s', async () => {
+  for (const firstTickGraceSeconds of [91, 3600]) {
+    assert.deepEqual(
+      await checkHostOffer(URL_A, answer(offerToJson(offerOf(URL_A, { firstTickGraceSeconds })))),
+      { refused: 'first_tick_grace' },
+      `firstTickGraceSeconds ${firstTickGraceSeconds}`,
+    );
+  }
+  for (const firstTickGraceSeconds of [1, 90]) {
+    assert.deepEqual(
+      await checkHostOffer(URL_A, answer(offerToJson(offerOf(URL_A, { firstTickGraceSeconds })))),
+      offerOf(URL_A, { firstTickGraceSeconds }),
+      `firstTickGraceSeconds ${firstTickGraceSeconds}`,
+    );
+  }
+});
+
+test('checkHostOffer takes an id of 128 bytes and 16 images of 128 bytes each, and refuses more', async () => {
+  const check = (over: Partial<Offer>) => checkHostOffer(URL_A, answer(offerToJson(offerOf(URL_A, over))));
+  const most = { id: 'i'.repeat(128), images: Array.from({ length: 16 }, () => 'm'.repeat(128)) };
+  assert.deepEqual(await check(most), offerOf(URL_A, most));
+  assert.deepEqual(await check({ id: 'i'.repeat(129) }), { refused: 'id' });
+  assert.deepEqual(await check({ id: '\u00e9'.repeat(65) }), { refused: 'id' }, 'bytes, not characters');
+  assert.deepEqual(await check({ images: Array.from({ length: 17 }, () => 'm') }), { refused: 'images' });
+  assert.deepEqual(await check({ images: ['charter-job-python', 'm'.repeat(129)] }), { refused: 'images' });
+  assert.deepEqual(await check({ images: ['\u00e9'.repeat(65)] }), { refused: 'images' }, 'bytes, not characters');
+});
+
+test('checkHostOffer refuses a tick price of more than 18 digits', async () => {
+  const check = (tickPrice: bigint) => checkHostOffer(URL_A, answer(offerToJson(offerOf(URL_A, { tickPrice }))));
+  assert.deepEqual(await check(10n ** 18n - 1n), offerOf(URL_A, { tickPrice: 10n ** 18n - 1n }));
+  assert.deepEqual(await check(10n ** 18n), { refused: 'tick_price' });
 });
 
 test('listedOffers: listed hosts only, refetched at most every 60 s; a failing host keeps its offer 10 minutes, then is hidden until it answers', async () => {

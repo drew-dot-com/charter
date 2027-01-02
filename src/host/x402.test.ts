@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,6 +18,14 @@ import type { Offer } from '../types.js';
 import { BATCH_SETTLEMENT_ADDRESS, voucherTypes } from '@x402/evm';
 import { BASE_USDC, MAX_TIMEOUT_SECONDS, WITHDRAW_DELAY_SECONDS, buildSchemes, type X402Config } from '../x402/seller.js';
 import { hostTickGate } from './x402.js';
+import { signDoorRequest } from '../door-auth.js';
+import { FAKE_CORE, nodeProgram } from '../door/test-core.js';
+import { ServiceCore } from '../core/service.js';
+import { newLease, onBooted } from '../lease.js';
+import { hostHttpApp } from './http.js';
+import { PAID, PAID_HELD } from './paid-rule.js';
+import type { Runner } from './runner.js';
+import { LeaseStore } from './store.js';
 
 const NETWORK = 'eip155:8453';
 const PAY_TO = '0x' + '3'.repeat(40);
@@ -311,5 +319,64 @@ test('what undoTick relies on when the door has stopped waiting: the gate resolv
   } finally {
     server.close();
     fac.close();
+  }
+});
+
+test('kind 10 in charge: a tick the program gives no yes to is answered 500 before the gate settles, so the door\'s voucher is never settled; with its yes it is', async () => {
+  const fac = await facilitator();
+  const dirs: string[] = [];
+  const run = async (program: string) => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'host-paid-gate-'));
+    dirs.push(dataDir);
+    const cfg: X402Config = { payTo: PAY_TO, network: NETWORK, facilitatorUrl: fac.url, claimKey: CLAIM_KEY, channelDir: join(dataDir, 'channels') };
+    const schemes = buildSchemes(cfg);
+    const paid = ServiceCore.create({ service: 'charter-host', dataDir, rules: [PAID], env: { CHARTER_CORE_PAID: 'on' }, held: PAID_HELD, waitMs: 1000, answerMs: 1000, log: () => undefined, ...nodeProgram(program) })!;
+    const store = new LeaseStore();
+    const offer = { id: 'o1', intervalSeconds: 30, tickPrice: PRICE } as Offer;
+    store.put(onBooted(newLease(LEASE, offer, { image: 'charter-job-fetch', args: {} }, Date.now()), Date.now()));
+    const started: string[] = [];
+    const runner = { start: async (id: string) => void started.push(id), writePaidThrough: async () => undefined, stop: async () => undefined } as unknown as Runner;
+    const origin = 'https://host.example';
+    const app = hostHttpApp({ store, runner, offer, now: Date.now, log: () => undefined, paid, door: () => door.address, origin: () => origin, offerJson: () => ({}), tickGate: hostTickGate(cfg, () => PRICE, schemes, () => door.address) });
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise((r) => server.once('listening', r));
+    const path = `/v1/leases/${LEASE}/ticks`;
+    const send = async (headers: Record<string, string> = {}) => {
+      const auth = await signDoorRequest(door, origin, 'POST', path, '{"index":0}', Date.now());
+      return fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json', ...headers }, body: '{"index":0}' });
+    };
+    try {
+      const challenge = await send();
+      assert.equal(challenge.status, 402);
+      const v = await voucher(unb64<Required>(challenge.headers.get('payment-required')!), door, PRICE);
+      const settlesBefore = fac.calls.filter((c) => c.startsWith('/settle')).length;
+      const res = await send({ 'payment-signature': v.header });
+      return {
+        status: res.status, body: await res.json(), started, lease: store.get(LEASE)!,
+        settles: fac.calls.filter((c) => c.startsWith('/settle')).length - settlesBefore,
+        charged: (await schemes.batch.getStorage().get(v.channelId))?.chargedCumulativeAmount,
+      };
+    } finally {
+      server.close();
+      paid.stop();
+    }
+  };
+  try {
+    const held = await run(FAKE_CORE.replace("' until ' + (from + interval * rate)", "' until ' + (from + interval * rate + 1n)"));
+    assert.deepEqual([held.status, held.body], [500, { error: 'internal' }]);
+    assert.equal(held.settles, 0, 'the facilitator was never asked to settle');
+    assert.equal(held.charged ?? '0', '0', 'nothing charged on the door\'s channel');
+    assert.equal(held.lease.paidIntervals, 0);
+    assert.equal(held.lease.state, 'awaiting_first_tick');
+    assert.deepEqual(held.started, []);
+
+    const yes = await run(FAKE_CORE);
+    assert.equal(yes.status, 200, JSON.stringify(yes.body));
+    assert.equal(yes.charged, PRICE.toString(), 'settled: the door\'s channel is charged the tick');
+    assert.equal(yes.lease.paidIntervals, 1);
+    assert.deepEqual(yes.started, [LEASE]);
+  } finally {
+    fac.close();
+    for (const d of dirs) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
   }
 });

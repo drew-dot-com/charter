@@ -81,10 +81,11 @@ body {
 .wrap { max-width: 46rem; margin: 0 auto; padding-left: 16px; padding-right: 16px; }
 
 /* Header */
-.top { display: flex; align-items: center; gap: 14px; padding-top: 22px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+.top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding-top: 22px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
 .brand { font: 700 1.45rem/1 var(--condensed); letter-spacing: -0.01em; color: var(--text); text-decoration: none; }
-.top nav { margin-left: auto; display: flex; gap: 16px; font-size: 0.9rem; }
-.top nav a { color: var(--muted); text-decoration: none; }
+.top nav { margin-left: auto; display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 0.9rem; }
+.top nav a { color: var(--muted); text-decoration: none; white-space: nowrap; }
+@media (max-width: 639px) { .top nav { margin-left: 0; flex-basis: 100%; } }
 .top nav a:hover { color: var(--text); text-decoration: underline; }
 
 main { padding-top: 24px; padding-bottom: 48px; }
@@ -156,6 +157,9 @@ textarea, select {
 }
 textarea { min-height: 7rem; tab-size: 4; resize: vertical; }
 select { width: auto; min-height: 40px; font-family: var(--sans); }
+.rattle-box { display: grid; gap: 8px; }
+.rattle-box[hidden] { display: none; }
+.rattle-box > label[for] { font-weight: 600; font-size: 0.9rem; }
 .job-pick { display: inline-flex; justify-self: start; border: 1px solid var(--line-strong); }
 .job-pick label { padding: 6px 12px; font-size: 0.9rem; cursor: pointer; border-right: 1px solid var(--line-strong); }
 .job-pick label:last-child { border-right: 0; }

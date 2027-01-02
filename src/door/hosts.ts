@@ -1,13 +1,16 @@
 // The door's registry of hosts anyone may register, and how much of its capital each may lock up.
+import { SLEEP_HOURS_PER_PAID_HOUR } from '../sleep.js';
 import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { dirname } from 'node:path';
 import type { Offer } from '../types.js';
 import { MAX_INTERVAL_SECONDS } from '../offer.js';
-import type { CapitalBook } from './capital.js';
+import type { AtRisk, CapitalBook } from './capital.js';
 import type { ChannelChain, DoorChannel } from './channel-chain.js';
-import type { DepositFor } from './host-http.js';
+import type { DepositFor, DepositRuling } from './host-http.js';
+import { depositVerdict } from './deposit-rule.js';
+import { atRisk, type HostRisk } from './risk-rule.js';
 import { utcDay, type DoorLease } from './ledger.js';
 import { errorReason } from './redact.js';
 import { blockedAddress } from './safe-fetch.js';
@@ -30,6 +33,12 @@ export const PROBE_RETRY_MS = 30 * 60_000;
 
 /** Probe failures in a row that drop a host. */
 export const DROP_AFTER_FAILED_PROBES = 3;
+
+/** How many hosts may wait for their first probe: about a month of first probes at ten a day. A new host past them is not taken. */
+export const MAX_WAITING_HOSTS = 300;
+
+/** A host that was never probed is forgotten once the door has not heard from it for this long: 30 days. */
+export const FORGET_AFTER_MS = 30 * 86_400_000;
 
 /** Host-side lease failures in a row that hide a listed host until its next probe passes. */
 export const HIDE_AFTER_HOST_FAILURES = 2;
@@ -68,7 +77,7 @@ export function hostIdOf(normalizedUrl: string): string {
 }
 
 /**
- * probing: registered, no probe since. listed: last probe passed. hidden: last probe failed, or two real leases
+ * probing: registered, no probe with a result since. listed: last probe passed. hidden: last probe failed, or two real leases
  * in a row failed on the host's side. dropped: three failed probes in a row.
  */
 export type HostState = 'probing' | 'listed' | 'hidden' | 'dropped';
@@ -88,7 +97,7 @@ export interface HostRecord {
     passed: number;
     failed: number;
     consecutiveFailed: number;
-    /** Epoch ms of the last probe's result. */
+    /** Epoch ms of the last probe's result, or of a new host's probe that ended without one for a reason of the door's own. */
     lastAt?: number;
     lastFailedAt?: number;
   };
@@ -103,6 +112,16 @@ export interface HostRecord {
 /** A host that has passed a probe, ever. */
 export function isProven(r: HostRecord): boolean {
   return r.probes.passed > 0;
+}
+
+/** A new host still waiting for its first probe. One that was probed before and registered again is not one. */
+function isWaiting(r: HostRecord): boolean {
+  return r.state === 'probing' && r.probes.lastAt === undefined;
+}
+
+/** Epoch ms since when a `probing` host stands in the line of first probes: each probe puts it at the end. */
+function inLineSince(r: HostRecord): number {
+  return Math.max(r.registeredAt, r.probes.lastAt ?? 0);
 }
 
 /** finished / (finished + host failures); 1 for a host with neither. */
@@ -176,7 +195,8 @@ export class HostRegistry {
   private firstProbes = { day: '', count: 0 };
   private dropsSeen = '';
 
-  constructor(private readonly file: string) {
+  /** `readOnly`: for a reader beside the door, the file's one writer. What it changes here stays in memory. */
+  constructor(private readonly file: string, private readonly o: { readOnly?: boolean } = {}) {
     let raw: string;
     try {
       raw = readFileSync(file, 'utf8');
@@ -228,9 +248,9 @@ export class HostRegistry {
   /**
    * Adds a host, or answers the one already there. A dropped host comes back as `probing` with every counter
    * kept, its run of failed probes included: one more failed probe drops it again. One the operator dropped
-   * stays dropped.
+   * stays dropped. 'full': MAX_WAITING_HOSTS wait for their first probe, and this one is not known.
    */
-  register(url: string, now: number): { hostId: string; state: HostState } | 'bad_url' {
+  register(url: string, now: number): { hostId: string; state: HostState } | 'bad_url' | 'full' {
     const n = normalizeHostUrl(url);
     if (n === null) return 'bad_url';
     this.refreshDrops();
@@ -243,6 +263,7 @@ export class HostRegistry {
       }
       return { hostId, state: r.state };
     }
+    if ([...this.hosts.values()].filter(isWaiting).length >= MAX_WAITING_HOSTS) return 'full';
     this.hosts.set(hostId, {
       hostId, url: n, state: 'probing', registeredAt: now,
       probes: { passed: 0, failed: 0, consecutiveFailed: 0 },
@@ -296,6 +317,34 @@ export class HostRegistry {
         r.state = p.consecutiveFailed >= DROP_AFTER_FAILED_PROBES ? 'dropped' : 'hidden';
       }
     });
+  }
+
+  /** A new host's probe ended without a result, for a reason of the door's own, after the host was asked to open: it is due again after PROBE_EVERY_MS. A listed or hidden host stays due. */
+  probeWithoutResult(hostId: string, now: number): void {
+    this.refreshDrops();
+    this.update(hostId, (r) => {
+      if (r.state === 'probing') r.probes.lastAt = now;
+    });
+  }
+
+  /**
+   * Hosts still waiting for a first probe that the door has not heard from for FORGET_AFTER_MS, with no lease and
+   * no home. What the door has put into a host's channels is not known here: the caller asks before it forgets one.
+   */
+  unheard(now: number): string[] {
+    this.refreshDrops();
+    const homes = new Set(this.homes.values());
+    return [...this.hosts.values()]
+      .filter((r) => isWaiting(r) && r.leases.opened === 0 && !homes.has(r.hostId) && now - (r.lastSeenAt ?? r.registeredAt) >= FORGET_AFTER_MS)
+      .map((r) => r.hostId);
+  }
+
+  /** Forgets those of `hostIds` that are `unheard` at `now`. One may register again, as a new host. Returns how many. */
+  forget(hostIds: string[], now: number): number {
+    const gone = this.unheard(now).filter((id) => hostIds.includes(id));
+    for (const id of gone) this.hosts.delete(id);
+    if (gone.length > 0) this.save();
+    return gone.length;
   }
 
   leaseOpened(hostId: string): void {
@@ -357,8 +406,8 @@ export class HostRegistry {
   /**
    * Host ids to probe now, in order. No host is probed twice inside PROBE_EVERY_MS, except the one quick retry
    * (PROBE_RETRY_MS) after a first failed probe. Listed and hidden hosts
-   * come due daily, the longest unprobed first. First probes (`probing`) follow, oldest registration first,
-   * at most `perDay` a UTC day: the rest wait.
+   * come due daily, the longest unprobed first. First probes (`probing`) follow, the longest in line first:
+   * since its registration, or since its last probe when that is later. At most `perDay` a UTC day: the rest wait.
    */
   dueProbes(now: number, firstProbesToday: number, perDay: number): string[] {
     this.refreshDrops();
@@ -370,7 +419,7 @@ export class HostRegistry {
       .sort((a, b) => (a.probes.lastAt ?? 0) - (b.probes.lastAt ?? 0) || cmp(a.hostId, b.hostId));
     const first = hosts
       .filter((r) => r.state === 'probing')
-      .sort((a, b) => a.registeredAt - b.registeredAt || cmp(a.hostId, b.hostId))
+      .sort((a, b) => inLineSince(a) - inLineSince(b) || cmp(a.hostId, b.hostId))
       .slice(0, Math.max(0, perDay - firstProbesToday));
     return [...again, ...first].map((r) => r.hostId);
   }
@@ -383,6 +432,7 @@ export class HostRegistry {
   }
 
   private save(): void {
+    if (this.o.readOnly) return;
     const s: Stored = { hosts: [...this.hosts.values()], homes: Object.fromEntries(this.homes), firstProbes: this.firstProbes };
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
     const tmp = `${this.file}.tmp`;
@@ -402,23 +452,33 @@ const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
  * host's channels. No side effects.
  */
 export function capitalAllocator(o: {
-  registry: HostRegistry;
-  locked: (hostId: string) => bigint;
+  registry: Pick<HostRegistry, 'get' | 'all'>;
+  locked: AtRisk;
   probeDeposit: bigint;
   hostDeposit: bigint;
   probeCap: bigint;
   hostCap: bigint;
+  /** Hosts the operator lets charge more (CHARTER_LARGE_HOSTS): they get `hostDeposit` unproven too, still inside `probeCap`. */
+  largeHosts?: ReadonlySet<string>;
 }): DepositFor {
-  return (hostId) => {
+  // The question for kind 3 of charter-core (src/door/deposit-rule.ts). None for an unknown or dropped host: it gets nothing.
+  const ruling = (hostId: string): DepositRuling | undefined => {
     const r = o.registry.get(hostId);
-    if (!r || r.state === 'dropped') return 'over_cap';
+    if (!r || r.state === 'dropped') return undefined;
     const proven = isProven(r);
-    let tier = 0n;
-    for (const h of o.registry.all()) if (isProven(h) === proven) tier += o.locked(h.hostId);
-    const [deposit, cap] = proven ? [o.hostDeposit, o.hostCap] : [o.probeDeposit, o.probeCap];
-    if (o.locked(hostId) >= deposit) return 'over_cap';
-    return tier + deposit <= cap ? deposit : 'over_cap';
+    // Each host's numbers are read once, so the totals and what kind 11 is asked about them (src/door/risk-rule.ts) are one.
+    const read = (id: string): HostRisk => o.locked.parts?.(id) ?? { deposited: o.locked(id), charged: 0n };
+    const host = read(hostId);
+    const standing = o.registry.all().filter((h) => isProven(h) === proven).map((h) => (h.hostId === hostId ? host : read(h.hostId)));
+    const tier = standing.reduce((sum, h) => sum + atRisk(h), 0n);
+    const [deposit, cap] = proven ? [o.hostDeposit, o.hostCap] : [o.largeHosts?.has(hostId) ? o.hostDeposit : o.probeDeposit, o.probeCap];
+    const question = { deposit, cap, tier, locked: atRisk(host) };
+    return { question, answer: depositVerdict(question), risk: { host, standing, locked: question.locked, tier } };
   };
+  return Object.assign((hostId: string): bigint | 'over_cap' => {
+    const a = ruling(hostId)?.answer;
+    return a && 'give' in a ? a.give : 'over_cap';
+  }, { ruling });
 }
 
 /**
@@ -439,25 +499,37 @@ export const IDLE_WITHDRAW_MS = 7 * 86_400_000;
 export const REAP_EVERY_MS = 3_600_000;
 
 export interface ReaperDeps {
-  registry: HostRegistry;
+  registry: Pick<HostRegistry, 'all'>;
   payer: {
     channels(hostId: string): Promise<DoorChannel[]>;
     resync(hostId: string, channelId: string): Promise<void>;
+    /** Every channel id the door's files name for this host, also one that `channels` leaves out. Unset: those of `channels`. Throws when what names them does not read. */
+    knownChannels?(hostId: string): Promise<string[]>;
     /** The channel the host's pinned config names; undefined before the door first funded it. */
     pinnedChannel(hostId: string): Promise<string | undefined>;
     /** Channels of the host the reaper asked to withdraw and has not cleared: the door pays nothing through them. */
     withdrawing(hostId: string): Promise<string[]>;
     markWithdrawing(hostId: string, channelId: string): Promise<void>;
     clearWithdrawing(hostId: string, channelId: string): Promise<void>;
+    /** A signed deposit may still land with this host. Unset, or with no `capital.deposited`: nothing is released for a host in use. */
+    depositMayLand?(hostId: string): Promise<boolean>;
   };
   chain: ChannelChain;
-  capital: Pick<CapitalBook, 'locked' | 'withdrawn'>;
+  /** `locked`: at risk. `deposited`: put into the host's channels and not taken back, whatever it charged. */
+  capital: Pick<CapitalBook, 'locked' | 'withdrawn'> & { deposited?: (hostId: string) => bigint };
   /** Epoch ms of the host's newest lease or probe; undefined when it never had one. */
   lastLeaseAt: (hostId: string) => number | undefined;
   /** A lease still ticks on the host (leasesTicking): a dropped host is not withdrawn under it. */
   ticking: (hostId: string) => boolean;
   now: () => number;
   log: (msg: string) => void;
+  /**
+   * By host in use, how much the last round found in none of its channels: it is released once two rounds in a row show it. Kept by the owner of the rounds.
+   * Unset: nothing is released for a host in use.
+   */
+  cameBack?: Map<string, bigint>;
+  /** Unset: any host may be found due. Set: only these. */
+  only?: ReadonlySet<string>;
 }
 
 const bigMax = (a: bigint, b: bigint): bigint => (a > b ? a : b);
@@ -479,7 +551,9 @@ export function leasesTicking(leases: DoorLease[], hostId: string, now: number):
     if (l.offer.hostId !== hostId || l.stopped || l.lastTickAt === undefined) return false;
     const intervalMs = Math.min(l.offer.intervalSeconds, MAX_INTERVAL_SECONDS) * 1000;
     if (now - l.lastTickAt < 2 * intervalMs + TICKING_GRACE_MS) return true;
-    return l.ticksPaidToHost > 0 && now < Math.min(l.createdAt, l.lastTickAt) + l.ticksPaidToHost * intervalMs + TICKING_GRACE_MS;
+    // Asleep, each paid interval lasts longer (src/sleep.ts).
+    const lasts = intervalMs * (l.slept ? SLEEP_HOURS_PER_PAID_HOUR : 1);
+    return l.ticksPaidToHost > 0 && now < Math.min(l.createdAt, l.lastTickAt) + l.ticksPaidToHost * lasts + TICKING_GRACE_MS;
   });
 }
 
@@ -493,10 +567,17 @@ export function leasesTicking(leases: DoorLease[], hostId: string, now: number):
  * for it is released. A channel that is not the one the host's pinned config names (an old config's) is withdrawn
  * the same way even while its host is active, and what its withdrawal brings back is released as it lands. A
  * channel the reaper asked to withdraw is marked (the door pays nothing through it) until its withdrawal is
- * finalized and its record resynced. The door's record of a channel follows the chain after its balance moved. A channel id kept
- * under more than one host is never touched: whose it is cannot be told.
+ * finalized and its record resynced. For a host that is not due, what it gave back itself is released: what was deposited and is in
+ * none of its channels any more. What it claimed stays in a channel's balance, so that is never part of it; and while a deposit may
+ * still land, or was signed during the round, nothing is. Two rounds in a row have to show it, and the smaller amount counts: one
+ * reader of the chain may be behind. While the door knows of a channel of a host that was not read, neither release is made. The
+ * door's record of a channel follows the chain after its balance moved. A channel id kept under more than one host is never touched:
+ * whose it is cannot be told.
  */
 export async function reapChannels(d: ReaperDeps): Promise<void> {
+  // Taken out first: a round that does not get to a host is no look at it, and the next one counts from the start.
+  const lastRound = new Map(d.cameBack);
+  d.cameBack?.clear();
   const hosts = d.registry.all();
   const byHost = new Map<string, DoorChannel[]>();
   const owners = new Map<string, number>();
@@ -507,19 +588,33 @@ export async function reapChannels(d: ReaperDeps): Promise<void> {
   }
   for (const r of hosts) {
     const channels = byHost.get(r.hostId)!;
+    const before = lastRound.get(r.hostId);
     if (channels.length === 0) continue;
     const last = d.lastLeaseAt(r.hostId) ?? r.registeredAt;
     const idle = d.now() - last >= IDLE_WITHDRAW_MS;
-    const due = (r.state === 'dropped' || idle) && !d.ticking(r.hostId);
+    const due = (r.state === 'dropped' || idle) && !d.ticking(r.hostId) && d.only?.has(r.hostId) !== false;
     const pinned = await d.payer.pinnedChannel(r.hostId);
     const marked = new Set(await d.payer.withdrawing(r.hostId));
+    // Asked in this order: a deposit signed after `deposited` was read shows as a difference at the end.
+    // Not without the channel that is paid through now: the config that names it may be lost.
+    let deposited = due || !channels.some((c) => c.channelId === pinned) ? undefined : d.capital.deposited?.(r.hostId);
+    if (deposited !== undefined && (await d.payer.depositMayLand?.(r.hostId).catch(() => true)) !== false) deposited = undefined;
+    let inChannels = 0n;
     let empty = true;
+    const read = new Set<string>(channels.map((c) => c.channelId));
+    const known = await d.payer.knownChannels?.(r.hostId).catch(() => undefined);
+    if (d.payer.knownChannels && !known?.every((id) => read.has(id))) {
+      empty = false;
+      deposited = undefined;
+      if (d.capital.locked(r.hostId) > 0n) d.log(`host ${r.url}: a channel of it is known and was not read; nothing is released`);
+    }
     for (const c of channels) {
       // Not the channel the door pays this host through now: nothing will be paid into it again.
       const stale = pinned !== undefined && c.channelId !== pinned;
       const withdraw = due || stale;
       if (owners.get(c.channelId)! > 1) {
         empty = false;
+        deposited = undefined;
         d.log(`channel ${c.channelId} is kept under more than one host; left alone`);
         continue;
       }
@@ -531,10 +626,14 @@ export async function reapChannels(d: ReaperDeps): Promise<void> {
           const after = await d.chain.state(c.channelId);
           d.log(`channel ${c.channelId} of host ${r.url}: withdrawal finalized, ${s.balance - after.balance} micro-USDC back`);
           // A due host's capital is released below, once all its channels are empty; an active host's as it lands.
-          if (stale && !due && s.balance > after.balance) d.capital.withdrawn(r.hostId, s.balance - after.balance);
+          if (stale && !due && s.balance > after.balance) {
+            d.capital.withdrawn(r.hostId, s.balance - after.balance);
+            deposited = undefined;
+          }
           s = after;
           finalized = true;
         }
+        inChannels += s.balance;
         // Only on a quiet channel: a busy one's record may be ahead of the chain by a deposit still landing.
         let resynced = false;
         if (s.balance !== c.balance && (withdraw || finalized)) {
@@ -562,10 +661,20 @@ export async function reapChannels(d: ReaperDeps): Promise<void> {
         }
       } catch (e) {
         empty = false;
+        deposited = undefined;
         d.log(`channel ${c.channelId} of host ${r.url}: ${errorReason(e)}`);
       }
     }
     const locked = d.capital.locked(r.hostId);
+    if (deposited !== undefined && deposited === d.capital.deposited!(r.hostId) && deposited > inChannels && locked > 0n) {
+      const shown = deposited - inChannels;
+      if (before === undefined) d.cameBack?.set(r.hostId, shown);
+      else {
+        const back = [before, shown, locked].reduce((a, b) => (a < b ? a : b));
+        d.capital.withdrawn(r.hostId, back);
+        d.log(`host ${r.url}: ${back} micro-USDC is not in its channels any more; released`);
+      }
+    }
     if (due && empty && locked > 0n) {
       d.capital.withdrawn(r.hostId, locked);
       d.log(`host ${r.url}: channels empty, ${locked} micro-USDC of door capital released`);
@@ -573,14 +682,14 @@ export async function reapChannels(d: ReaperDeps): Promise<void> {
   }
 }
 
-/** Runs reapChannels now and every REAP_EVERY_MS, never two rounds at once. Returns a stop function. */
-export function startChannelReaper(d: ReaperDeps): () => void {
+/** Runs reapChannels, or the `reap` of an owner that has rounds of its own too, now and every REAP_EVERY_MS, never two rounds at once. Returns a stop function. */
+export function startChannelReaper(d: ReaperDeps, reap: () => Promise<void> = () => reapChannels(d)): () => void {
   let busy = false;
   const round = async (): Promise<void> => {
     if (busy) return;
     busy = true;
     try {
-      await reapChannels(d);
+      await reap();
     } catch (e) {
       d.log(`channel reaper: ${errorReason(e)}`);
     } finally {

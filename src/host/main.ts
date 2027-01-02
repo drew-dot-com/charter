@@ -3,10 +3,11 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { BatchSettlementChannelManager } from '@x402/evm/batch-settlement/server';
-import { execFileExec } from '../exec.js';
+import { execBytes, execFileExec } from '../exec.js';
 import { offerToJson } from '../offer.js';
+import { checkClaimAddress, claimAddressOf, readClaimKey, startCollector } from './collect.js';
 import type { Offer } from '../types.js';
-import { hostX402Command, idleMsFor, REFUND_IDLE_HOST_MS, startClaims } from '../x402/claims.js';
+import { COLLECT_AT_LEAST_MS, hostX402Command, idleMsFor, REFUND_IDLE_HOST_MS, startClaims } from '../x402/claims.js';
 import { BASE_USDC, buildSchemes, facilitatorOffersBatch, parseClaimKey, type X402Config } from '../x402/seller.js';
 import { loadConfig } from './config.js';
 import { doorWatch, hostRegistrar } from './door-link.js';
@@ -15,13 +16,15 @@ import { freeBytes, homeDisksFit, HomeStore, pendingGrowthBytes } from './homes.
 import { hostHttpApp } from './http.js';
 import { dockerRunner } from './runner.js';
 import { fixTickPrices, LeaseStore, leasePrices } from './store.js';
-import { homeWebHandler, homeWebLookup } from './web.js';
+import { dockerSiteCopy, siteReader } from './site.js';
+import { homeWebHandler, homeWebLookup, runningLease } from './web.js';
 import { hostTickGate } from './x402.js';
+import { PAID, paidCore } from './paid-rule.js';
 
 /** How often the host checks whether its free home slots changed, to register again. */
 const OFFER_FREE_CHECK_MS = 60_000;
 
-const USAGE = 'usage: charter-host run | offer --print | x402 status | claim';
+const USAGE = 'usage: charter-host run | collect | claim-address | offer --print | x402 status | claim';
 
 function every(ms: number, fn: () => Promise<unknown>, what: string): NodeJS.Timeout {
   let busy = false;
@@ -53,9 +56,13 @@ function claimManager(cfg: ReturnType<typeof loadConfig>, x402: X402Config, sche
 
 async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
-  if (cmd !== 'run' && cmd !== 'offer' && cmd !== 'x402') {
+  if ((cmd !== 'run' && cmd !== 'collect' && cmd !== 'claim-address' && cmd !== 'offer' && cmd !== 'x402') || ((cmd === 'collect' || cmd === 'claim-address') && rest.length > 0)) {
     console.error(USAGE);
     return 2;
+  }
+  if (cmd === 'claim-address') {
+    console.log(claimAddressOf(readClaimKey(process.env.CHARTER_CLAIM_KEY_FILE)));
+    return 0;
   }
   const cfg = loadConfig(process.env);
   const now = () => Date.now();
@@ -64,6 +71,19 @@ async function main(argv: string[]): Promise<number> {
     const x402 = x402ConfigOf(cfg);
     const schemes = buildSchemes(x402);
     return hostX402Command(rest, claimManager(cfg, x402, schemes), schemes.batch.getStorage(), now, (m) => console.log(m));
+  }
+
+  if (cmd === 'collect') {
+    checkClaimAddress(process.env.CHARTER_CLAIM_ADDRESS, readClaimKey(cfg.claimKeyFile));
+    const x402 = x402ConfigOf(cfg);
+    const stop = startCollector({ claims: claimManager(cfg, x402, buildSchemes(x402)), channelDir: x402.channelDir, intervalSeconds: cfg.offer.intervalSeconds, log: (m) => console.log(m) });
+    const stopped = new Promise<void>((resolve) => {
+      for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => resolve());
+    });
+    console.log(`charter-host is collecting as ${claimAddressOf(x402.claimKey)}, to ${cfg.payTo}`);
+    await stopped;
+    await stop();
+    return 0;
   }
 
   if (cmd === 'offer') {
@@ -89,6 +109,9 @@ async function main(argv: string[]): Promise<number> {
     proxy: cfg.proxy,
     jobDns: cfg.jobDns,
     runtime: cfg.runtime,
+    cpu: cfg.offer.cpu,
+    memoryMiB: cfg.offer.memoryMiB,
+    jobSize: cfg.offer.job,
     home:
       h && homes
         ? {
@@ -116,7 +139,7 @@ async function main(argv: string[]): Promise<number> {
         : undefined,
   });
   // One object for reconcile, windowTick and homeSweep, so watched and published persist across ticks.
-  const deps = { store, runner, now, homes, log, published: new Set<string>(), onionBeside: !!(h?.publicHost && h.onion) };
+  const deps = { store, runner, now, homes, intervalMs: cfg.offer.intervalSeconds * 1000, log, published: new Set<string>(), maxHomes: cfg.maxHomes, maxLeases: cfg.maxLeases, onionBeside: !!(h?.publicHost && h.onion) };
   await reconcile(deps);
 
   // Ticks are paid to CHARTER_HOST_PAY_TO by the door's batch-settlement vouchers, claimed here through the facilitator.
@@ -145,13 +168,17 @@ async function main(argv: string[]): Promise<number> {
   await readDisks();
 
   const offerNow = (): Offer => {
-    const free = cfg.offer.home ? homesFree(store, cfg.maxHomes, disksFit) : undefined;
+    const free = cfg.offer.home ? homesFree(store, cfg.maxHomes, cfg.maxLeases, disksFit) : undefined;
     const base = { ...cfg.offer, expiresAt: now() + OFFER_LIFETIME_MS };
     return cfg.offer.home && free !== undefined ? { ...base, home: { ...cfg.offer.home, free } } : base;
   };
+  // Kind 10 of charter-core, by CHARTER_CORE_PAID. A machine that cannot run the program stays off, its offer unchanged.
+  const paid = await paidCore(process.env, cfg.dataDir, log);
+  if (paid) console.log(`charter-host: charter-core kind 10 (paid time) is ${paid.mode(PAID)}`);
   const origin = new URL(cfg.hostUrl).origin;
   const app = hostHttpApp({
-    store, runner, offer: cfg.offer, now, maxLeases: cfg.maxLeases, maxHomes: cfg.maxHomes, log, homes, published: deps.published,
+    store, runner, offer: cfg.offer, now, maxLeases: cfg.maxLeases, maxHomes: cfg.maxHomes, maxSleepers: cfg.maxSleepers, log, homes, published: deps.published,
+    ...(paid ? { paid } : {}),
     door: watch.door,
     origin: () => origin,
     tickGate: hostTickGate(x402, leasePrices(store, () => cfg.offer.tickPrice), schemes, watch.door),
@@ -159,24 +186,30 @@ async function main(argv: string[]): Promise<number> {
   });
   const server = app.listen(cfg.port, '127.0.0.1');
   // Homes' web names: the TLS front sends every `h<homeId>.<domain>` request here, loopback only.
+  const siteOf = siteReader({ copy: dockerSiteCopy(execBytes('docker')), now });
+  const site = async (homeId: string) => {
+    const lease = homes && runningLease(store, homeId);
+    return lease ? siteOf(lease.id) : ('none' as const);
+  };
   const web =
     h?.webDomain && homes
-      ? createServer(homeWebHandler({ domain: h.webDomain, lookup: homeWebLookup(store, homes) })).listen(h.webListenPort, '127.0.0.1')
+      ? createServer(homeWebHandler({ domain: h.webDomain, lookup: homeWebLookup(store, homes), site, log })).listen(h.webListenPort, '127.0.0.1')
       : undefined;
   if (web) console.log(`charter-host web router on 127.0.0.1:${h!.webListenPort} for *.${h!.webDomain}`);
   const claims = claimManager(cfg, x402, schemes);
   // Vouchers are claimed once the channel has been quiet for two intervals (10 minutes at least), as the door
-  // claims its own; the door's unspent deposit is refunded only after a quiet week, so a renter's home outlives
-  // a quiet few days.
-  startClaims(claims, { log: (m) => console.log(m), idleMs: () => idleMsFor([cfg.offer.intervalSeconds]), refundIdleMs: () => REFUND_IDLE_HOST_MS });
+  // claims its own, and at least once a day, because homes paying at different times can keep the channel from
+  // ever being quiet; the door's unspent deposit is refunded only after a quiet week, so a renter's home
+  // outlives a quiet few days.
+  startClaims(claims, { log: (m) => console.log(m), idleMs: () => idleMsFor([cfg.offer.intervalSeconds]), refundIdleMs: () => REFUND_IDLE_HOST_MS, collectAtLeastMs: COLLECT_AT_LEAST_MS });
 
   const registrar = hostRegistrar({ doorUrl: cfg.doorUrl, hostUrl: cfg.hostUrl, log });
-  let lastFree = cfg.offer.home ? homesFree(store, cfg.maxHomes, disksFit) : undefined;
+  let lastFree = cfg.offer.home ? homesFree(store, cfg.maxHomes, cfg.maxLeases, disksFit) : undefined;
   // Free home slots change when a home opens or closes, or a kept disk is removed: the door is told at once, not at its next refresh.
   const registerIfFreeChanged = async () => {
     if (!cfg.offer.home) return;
     await readDisks();
-    const free = homesFree(store, cfg.maxHomes, disksFit);
+    const free = homesFree(store, cfg.maxHomes, cfg.maxLeases, disksFit);
     if (free === lastFree) return;
     lastFree = free;
     await registrar.register();
@@ -192,6 +225,7 @@ async function main(argv: string[]): Promise<number> {
       watch.stop();
       registrar.stop();
       void claims.stop();
+      paid?.stop();
       server.close();
       web?.close();
       resolve();

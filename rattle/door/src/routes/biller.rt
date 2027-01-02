@@ -1,0 +1,143 @@
+//! What the biller asks and says: `/v1/biller` of src/door/server.ts. Each wants the biller's word first. No contract speaks of any of this: src/rattle-door/allowances.test.ts asks both doors.
+
+use crate::base::http::server::Answer;
+use crate::base::json::Json;
+use crate::base::members::{Members, add, name};
+use crate::base::whole::Unsaved;
+use crate::door::Door;
+use crate::jobs::units;
+use crate::offer::safe;
+use crate::reqlog::now;
+use crate::routes::allowances::own_lease;
+use crate::routes::fund::MOST_TEXT;
+use crate::routes::{Asked, Listed, bad_field, entries, is_digits, not_found, unauthorized, unwritten, without};
+use crate::stores::Refused;
+use crate::stores::allowances::{ALLOWANCES, Allowance, Patch, is_live, state_of};
+use crate::stores::log::Entry;
+
+/// Why an allowance ended.
+const ENDS: [&str; 4] = ["cancelled", "stopped", "home_gone", "operator"];
+/// The digits of an amount.
+pub const MOST_DIGITS: usize = 78;
+
+fn view(a: &Allowance) -> Json {
+    Json::Obj(without(a.json(), &["tokenHash"]))
+}
+
+/// `GET /v1/biller/allowances`: each that is live, with what was signed. First those expire that nobody approved in time. `spender` is the address that people approve, which the biller compares with its own before it does anything.
+#[unconfined]
+pub fn list(door: &Door, asked: &Asked) -> Answer {
+    if !asked.shows(&door.allow_token) {
+        return unauthorized();
+    }
+    let now = now().unwrap_or(asked.now);
+    let spender = door.config.allow_address.as_ref().map_or("", |it| it.as_str());
+    let done = door.allowances.change(|all| {
+        all.expire_old(now);
+        // The setting is an address, so it is JSON as it is.
+        let mut before = "{\"spender\":\"".to_string();
+        before.push_str(spender);
+        before.push_str("\",\"allowances\":[");
+        let mut out = Listed::after(before.as_str());
+        for a in all.all() {
+            if is_live(a.state) {
+                out.push(&view(a));
+            }
+        }
+        Ok::<Listed, ()>(out)
+    });
+    match done {
+        Ok(it) => it.answer(),
+        Err(_) => unwritten(ALLOWANCES.file),
+    }
+}
+
+/// `POST /v1/biller/allowances/:id`: what became of one.
+#[unconfined]
+pub fn change(door: &Door, asked: &Asked) -> Answer {
+    if !asked.shows(&door.allow_token) {
+        return unauthorized();
+    }
+    let id = asked.part(3);
+    if !door.allowances.with(|all| all.get(id).is_some()).unwrap_or(false) {
+        return not_found();
+    }
+    let Some(Json::Obj(body)) = &asked.body else { return Answer::error(400, "body must be a JSON object"); };
+    let mut patch = Patch::new();
+    for (member, value) in entries(body) {
+        let is_good = match (member, value) {
+            ("state", Json::Str(it)) => {
+                patch.state = state_of(it.as_str());
+                patch.state.is_some()
+            }
+            ("endReason", Json::Str(it)) if ENDS.contains(&it.as_str()) => {
+                patch.end_reason = Some(it.clone());
+                true
+            }
+            ("reason" | "account" | "lastPullTx" | "leaseId", Json::Str(it)) if units(it.as_str()) <= MOST_TEXT => {
+                let it = Some(it.clone());
+                match member {
+                    "reason" => patch.reason = it,
+                    "account" => patch.account = it,
+                    "lastPullTx" => patch.last_pull_tx = it,
+                    _ => patch.lease_id = it,
+                }
+                true
+            }
+            ("remainingMicro" | "creditMicro", Json::Str(it)) if is_digits(it.as_str()) && it.len() <= MOST_DIGITS => {
+                let it = Some(it.clone());
+                if member == "remainingMicro" {
+                    patch.remaining_micro = it;
+                } else {
+                    patch.credit_micro = it;
+                }
+                true
+            }
+            ("periodEndsAt", it) => {
+                patch.period_ends_at = safe(it);
+                patch.period_ends_at.is_some()
+            }
+            ("hoursPaid", it) => {
+                patch.hours_paid = safe(it);
+                patch.hours_paid.is_some()
+            }
+            _ => false,
+        };
+        if !is_good {
+            return bad_field(member);
+        }
+        patch.said.push(member.to_string());
+    }
+    let now = now().unwrap_or(asked.now);
+    let done = door.allowances.change(|all| {
+        all.update(id, patch, now)?;
+        Ok::<Json, Refused>(all.get(id).map_or(Json::Null, |it| view(it)))
+    });
+    match done {
+        Ok(it) => Answer::json(200, &it),
+        Err(Unsaved::Declined(Refused::BadMove)) => Answer::error(409, "bad_move"),
+        Err(Unsaved::Declined(Refused::Unknown)) => not_found(),
+        Err(Unsaved::Unwritten(_)) => unwritten(ALLOWANCES.file),
+    }
+}
+
+/// `GET /v1/biller/homes/:homeId`: the lease to pay, the offer to open the home on again, which are those of the host that has its disk, and whether the fund pays it now.
+#[unconfined]
+pub fn home(door: &Door, asked: &Asked) -> Answer {
+    if !asked.shows(&door.allow_token) {
+        return unauthorized();
+    }
+    let home_id = asked.part(3);
+    let is_known = door.books.registry.with(|hosts| hosts.home_host(home_id).is_some());
+    let Ok(is_granted) = door.grants.with(|all| all.home_id_paid(home_id)) else { return Answer::error(500, "internal"); };
+    let (lease_id, offer_id) = match own_lease(door, home_id) {
+        Some(it) => (Json::Str(it.lease_id), Json::Str(it.offer_id)),
+        None => (Json::Null, Json::Null),
+    };
+    let mut out: Members = Vec::new();
+    add(&mut out, "leaseId", lease_id);
+    add(&mut out, "offerId", offer_id);
+    add(&mut out, "hostKnown", Json::Bool(is_known));
+    add(&mut out, "grantLive", Json::Bool(is_granted));
+    Answer::json(200, &Json::Obj(out))
+}

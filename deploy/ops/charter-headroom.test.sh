@@ -50,5 +50,19 @@ out=$(run); rc=$?
 [ "$rc" = 0 ] && echo "PASS exit 0 without unpaid file" || { echo "FAIL exit $rc without unpaid file"; echo "$out"; fails=1; }
 expect '^ok: unpaid door spend today 0 micro-USDC' "$out"
 
+# 5. Sums dated after today are counted, and the line names their day.
+echo '{"day":"9999-12-30","micro":"450000"}' > "$T/data/door-ledger.json.unpaid"
+out=$(run); rc=$?
+[ "$rc" = 1 ] && echo "PASS exit 1 on unpaid of a later day" || { echo "FAIL exit $rc on unpaid of a later day"; echo "$out"; fails=1; }
+expect '^FAIL: unpaid door spend today 450000 micro-USDC' "$out"
+expect 'dated 9999-12-30' "$out"
+
+# 6. Sums of a day that is over are not.
+echo '{"day":"2020-01-01","micro":"450000"}' > "$T/data/door-ledger.json.unpaid"
+out=$(run); rc=$?
+[ "$rc" = 0 ] && echo "PASS exit 0 on unpaid of a day that is over" || { echo "FAIL exit $rc on unpaid of a day that is over"; echo "$out"; fails=1; }
+expect '^ok: unpaid door spend today 0 micro-USDC' "$out"
+expect_absent 'dated' "$out"
+
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED"; exit 1; fi

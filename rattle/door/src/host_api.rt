@@ -1,0 +1,276 @@
+//! The API of a host, for one lease or for a new one: all but the ticks of `httpHostApi` in src/door/pay/tick.ts. Each call is signed by the key program over exactly the path and the body that it sends, and goes out by `way_out::ask`.
+//!
+//! None of them costs the door anything. No lock may be held during one, and nothing is sent twice. No contract speaks of any of this: src/rattle-door/leases.test.ts asks both doors.
+
+use std::time::Instant;
+
+use crate::base::base64;
+use crate::base::json::{self, Json, get};
+use crate::base::members::{Members, add, take};
+use crate::keys::Keys;
+use crate::offer::Offer;
+use crate::offers::{Unread, said};
+use crate::stores::papers::{MOST_PARTS, Part, as_part};
+use crate::way_out::{Caller, OutBad, WayOut, ask};
+
+/// For a whole call, the signature apart.
+const CALL_MS: u64 = 30000;
+/// The most bytes of an answer, and the most values in it: a lease has some fifty, and many small ones take a hundred times their length in memory.
+const ANSWER_BYTES: usize = 131072;
+const ANSWER_VALUES: usize = 4096;
+/// Of a host's own word for its error, in UTF-16 units.
+const WORD: usize = 64;
+
+/// Why there is nothing of a host, and whether it may have acted all the same: opened the lease, put the home to sleep, woken it. **Only after `Capacity`, `Budget` and `Unsaved` is it sure that it did not**. After `Refused` it says so itself, but for a status from 500 on.
+#[derive(Drop, Clone)]
+pub enum Bad {
+    /// It was not asked, so it did nothing: the door has spent what it may in a day of its own money.
+    Capacity,
+    /// It was not asked, so it did nothing: the lease has had all its free reads.
+    Budget,
+    /// It was not asked, so it did nothing: that the lease had one more free read can't be written down.
+    Unsaved,
+    /// It answered with a status outside 200 to 299: by its own word it did not do it. One from 500 on may come from a proxy in front of it, or from a host that failed half way, and then **it may have acted**.
+    Refused { status: u16, word: String, body: Json },
+    /// It said yes, with a status from 200 to 299, and not with what was asked for. **It has acted, or says so.**
+    BadAnswer,
+    /// It was not asked, so it did nothing. `is_by_name`: its name was not found in time, which it or the name service may be to blame for. Else the reason is this door's own: the key program did not sign, or the way out did not take the call.
+    NotAsked { is_by_name: bool },
+    /// It was not asked, since its name has no address that the door may call. `is_forbidden`: it has another one, and that is the host's fault. Else the name servers may be to blame.
+    NoAddress { is_forbidden: bool },
+    /// No whole answer in time. **It may have acted.**
+    Timeout,
+    /// No answer that can be read, for any other reason. **It may have acted, and may even have said yes**: the connection ended in the middle, or there was more in its answer than this door reads. So this says nothing against the host, and is never to be taken for "not done".
+    Unreachable,
+}
+
+/// What a call goes by.
+#[derive(Clone, Copy)]
+pub struct Way<'a> {
+    pub out: &'a WayOut,
+    pub keys: &'a Keys,
+    pub who: Caller,
+    /// That on which the lease was opened.
+    pub offer: &'a Offer,
+}
+
+/// What a host answers to a read of a lease: `null`, or another value, of which `lease` is that member.
+#[derive(Drop)]
+pub enum Read {
+    Null,
+    Lease(Option<Json>),
+}
+
+/// Asks the host to open a lease for this job, and gives what it said to that: None if that is no JSON. After an error there may be a lease all the same, whose id nobody here knows (`Bad`).
+#[unconfined]
+pub fn open(way: Way, job: Json) -> Result<Option<Json>, Bad> {
+    let mut body: Members = Vec::new();
+    add(&mut body, "job", job);
+    call(way, "POST", "/v1/leases", Some(Json::Obj(body)), || Ok(()))
+}
+
+/// Reads a lease. `spend` is asked once the call is signed, just before it goes out, and may forbid it.
+///
+/// **It is not looked at whose lease the answer is**, nor its state: the other door shows either as it came. `is_lease_of` does.
+#[unconfined]
+pub fn status<F: FnOnce() -> Result<(), Bad> + Unconditional + Drop>(way: Way, id: &str, spend: F) -> Result<Read, Bad> {
+    Ok(match call(way, "GET", path(id, "").as_str(), None, spend)? {
+        Some(Json::Null) => Read::Null,
+        Some(Json::Obj(mut members)) => Read::Lease(take(&mut members, "lease")),
+        _ => Read::Lease(None),
+    })
+}
+
+/// One part of the output of a lease.
+#[unconfined]
+pub fn output_part<F: FnOnce() -> Result<(), Bad> + Unconditional + Drop>(way: Way, id: &str, part: u64, spend: F) -> Result<Part, Bad> {
+    if part >= MOST_PARTS {
+        return Err(Bad::BadAnswer);
+    }
+    let mut end = "/output/".to_string();
+    end.push_str(part.to_string().as_str());
+    match call(way, "GET", path(id, end.as_str()).as_str(), None, spend)? {
+        Some(v) => as_part(v, part).ok_or(Bad::BadAnswer),
+        None => Err(Bad::BadAnswer),
+    }
+}
+
+/// The `data` of the first part of an output, as the host said it. None if it said no such text.
+#[unconfined]
+pub fn first_data(way: Way, id: &str) -> Result<Option<String>, Bad> {
+    Ok(match call(way, "GET", path(id, "/output/0").as_str(), None, || Ok(()))? {
+        Some(Json::Obj(mut members)) => match take(&mut members, "data") {
+            Some(Json::Str(it)) => Some(it),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// What a home's web address is to be.
+#[derive(Clone, Copy)]
+pub enum Web {
+    On,
+    Off,
+    /// Its files only.
+    Static,
+}
+
+#[unconfined]
+pub fn web(way: Way, id: &str, to: Web) -> Result<(), Bad> {
+    let mut body: Members = Vec::new();
+    add(&mut body, "web", match to {
+        Web::On => Json::Bool(true),
+        Web::Off => Json::Bool(false),
+        Web::Static => Json::Str("static".to_string()),
+    });
+    let _ = call(way, "POST", path(id, "/web").as_str(), Some(Json::Obj(body)), || Ok(()))?;
+    Ok(())
+}
+
+/// Puts a home to sleep, with the members of `ask` as they are, and gives its lease. After an error the host may have done it all the same: `Bad` says after which.
+#[unconfined]
+pub fn sleep(way: Way, id: &str, ask: Json) -> Result<Json, Bad> {
+    lease_of(id, call(way, "POST", path(id, "/sleep").as_str(), Some(ask), || Ok(()))?)
+}
+
+/// Wakes a home, and gives its lease. After an error the host may have done it all the same: `Bad` says after which.
+#[unconfined]
+pub fn wake(way: Way, id: &str) -> Result<Json, Bad> {
+    lease_of(id, call(way, "POST", path(id, "/wake").as_str(), Some(Json::Obj(Vec::new())), || Ok(()))?)
+}
+
+fn lease_of(id: &str, answer: Option<Json>) -> Result<Json, Bad> {
+    let answer = match answer {
+        Some(Json::Obj(members)) => Some(members),
+        Some(Json::Null) => return Err(Bad::Unreachable),
+        _ => None,
+    };
+    let Some(mut members) = answer else { return Err(Bad::BadAnswer); };
+    match take(&mut members, "lease") {
+        Some(lease) if is_lease_of(id, &lease) => Ok(lease),
+        _ => Err(Bad::BadAnswer),
+    }
+}
+
+/// Whether this is the lease with this id, and says its state: `isLeaseOf` of src/door/sleep-routes.ts.
+pub fn is_lease_of(id: &str, lease: &Json) -> bool {
+    matches!(get(lease, "id"), Some(Json::Str(it)) if it.as_str() == id) && matches!(get(lease, "state"), Some(Json::Str(_)))
+}
+
+fn path(id: &str, end: &str) -> String {
+    let mut out = "/v1/leases/".to_string();
+    out.push_str(id);
+    out.push_str(end);
+    out
+}
+
+/// The JSON that the host answered, or None if it is something else. Of two members with one name it has the last, in the place of the first.
+#[unconfined]
+fn call<F: FnOnce() -> Result<(), Bad> + Unconditional + Drop>(way: Way, method: &str, path: &str, body: Option<Json>, spend: F) -> Result<Option<Json>, Bad> {
+    let Some(url) = way.out.url(way.offer.url.as_str()) else { return Err(Bad::Unreachable); };
+    let mut bytes: Vec<u8> = Vec::new();
+    if let Some(body) = &body {
+        json::write(body, &mut bytes);
+    }
+    let Ok(text) = str::from_utf8(bytes.as_slice()) else { return Err(Bad::Unreachable); };
+    let Ok(signed) = way.keys.sign(way.offer.host_id.as_str(), method, path, text) else { return Err(Bad::NotAsked { is_by_name: false }); };
+    let mut headers: Vec<(&str, &str)> = Vec::new();
+    for (name, value) in &signed {
+        headers.push((name.as_str(), value.as_str()));
+    }
+    if body.is_some() {
+        headers.push(("content-type", "application/json"));
+    }
+    spend()?;
+    let start = Instant::try_now().ok();
+    let answer = match ask(way.out, way.who, &url, method, path, headers.as_slice(), bytes.as_slice(), CALL_MS, ANSWER_BYTES) {
+        Ok(it) => it,
+        Err(OutBad::NotSent { is_by_name }) => return Err(Bad::NotAsked { is_by_name }),
+        Err(OutBad::NotAllowed { is_forbidden }) => return Err(Bad::NoAddress { is_forbidden }),
+        // Caddy does not say why there is none, so the clock does.
+        Err(_) => return Err(if is_over(start) { Bad::Timeout } else { Bad::Unreachable }),
+    };
+    let it = said(answer.body.as_slice(), ANSWER_VALUES);
+    if answer.status >= 200 && answer.status < 300 {
+        return match it {
+            Ok(it) => Ok(Some(plain(it))),
+            Err(Unread::NoJson) => Ok(None),
+            // The host said yes, and it may be a good answer to the other door. So it says nothing of the lease, and nobody keeps it.
+            Err(Unread::TooMuch) => Err(Bad::Unreachable),
+        };
+    }
+    let body = it.map_or(Json::Null, |it| plain(it));
+    let word = match get(&body, "error") {
+        Some(Json::Str(it)) => cut(it.as_str()),
+        _ => "unknown".to_string(),
+    };
+    Err(Bad::Refused { status: answer.status, word, body })
+}
+
+/// The host's own word for a tick that it refused: its `error`, or why its facilitator did not settle, which only the header of the payment says (`settleReasonOfAnswer` in src/door/pay/tick.ts).
+pub fn word_of(body: &[u8], response: Option<&str>) -> String {
+    if let Ok(it) = said(body, ANSWER_VALUES) && let Some(Json::Str(word)) = get(&plain(it), "error") {
+        return cut(word.as_str());
+    }
+    let receipt = response.and_then(|it| base64::decode(it)).and_then(|it| json::read(it.as_slice()).ok());
+    match receipt.as_ref().map(|it| (get(it, "success"), get(it, "errorReason"))) {
+        Some((success, Some(Json::Str(reason)))) if !matches!(success, Some(Json::Bool(true))) && is_reason(reason.as_bytes()) => cut(reason.as_str()),
+        _ => "unknown".to_string(),
+    }
+}
+
+fn is_reason(it: &[u8]) -> bool {
+    it.len() > 0 && it.len() <= 120 && it.iter().all(|&byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':'))
+}
+
+/// Whether all the time of a call has gone since then. A wait can end a little early.
+#[unconfined]
+fn is_over(start: Option<Instant>) -> bool {
+    match (start, Instant::try_now()) {
+        (Some(start), Ok(now)) => now.saturating_duration_since(start).as_millis() >= (CALL_MS - 500) as u128,
+        _ => false,
+    }
+}
+
+/// Its first 64 units of UTF-16. Of a pair that this would cut, neither half is kept.
+fn cut(text: &str) -> String {
+    let mut out = String::new();
+    let mut units: usize = 0;
+    for c in text.chars() {
+        units = units.saturating_add(c.len_utf16());
+        if units > WORD {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// As `JSON.parse` gives it: of members with one name the last, in the place of the first.
+fn plain(v: Json) -> Json {
+    match v {
+        Json::Arr(items) => {
+            let mut out: Vec<Json> = Vec::new();
+            for item in items {
+                out.push(plain(item));
+            }
+            Json::Arr(out)
+        }
+        Json::Obj(members) => {
+            let mut places: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+            let mut out: Members = Vec::new();
+            for (name, item) in members {
+                let item = plain(item);
+                if let Some(&at) = places.get(name.as_str()) && let Some((_, before)) = out.get_mut(at) {
+                    *before = item;
+                    continue;
+                }
+                let _ = places.insert(name.clone(), out.len());
+                out.push((name, item));
+            }
+            Json::Obj(out)
+        }
+        it => it,
+    }
+}

@@ -5,7 +5,9 @@
 #
 # Reads door-ledger.json.unpaid ({day, micro}: today's door-paid spend — opens,
 # free reads, losses) from the door's data directory on the box (CHARTER_DOOR_DATA,
-# default /root/charter-door/data).
+# default /root/charter-door/data). Sums dated after today count too, and the
+# line names their day: the clock was ahead when they were booked, and the door goes on
+# counting those of tomorrow.
 #
 # The headroom half this script used to run is gone: it read channels.peers.json
 # and channels.json (depositTotal, signedCeiling), which the door stopped writing
@@ -35,14 +37,16 @@ here="$(cd "$(dirname "$0")" && pwd)"
 rc=0
 
 today=$(date -u +%Y-%m-%d)
-unpaid=0
+unpaid=0; dated=""
 if [ -r "$DATA/door-ledger.json.unpaid" ]; then
-  unpaid=$(jq -r --arg d "$today" 'if .day == $d then .micro else "0" end' "$DATA/door-ledger.json.unpaid" 2>/dev/null || echo 0)
+  unpaid=$(jq -r --arg d "$today" 'if .day >= $d then .micro else "0" end' "$DATA/door-ledger.json.unpaid" 2>/dev/null || echo 0)
+  dated=$(jq -r --arg d "$today" 'if .day > $d then " (dated \(.day), ahead of this clock)" else "" end' "$DATA/door-ledger.json.unpaid" 2>/dev/null)
 fi
-unpaid_msg="unpaid door spend today $unpaid micro-USDC of the 500000 cap"
+unpaid_msg="unpaid door spend today $unpaid micro-USDC of the 500000 cap$dated"
+until="00:00 UTC"; [ -n "$dated" ] && until="00:00 UTC after that day"
 if [ "$unpaid" -ge "$UNPAID_MAX" ]; then
-  echo "FAIL: $unpaid_msg, past $UNPAID_MAX: the door answers 503 capacity at 500000 until 00:00 UTC"; rc=1
-  [ "$alert" = 1 ] && "$here/charter-alert.sh" unpaid fail "Charter door daily spend high" "$unpaid_msg, past $UNPAID_MAX. At 500000 the door refuses opens and ticks (503 capacity) until 00:00 UTC. Check the ledger for a renter running up free reads or losses."
+  echo "FAIL: $unpaid_msg, past $UNPAID_MAX: the door answers 503 capacity at 500000 until $until"; rc=1
+  [ "$alert" = 1 ] && "$here/charter-alert.sh" unpaid fail "Charter door daily spend high" "$unpaid_msg, past $UNPAID_MAX. At 500000 the door refuses opens and ticks (503 capacity) until $until. Check the ledger for a renter running up free reads or losses."
 else
   echo "ok: $unpaid_msg"
   [ "$alert" = 1 ] && "$here/charter-alert.sh" unpaid ok "Charter door daily spend high" "$unpaid_msg"

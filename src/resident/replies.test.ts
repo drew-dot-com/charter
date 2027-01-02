@@ -145,11 +145,11 @@ function fakeMb(o: MbOpts = {}) {
     async comments() {
       return [];
     },
-    async comment(postId: string, parentId: string, text: string): Promise<MbPosted> {
+    async comment(postId: string, parentId: string | undefined, text: string): Promise<MbPosted> {
       calls.comment++;
       const f = typeof o.commentFail === 'function' ? o.commentFail() : o.commentFail;
       if (f) throw f;
-      posted.push({ postId, parentId, text });
+      posted.push({ postId, parentId: parentId ?? '', text });
       n++;
       const id = `r${n}`;
       if (o.challenge === false) return { id };
@@ -161,6 +161,18 @@ function fakeMb(o: MbOpts = {}) {
       return typeof v === 'function' ? v() : v;
     },
     async commentAlive() {
+      return true;
+    },
+    async newPosts() {
+      return [];
+    },
+    async post(): Promise<never> {
+      throw new Error('not used');
+    },
+    async createPost(): Promise<never> {
+      throw new Error('not used');
+    },
+    async postAlive() {
       return true;
     },
     async markRead() {},
@@ -179,6 +191,7 @@ const cfg = (dryRun: boolean): ResidentConfig => ({
   stateDir: '/nonexistent',
   configDir: '/nonexistent',
   dryRun,
+  operatorWallets: [],
   baseRpcUrl: 'https://mainnet.base.org',
 });
 

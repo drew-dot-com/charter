@@ -1,0 +1,222 @@
+//! The questions of `charter-door ask` about the rules of residents and bounties, and of what the tools of `/mcp` show, so that a test can compare them with the functions of src/door/residents.ts, bounties.ts, recurring.ts and mcp.ts. A question is a list of such, and an answer has one for each.
+
+use std::marker::Unconditional;
+use std::time::Instant;
+
+use crate::ask::count;
+use crate::ask_records::Books;
+use crate::base::base64;
+use crate::base::json::Json;
+use crate::base::members::{name, texts};
+use crate::bounties::{Period, Said, claim_period, is_reused, maybe, next_opens_at, no_place, paid_hours_between, read_bounty, show_again, show_once};
+use crate::lease::{self, Lease};
+use crate::offer::safe;
+use crate::offers::amount;
+use crate::probe::has_digest;
+use crate::reqlog::now;
+use crate::residents::{home_facts, home_web_origin, lease_live, parse_card};
+use crate::stores::bounties::Claim;
+use crate::stores::log::Entry;
+use crate::timers::{self, Used, web_homes, web_offer};
+use crate::view::{output, pretty, view};
+
+fn shape<T: Drop>() -> Result<T, String> {
+    Err("shape".to_string())
+}
+
+fn leases_of(items: &[Json]) -> Result<Vec<Lease>, String> {
+    let mut out: Vec<Lease> = Vec::new();
+    for it in items {
+        out.push(lease::read(it.clone())?);
+    }
+    Ok(out)
+}
+
+/// `["card", text]`: the wallet of a card, or null. `["origin", url, home]`: the origin, or null. `["live", lease, now]`. `["facts", [lease, ..], home]`: `[since, paid hours]`.
+pub fn residents(items: &[Json]) -> Result<Json, String> {
+    let mut out: Vec<Json> = Vec::new();
+    for item in items {
+        let Json::Arr(item) = item else { return shape(); };
+        let [Json::Str(what), args @ ..] = item.as_slice() else { return shape(); };
+        out.push(match (what.as_str(), args) {
+            ("card", [Json::Str(text)]) => parse_card(text.as_bytes()).map_or(Json::Null, |it| Json::Str(it)),
+            ("origin", [Json::Str(url), Json::Str(home)]) => home_web_origin(url.as_str(), home.as_str()).map_or(Json::Null, |it| Json::Str(it)),
+            ("live", [it, now]) => {
+                let Some(now) = safe(now) else { return shape(); };
+                Json::Bool(lease_live(&lease::read(it.clone())?, now))
+            }
+            ("facts", [Json::Arr(leases), Json::Str(home)]) => {
+                let it = home_facts(leases_of(leases.as_slice())?.as_slice(), home.as_str());
+                Json::Arr(vec![amount(it.since), amount(it.paid_hours)])
+            }
+            _ => return shape(),
+        });
+    }
+    Ok(Json::Arr(out))
+}
+
+/// For each output of a job, in base64, the text that a tool shows of it. For `[value]` that of any JSON.
+pub fn views(items: &[Json]) -> Result<Json, String> {
+    let mut out: Vec<Json> = Vec::new();
+    for item in items {
+        out.push(Json::Str(pretty(&match item {
+            Json::Str(it) => output(base64::decode(it.as_str()).ok_or("shape".to_string())?.as_slice()),
+            Json::Arr(items) => match items.as_slice() {
+                [it] => view(it),
+                _ => return shape(),
+            },
+            _ => return shape(),
+        })));
+    }
+    Ok(Json::Arr(out))
+}
+
+fn numbers<const N: usize>(items: &[Json]) -> Result<[u64; N], String> {
+    let mut out = [0u64; N];
+    if items.len() != N {
+        return shape();
+    }
+    for (to, it) in out.iter_mut().zip(items) {
+        *to = safe(it).ok_or("number".to_string())?;
+    }
+    Ok(out)
+}
+
+/// `[[[host, whether it is dropped, registered at, probed at or null], ..], [lease, ..], now]`, ..: for each the hosts that the reaper names as due.
+pub fn due(items: &[Json]) -> Result<Json, String> {
+    let mut out: Vec<Json> = Vec::new();
+    for item in items {
+        let Json::Arr(item) = item else { return shape(); };
+        let [Json::Arr(hosts), Json::Arr(leases), now] = item.as_slice() else { return shape(); };
+        let mut used: Vec<Used> = Vec::new();
+        for host in hosts {
+            let Json::Arr(host) = host else { return shape(); };
+            let [Json::Str(id), Json::Bool(is_dropped), registered_at, probed_at] = host.as_slice() else { return shape(); };
+            used.push(Used::new(id.clone(), *is_dropped, safe(registered_at).ok_or("number".to_string())?, safe(probed_at)));
+        }
+        let now = safe(now).ok_or("number".to_string())?;
+        out.push(texts(timers::due(used, leases_of(leases.as_slice())?.as_slice(), now).as_slice()));
+    }
+    Ok(Json::Arr(out))
+}
+
+/// `[base64, number], ..`: for each whether the job of a probe printed the digest of the number.
+pub fn digests(items: &[Json]) -> Result<Json, String> {
+    let mut out: Vec<Json> = Vec::new();
+    for item in items {
+        let Json::Arr(item) = item else { return shape(); };
+        let [Json::Str(data), Json::Str(nonce)] = item.as_slice() else { return shape(); };
+        out.push(Json::Bool(has_digest(data.as_str(), nonce.as_str())));
+    }
+    Ok(Json::Arr(out))
+}
+
+/// `[times]`: how long the rounds hold a lock, in microseconds, `[name, the median, the longest]` of so many tries. Nobody else asks meanwhile, so the time of each is that of its function.
+#[unconfined]
+pub fn held(items: &[Json], books: &Books) -> Result<Json, String> {
+    let [times] = items else { return shape(); };
+    let times = count(times).map_err(|it| it.to_string())?;
+    let at = now().ok_or("clock".to_string())?;
+    let homes = books.ledger().with(|it| web_homes(it.leases()));
+    let mut out: Vec<Json> = Vec::new();
+    out.push(timed("web", times, |_| { let _ = books.ledger().with(|it| web_homes(it.leases())); })?);
+    // Once for each home that is told something. The last ones take the longest to find.
+    out.push(timed("web of one", times, |n| {
+        if let Some(home) = homes.get(homes.len().saturating_sub(n as usize).saturating_sub(1)) {
+            let _ = books.ledger().with(|it| web_offer(it, home.lease_id.as_str()));
+        }
+    })?);
+    out.push(timed("reaper, hosts", times, |_| { let _ = books.registry().with(|it| Used::all(it.hosts())); })?);
+    out.push(timed("reaper", times, |_| {
+        // The list is made outside of the lock on leases.
+        let hosts = books.registry().with(|it| Used::all(it.hosts()));
+        let _ = books.ledger().with(|it| timers::due(hosts, it.leases(), at));
+    })?);
+    out.push(timed("probes", times, |_| { let _ = books.registry().with(|it| it.due_probes(at, 50)); })?);
+    Ok(Json::Arr(out))
+}
+
+#[unconfined]
+fn timed<F: Fn(u64) + Unconditional + Drop>(what: &str, times: u64, f: F) -> Result<Json, String> {
+    let mut took: Vec<u64> = Vec::new();
+    for n in 0..times {
+        let began = Instant::try_now().map_err(|_| "clock".to_string())?;
+        f(n);
+        let ended = Instant::try_now().map_err(|_| "clock".to_string())?;
+        took.push(u64::try_from(ended.saturating_duration_since(began).as_micros()).unwrap_or(u64::MAX));
+    }
+    took.sort();
+    let middle = took.get(took.len().checked_div(2).unwrap_or(0)).copied().unwrap_or(0);
+    let longest = took.last().copied().unwrap_or(0);
+    Ok(Json::Arr(vec![name(what), amount(middle), amount(longest)]))
+}
+
+fn text_of(it: &Json) -> Option<String> {
+    match it {
+        Json::Str(it) => Some(it.clone()),
+        _ => None,
+    }
+}
+
+/// The first is the bounty that all others are about, as bounties.json has it, and the second its claims. Then questions, as above.
+/// `["hours", [lease, ..], home, wallet, from, to, [[lease id, hours], ..]]`, `["once", opens at, now]`, `["again", start, now]`, `["period", start, now]`: `[number, start]` or null, `["next", start, now]`,
+/// `["place", number, start, wallet, home]`: why there is none, or null, and `["reused", report, url, transaction]`.
+#[unconfined]
+pub fn bounties(items: &[Json]) -> Result<Json, String> {
+    let [bounty, Json::Arr(claims), questions @ ..] = items else { return shape(); };
+    let bounty = read_bounty(bounty.clone())?;
+    let mut all: Vec<Claim> = Vec::new();
+    for it in claims {
+        all.push(<Claim as Entry>::read(it.clone())?);
+    }
+    let mut each: Vec<&Claim> = Vec::new();
+    for it in &all {
+        each.push(it);
+    }
+    let claims = each.as_slice();
+    let mut out: Vec<Json> = Vec::new();
+    for item in questions {
+        let Json::Arr(item) = item else { return shape(); };
+        let [Json::Str(what), args @ ..] = item.as_slice() else { return shape(); };
+        if what.as_str() == "once" {
+            let [opens_at, now] = numbers(args)?;
+            out.push(show_once(&bounty, claims, opens_at, now));
+            continue;
+        }
+        if let ("reused", [report, url, tx]) = (what.as_str(), args) {
+            let said = Said { wallet: String::new(), lease_id: String::new(), report: text_of(report), url: text_of(url), tx_hash: text_of(tx) };
+            out.push(Json::Bool(is_reused(all.as_slice(), &said)));
+            continue;
+        }
+        if let ("hours", [Json::Arr(leases), Json::Str(home), Json::Str(wallet), from, to, Json::Arr(settled)]) = (what.as_str(), args) {
+            let (Some(from), Some(to)) = (safe(from), safe(to)) else { return shape(); };
+            let of = |id: &str, _: u64, _: u64| {
+                for it in settled {
+                    if let Json::Arr(it) = it && let [Json::Str(one), hours] = it.as_slice() && one.as_str() == id {
+                        return safe(hours);
+                    }
+                }
+                Some(0)
+            };
+            out.push(maybe(paid_hours_between(leases_of(leases.as_slice())?.as_slice(), home.as_str(), wallet.as_str(), from, to, of)));
+            continue;
+        }
+        let Some(rules) = &bounty.again else { return shape(); };
+        out.push(match (what.as_str(), args) {
+            ("place", [number, start, Json::Str(wallet), Json::Str(home)]) => {
+                let (Some(number), Some(start)) = (safe(number), safe(start)) else { return shape(); };
+                no_place(&bounty, rules, claims, Period { number, start }, wallet.as_str(), home.as_str()).map_or(Json::Null, |it| name(it))
+            }
+            ("again" | "period" | "next", args) => {
+                let [start, now] = numbers(args)?;
+                match what.as_str() {
+                    "again" => show_again(&bounty, rules, claims, start, now),
+                    "next" => maybe(next_opens_at(&bounty, rules, claims, start, now)),
+                    _ => claim_period(rules, start, now).map_or(Json::Null, |it| Json::Arr(vec![amount(it.number), amount(it.start)])),
+                }
+            }
+            _ => return shape(),
+        });
+    }
+    Ok(Json::Arr(out))
+}

@@ -138,7 +138,7 @@ The example exposes only these three tools to the agent.
 
 The example is one-shot: it has no renewal loop and pays nothing after it
 exits. The home runs until `paidThrough`, then closes; its disk and port are
-kept for 7 days and the same SSH keys open it again.
+kept (7 days once the home has paid 24 hours in all, 1 day before that) and the same SSH keys open it again.
 
 Stopping the local process prevents later calls, but it cannot undo a
 payment that has already settled, and Charter refunds nothing. If you stop

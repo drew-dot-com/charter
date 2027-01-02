@@ -1,0 +1,328 @@
+//! What is asked of a payment facilitator, which has the chain: whether a payment is good (`verify`), and to put a deposit on the
+//! chain (`settle`), and the same of a payment by `exact`. The calls are those of `HTTPFacilitatorClient` of @x402/core 2.28.0. How they get there is the caller's: a host's go
+//! through the Caddy on its machine (`at_port`), and the door's through its way out.
+//!
+//! **A yes of `verify` is only what the library's own facilitator says with a yes, for the payer and this channel. One of `settle` is a yes
+//! whatever else it says, but for another payer or network.** Any other answer is a no or a failure, and no number is read from it.
+//! No contract says so: src/rattle-host/paid-tick.test.ts and src/rattle-door/payments.test.ts test it.
+//!
+//! **After a `settle` that failed, or that said no, the money may have moved all the same.** Only after `NotSent` it did not.
+
+use std::marker::Unconditional;
+
+use crate::base::http::client::{To, call};
+use crate::base::http::server::Answer;
+use crate::base::json::{self, Json, get};
+use crate::base::signer::{Address, parse_address};
+use crate::base::x402::payment::{NETWORK, Numbers, Payment, Settled, Terms, Verified, amount, parse_id, requirements, text};
+
+/// How long one question may take, with its answer: that of the library. The door waits 60 seconds for a deposit, and what is asked here goes
+/// on after that.
+pub const TIME_MS: u64 = 90000;
+/// The most bytes in the body of an answer.
+pub const LONGEST: usize = 65536;
+/// The most bytes in a reason, or a transaction, that is passed on. They go into a header.
+const LONGEST_REASON: usize = 120;
+
+#[derive(Drop)]
+pub enum PayBad {
+    /// It said no, and this is its reason, or `invalid_payment` if that is not a plain name.
+    No(String),
+    /// It was not asked, so nothing was settled. This says why, for the log.
+    NotSent(&'static str),
+    /// There is no answer, or one that is neither a yes nor a no. This says which, for the log. **After `settle` the money may have moved.**
+    Failed(&'static str),
+}
+
+/// Why a question got no answer.
+#[derive(Clone, Copy)]
+pub enum NoAnswer {
+    /// It was not sent.
+    NotSent,
+    /// It may have been sent, and done.
+    Unclear,
+}
+
+/// Sends a body to `/verify` or `/settle` through the Caddy of a host (deploy/egress/Caddyfile), which listens on this port of 127.0.0.1 and takes it on over HTTPS.
+#[unconfined]
+pub fn at_port(port: u16, path: &str, body: &[u8]) -> Result<Answer, NoAnswer> {
+    let mut address = "127.0.0.1:".to_string();
+    address.push_str(port.to_string().as_str());
+    let headers = [("Content-Type", "application/json")];
+    call(To::Tcp(address.as_str()), address.as_str(), "POST", path, &headers, body, TIME_MS, LONGEST).map_err(|_| NoAnswer::Unclear)
+}
+
+/// A deposit that is on the chain.
+#[derive(Drop)]
+pub struct Deposited {
+    /// What the channel has now. None if the facilitator did not say, or not in form.
+    pub settled: Option<Settled>,
+    /// As the facilitator wrote it. Empty if it named none, or one that is too long.
+    pub transaction: String,
+    /// What it says was moved, as it wrote it.
+    pub amount: Option<String>,
+}
+
+/// A payment by `exact` that was settled.
+#[derive(Drop)]
+pub struct Paid {
+    /// As the facilitator wrote it. Empty if it named none, or one that is too long.
+    pub transaction: String,
+}
+
+/// Whether the facilitator takes this payment too, and what the chain has of its channel, before a deposit.
+///
+/// `way` sends a body to a path of the facilitator. No lock may be held during this.
+#[unconfined]
+pub fn verify<F: Fn(&str, &[u8]) -> Result<Answer, NoAnswer> + Unconditional>(way: &F, terms: &Terms, payment: &Payment) -> Result<Verified, PayBad> {
+    let said = is_valid(way, &question(terms, payment))?;
+    // The library's own facilitator names the payer in each yes, and a host takes no other.
+    if terms.payer.is_some() && text(&said, "payer").is_none() {
+        return Err(PayBad::Failed("its yes is for another payer"));
+    }
+    match get(&said, "extra") {
+        Some(extra) => match numbers(extra, payment) {
+            Some(numbers) => Ok(Verified { numbers }),
+            None => Err(PayBad::Failed("its yes has no numbers of this channel")),
+        },
+        None => Err(PayBad::Failed("its yes has no numbers of this channel")),
+    }
+}
+
+/// Puts a deposit on the chain. After an error it may be there all the same, now or later.
+///
+/// It is asked a second time, at once and with the same words, only if it says that it sent the transaction and does not know yet what
+/// became of it. That is `settleWithPendingRetry` of the library: the facilitator then looks at that transaction and sends no other.
+#[unconfined]
+pub fn settle<F: Fn(&str, &[u8]) -> Result<Answer, NoAnswer> + Unconditional>(way: &F, terms: &Terms, payment: &Payment) -> Result<Deposited, PayBad> {
+    let said = has_settled(way, &question(terms, payment))?;
+    let transaction = transaction(&said);
+    let state = match get(&said, "extra") {
+        Some(extra) => get(extra, "channelState"),
+        None => None,
+    };
+    let settled = match state {
+        Some(state) => match numbers(state, payment) {
+            Some(numbers) => Some(Settled { numbers }),
+            None => None,
+        },
+        None => None,
+    };
+    let amount = match text(&said, "amount") {
+        Some(it) if amount(it).is_some() => Some(it.to_string()),
+        _ => None,
+    };
+    Ok(Deposited { settled, transaction, amount })
+}
+
+/// Whether the facilitator takes a payment by `exact` of this payer. `whole` is all of it, and `wanted` the entry of `accepts` that it is for. No lock may be held during this.
+#[unconfined]
+pub fn verify_exact<F: Fn(&str, &[u8]) -> Result<Answer, NoAnswer> + Unconditional>(way: &F, wanted: &Json, whole: &Json, payer: Address) -> Result<(), PayBad> {
+    is_valid(way, &Question { body: body(whole, wanted), payer, is_open: true }).map(|_| ())
+}
+
+/// Settles it: the payer's USDC goes to who is paid. **After any error but `NotSent` it may have gone, now or later**, so the caller looks at the chain before it says that it did not, and asks for no second settlement of its own. As `settle`, it
+/// is asked once more only while the first one is pending.
+#[unconfined]
+pub fn settle_exact<F: Fn(&str, &[u8]) -> Result<Answer, NoAnswer> + Unconditional>(way: &F, wanted: &Json, whole: &Json, payer: Address) -> Result<Paid, PayBad> {
+    let said = has_settled(way, &Question { body: body(whole, wanted), payer, is_open: true })?;
+    Ok(Paid { transaction: transaction(&said) })
+}
+
+/// One question, for `/verify` and for `/settle`.
+#[derive(Drop)]
+struct Question {
+    body: Vec<u8>,
+    payer: Address,
+    /// Anyone may pay. Then an answer is read just as the library reads it: one with an error's status may say no, and any other has to be in form (`is_in_form`). To a host the first is a failure, and the second is taken.
+    is_open: bool,
+}
+
+fn question(terms: &Terms, payment: &Payment) -> Question {
+    Question { body: body(&payment.whole, &requirements(terms)), payer: terms.payer.unwrap_or(payment.channel.payer), is_open: terms.payer.is_none() }
+}
+
+fn body(whole: &Json, wanted: &Json) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(b"{\"x402Version\":2,\"paymentPayload\":");
+    json::write(whole, &mut out);
+    out.extend_from_slice(b",\"paymentRequirements\":");
+    json::write(wanted, &mut out);
+    out.push(b'}');
+    out
+}
+
+/// What it said with its yes to `/verify`.
+#[unconfined]
+fn is_valid<F: Fn(&str, &[u8]) -> Result<Answer, NoAnswer> + Unconditional>(way: &F, asked: &Question) -> Result<Json, PayBad> {
+    let said = yes(ask(way, "/verify", asked)?, asked, "isValid", "invalidReason")?;
+    if names_another_payer(&said, &asked.payer) {
+        return Err(PayBad::Failed("its yes is for another payer"));
+    }
+    Ok(said)
+}
+
+/// And to `/settle`.
+#[unconfined]
+fn has_settled<F: Fn(&str, &[u8]) -> Result<Answer, NoAnswer> + Unconditional>(way: &F, asked: &Question) -> Result<Json, PayBad> {
+    let mut said = ask(way, "/settle", asked)?;
+    if is_pending(&said, asked) {
+        said = match ask(way, "/settle", asked) {
+            // The first one was.
+            Err(PayBad::NotSent(why)) => return Err(PayBad::Failed(why)),
+            it => it?,
+        };
+    }
+    let said = yes(said, asked, "success", "errorReason")?;
+    // The money has moved, so what is missing or odd in the rest is no reason to give nothing for it. Only one that says that it is about
+    // another payment is refused, and one that names no network, which the library takes for no answer.
+    if names_another_payer(&said, &asked.payer) {
+        return Err(PayBad::Failed("its yes is for another payer"));
+    }
+    match get(&said, "network") {
+        None | Some(Json::Null) => return Err(PayBad::Failed("its yes names no network")),
+        Some(Json::Str(it)) if it.as_str() == NETWORK => {}
+        Some(_) => return Err(PayBad::Failed("its yes is for another network")),
+    }
+    Ok(said)
+}
+
+/// What was said, if it is a yes.
+fn yes(said: Said, asked: &Question, member: &str, why: &str) -> Result<Json, PayBad> {
+    let word = match get(&said.json, member) {
+        Some(Json::Bool(it)) => Some(*it),
+        _ => None,
+    };
+    if !said.is_ok {
+        // A yes with an error's status is none. The library looks only whether the member is there.
+        return Err(if asked.is_open && get(&said.json, member).is_some() { PayBad::No(reason(&said.json, why)) } else { PayBad::Failed("its answer is an error") });
+    }
+    // Before its reason is read: after a no that the library does not take, the other door looks at the chain.
+    if asked.is_open && word.is_some() && !is_in_form(&said.json, member) {
+        return Err(PayBad::Failed("its answer is not in form"));
+    }
+    match word {
+        Some(true) => Ok(said.json),
+        Some(false) => Err(PayBad::No(reason(&said.json, why))),
+        None => Err(PayBad::Failed("it said neither yes nor no")),
+    }
+}
+
+fn transaction(said: &Json) -> String {
+    match text(said, "transaction") {
+        Some(it) if it.len() <= LONGEST_REASON => it.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Whether it says that the transaction is sent and not yet decided. From one who anyone may pay, this too is read as the library does.
+fn is_pending(said: &Said, asked: &Question) -> bool {
+    let json = &said.json;
+    if text(json, "errorReason") != Some("settlement_pending") {
+        return false;
+    }
+    if asked.is_open && !said.is_ok {
+        return get(json, "success").is_some() && is_there(get(json, "transaction"));
+    }
+    let is_no = matches!(get(json, "success"), Some(Json::Bool(false)));
+    is_no && text(json, "transaction").is_some_and(|it| it.len() > 0) && (!asked.is_open || is_in_form(json, "success"))
+}
+
+/// What JavaScript takes for true.
+fn is_there(v: Option<&Json>) -> bool {
+    match v {
+        None | Some(Json::Null | Json::Bool(false) | Json::Int(0)) => false,
+        // A zero that is written in another way, such as -0 or 0.0.
+        Some(Json::Raw(it)) => it.parse::<f64>().is_ok_and(|it| it != 0.0),
+        Some(Json::Str(it)) => it.len() > 0,
+        Some(_) => true,
+    }
+}
+
+/// Whether the library takes this for an answer: `verifyResponseSchema` and `settleResponseSchema`, for `isValid` and `success`. It has the transaction and the network in a no to `/settle` as well.
+fn is_in_form(said: &Json, member: &str) -> bool {
+    let is_settle = member == "success";
+    if is_settle && (text(said, "transaction").is_none() || text(said, "network").is_none()) {
+        return false;
+    }
+    let texts: &[&str] = if is_settle { &["errorReason", "errorMessage", "payer", "amount"] } else { &["invalidReason", "invalidMessage", "payer"] };
+    for name in texts {
+        if !matches!(get(said, *name), None | Some(Json::Null | Json::Str(_))) {
+            return false;
+        }
+    }
+    for name in ["extensions", "extra"] {
+        if !matches!(get(said, name), None | Some(Json::Null | Json::Obj(_))) {
+            return false;
+        }
+    }
+    true
+}
+
+/// What came back: JSON, and whether its status is from 200 to 299.
+#[derive(Drop)]
+struct Said {
+    is_ok: bool,
+    json: Json,
+}
+
+/// Asks one question.
+#[unconfined]
+fn ask<F: Fn(&str, &[u8]) -> Result<Answer, NoAnswer> + Unconditional>(way: &F, path: &str, asked: &Question) -> Result<Said, PayBad> {
+    let answer = match way(path, asked.body.as_slice()) {
+        Ok(it) => it,
+        Err(NoAnswer::NotSent) => return Err(PayBad::NotSent("it was not asked")),
+        Err(NoAnswer::Unclear) => return Err(PayBad::Failed("it gave no whole answer in time")),
+    };
+    match json::read(answer.body.as_slice()) {
+        Ok(json) => Ok(Said { is_ok: answer.status >= 200 && answer.status <= 299, json }),
+        Err(_) => Err(PayBad::Failed("its answer is not JSON")),
+    }
+}
+
+/// Whether an answer names somebody else as the payer. The library has the payer as optional and never reads it, so none is fine.
+fn names_another_payer(said: &Json, payer: &Address) -> bool {
+    match get(said, "payer") {
+        None | Some(Json::Null) => false,
+        Some(Json::Str(it)) => parse_address(it.as_str()) != Some(*payer),
+        Some(_) => true,
+    }
+}
+
+/// A channel's numbers, if they are those of the payment's channel. Each may be a text or a whole number, as for the library.
+fn numbers(v: &Json, payment: &Payment) -> Option<Numbers> {
+    if parse_id(text(v, "channelId")?.to_ascii_lowercase().as_str())? != payment.named {
+        return None;
+    }
+    Some(Numbers {
+        balance: count(get(v, "balance")?)?,
+        claimed: count(get(v, "totalClaimed")?)?,
+        withdraw_requested_at: count(get(v, "withdrawRequestedAt")?)?,
+        refund_nonce: count(get(v, "refundNonce")?)?,
+    })
+}
+
+fn count(v: &Json) -> Option<u64> {
+    match v {
+        Json::Str(it) => amount(it.as_str()),
+        Json::Int(n) => u64::try_from(*n).ok(),
+        _ => None,
+    }
+}
+
+/// The reason of a no. It goes into a header and the log, so only letters, digits, `_`, `-`, `.` and `:` are passed on.
+fn reason(said: &Json, name: &str) -> String {
+    match text(said, name) {
+        Some(it) if is_plain(it.as_bytes()) => it.to_string(),
+        _ => "invalid_payment".to_string(),
+    }
+}
+
+fn is_plain(it: &[u8]) -> bool {
+    for &byte in it {
+        if !byte.is_ascii_alphanumeric() && byte != b'_' && byte != b'-' && byte != b'.' && byte != b':' {
+            return false;
+        }
+    }
+    it.len() > 0 && it.len() <= LONGEST_REASON
+}

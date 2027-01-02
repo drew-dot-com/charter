@@ -8,6 +8,9 @@
 # It fails when problems is not empty (a refund held until Drew runs resolve-refund keeps reporting, which is
 # intended; the runbook is docs/ops.md, section Allowances) or `at` is older than 10 minutes (the process is down or stuck). With --alert that goes through
 # charter-alert.sh under the key allow. Without it, the state is printed and nothing is alerted.
+# A problem `pull_lost:<allowance>` is said once and stays in the file for an hour. It follows a pull without an answer, which
+# has failed this check already, so a second text under `allow` would not be sent: it has an alert key of its own, for the one
+# time it was said (`at`), and no all-clear.
 set -uo pipefail
 export PATH="/usr/local/bin:/usr/bin:/bin"
 HOME_DIR="${CHARTER_ALLOW_HOME:-/root/charter-allow}"
@@ -37,6 +40,12 @@ if ! [[ "$at" =~ ^[0-9]+$ ]] || ! [[ "$n" =~ ^[0-9]+$ ]]; then
 fi
 age=$(( $(date +%s) * 1000 - at ))
 list=$(jq -r '[.problems[] | "\(.key): \(.msg)"] | join("; ")' "$FILE" 2>/dev/null)
+
+if [ "$alert" = 1 ]; then
+  while IFS=$'\t' read -r k when m; do
+    FAIL_AFTER=1 "$here/charter-alert.sh" "allow-${k/:/-}-$when" fail "Charter allow: look for a pull by hand" "$m"
+  done < <(jq -r '.problems[] | select(.key | startswith("pull_lost:")) | [.key, .at, .msg] | @tsv' "$FILE" 2>/dev/null)
+fi
 
 if [ "$age" -gt "$STALE_MS" ]; then
   msg="the biller's last cycle was $(( age / 60000 )) minutes ago (docker logs charter-allow)${list:+; problems: $list}"
