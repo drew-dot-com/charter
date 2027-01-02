@@ -187,6 +187,12 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express reads a Content-Type whose parameter is a comment in brackets', 400, [
+    ['(comment), a comment alone', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; (comment)`] })],
+    ['(charset=latin1), the charset inside a comment', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; (charset=latin1)`] })],
+    ['((comment)), a comment in a comment', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; ((comment))`] })],
+    ['(;charset=latin1), refused as an unsupported charset', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; (;charset=latin1)`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
