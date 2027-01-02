@@ -33,10 +33,21 @@ export interface HomeWebDeps {
 /** Headers that belong to one connection, not to the request or the answer. */
 const HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'upgrade']);
 
-function note(res: ServerResponse, status: number, text: string): void {
+export function note(res: ServerResponse, status: number, text: string, headers: Record<string, string> = {}): void {
   if (res.headersSent) return void res.destroy();
-  res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
-  res.end(`${text}\n`);
+  // No caller asks for 204 or 304 today; if one does, those answers carry no body of their own, so
+  // they must not say the length of one. The headers this note sets itself win over a caller's, in
+  // any casing: a caller 'Content-Length' beside the computed one would send both. The caller's
+  // other headers stay, on 204 and 304 too: they describe the answer, not a body it does not have.
+  const own = new Set(['content-type', 'cache-control', 'content-length']);
+  const rest = Object.fromEntries(Object.entries(headers).filter(([name]) => !own.has(name.toLowerCase())));
+  if (status === 204 || status === 304) {
+    res.writeHead(status, { ...rest, 'cache-control': 'no-store' });
+    return void res.end();
+  }
+  const body = `${text}\n`;
+  res.writeHead(status, { ...rest, 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(body) });
+  res.end(body);
 }
 
 type Looked = ReturnType<HomeWebDeps['lookup']>;

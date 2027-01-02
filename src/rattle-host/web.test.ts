@@ -183,6 +183,38 @@ test('the same requests get the same answers from both hosts, and a home sees th
   t.diagnostic(`${ours.steps.length} steps`);
 });
 
+test('a short answer of the web listener says its length, in both hosts (#3171)', { skip, timeout: 120_000 }, async (t) => {
+  // The Rattle host writes Content-Length on every short answer of its own (the ask answer, a name
+  // with no home, the published files' 404, 405 and 308). The TypeScript host wrote none, so Node
+  // sent those answers in chunks. A visitor, or Caddy in front, gets the same answer either way;
+  // the length is the one the Rattle host already gives, and it is known before the answer is sent.
+  for (const kind of KINDS) {
+    const { w, port } = await webHost(t, kind);
+    const a = await up(w, 0);
+    const answers: Array<[string, Told]> = [
+      ['ask', await call(port, '127.0.0.1', { path: `/ask?domain=${a.name}` })],
+      ['no home', await call(port, NOBODY)],
+    ];
+    w.town.published.set(`charter-${a.id}`, archive({ 'index.html': 'hi', 'docs/index.html': 'docs' }));
+    assert.equal((await w.ask('POST', `/v1/leases/${a.id}/web`, { web: 'static' })).status, 200);
+    answers.push(
+      ['files 404', await call(port, a.name, { path: '/none.txt' })],
+      ['files 405', await call(port, a.name, { method: 'POST', path: '/index.html', body: 'x' })],
+      ['files 308', await call(port, a.name, { path: '/docs' })],
+    );
+    for (const [about, it] of answers) {
+      assert.equal(it.headers['content-length'], String(Buffer.byteLength(it.body)), `${kind}, ${about}`);
+      assert.equal(it.headers['transfer-encoding'], undefined, `${kind}, ${about}`);
+    }
+    // A HEAD gets the length a GET would have got, and no body.
+    const head = await call(port, a.name, { method: 'HEAD', path: '/none.txt' });
+    assert.equal(head.status, 404, `${kind}, files HEAD 404`);
+    assert.equal(head.body, '', `${kind}, files HEAD 404`);
+    assert.equal(head.headers['content-length'], String(Buffer.byteLength('Not found.\n')), `${kind}, files HEAD 404`);
+    await w.kill();
+  }
+});
+
 test('a home that is down waiting for its disk or Docker is not served', { skip, timeout: 60_000 }, async (t) => {
   const { w, port } = await webHost(t, 'ours');
   const a = await up(w, 0);
