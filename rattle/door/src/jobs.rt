@@ -289,8 +289,14 @@ fn bits(number: &[u8]) -> usize {
         return 0;
     }
     let mut rest = number;
+    let mut zeros = 0;
     while let Some((0, after)) = rest.split_first() {
+        zeros += 1;
         rest = after;
+    }
+    // Canonical mpint only: a leading zero only as the sign byte (see src/jobs.ts).
+    if zeros > 1 || (zeros == 1 && rest.first().is_some_and(|&byte| byte < 0x80)) {
+        return 0;
     }
     match rest.first() {
         Some(first) => rest.len().saturating_mul(8).saturating_sub(first.leading_zeros() as usize),

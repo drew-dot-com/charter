@@ -34,6 +34,10 @@ function sshMpintBits(mpint: Buffer): number {
   let i = 0;
   while (i < mpint.length && mpint[i] === 0) i++;
   if (i === mpint.length) return 0;
+  // Canonical mpint (RFC 4251): a leading zero only as the sign byte before a byte >= 0x80.
+  // Extra padding is the same key in another spelling, and the spelling is hashed into the homeId,
+  // so one keypair could mint many home identities (and many grant pitches) by padding e or n.
+  if (i > 1 || (i === 1 && mpint[1]! < 0x80)) return 0;
   let bits = (mpint.length - i - 1) * 8;
   for (let v = mpint[i]!; v > 0; v >>= 1) bits++;
   return bits;
