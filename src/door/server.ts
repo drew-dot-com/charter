@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Response as ExpressResponse } from 'express';
-import { HostError, type HostApi, type OpenResult, type OutputPart, type TickResult } from '../tenant/host-api.js';
+import { HostError, type CallOpts, type HostApi, type OpenResult, type OutputPart, type TickResult } from '../tenant/host-api.js';
 import { LARGE_MAX_TICK } from './config.js';
 import { JOB_IMAGES, homeIdOf, isHomeImage, jobFromBody, RATTLE_IMAGE } from '../jobs.js';
 import { RATTLE_HOME_IMAGE } from '../images.js';
@@ -512,13 +512,19 @@ export function doorApp(deps: DoorDeps): express.Express {
     const hostId = ledger.get(id)?.offer.hostId;
     if (hostId && registry.get(hostId) && ledger.hostLossToday(hostId, now()) >= hostDailyLoss) registry.hide(hostId);
   };
-  /** Runs a host call and books whatever it cost the door as spend no renter paid for. */
-  const unpaid = async <T>(api: HostApi, fn: () => Promise<T>): Promise<T> => {
+  /** What one call costs: as the call itself tells `onCost`, else (a HostApi that tells nothing) what the total moved since. */
+  const costOf = (api: HostApi): { onCost: (cost: Micro) => void; cost: () => Micro } => {
     const before = api.spent();
+    let own: Micro | undefined;
+    return { onCost: (cost) => void (own = cost), cost: () => own ?? api.spent() - before };
+  };
+  /** Runs a host call with the options given to `fn`, and books whatever it cost the door as spend no renter paid for. */
+  const unpaid = async <T>(api: HostApi, fn: (opts: CallOpts) => Promise<T>): Promise<T> => {
+    const { onCost, cost } = costOf(api);
     try {
-      return await fn();
+      return await fn({ onCost });
     } finally {
-      ledger.addUnpaid(api.spent() - before, now());
+      ledger.addUnpaid(cost(), now());
     }
   };
 
@@ -616,7 +622,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     }
     const p = (async () => {
       const api = deps.api(leaseOffer(id));
-      const lease = await unpaid(api, () => api.status(id));
+      const lease = await unpaid(api, (o) => api.status(id, o));
       seen(id, lease);
       return lease;
     })();
@@ -1040,7 +1046,7 @@ export function doorApp(deps: DoorDeps): express.Express {
 
     try {
       const api = deps.api(offer);
-      const r = await unpaid(api, () => api.open(jobFor(job, offer)));
+      const r = await unpaid(api, (o) => api.open(jobFor(job, offer), o));
       if (!LEASE_ID.test(r.leaseId) || ledger.get(r.leaseId)) return void res.status(502).json({ error: 'bad_host_answer' });
       const homeId = homeOf(job);
       ledger.open({ leaseId: r.leaseId, offerId: offerIdOf(offer), createdAt: now(), offer: snapshotOffer(offer), fee: fee.toString(), ...(homeId ? { homeId } : {}), image: job.image, ...(named ? { referral: named } : {}) });
@@ -1261,7 +1267,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     // finished or closed is not paid a tick: the renter's payment then does not settle either.
     let fresh: Lease;
     try {
-      fresh = await unpaid(api, () => api.status(id, { priority: 'high', ...sendOpts }));
+      fresh = await unpaid(api, (o) => api.status(id, { priority: 'high', ...sendOpts, ...o }));
     } catch (e) {
       if (e instanceof DeadlinePassedError) return void res.status(503).json({ error: 'retry_later' });
       // The host could not say how its lease stands when it was due a tick.
@@ -1289,13 +1295,13 @@ export function doorApp(deps: DoorDeps): express.Express {
   ): Promise<void> => {
     const payer = res.locals.payer as string | undefined;
     const deadline = res.locals.deadline as number | undefined;
-    const before = api.spent();
+    const { onCost, cost } = costOf(api);
     try {
       // Shaped before anything reads it: the duplicate check and both answers see only the validated fields.
-      const t = tickAnswer(await api.tick(id, index, deadline === undefined ? {} : { deadline }), index);
+      const t = tickAnswer(await api.tick(id, index, { ...(deadline === undefined ? {} : { deadline }), onCost }), index);
       if (t.duplicate) {
         // The host already counted this index: it was paid for nothing, and the renter is not charged.
-        const lost = api.spent() - before;
+        const lost = cost();
         if (lost > 0n) {
           hostRefused(id, lost, payer);
           outcome(id, 'host_failed');
@@ -1332,7 +1338,7 @@ export function doorApp(deps: DoorDeps): express.Express {
       if (!over && !(e instanceof DepositTimeoutError)) outcome(id, 'host_failed');
       // A host that answered, even with an error, took the door's money. It will not be paid again.
       // A send that timed out may have been paid, though nothing was counted.
-      const lost = e instanceof SendTimeoutError ? (e.cost ?? offer.tickPrice) : api.spent() - before;
+      const lost = e instanceof SendTimeoutError ? (e.cost ?? offer.tickPrice) : cost();
       if (lost > 0n) {
         // A host's first deposit timeout in a UTC day is the door's own wait: door spend, credited back if the
         // deposit lapses unlanded, while all hosts' such spend that day stays within its sub-cap. A second one that
@@ -1476,7 +1482,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     const api = deps.api(offer);
     let r: OpenResult;
     try {
-      r = await unpaid(api, () => api.open(jobFor(job, offer)));
+      r = await unpaid(api, (o) => api.open(jobFor(job, offer), o));
     } catch (e) {
       return void res.status(502).json({ error: hostMessage(e) });
     }
@@ -1629,7 +1635,7 @@ export function doorApp(deps: DoorDeps): express.Express {
       spendRead(id);
       fetching = (async () => {
         const api = deps.api(leaseOffer(id));
-        const raw = await unpaid(api, () => api.outputPart(id, part));
+        const raw = await unpaid(api, (o) => api.outputPart(id, part, o));
         const answer = asPart(raw, part);
         if (!answer || (expectedParts !== undefined && answer.parts !== expectedParts)) {
           throw new HostError(502, 'bad_host_answer');

@@ -28,16 +28,25 @@ export interface TickResult {
   duplicate: boolean;
 }
 
+/** What any call to a host may be given. */
+export interface CallOpts {
+  /**
+   * The door only: told what this call itself added to `spent`, before the call ends, however it ends; the last word counts.
+   * `spent` is the sum of all calls, so what it moves during one call may be another's. A HostApi that does not tell is measured by it.
+   */
+  onCost?: (cost: Micro) => void;
+}
+
 export interface HostApi {
-  open(job: JobSpec): Promise<OpenResult>;
+  open(job: JobSpec, opts?: CallOpts): Promise<OpenResult>;
   /** `deadline` (epoch ms): the call must not be in flight after it. */
-  tick(leaseId: string, index: number, opts?: { deadline?: number }): Promise<TickResult>;
+  tick(leaseId: string, index: number, opts?: CallOpts & { deadline?: number }): Promise<TickResult>;
   /** `priority` and `deadline` as for a tick: the door's read just before a tick uses both. */
-  status(leaseId: string, opts?: { priority?: 'high'; deadline?: number }): Promise<Lease>;
+  status(leaseId: string, opts?: CallOpts & { priority?: 'high'; deadline?: number }): Promise<Lease>;
   /** Every part of result.json, joined. */
   output(leaseId: string): Promise<Buffer>;
   /** One part of result.json as the host answers it (base64 `data`). */
-  outputPart(leaseId: string, part: number): Promise<OutputPart>;
+  outputPart(leaseId: string, part: number, opts?: CallOpts): Promise<OutputPart>;
   /** The door only: turns a home lease's web address off, on, or to static files only at its host (`POST /v1/leases/:id/web`). */
   web?(leaseId: string, on: boolean | 'static'): Promise<void>;
   /** The door only: puts a home to sleep (`POST /v1/leases/:id/sleep`). `allowShort`: take a schedule its paid time does not reach yet. */

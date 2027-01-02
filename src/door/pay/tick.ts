@@ -2,7 +2,7 @@
 import { decodePaymentResponseHeader } from '@x402/core/http';
 import { signDoorRequest } from '../../door-auth.js';
 import { DeadlinePassedError, MIN_SEND_MS, SendTimeoutError } from '../../errors.js';
-import { HostError, type HostApi, type OpenResult, type OutputPart, type TickResult } from '../../tenant/host-api.js';
+import { HostError, type CallOpts, type HostApi, type OpenResult, type OutputPart, type TickResult } from '../../tenant/host-api.js';
 import type { JobSpec, Lease, Micro, Offer } from '../../types.js';
 import type { HostQueue } from '../host-queue.js';
 import type { TickId } from '../tick-ranges.js';
@@ -118,7 +118,8 @@ const ok = (a: Answer): boolean => a.status >= 200 && a.status < 300;
  * HostError(402, 'unexpected_payment'), which costs the tick's whole price when the host had already been sent a
  * voucher in that call (VoucherKeptError). A tick that carries a deposit may run `depositTimeoutMs` (default
  * DEPOSIT_TICK_TIMEOUT_MS) instead of `timeoutMs`, and times out as DepositTimeoutError. NotCheckedError: the door
- * could not check the voucher, so signed none; the same index may be sent again.
+ * could not check the voucher, so signed none; the same index may be sent again. Each call tells `onCost` its own part of
+ * `spent()`: ticks alone have one, the rest tells 0.
  */
 export function httpHostApi(
   o: Offer,
@@ -193,18 +194,34 @@ export function httpHostApi(
     return a.body;
   };
 
-  const part = async (leaseId: string, n: number): Promise<OutputPart> => {
+  /** `pay`, which alone moves `spent` while it runs (the queue), and then what it cost told to `onCost`, however it ended. */
+  const telling = <T>(onCost: CallOpts['onCost'], pay: () => Promise<T>) => async (): Promise<T> => {
+    const before = spent;
+    try {
+      return await pay();
+    } finally {
+      onCost?.(spent - before);
+    }
+  };
+
+  const part = async (leaseId: string, n: number, opts?: CallOpts): Promise<OutputPart> => {
+    opts?.onCost?.(0n);
     // Past MAX_OUTPUT_PARTS a lease's output is not read: no host makes the door fetch without end.
     if (n >= MAX_OUTPUT_PARTS) throw new HostError(404, 'not_found');
     return (await call('GET', `/v1/leases/${leaseId}/output/${n}`)) as OutputPart;
   };
 
   return {
-    open: async (job: JobSpec) => (await call('POST', '/v1/leases', { job })) as OpenResult,
+    open: async (job, opts) => {
+      opts?.onCost?.(0n);
+      return (await call('POST', '/v1/leases', { job })) as OpenResult;
+    },
     tick: async (leaseId, index, opts) => {
       const key = `${leaseId}:${index}`;
       const deadline = opts?.deadline;
-      return d.queue.run(o.hostId, deadline, async (): Promise<TickResult> => {
+      // What ends before its turn comes has cost nothing.
+      opts?.onCost?.(0n);
+      return d.queue.run(o.hostId, deadline, telling(opts?.onCost, async (): Promise<TickResult> => {
         if (counted.has(key)) throw new HostError(409, 'duplicate');
         // The cost is what the channel record moved, whatever the status: a host may settle and still answer 500.
         // Less what a look at the chain moved meanwhile: that was booked by itself.
@@ -288,10 +305,13 @@ export function httpHostApi(
         note(ok(a) && r?.duplicate === false && Number.isSafeInteger(r.paidIntervals) && r.paidIntervals! > index);
         if (!ok(a)) throw hostErrorOf(a);
         return a.body as TickResult;
-      }, now);
+      }), now);
     },
     // Free and unqueued: `priority` has nothing to jump. A deadline still bounds the read.
-    status: async (leaseId, opts) => ((await call('GET', `/v1/leases/${leaseId}`, undefined, opts?.deadline)) as { lease: Lease }).lease,
+    status: async (leaseId, opts) => {
+      opts?.onCost?.(0n);
+      return ((await call('GET', `/v1/leases/${leaseId}`, undefined, opts?.deadline)) as { lease: Lease }).lease;
+    },
     web: async (leaseId, on) => void (await call('POST', `/v1/leases/${leaseId}/web`, { web: on })),
     sleep: async (leaseId, ask) => ((await call('POST', `/v1/leases/${leaseId}/sleep`, ask)) as { lease: Lease }).lease,
     wake: async (leaseId) => ((await call('POST', `/v1/leases/${leaseId}/wake`, {})) as { lease: Lease }).lease,

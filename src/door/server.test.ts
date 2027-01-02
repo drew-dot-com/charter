@@ -778,6 +778,7 @@ function counterOpen() {
 }
 const LEASE_1 = '1'.padStart(32, '0');
 const LEASE_2 = '2'.padStart(32, '0');
+const LEASE_3 = '3'.padStart(32, '0');
 
 test('C2: two concurrent ticks on one lease reach the host once; the second is 409 busy before the gate', async () => {
   let release!: () => void;
@@ -2135,8 +2136,11 @@ test('a tick is said to be booked once its cost is in the ledger, and not when t
   }
 });
 
-/** A door whose host calls go through the real httpHostApi and HostQueue, onto a scripted host behind fetch. */
-async function queuedDoor() {
+/**
+ * A door whose host calls go through the real httpHostApi and HostQueue, onto a scripted host behind fetch. `answer` may
+ * answer a call in the script's place: an error that carries `x-charged` comes after the host took the tick's price.
+ */
+async function queuedDoor(o: { answer?: (call: string) => Promise<Response> | undefined; timeoutMs?: number } = {}) {
   const clock = { t: 1_000_000 };
   const paidTicks: string[] = [];
   const deadlines: Array<number | undefined> = [];
@@ -2146,11 +2150,13 @@ async function queuedDoor() {
   const host: typeof fetch = async (input, init) => {
     const req = new Request(input as string | URL | Request, init);
     const path = new URL(req.url).pathname;
+    const said = o.answer?.(`${req.method} ${path}`);
+    if (said) return said;
     if (req.method === 'POST' && path === '/v1/leases') {
       return Response.json({ leaseId: (++opens).toString(16).padStart(32, '0'), state: 'awaiting_first_tick' });
     }
     const id = path.split('/')[3]!;
-    if (req.method === 'GET') return Response.json({ lease: { ...lease(), id } });
+    if (req.method === 'GET') return Response.json({ lease: { ...lease(), id, outputParts: 1 } });
     const { index } = (await req.json()) as { index: number };
     paidTicks.push(id);
     if (id === LEASE_1 && index === 0) await new Promise<void>((r) => held.set(id, r));
@@ -2163,21 +2169,24 @@ async function queuedDoor() {
     charged: async () => charged,
     paidFetch: (_o, price) => (async (input, init) => {
       const res = await host(input, init);
-      if (res.ok) charged += price;
+      if (res.ok || res.headers.has('x-charged')) charged += price;
       return res;
     }) as typeof fetch,
   };
   const queue = new HostQueue();
+  // One for the door's life, as in main.ts: all leases at the host share its `spent`.
+  let api: HostApi | undefined;
   const d = await start(fakeHost(), {
     now: () => clock.t,
-    api: (o) => {
-      const a = httpHostApi({ ...o, url: 'https://host.example' }, { payer, queue, fetch: host, now: () => clock.t });
+    api: (offer) => {
+      if (api) return api;
+      const a = httpHostApi({ ...offer, url: 'https://host.example' }, { payer, queue, fetch: host, now: () => clock.t, ...(o.timeoutMs ? { timeoutMs: o.timeoutMs } : {}) });
       // Each tick is a status read for the tick, then the tick: both are counted as they are called.
-      return {
+      return (api = {
         ...a,
         status: (...args) => (args[1]?.priority === 'high' && queuedTicks++, a.status(...args)),
         tick: (...args) => (queuedTicks++, deadlines.push(args[2]?.deadline), a.tick(...args)),
-      };
+      });
     },
   });
   return { d, clock, paidTicks, deadlines, held, queuedTicks: () => queuedTicks };
@@ -2219,6 +2228,119 @@ test('R4: a tick whose deadline passes while queued behind another send is skipp
     assert.equal(d.ledger.get(LEASE_2)!.ticksPaidByRenter, 1);
   } finally {
     d.close();
+  }
+});
+
+/** Answers the call named `call` only once `go` is called; `begun` resolves when the door has made it. */
+function heldCall(call: string, answer: () => Response) {
+  let go!: () => void;
+  let begin!: () => void;
+  const begun = new Promise<void>((r) => (begin = r));
+  const gone = new Promise<void>((r) => (go = r));
+  return { go, begun, answer: (c: string) => (c === call ? (begin(), gone.then(answer)) : undefined) };
+}
+
+test('what a call to a host cost is that call\'s own: a free read or open beside a paid hour books nothing', async (t) => {
+  const cases: Array<[name: string, call: string, body: () => object, make: (d: Awaited<ReturnType<typeof start>>) => Promise<Response>]> = [
+    ['a status read', `GET /v1/leases/${LEASE_2}`, () => ({ lease: { ...lease(), id: LEASE_2 } }), (d) => d.get(`/v1/leases/${LEASE_2}`)],
+    ['an output part', `GET /v1/leases/${LEASE_2}/output/0`, () => ({ part: 0, parts: 1, data: 'AAAA' }), (d) => d.get(`/v1/leases/${LEASE_2}/output/0`)],
+    ['an open', 'POST /v1/leases', () => ({ leaseId: '4'.padStart(32, '0'), state: 'awaiting_first_tick' }), (d) => d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS })],
+  ];
+  for (const [name, call, body, make] of cases) {
+    await t.test(name, async () => {
+      const slow = heldCall(call, () => Response.json(body()));
+      let on = false;
+      const { d, clock } = await queuedDoor({ answer: (c) => (on ? slow.answer(c) : undefined) });
+      try {
+        for (let n = 0; n < 3; n++) await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+        assert.equal((await d.post(`/v1/leases/${LEASE_2}/ticks`, { index: 0 })).status, 200, name);
+        clock.t += 10_000;
+        on = true;
+        const beside = make(d);
+        await Promise.race([slow.begun, beside.then((res) => assert.fail(`${name}: answered ${res.status} before the host did`))]);
+        assert.equal((await d.post(`/v1/leases/${LEASE_3}/ticks`, { index: 0 })).status, 200, name);
+        slow.go();
+        assert.equal((await beside).status, 200, name);
+        assert.equal(d.ledger.unpaidToday(clock.t), 0n, name);
+      } finally {
+        slow.go();
+        d.close();
+      }
+    });
+  }
+});
+
+test('what a call to a host cost is that call\'s own: an hour that fails after another lease\'s hour loses one price', async (t) => {
+  const charged = { headers: { 'x-charged': '1' } };
+  const cases: Array<[name: string, status: number, answer: () => Response | Promise<Response>, timeoutMs?: number]> = [
+    ['refused', 502, () => Response.json({ error: 'boom' }, { status: 500, ...charged })],
+    ['duplicate', 409, () => Response.json({ paidIntervals: 1, paidThrough: 31_000, duplicate: true }, charged)],
+    ['timed out', 502, () => new Promise<Response>(() => undefined), 2000],
+  ];
+  for (const [name, status, answer, timeoutMs] of cases) {
+    await t.test(name, async () => {
+      const q = await queuedDoor({ answer: (c) => (c === `POST /v1/leases/${LEASE_2}/ticks` ? Promise.resolve(answer()) : undefined), ...(timeoutMs ? { timeoutMs } : {}) });
+      const { d, clock } = q;
+      try {
+        await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+        await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+        const good = d.post(`/v1/leases/${LEASE_1}/ticks`, { index: 0 });
+        while (!q.held.has(LEASE_1)) await new Promise((r) => setTimeout(r, 2));
+        const bad = d.post(`/v1/leases/${LEASE_2}/ticks`, { index: 0 });
+        // Each lease's read and tick: the second tick waits in the host's queue.
+        while (q.queuedTicks() < 4) await new Promise((r) => setTimeout(r, 2));
+        q.held.get(LEASE_1)!();
+        assert.equal((await good).status, 200, name);
+        assert.equal((await bad).status, status, name);
+        assert.deepEqual([d.ledger.get(LEASE_1)!.losses, d.ledger.get(LEASE_2)!.losses], [0n, 5000n], name);
+        assert.equal(d.ledger.hostLossToday(OFFER.hostId, clock.t), 5000n, name);
+        assert.equal(d.ledger.unpaidToday(clock.t), 0n, name);
+      } finally {
+        q.held.get(LEASE_1)?.();
+        d.close();
+      }
+    });
+  }
+});
+
+test('what a call to a host cost is that call\'s own: a read with a price is booked at that price, with an hour beside it or not', async () => {
+  for (const [says, fails] of [[true, false], [true, true], [false, false]] as const) {
+    let spent = 0n;
+    let hold: Promise<void> | undefined;
+    let begin!: () => void;
+    const begun = new Promise<void>((r) => (begin = r));
+    const host = fakeHost({
+      open: counterOpen(),
+      spent: () => spent,
+      tick: async (_id, index, opts) => ((spent += 5000n), opts?.onCost?.(5000n), { paidIntervals: index + 1, paidThrough: 31_000, duplicate: false }),
+      status: async (id, opts) => {
+        if (id !== LEASE_2) return opts?.onCost?.(0n), { ...lease(), id };
+        begin();
+        await hold;
+        spent += 700n;
+        if (says) opts?.onCost?.(700n);
+        if (fails) throw new HostError(500, 'boom');
+        return { ...lease(), id };
+      },
+    });
+    const d = await start(host);
+    let go!: () => void;
+    try {
+      await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+      await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+      d.clock.t += 10_000;
+      if (says) hold = new Promise<void>((r) => (go = r));
+      const read = d.get(`/v1/leases/${LEASE_2}`);
+      await begun;
+      if (says) assert.equal((await d.post(`/v1/leases/${LEASE_1}/ticks`, { index: 0 })).status, 200);
+      go?.();
+      await read;
+      // One that does not say what its calls cost is measured by its total: never nothing.
+      assert.equal(d.ledger.unpaidToday(d.clock.t), 700n, `${says}, ${fails}`);
+    } finally {
+      go?.();
+      d.close();
+    }
   }
 });
 

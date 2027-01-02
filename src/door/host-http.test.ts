@@ -22,7 +22,7 @@ import { HostError, type HostApi } from '../tenant/host-api.js';
 import type { JobSpec, Offer } from '../types.js';
 import { BASE_USDC, type Gate } from '../x402/seller.js';
 import { stubGate } from './x402.js';
-import { CapitalCapError, channelSalt, DepositPendingError, DepositTimeoutError, doorPayer, NotCheckedError, httpHostApi, DOOR_MAX_TIMEOUT_SECONDS, MAX_OUTPUT_PARTS, PENDING_CHECK_MS, paysOnly, UnexpectedPaymentError, type DepositFor, type DoorPayer, type ReadContract } from './host-http.js';
+import { CapitalCapError, channelSalt, DepositPendingError, DepositTimeoutError, doorPayer, NotCheckedError, httpHostApi, DOOR_MAX_TIMEOUT_SECONDS, MAX_OUTPUT_PARTS, PENDING_CHECK_MS, paysOnly, TickAlreadyPaidError, UnexpectedPaymentError, type DepositFor, type DoorPayer, type ReadContract } from './host-http.js';
 import { CapitalBook } from './capital.js';
 import { CORE_PROGRAM, CORE_DIFFERS_FILE, CoreShadow, type DepositCore, type RiskCore, type RangesCore } from './core-shadow.js';
 import { depositVerdict, type DepositQuestion } from './deposit-rule.js';
@@ -224,6 +224,80 @@ test('a tick that times out counts as spent: it may have been paid', async () =>
   } finally {
     release();
     t.done();
+  }
+});
+
+/** A host behind fetch and a payer that pays it with no x402: each call answers as `act` says, and `charged` is the record. */
+function scripted(o: { timeoutMs?: number } = {}) {
+  const s = { act: async (): Promise<Response> => Response.json({}), charged: async () => s.moved, moved: 0n, clock: T0 };
+  const payer = { address: DOOR.address, account: DOOR, charged: () => s.charged(), paidFetch: () => ((async () => s.act()) as typeof fetch) } as unknown as DoorPayer;
+  const api = httpHostApi(offerAt('https://host.example'), { payer, queue: new HostQueue(), now: () => s.clock, fetch: async () => s.act(), ...o });
+  return Object.assign(s, { api });
+}
+
+test('what a call to a host cost is that call\'s own: every end of a tick tells it, with another lease\'s tick ahead in the queue', async (t) => {
+  const A = 'a'.repeat(32);
+  const B = 'b'.repeat(32);
+  const good = (index: number) => Response.json({ paidIntervals: index + 1, paidThrough: T0, duplicate: false });
+  type Scripted = ReturnType<typeof scripted>;
+  const charges = (s: Scripted, r: () => Response) => async () => ((s.moved += PRICE), r());
+  const cases: Array<[name: string, cost: bigint, how: string, act: (s: Scripted) => () => Promise<Response>, deadline?: number]> = [
+    ['paid', PRICE, 'paid', (s) => charges(s, () => good(0))],
+    ['duplicate, charged', PRICE, 'paid', (s) => charges(s, () => Response.json({ duplicate: true }))],
+    ['duplicate, not charged', 0n, 'paid', () => async () => Response.json({ duplicate: true })],
+    ['refused, charged', PRICE, 'boom', (s) => charges(s, () => Response.json({ error: 'boom' }, { status: 500 }))],
+    ['refused, not charged', 0n, 'boom', () => async () => Response.json({ error: 'boom' }, { status: 500 })],
+    ['timed out', PRICE, 'SendTimeoutError', () => () => new Promise<Response>(() => undefined)],
+    ['not checked', 0n, 'NotCheckedError', () => () => Promise.reject(new NotCheckedError())],
+    ['already paid', PRICE, 'already_paid', () => () => Promise.reject(new TickAlreadyPaidError())],
+    ['the record does not read', 0n, 'Error', (s) => ((s.charged = () => Promise.reject(new Error('no record'))), () => Promise.reject(new Error('not reached')))],
+    ['deadline passed in the queue', 0n, 'DeadlinePassedError', () => () => Promise.reject(new Error('not reached')), T0 + MIN_SEND_MS + 1000],
+  ];
+  for (const [name, cost, how, act, deadline] of cases) {
+    await t.test(name, async () => {
+      const s = scripted({ timeoutMs: 200 });
+      let go!: () => void;
+      const held = new Promise<void>((r) => (go = r));
+      s.act = async () => (await held, (s.moved += PRICE), good(0));
+      const told: Array<[string, bigint]> = [];
+      const ahead = s.api.tick(A, 0, { onCost: (c) => void told.push(['ahead', c]) });
+      let own: bigint | undefined;
+      const tick = s.api.tick(B, 0, { ...(deadline === undefined ? {} : { deadline }), onCost: (c) => (own = c) })
+        .then(() => 'paid', (e: unknown) => (e instanceof HostError ? e.error : (e as Error).name))
+        .then((end) => ({ end, own }));
+      void ahead.then(() => {
+        s.act = act(s);
+        if (deadline !== undefined) s.clock = deadline;
+      });
+      go();
+      await ahead;
+      assert.deepEqual(await tick, { end: how, own: cost });
+      assert.deepEqual(told.at(-1), ['ahead', PRICE]);
+      // Each price is told by one call: nothing of the total is left out.
+      assert.equal(s.api.spent(), PRICE + cost);
+      if (cost > 0n) {
+        s.act = async () => assert.fail('a tick that had its price was sent again');
+        await assert.rejects(s.api.tick(B, 0, { onCost: (c) => (own = c) }), /duplicate/);
+        assert.equal(own, 0n, 'the same tick again costs nothing');
+      }
+    });
+  }
+});
+
+test('what a call to a host cost is that call\'s own: opens and reads tell 0, answered or not', async () => {
+  const s = scripted();
+  const id = 'a'.repeat(32);
+  for (const status of [200, 500]) {
+    s.act = async () => Response.json({ lease: {}, error: 'boom' }, { status });
+    const told: bigint[] = [];
+    const opts = { onCost: (c: bigint) => void told.push(c) };
+    for (const call of [() => s.api.open(JOB, opts), () => s.api.status(id, opts), () => s.api.outputPart(id, 0, opts)]) {
+      if (status === 200) await call();
+      else await assert.rejects(call(), /boom/);
+    }
+    await assert.rejects(s.api.status(id, { ...opts, deadline: T0 }), /deadline/i);
+    await assert.rejects(s.api.outputPart(id, MAX_OUTPUT_PARTS, opts), /not_found/);
+    assert.deepEqual(told, [0n, 0n, 0n, 0n, 0n], String(status));
   }
 });
 
