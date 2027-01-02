@@ -284,7 +284,11 @@ export async function mentionTick(deps: LoopDeps): Promise<void> {
   if (await blocked(deps, now)) return;
 
   const st = deps.state.get();
-  const r = await deps.x.mentions(st.mentionSinceId);
+  // Reads past the first page are bought only from the day's remaining spend, keeping enough for the
+  // dearest post: a burst (or a pause) that left more than a page of mentions is read back to the cursor
+  // when the budget covers it, instead of the oldest mentions being buried under the newest page.
+  const affordable = Math.floor((deps.cfg.spendCapUsdDay - st.spendUsdToday - WORST_POST_COST) / costOf('read'));
+  const r = await deps.x.mentions(st.mentionSinceId, Math.max(100, affordable));
   deps.state.update((s) => void (s.spendUsdToday += costOf('read', { count: r.mentions.length })));
 
   if (!st.mentionsInitialized) {
@@ -297,6 +301,11 @@ export async function mentionTick(deps: LoopDeps): Promise<void> {
     return;
   }
 
+  if (r.truncated) {
+    // The budget could not reach back to the cursor: older mentions (an opt-out among them) stay unread
+    // and the cursor still moves past this page, so say so instead of losing them silently.
+    await alertHourly(deps, 'mention_overflow', 'mention overflow: more mentions arrived than the day\'s read budget could page back through; the oldest were not read. Check the account by hand, an opt-out may be among them.', now);
+  }
   const ordered: Mention[] = [...r.mentions].sort((a, b) => {
     const x = idNum(a.id);
     const y = idNum(b.id);

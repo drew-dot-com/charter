@@ -81,7 +81,7 @@ test('mentions returns newestId from meta.newest_id, and empty is fine', async (
   const a = await new XClient(keys, fake(200, mentionsBody).fn).mentions();
   assert.equal(a.newestId, '10');
   const b = await new XClient(keys, fake(200, { meta: { result_count: 0 } }).fn).mentions();
-  assert.deepEqual(b, { mentions: [], newestId: undefined });
+  assert.deepEqual(b, { mentions: [], newestId: undefined, truncated: false });
 });
 
 test('a non-2xx answer throws XError with the status and no secrets', async () => {
@@ -119,4 +119,36 @@ test('search asks recent search for original English posts and maps them like me
   assert.equal(u.searchParams.get('since_id'), '5');
   assert.equal(u.searchParams.get('max_results'), '10');
   assert.deepEqual(r, { posts: [{ id: '7', text: 'where do I host my agent', authorId: 'u1', authorHandle: 'ada', conversationId: '7', createdAt: Date.parse('2026-11-26T10:00:00.000Z') }], newestId: '7' });
+});
+
+test('mentions pages back with next_token so a burst cannot bury the oldest mention', async () => {
+  const page = (ids: string[], next?: string) => ({
+    data: ids.map((id) => ({ id, text: '@c hi', author_id: 'a' + id, conversation_id: 'c' + id, created_at: '2026-11-24T10:00:00.000Z' })),
+    includes: { users: ids.map((id) => ({ id: 'a' + id, username: 'u' + id })) },
+    meta: { newest_id: '250', result_count: ids.length, ...(next ? { next_token: next } : {}) },
+  });
+  const calls: string[] = [];
+  const fetchFn = (async (url: string) => {
+    calls.push(url);
+    const tok = new URL(url).searchParams.get('pagination_token');
+    const body = tok === null ? page(['250', '249'], 'older') : page(['101']);
+    return new Response(JSON.stringify(body), { status: 200 });
+  }) as unknown as typeof fetch;
+  const r = await new XClient(keys, fetchFn).mentions('100', 360);
+  assert.deepEqual(r.mentions.map((m) => m.id), ['250', '249', '101']);
+  assert.equal(r.truncated, false);
+  assert.equal(new URL(calls[1]!).searchParams.get('pagination_token'), 'older');
+  assert.equal(new URL(calls[1]!).searchParams.get('since_id'), '100');
+});
+
+test('mentions stops at the read budget and reports the unread remainder as truncated', async () => {
+  const fetchFn = (async () =>
+    new Response(JSON.stringify({
+      data: [{ id: '250', text: '@c hi', author_id: 'a1', conversation_id: 'c1', created_at: '2026-11-24T10:00:00.000Z' }],
+      includes: { users: [{ id: 'a1', username: 'alice' }] },
+      meta: { newest_id: '250', result_count: 1, next_token: 'older' },
+    }), { status: 200 })) as unknown as typeof fetch;
+  const r = await new XClient(keys, fetchFn).mentions('100', 1);
+  assert.equal(r.mentions.length, 1);
+  assert.equal(r.truncated, true);
 });
