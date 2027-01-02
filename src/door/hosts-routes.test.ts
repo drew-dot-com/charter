@@ -141,6 +141,20 @@ test('429 on the second register of one URL inside an hour', async () => {
   }
 });
 
+test('a failed fetch does not spend the URL hour: the host registers once it answers, inside the same hour', async () => {
+  const url = 'https://h1.example';
+  const answers = new Map<string, Offer | string | Error>([[url, new Error('ECONNREFUSED')]]);
+  const d = await door(answers);
+  try {
+    assert.deepEqual(await d.register(url), { status: 400, body: { error: 'bad_offer', reason: 'unreachable' } });
+    answers.set(url, offerAt(url));
+    assert.equal((await d.register(url)).status, 202, 'the failed fetch spent no quota');
+    assert.deepEqual(await d.register(url), { status: 429, body: { error: 'rate_limited' } }, 'the registration itself spends the hour');
+  } finally {
+    d.close();
+  }
+});
+
 test('429 past 10 registrations an hour from one IP', async () => {
   const urls = Array.from({ length: 11 }, (_, i) => `https://h${i}.example`);
   const d = await door(new Map(urls.map((u) => [u, offerAt(u)])));

@@ -9,7 +9,7 @@ import { SafeFetchError } from './safe-fetch.js';
 const HOUR_MS = 3_600_000;
 /** Registrations one IP may try in an hour. */
 export const REGISTERS_PER_IP_HOUR = 10;
-/** Registrations of one host URL in an hour: each rewrites the registry file. */
+/** Registrations of one host URL in an hour: each rewrites the registry file, so a fetch that fails does not count. */
 export const REGISTERS_PER_URL_HOUR = 1;
 
 /**
@@ -36,7 +36,6 @@ export function hostRoutes(d: {
     const raw = (req.body as { url?: unknown } | undefined)?.url;
     const url = typeof raw === 'string' ? normalizeHostUrl(raw) : null;
     if (url === null) return void res.status(400).json({ error: 'bad_url' });
-    if (!allowUrl(url)) return void res.status(429).json({ error: 'rate_limited' });
     let checked: Awaited<ReturnType<typeof checkHostOffer>>;
     try {
       checked = await checkHostOffer(url, d.fetch);
@@ -47,6 +46,10 @@ export function hostRoutes(d: {
     }
     if ('refused' in checked) return void res.status(400).json({ error: 'bad_offer', reason: checked.refused });
     if (checked.tickPrice > d.maxTickPrice(checked.hostId)) return void res.status(400).json({ error: 'bad_offer', reason: 'tick_price' });
+    // The URL's hour is spent only now, on an offer the door will register: anyone may post a host's URL
+    // while it is briefly down, and a failed fetch must not spend the hour its own registration needs.
+    // Fetches stay bounded per IP above (REGISTERS_PER_IP_HOUR), failed ones included.
+    if (!allowUrl(url)) return void res.status(429).json({ error: 'rate_limited' });
     const r = d.registry.register(url, d.now());
     if (r === 'bad_url') return void res.status(400).json({ error: 'bad_url' });
     if (r === 'full') return void res.status(503).json({ error: 'capacity' });
