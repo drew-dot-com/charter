@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, request, type IncomingMessage, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { connect, type AddressInfo } from 'node:net';
 import type { Lease } from '../types.js';
 import type { Site } from './site.js';
 import { HomeStore } from './homes.js';
@@ -73,6 +73,24 @@ test('a request for a running home\'s name reaches the server in that home, and 
   } finally {
     await r.close();
     await new Promise((x) => home.close(x));
+  }
+});
+
+test('a Host that comes twice reaches no home, and answers 400', async () => {
+  const r = await router((id) => (id === ID ? 'static' : undefined));
+  try {
+    const text = await new Promise<string>((resolve, reject) => {
+      const socket = connect(r.port, '127.0.0.1');
+      const parts: Buffer[] = [];
+      socket.on('data', (part: Buffer) => parts.push(part));
+      socket.on('error', reject);
+      socket.on('close', () => resolve(Buffer.concat(parts).toString()));
+      socket.end(`GET / HTTP/1.1\r\nHost: ${NAME}\r\nHost: other.example\r\nConnection: close\r\n\r\n`);
+    });
+    assert.match(text, /^HTTP\/1\.1 400 /);
+    assert.match(text, /Bad request\./);
+  } finally {
+    await r.close();
   }
 });
 

@@ -256,6 +256,26 @@ test('the same requests to both hosts', { skip }, async (t) => {
   }
 });
 
+// The Rattle host is right here: a request that names its authority twice is a bad request, on the open
+// routes as on a signed one. Node hands the TypeScript host the first Host alone in `headers.host`.
+test('a Host that comes twice is refused by both hosts', { skip }, async (t) => {
+  const { theirs, ours } = await startHosts(t);
+  const refused = { status: 400, json: { error: 'bad_request' } };
+  const cases: Record<string, Buffer> = {
+    'the offer, two hosts': Buffer.from('GET /v1/offer HTTP/1.1\r\nHost: a\r\nHost: b\r\nConnection: close\r\n\r\n'),
+    'the offer, one host twice': Buffer.from('GET /v1/offer HTTP/1.1\r\nHost: a\r\nHost: a\r\nConnection: close\r\n\r\n'),
+    'health in HTTP/1.0, two hosts': Buffer.from('GET /v1/health HTTP/1.0\r\nHost: a\r\nHost: b\r\n\r\n'),
+    'a signed wake, two hosts': wire(await post(Date.now(), '{}', { change: (sig, ts) => [...both([sig, ts]), 'Host: b'] })),
+  };
+  for (const [name, bytes] of Object.entries(cases)) {
+    assert.deepEqual(await exchange(theirs.port, bytes), refused, `theirs: ${name}`);
+    assert.deepEqual(await exchange(ours.port, bytes), refused, `ours: ${name}`);
+  }
+  const one = Buffer.from('GET /v1/health HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n');
+  assert.deepEqual(await exchange(theirs.port, one), { status: 200, json: { ok: true } }, 'theirs: one host');
+  assert.deepEqual(await exchange(ours.port, one), { status: 200, json: { ok: true } }, 'ours: one host');
+});
+
 test('a method that only looks like POST, or that no route has, is not let in', { skip }, async () => {
   // Node knows no `post`, so the TypeScript host never sees one. The text that is signed has POST for both.
   const it = await post(NOW, A);

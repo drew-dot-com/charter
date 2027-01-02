@@ -22,6 +22,11 @@ export interface HostHttpDeps extends HostDeps {
 export function hostHttpApp(deps: HostHttpDeps): express.Express {
   const app = express();
   app.disable('x-powered-by');
+  // More than one Host names no one authority, so no route answers it: the Rattle host refuses it as a bad request.
+  app.use((req, res, next) => {
+    if ((req.headersDistinct.host?.length ?? 0) > 1) return void res.status(400).json({ error: 'bad_request' });
+    next();
+  });
   // rawJson is the only body parser: the door signature covers the raw body, which it records.
   const door = [rawJson, requireDoor(deps.door, deps.origin, deps.now)];
 
