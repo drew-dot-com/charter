@@ -257,6 +257,13 @@ test('publicRecurring shows the period, the places left and when the next one op
   const full = row(START + 6.6 * DAY);
   assert.equal(full.status, 'full');
   assert.equal(full.period.placesLeft, 0);
+  // In week 2's grace, week 1 is full: a claim sent now is refused, so the
+  // top level must not advertise week 2's place as open.
+  const graceFull = row(START + 8 * DAY);
+  assert.equal(graceFull.status, 'full');
+  assert.equal(graceFull.slotsLeft, 0);
+  assert.deepEqual(graceFull.claimsCountFor, { number: 1, placesLeft: 0, claimBy: START + 9 * DAY });
+  assert.equal(graceFull.period.placesLeft, 1);
   assert.equal(JSON.stringify(full).includes(w(1)), false);
 });
 
