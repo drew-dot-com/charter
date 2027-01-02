@@ -55,6 +55,20 @@ test('renew pays at once when the tick is already due, and --once stops after on
   assert.deepEqual(w.slept, []);
 });
 
+test('renew waits while the lease is still booting, then pays index 0', async () => {
+  const w = world({ paidIntervals: 0, state: 'booting', minutesLeft: 0 });
+  const start = w.t;
+  const sleep = w.deps.sleep;
+  w.deps.sleep = async (ms) => {
+    await sleep(ms);
+    w.lease.state = 'awaiting_first_tick';
+  };
+  assert.equal(await renewLoop({ leaseId: LEASE, once: true }, w.deps), 'once');
+  assert.deepEqual(w.slept, [5_000]);
+  assert.deepEqual(w.ticks.map((x) => x.index), [0]);
+  assert.ok(w.ticks[0].at >= start + 5_000);
+});
+
 test('renew pays index 0 on a lease still waiting for its first tick', async () => {
   const w = world({ paidIntervals: 0, state: 'awaiting_first_tick', minutesLeft: 0 });
   assert.equal(await renewLoop({ leaseId: LEASE, once: true }, w.deps), 'once');
