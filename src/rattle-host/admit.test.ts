@@ -187,6 +187,13 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express passes over a vulgar fraction one quarter in the charset name and refuses one in the value', 400, [
+    ['charset¼=utf-8, a vulgar fraction one quarter after the name', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset¼=utf-8`] })],
+    ['¼charset=latin1, a vulgar fraction one quarter before the name, still read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; ¼charset=latin1`] })],
+    ['charset=utf¼8, a vulgar fraction one quarter inside the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf¼8`] })],
+    ['charset=¼utf-8, a vulgar fraction one quarter before the value', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=¼utf-8`] })],
+    ['charset=utf-8¼, a vulgar fraction one quarter after the value, read as utf-8', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=utf-8¼`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
