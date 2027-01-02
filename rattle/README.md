@@ -592,13 +592,13 @@ The TypeScript host has no limit of connections, so there slow strangers keep no
 
 | Request | TypeScript | Here |
 |---|---|---|
-| Any `Content-Encoding`, also on a GET | Unpacked, or passed over | 400 |
+| Any `Content-Encoding`, also an empty one, and also on a GET | Unpacked, or passed over | 400 |
 | `Content-Type` twice | The first counts | 400 |
 | A POST with no `Content-Type`, or another than `application/json` | The body is not read, and the hash is that of the empty text | 400 |
 | Another `charset` than `utf-8`, or another parameter of the type | Read, or 415 | 400 |
 | A POST with no body | Read as `{}` | 400 |
 | A body with a byte order mark, or that is not UTF-8, or has half of a surrogate pair, or is over 64 deep | Read | 400 |
-| A GET with a body | Read | 400 |
+| A GET or HEAD with a body | Read | 400 |
 | A signature with `s` in the upper half, with `v` as 0 or 1, or in capitals | Taken | 401 |
 | A body that is no JSON, in a request without the headers of the door, `x-charter-door-sig` and `x-charter-door-ts`, once each and in their form | 400 | 401, and the body is not waited for |
 | A path in capitals or with a slash at the end, such as `/V1/Offer` and `/v1/health/` | Taken | 404 |

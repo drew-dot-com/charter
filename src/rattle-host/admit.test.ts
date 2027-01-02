@@ -169,6 +169,8 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['a Content-Encoding that nobody knows', 415, (now) => post(now, A, { type: [JSON_TYPE, 'Content-Encoding: x'] })],
     ['a GET with a Content-Encoding', 'yes', (now) => get(now, { headers: ['Content-Encoding: gzip'] })],
     ['gzip, not signed', 401, async (now) => ({ ...await post(now, A, { type: [JSON_TYPE, 'Content-Encoding: gzip'], change: () => [] }), body: gzipSync(A) })],
+    ['an empty Content-Encoding', 'yes', (now) => post(now, A, { type: [JSON_TYPE, 'Content-Encoding:'] })],
+    ['a whitespace-only Content-Encoding', 'yes', (now) => post(now, A, { type: [JSON_TYPE, 'Content-Encoding:   '] })],
   ]],
   ['Node takes the first Content-Type and passes over the rest', 400, [
     ['the same Content-Type twice', 'yes', (now) => post(now, A, { type: [JSON_TYPE, JSON_TYPE] })],
@@ -198,9 +200,10 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['half of a surrogate pair', 'yes', (now) => post(now, '{"a":"\\ud800"}')],
     ['65 arrays, one in another', 'yes', (now) => post(now, '['.repeat(65) + ']'.repeat(65))],
   ]],
-  ['Express reads the body of a GET', 400, [
+  ['Express reads the body of a GET or HEAD', 400, [
     ['a GET with a body as JSON', 'yes', (now) => get(now, { headers: [JSON_TYPE], body: A, signed: { body: A } })],
     ['a GET with a body of no type', 'yes', (now) => get(now, { body: A })],
+    ['a HEAD with a body as JSON', 'yes', (now) => get(now, { method: 'HEAD', headers: [JSON_TYPE], body: A, signed: { body: A } })],
   ]],
   ['viem takes more than one text for a signature', 401, [
     ['s in the upper half', 'yes', (now) => post(now, A, { change: (sig, ts) => both([high(sig), ts]) })],
@@ -219,11 +222,12 @@ test('the same requests to both hosts', { skip }, async (t) => {
   const cases = { ...SAME, ...Object.fromEntries(Object.entries(DIFFERENT).map(([name, d]) => [name, d.make])) };
   const names = Object.keys(cases);
   assert.equal(names.length, Object.keys(SAME).length + Object.keys(DIFFERENT).length, 'a name comes twice');
-  const judge = (name: string, their: Verdict, our: Verdict): void => {
+  const judge = (name: string, method: string, their: Verdict, our: Verdict): void => {
     const why = `${name}: ${JSON.stringify({ their, our })}`;
     const d = DIFFERENT[name];
     if (!d) return assert.deepEqual(our, their, why);
-    assert.deepEqual(our, { status: d.ours, json: { error: d.ours === 400 ? 'bad_request' : 'not_door' } }, why);
+    // An answer to a HEAD has no body on either host, so there is no error to read in it.
+    assert.deepEqual(our, { status: d.ours, json: method === 'HEAD' ? undefined : { error: d.ours === 400 ? 'bad_request' : 'not_door' } }, why);
     assert.equal(isYes(their) ? 'yes' : their.status, d.theirs, why);
   };
 
@@ -235,7 +239,7 @@ test('the same requests to both hosts', { skip }, async (t) => {
   let let_in = 0;
   for (const [i, name] of all.entries()) {
     const their = await ask(fixed[i]!);
-    judge(name, their, judged[i]!);
+    judge(name, fixed[i]!.method, their, judged[i]!);
     if (isYes(judged[i]!)) let_in++;
   }
   assert.equal(let_in, 18, 'the first 16 of SAME, and 60,000 ms either side');
@@ -243,14 +247,15 @@ test('the same requests to both hosts', { skip }, async (t) => {
   // Then the same through both hosts. One that is let in finds no lease.
   const { theirs, ours } = await startHosts(t);
   for (const name of names) {
-    const bytes = wire(await cases[name]!(Date.now()));
+    const sent = await cases[name]!(Date.now());
+    const bytes = wire(sent);
     const [their, our] = await Promise.all([theirs, ours].map(async ({ port }): Promise<Verdict> => {
       const { status, json } = await exchange(port, bytes);
       return status === 404 ? { value: json } : { status, json };
     }));
     // A listed difference: nobody waits for the body of a request without the door's headers, so what is in it does not count.
     if (/^the body .*, not signed$/.test(name)) assert.deepEqual([our, their], [{ status: 401, json: { error: 'not_door' } }, { status: 400, json: { error: 'bad_request' } }], name);
-    else judge(name, their!, our!);
+    else judge(name, sent.method, their!, our!);
     const judgedAlone = judged[names.indexOf(name)]!;
     assert.equal(isYes(our!), isYes(judgedAlone), name);
   }
