@@ -100,9 +100,11 @@ images() {
 }
 # job_bridge_foreign: container names on stdin, the ones that are not Charter jobs on stdout.
 # A job is charter-<leaseId> with a 32-hex lease id; any other charter-* name (charter-caddy,
-# a tenant's charter-foo) is foreign, not a job. Also runnable alone, for its test:
+# a tenant's charter-foo) is foreign, not a job. The 32 is counted by length, not by {32} in the
+# regex: mawk 1.3.4 20200120 (Debian 12) does not match that interval and would name every job as
+# foreign. Also runnable alone, for its test:
 #   printf '%s\n' name... | bash deploy/host/install-host.sh job-bridge-foreign
-job_bridge_foreign() { awk 'NF && $0 !~ /^charter-[0-9a-f]{32}$/'; }
+job_bridge_foreign() { awk 'NF && !($0 ~ /^charter-[0-9a-f]+$/ && length($0) == 40)'; }
 if [ "${1:-}" = images ]; then
   images "${CHARTER_ENV_FILE:-$HOME/.config/charter/env}"
   exit

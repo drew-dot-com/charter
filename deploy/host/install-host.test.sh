@@ -65,7 +65,6 @@ chmod +x "$T/bin/dpkg"
 # defines them; nothing else of the script runs here.
 eval "$(sed -n '/^ANON_[A-Za-z0-9_]*=/p; /^say() /p; /^die() /p; /^picks() {/,/^}/p' "$script")"
 eval "arch_pick() { $(sed -n '/^arch=\$(dpkg --print-architecture)$/,/^esac$/p' "$script"); }"
-fails=0
 
 # os <id> <codename> <pretty name> <version id>: a written os-release, as the one picks() is given on a machine.
 os() {
