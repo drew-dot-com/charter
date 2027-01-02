@@ -625,3 +625,20 @@ test('a full home port range closes the open boot_failed and says so', async () 
     u.done();
   }
 });
+
+test('POST /leases/:id/sleep refuses a body that is not a plain object', async () => {
+  const t = await setup();
+  try {
+    const leaseId = await opened(t);
+    for (const body of ['null', '"foo"', '123', 'true', '[]']) {
+      const r = await t.send('POST', `/v1/leases/${leaseId}/sleep`, body);
+      assert.equal(r.status, 400, body);
+      assert.deepEqual(await r.json(), { error: 'bad_request' }, body);
+    }
+    // An object body gets past the shape check (sleep is off in this setup, so 409, not 400).
+    const ok = await t.send('POST', `/v1/leases/${leaseId}/sleep`, '{}');
+    assert.equal(ok.status, 409);
+  } finally {
+    t.done();
+  }
+});
