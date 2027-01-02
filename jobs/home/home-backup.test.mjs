@@ -584,6 +584,25 @@ test('one run at a time in a box: a claim of a dead run is passed over, one whos
   assert.deepEqual(readdirSync(join(file, '..')), ['lock.old']);
 });
 
+test('a claim whose pid now belongs to another process does not hold the box', (t) => {
+  let start;
+  try {
+    start = readFileSync(`/proc/${process.pid}/stat`, 'utf8').split(') ')[1]?.split(' ')[19];
+  } catch {
+    start = undefined;
+  }
+  if (start === undefined) return t.skip('no /proc start time here');
+  const file = join(tmp(t), 'lock');
+  // This process is alive, but it is not the run that left the claim: that run started at another time.
+  writeFileSync(`${file}.old`, `${process.pid}@${Number(start) + 1}`);
+  const lock = takeLock(file);
+  assert.ok(!existsSync(`${file}.old`));
+  lock.release();
+  // The same pid at the time it really started is a live run, and still blocks.
+  writeFileSync(`${file}.old`, `${process.pid}@${start}`);
+  assert.throws(() => takeLock(file), /already running/);
+});
+
 test('many runs that start at once after one was killed: never two of them go on', async (t) => {
   const file = join(tmp(t), 'lock');
   const dead = spawnSync(process.execPath, ['-e', '']).pid;

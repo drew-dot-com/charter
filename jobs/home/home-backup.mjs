@@ -533,6 +533,10 @@ export async function restoreHome({ list = false, from, overwrite = false } = {}
  * that start together at least one sees the other; both may give way, never may both go on. No name is used twice, so clearing
  * a dead run's claim cannot remove a live one. /tmp is empty at each start of the box, so no claim outlives one.
  * `hold` adds the restic at work to the claim: were this script killed, it would still hold the box.
+ * A claim names each process by pid and the time it started (`pid@start`, from /proc): a run killed
+ * outright leaves its claim behind for the rest of the box's life, and the box hands its low pids out
+ * again, so a pid alone would let an unrelated long-lived process refuse every later backup and
+ * restore. A claim with no start recorded, or one that cannot be checked, still blocks, as before.
  */
 export function takeLock(file) {
   const alive = (pid) => {
@@ -543,13 +547,26 @@ export function takeLock(file) {
       return e.code === 'EPERM';
     }
   };
+  // When a process started, in clock ticks since the box booted (field 22 of /proc/<pid>/stat, after
+  // the command name in parentheses), or undefined where /proc does not say.
+  const startedAt = (pid) => {
+    try {
+      return readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1]?.split(' ')[19];
+    } catch {
+      return undefined;
+    }
+  };
+  const named = (pid) => {
+    const start = startedAt(pid);
+    return start === undefined ? `${pid}` : `${pid}@${start}`;
+  };
   const id = randomBytes(8).toString('hex');
   const mine = `${file}.${id}`;
   const release = () => rmSync(mine, { force: true });
   // Renamed into place, so nobody reads half a claim.
   const hold = (pid) => {
     const draft = join(dirname(file), `.${id}.tmp`);
-    writeFileSync(draft, [process.pid, pid].filter(Boolean).join(' '), { mode: 0o644 });
+    writeFileSync(draft, [process.pid, pid].filter(Boolean).map(named).join(' '), { mode: 0o644 });
     renameSync(draft, mine);
   };
   hold();
@@ -557,14 +574,19 @@ export function takeLock(file) {
     for (const name of readdirSync(dirname(file))) {
       const other = join(dirname(file), name);
       if (!name.startsWith(`${basename(file)}.`) || other === mine) continue;
-      let pids;
+      let claims;
       try {
-        pids = readFileSync(other, 'utf8').split(' ').map(Number);
+        claims = readFileSync(other, 'utf8').trim().split(' ').filter(Boolean).map((token) => {
+          const m = /^(\d+)(?:@(\d+))?$/.exec(token);
+          return m ? { pid: Number(m[1]), start: m[2] } : { pid: 0 };
+        });
       } catch (e) {
         if (e.code === 'ENOENT') continue;
         throw e;
       }
-      if (pids.some((pid) => !pid || alive(pid))) throw new Error(`a backup or restore is already running in this home (process ${pids.join(', ')})`);
+      if (claims.length === 0) claims.push({ pid: 0 });
+      const held = ({ pid, start }) => !pid || (alive(pid) && (start === undefined || startedAt(pid) === undefined || startedAt(pid) === start));
+      if (claims.some(held)) throw new Error(`a backup or restore is already running in this home (process ${claims.map((c) => c.pid).join(', ')})`);
       try {
         rmSync(other, { force: true });
       } catch (e) {
