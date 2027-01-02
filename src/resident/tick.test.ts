@@ -73,7 +73,8 @@ interface MbOpts {
   ownPosts?: string[];
   byPost?: Record<string, MbComment[]>;
   commentsFail?: (postId: string) => Error | undefined;
-  alive?: (replyId: string) => boolean;
+  alive?: (replyId: string) => boolean | undefined;
+  truncated?: string[];
   onComment?: () => void;
   commentFail?: () => Error | undefined;
   markReadFail?: (postId: string) => Error | undefined;
@@ -98,7 +99,7 @@ function fakeMb(o: MbOpts = {}, now: () => number = () => NOW) {
       calls.comments.push(postId);
       const f = o.commentsFail?.(postId);
       if (f) throw f;
-      return o.byPost?.[postId] ?? [];
+      return { comments: o.byPost?.[postId] ?? [], truncated: (o.truncated ?? []).includes(postId) };
     },
     async comment(postId: string, parentId: string | undefined, text: string): Promise<MbPosted> {
       calls.commentAt.push(now());
@@ -454,6 +455,28 @@ test('a reply whose post is gone (404) counts as removed, and the tick goes on',
   assert.equal(t.store.get().removedStreak, 1);
   assert.ok(t.tg.sent.includes('reply removed by Moltbook: https://www.moltbook.com/post/p9#comment-rA'));
   assert.deepEqual(parents(t.mb), ['c1']);
+});
+
+test('a truncated comment read is not marked read, leaves the full read unfinished, and alerts once', async () => {
+  const t = setup({ byPost: { p1: [comment({ isSpam: true })] }, truncated: ['p1'] });
+  await t.tick();
+  assert.deepEqual(t.mb.calls.markRead, [], 'older comments may be buried: the post stays unread');
+  assert.equal(t.store.get().lastFullReadDay, undefined, 'the full read is not complete');
+  assert.equal(t.tg.sent.filter((m) => /buried unread/.test(m)).length, 1);
+  await t.next();
+  assert.equal(t.tg.sent.filter((m) => /buried unread/.test(m)).length, 1, 'the alert is hourly, not per tick');
+});
+
+test('an inconclusive removed check neither grows nor resets the streak', async () => {
+  const t = setup({ activity: [], alive: () => undefined });
+  t.store.update((s) => {
+    s.removedStreak = 1;
+    s.sent.push({ postId: 'p1', commentId: 'cA', replyId: 'rA', at: NOW - DAY, checked: false });
+  });
+  await t.tick();
+  assert.equal(t.store.get().sent[0]!.checked, true);
+  assert.equal(t.store.get().removedStreak, 1, 'absence in a truncated read is not a removal');
+  assert.equal(t.store.get().haltedAt, undefined);
 });
 
 test('a post that answers 404 is skipped and the other posts are read', async () => {

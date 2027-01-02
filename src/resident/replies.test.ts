@@ -143,7 +143,7 @@ function fakeMb(o: MbOpts = {}) {
       return [];
     },
     async comments() {
-      return [];
+      return { comments: [], truncated: false };
     },
     async comment(postId: string, parentId: string | undefined, text: string): Promise<MbPosted> {
       calls.comment++;

@@ -43,7 +43,8 @@ test('comments flattens the tree and follows the cursor', async () => {
     { body: { comments: [rawComment('c1', { replies: [rawComment('c2', { parent_id: 'c1' })] })], has_more: true, next_cursor: 'CUR 1' } },
     { body: { comments: [rawComment('c3')], has_more: false, next_cursor: null } },
   ]);
-  const all = await new MoltbookClient('k', fn).comments('p1');
+  const { comments: all, truncated } = await new MoltbookClient('k', fn).comments('p1');
+  assert.equal(truncated, false);
   assert.deepEqual(all.map((c) => c.id), ['c1', 'c2', 'c3']);
   assert.equal(all[1].parentId, 'c1');
   assert.equal(all[0].parentId, undefined);
@@ -60,14 +61,15 @@ test('comments flattens the tree and follows the cursor', async () => {
 
 test('comments stops after 10 pages', async () => {
   const { fn, calls } = fake([{ body: { comments: [rawComment('c')], has_more: true, next_cursor: 'x' } }]);
-  const all = await new MoltbookClient('k', fn).comments('p1');
+  const { comments: all, truncated } = await new MoltbookClient('k', fn).comments('p1');
   assert.equal(calls.length, 10);
   assert.equal(all.length, 10);
+  assert.equal(truncated, true, 'has_more past the page cap is named, not dropped');
 });
 
 test('a comment with no author is kept with empty authorId and authorName', async () => {
   const { fn } = fake([{ body: { comments: [{ id: 'c9', content: 'hi', created_at: '2026-12-12T10:00:00Z' }], has_more: false } }]);
-  const [c] = await new MoltbookClient('k', fn).comments('p1');
+  const { comments: [c] } = await new MoltbookClient('k', fn).comments('p1');
   assert.equal(c.id, 'c9');
   assert.equal(c.authorId, '');
   assert.equal(c.authorName, '');
@@ -213,6 +215,15 @@ test('commentAlive is false when gone, deleted or spam', async () => {
   assert.equal(await new MoltbookClient('k', del.fn).commentAlive('p', 'c1'), false);
   const spam = fake([page([rawComment('c1', { is_spam: true })])]);
   assert.equal(await new MoltbookClient('k', spam.fn).commentAlive('p', 'c1'), false);
+});
+
+test('commentAlive is undefined when the reply is past the pages read', async () => {
+  const busy = fake([{ body: { comments: [rawComment('other')], has_more: true, next_cursor: 'x' } }]);
+  assert.equal(await new MoltbookClient('k', busy.fn).commentAlive('p', 'c1'), undefined);
+  const noCursor = fake([{ body: { comments: [rawComment('other')], has_more: true } }]);
+  assert.equal(await new MoltbookClient('k', noCursor.fn).commentAlive('p', 'c1'), undefined);
+  const found = fake([{ body: { comments: [rawComment('c1')], has_more: true, next_cursor: 'x' } }]);
+  assert.equal(await new MoltbookClient('k', found.fn).commentAlive('p', 'c1'), true);
 });
 
 test('the key is scrubbed from server error text', async () => {

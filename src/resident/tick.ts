@@ -141,14 +141,24 @@ export async function residentTick(deps: ResidentDeps, sleep: (ms: number) => Pr
     let complete = true;
     for (const postId of [...new Set(postIds)]) {
       let all: MbComment[];
+      let truncated = false;
       try {
-        all = await mb.comments(postId);
+        ({ comments: all, truncated } = await mb.comments(postId));
       } catch (e) {
         // One post failing never stops the posts after it.
         if (!(e instanceof MoltbookError)) throw e;
         if (!(e.status >= 400 && e.status < 500) || e.status === 408 || e.status === 429) complete = false;
         log('error', `post ${postId} skipped: Moltbook ${e.message}`);
         continue;
+      }
+      // A truncated read may hide a still-answerable comment under the newest pages: it is not marked read
+      // and the full read stays unfinished, and the operator is told (hourly) instead of the loss staying
+      // silent. Once even the oldest comment read is past MAX_AGE_MS, what is buried is older still and
+      // unanswerable anyway, so an old popular post does not alert or block the full read for good.
+      const buriedAtRisk = truncated && all.length > 0 && deps.now() - all[all.length - 1]!.createdAt <= MAX_AGE_MS;
+      if (buriedAtRisk) {
+        complete = false;
+        await truncatedAlert(deps, log, postId);
       }
       const self = cfg.agentName.trim().toLowerCase();
       const isOwn = (c: MbComment): boolean => c.authorName.trim().toLowerCase() === self;
@@ -178,7 +188,7 @@ export async function residentTick(deps: ResidentDeps, sleep: (ms: number) => Pr
 
       if (!cfg.dryRun) {
         const s = store.get();
-        if (!read.some((c) => unhandled(c, s))) {
+        if (!buriedAtRisk && !read.some((c) => unhandled(c, s))) {
           try {
             await mb.markRead(postId);
           } catch (e) {
@@ -276,6 +286,22 @@ async function sendGap(deps: ResidentDeps, sleep: (ms: number) => Promise<void>,
   return false;
 }
 
+const TRUNCATED_ALERT = 'resident_comments_truncated';
+
+/** Told at most once an hour when a comment read stops at the page cap with answerable comments possibly buried. */
+async function truncatedAlert(deps: ResidentDeps, log: (kind: LogRow['kind'], text: string) => void, postId: string): Promise<void> {
+  let due = false;
+  try {
+    deps.kill.update((s) => void (due = hourlyAlertDue(s, TRUNCATED_ALERT, deps.now())));
+  } catch {
+    // best effort
+  }
+  if (!due) return;
+  const text = `resident: post ${postId} has more comments than the pages read; older comments may be buried unread. Check the post by hand.`;
+  log('error', text);
+  await tell(deps.tg, scrubber(secretsOf(deps.cfg))(text));
+}
+
 /**
  * Checks up to REMOVED_CHECKS_PER_TICK unchecked replies older than REMOVED_CHECK_AGE_MS, oldest first. Returns true
  * when REMOVED_HALT removed in a row halted the resident.
@@ -288,7 +314,7 @@ async function removedCheck(deps: ResidentDeps, log: (kind: LogRow['kind'], text
     .sort((a, b) => a.at - b.at)
     .slice(0, REMOVED_CHECKS_PER_TICK);
   for (const row of due) {
-    let alive: boolean;
+    let alive: boolean | undefined;
     try {
       alive = await deps.mb.commentAlive(row.postId, row.replyId);
     } catch (e) {
@@ -300,6 +326,14 @@ async function removedCheck(deps: ResidentDeps, log: (kind: LogRow['kind'], text
       }
       // The reply's post is gone, and the reply with it.
       alive = false;
+    }
+    if (alive === undefined) {
+      // Inconclusive: the reply sits past the pages read. Checked, but the streak neither grows nor resets.
+      store.update((s) => {
+        for (const r of s.sent) if (r.replyId === row.replyId) r.checked = true;
+      });
+      log('skip', `reply ${row.replyId}: removed check inconclusive, the comment read was truncated`);
+      continue;
     }
     let streak = 0;
     store.update((s) => {

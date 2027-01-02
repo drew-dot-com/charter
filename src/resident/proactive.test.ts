@@ -62,7 +62,7 @@ function rig(o: Opts = {}) {
     mb: {
       home: async () => ({ activity: [] }),
       ownPosts: async () => ['own1'],
-      comments: async (id) => { read.push(id); return (o.comments ?? []).filter((c) => c.postId === id); },
+      comments: async (id) => { read.push(id); return { comments: (o.comments ?? []).filter((c) => c.postId === id), truncated: false }; },
       comment: async (postId, parentId, text) => { commented.push({ postId, ...(parentId ? { parentId } : {}), text }); return { id: `m${commented.length}`, challenge }; },
       verify: async () => o.verify ?? true,
       commentAlive: async () => true,

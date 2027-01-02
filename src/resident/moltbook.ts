@@ -200,18 +200,24 @@ export class MoltbookClient {
     return posts.map((p) => p.id);
   }
 
-  async comments(postId: string): Promise<MbComment[]> {
+  /**
+   * A post's comments, newest first, paging to MAX_PAGES. `truncated` says older comments remain unread
+   * (the page cap ran out, or has_more came without a usable cursor): the caller must not read that as a
+   * complete list, or a comment buried under newer ones is silently skipped for good.
+   */
+  async comments(postId: string): Promise<{ comments: MbComment[]; truncated: boolean }> {
     const out: MbComment[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < MAX_PAGES; page++) {
       const qs = `sort=new&limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
       const { body } = await this.call('GET', `/posts/${encodeURIComponent(postId)}/comments?${qs}`);
       flatten(body.comments, postId, out);
+      if (body.has_more !== true) return { comments: out, truncated: false };
       const next = str(body.next_cursor);
-      if (body.has_more !== true || !next) break;
+      if (!next) return { comments: out, truncated: true };
       cursor = next;
     }
-    return out;
+    return { comments: out, truncated: true };
   }
 
   /** The newest posts of one submolt, newest first. */
@@ -275,11 +281,15 @@ export class MoltbookClient {
     return body.success === true;
   }
 
-  /** false when the comment is gone, deleted or flagged spam. */
-  async commentAlive(postId: string, commentId: string): Promise<boolean> {
-    const all = await this.comments(postId);
+  /**
+   * false when the comment is gone, deleted or flagged spam; undefined when the read was truncated and the
+   * comment was not in the pages read, so absence proves nothing.
+   */
+  async commentAlive(postId: string, commentId: string): Promise<boolean | undefined> {
+    const { comments: all, truncated } = await this.comments(postId);
     const c = all.find((x) => x.id === commentId);
-    return !!c && !c.isDeleted && !c.isSpam;
+    if (!c) return truncated ? undefined : false;
+    return !c.isDeleted && !c.isSpam;
   }
 
   async markRead(postId: string): Promise<void> {
