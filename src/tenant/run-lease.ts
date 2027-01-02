@@ -12,7 +12,7 @@ export type LeaseEvent =
   | { kind: 'ticked'; index: number; paidIntervals: number }
   | { kind: 'status'; state: Lease['state']; paidIntervals: number; access?: HomeAccess | null }
   | { kind: 'output'; bytes: number }
-  | { kind: 'stopped'; reason: 'max_intervals' | 'closed' | 'done' | 'stalled' | 'no_paid_through' };
+  | { kind: 'stopped'; reason: 'max_intervals' | 'closed' | 'done' | 'stalled' | 'no_paid_through' | 'past_paid_through' };
 
 export interface RunLeaseOpts {
   /** The most ticks to pay. After the last one it waits out the paid time, reads the lease once more and returns. */
@@ -153,6 +153,14 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
     if (opts.from !== undefined && opts.from !== s.lease.paidIntervals) throw new FromMismatchError(opts.from, s.lease.paidIntervals);
     ticksSent = s.lease.paidIntervals;
     paidUntil = awakeUntil(s.lease);
+    // A tick extends the paid time by one interval from its current end, so when that end is already
+    // more than an interval behind (the host was down and has not closed the lease yet) the tick
+    // buys no future time and the lease is closed missed_tick anyway: pay nothing. A sleeping
+    // lease is left alone: its tick lasts twelve times as long, and only the host knows its end.
+    if (!slept && paidUntil !== undefined && paidUntil + intervalMs <= now()) {
+      emit({ kind: 'stopped', reason: 'past_paid_through' });
+      return result(s.lease);
+    }
   }
 
   /** Pay the next tick. A 409 means the lease ended or another payer just paid this index: read it, never retry blindly. */

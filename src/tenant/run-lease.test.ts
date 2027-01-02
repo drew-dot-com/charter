@@ -421,6 +421,28 @@ test('continueLease that sees the lease close while waiting for the tick to be d
   assert.equal(r.lease.state, 'closed');
 });
 
+test('continueLease pays nothing when the paid time ended over an interval ago: a tick would buy only past time', async () => {
+  const t = 1_000_000;
+  let ticks = 0;
+  // OFFER is 30 s: paid through two intervals ago, as after a host outage the host has not judged yet.
+  const paidThrough = t - 2 * 30_000;
+  const api: HostApi = {
+    open: async () => { throw new Error('open must not be called'); },
+    tick: async () => { ticks++; return { paidIntervals: 4, paidThrough: paidThrough + 30_000, duplicate: false }; },
+    status: async (id) => ({ id, offerId: OFFER.id, job: JOB, state: 'running', createdAt: 0, paidIntervals: 3, paidThrough }),
+    output: async () => Buffer.alloc(0),
+    outputPart: async () => { throw new Error('no output'); },
+    spent: () => 0n,
+  };
+  const events: LeaseEvent[] = [];
+  const r = await continueLease(api, OFFER, 'a'.repeat(32), {
+    maxIntervals: 3, now: () => t, sleep: async () => undefined, onEvent: (e) => events.push(e),
+  });
+  assert.equal(ticks, 0);
+  assert.equal(r.lease.state, 'running');
+  assert.deepEqual(events.at(-1), { kind: 'stopped', reason: 'past_paid_through' });
+});
+
 test('runLease and continueLease adopt ticks paid by another caller mid-run without sending duplicate or 409 out_of_order indices', async () => {
   // Door-like ordering (src/door/server.ts tickGuard): any index !== nextIndex is refused 409 out_of_order unpaid.
   const t0 = 1_000_000;
