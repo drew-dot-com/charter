@@ -325,13 +325,18 @@ test('nobody waits for a disk that does not answer, and what waits for it is bou
   // They would take 6 MB.
   assert.ok(more < 1_500, `${more} kB`);
   let text = '';
+  // The door opens the file anew for each write. In between nobody would have it open to write, which is an end to who reads, so the test has it open too until all is read.
+  const open = openSync(join(dir, LOG), 'r+');
   const reader = createReadStream(join(dir, LOG), 'utf8').on('data', (part) => { text += part; });
-  for (let i = 0; i < 100 && !said(); i++) await sleep(20);
-  await sleep(100);
-  await inTime(() => assert.equal(said(), `charter-door pages: ${all - (text.split('\n').length - 1)} lines of the request log were dropped\n`));
-  // Had nobody opened it to write, its open would wait without end. This ends that.
-  closeSync(openSync(join(dir, LOG), 'r+'));
-  reader.destroy();
+  try {
+    for (let i = 0; i < 100 && !said(); i++) await sleep(20);
+    await sleep(100);
+    await inTime(() => assert.equal(said(), `charter-door pages: ${all - (text.split('\n').length - 1)} lines of the request log were dropped\n`));
+  } finally {
+    // This ends the read that waits for more, without which the reader is not closed.
+    closeSync(open);
+    reader.destroy();
+  }
   const got = text.split('\n').slice(0, -1);
   for (const line of got) JSON.parse(line);
   // Those that waited, and the one or few that the writer had taken before.

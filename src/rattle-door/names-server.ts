@@ -1,6 +1,6 @@
 import { createSocket } from 'node:dgram';
 import { once } from 'node:events';
-import { createServer, type AddressInfo } from 'node:net';
+import { createServer, type AddressInfo, type Socket } from 'node:net';
 import type { TestContext } from 'node:test';
 
 const TYPES = { A: 1, CNAME: 5, AAAA: 28 } as const;
@@ -71,7 +71,7 @@ export async function nameServer(t: Pick<TestContext, 'after'>, say: (asked: Ask
     const what = say(it);
     return what === 'silent' ? [] : (what.raw ?? [answer(it, what)]);
   };
-  const tcp = createServer((socket) => {
+  const talk = (socket: Socket): void => {
     socket.on('error', () => {});
     let came = Buffer.alloc(0);
     socket.on('data', (part: Buffer) => {
@@ -79,12 +79,22 @@ export async function nameServer(t: Pick<TestContext, 'after'>, say: (asked: Ask
       if (came.length < 2 || came.length < 2 + came.readUInt16BE(0)) return;
       for (const it of said(came.subarray(2), socket.remotePort!, true)) socket.write(Buffer.concat([Buffer.from([it.length >> 8, it.length & 255]), it]));
     });
-  }).listen(0, '127.0.0.1');
-  await once(tcp, 'listening');
-  const { port } = tcp.address() as AddressInfo;
-  const udp = createSocket('udp4', (message, { port: from }) => { for (const it of said(message, from, false)) udp.send(it, from, '127.0.0.1'); });
-  udp.bind(port, '127.0.0.1');
-  await once(udp, 'listening');
-  t.after(() => { udp.close(); tcp.close(); });
-  return { at: `127.0.0.1:${port}`, asked };
+  };
+  for (let tries = 0; ; tries++) {
+    const tcp = createServer(talk).listen(0, '127.0.0.1');
+    await once(tcp, 'listening');
+    const { port } = tcp.address() as AddressInfo;
+    const udp = createSocket('udp4', (message, { port: from }) => { for (const it of said(message, from, false)) udp.send(it, from, '127.0.0.1'); });
+    try {
+      udp.bind(port, '127.0.0.1');
+      await once(udp, 'listening');
+      t.after(() => { udp.close(); tcp.close(); });
+      return { at: `127.0.0.1:${port}`, asked };
+    } catch (e) {
+      // A port that is free for TCP may be taken for UDP. Neither stays open: a test file does not end while one is.
+      udp.close();
+      tcp.close();
+      if ((e as NodeJS.ErrnoException).code !== 'EADDRINUSE' || tries === 5) throw e;
+    }
+  }
 }

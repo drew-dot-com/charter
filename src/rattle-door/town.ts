@@ -408,15 +408,21 @@ export async function town(o: { doors: Array<'ts' | 'rattle'>; hosts?: number; s
     servers.push(server);
     return (server.address() as AddressInfo).port;
   };
+  let isClosed = false;
   const close = async (): Promise<void> => {
-    for (const it of children) await it.stop('SIGKILL');
-    for (const end of others.splice(0)) await end();
-    for (const server of servers.splice(0)) {
+    isClosed = true;
+    // One that fails keeps none of the others open. The first error is told when all is done.
+    const errors: unknown[] = [];
+    const ends = async (end: () => unknown): Promise<void> => { try { await end(); } catch (e) { errors.push(e); } };
+    for (const it of children) await ends(() => it.stop('SIGKILL'));
+    for (const end of others.splice(0)) await ends(end);
+    for (const server of servers.splice(0)) await ends(async () => {
       server.closeAllConnections();
       server.close();
       await once(server, 'close');
-    }
-    rmSync(root, { recursive: true, force: true });
+    });
+    await ends(() => rmSync(root, { recursive: true, force: true }));
+    if (errors.length > 0) throw errors[0];
   };
 
   try {
@@ -563,6 +569,8 @@ export async function town(o: { doors: Array<'ts' | 'rattle'>; hosts?: number; s
         return {
           async start() {
             if (running) throw new Error('this one runs already');
+            // One door failed to start while another was between its two programs.
+            if (isClosed) throw new Error('the town has ended');
             const mine = (last = running = start());
             children.add(mine);
             void mine.ended.then(() => {
@@ -637,7 +645,8 @@ export async function town(o: { doors: Array<'ts' | 'rattle'>; hosts?: number; s
     await Promise.all(it.doors.map((door) => door.start()));
     return it;
   } catch (e) {
-    await close();
+    // Why it did not start is what counts.
+    await close().catch(() => {});
     throw e;
   }
 }
