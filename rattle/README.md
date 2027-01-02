@@ -598,6 +598,7 @@ The TypeScript host has no limit of connections, so there slow strangers keep no
 | Another `charset` than `utf-8`, or another parameter of the type | Read, or 415 | 400 |
 | A POST with no body | Read as `{}` | 400 |
 | A body with a byte order mark, or that is not UTF-8, or has half of a surrogate pair, or is over 64 deep | Read | 400 |
+| Text the Rattle host refuses beside the Content-Type header forty-six times | As the cases say | 400 |
 | A GET with a body | Read | 400 |
 | A signature with `s` in the upper half, with `v` as 0 or 1, or in capitals | Taken | 401 |
 | A body that is no JSON, in a request without the headers of the door, `x-charter-door-sig` and `x-charter-door-ts`, once each and in their form | 400 | 401, and the body is not waited for |
