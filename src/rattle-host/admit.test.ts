@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express answers both headers twice, charset=utf-16le first, 415 in chunks too, and passes over them on a HEAD', 400, [
+    ['charset=utf-16le first, then application/json, Content-Encoding: identity twice', 415, (now) => post(now, wide, { type: ['Content-Type: application/json; charset=utf-16le', JSON_TYPE, 'Content-Encoding: identity', 'Content-Encoding: identity'] })],
+    ['a HEAD with charset=utf-16le twice and Content-Encoding: GZIP twice, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Type: application/json; charset=utf-16le', 'Content-Type: application/json; charset=utf-16le', 'Content-Encoding: GZIP', 'Content-Encoding: GZIP'] })],
+    ['a chunked gzipped body, charset=utf-16le first, then text/plain, Content-Encoding: gzip twice', 415, async (now) => ({ ...await post(now, wide, { type: ['Content-Type: application/json; charset=utf-16le', 'Content-Type: text/plain', 'Content-Encoding: gzip', 'Content-Encoding: gzip'] }), body: gzipSync(wide), isChunked: true })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
