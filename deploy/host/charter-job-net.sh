@@ -121,8 +121,11 @@ forward+=(
   "-i $br -d 169.254.0.0/16 -j DROP"
   "-i $br -d 172.16.0.0/12 -j DROP"
   "-i $br -d 192.0.0.0/24 -j DROP"
+  "-i $br -d 192.0.2.0/24 -j DROP"
   "-i $br -d 192.168.0.0/16 -j DROP"
   "-i $br -d 198.18.0.0/15 -j DROP"
+  "-i $br -d 198.51.100.0/24 -j DROP"
+  "-i $br -d 203.0.113.0/24 -j DROP"
   "-i $br -d 224.0.0.0/4 -j DROP"
   "-i $br -d 240.0.0.0/4 -j DROP"
 )
@@ -146,20 +149,21 @@ ordered iptables INPUT "${input[@]}"
 
 # IPv6, where ip6tables exists: the same shape. The ranges are guard.mjs's
 # wholesale-refused forms plus loopback, link-local, unique-local and
-# multicast. NAT64 (64:ff9b::/96 and the local-use 64:ff9b:1::/48) and
-# IPv4-mapped (::ffff:0:0/96) are dropped wholesale: a firewall rule cannot
-# read the embedded IPv4 to tell a public one from metadata, and a job
-# reaching an IPv4 service uses an IPv4 socket, which the rules above
-# govern. The DOCKER-USER chain is created if missing, as for IPv4: this
+# multicast. Every IPv4-carrying form is dropped wholesale — IPv4-compatible
+# (::/96, which also covers :: and ::1), IPv4-mapped (::ffff:0:0/96),
+# SIIT-translated (::ffff:0:0:0/96) and NAT64 (64:ff9b::/96 and the local-use
+# 64:ff9b:1::/48): a firewall rule cannot read the embedded IPv4 to tell a
+# public one from metadata, and a job reaching an IPv4 service uses an IPv4
+# socket, which the rules above govern. The DOCKER-USER chain is created if missing, as for IPv4: this
 # unit runs before docker, so waiting for dockerd to create it would leave
 # IPv6 forwarding unprotected on a fresh host (fail-open).
 if command -v ip6tables >/dev/null 2>&1; then
   forward6=()
   [ -z "$dns6" ] || forward6+=("-i $br -d $dns6 -p udp --dport 53 -j ACCEPT" "-i $br -d $dns6 -p tcp --dport 53 -j ACCEPT")
   forward6+=(
-    "-i $br -d ::/128 -j DROP"
-    "-i $br -d ::1/128 -j DROP"
+    "-i $br -d ::/96 -j DROP"
     "-i $br -d ::ffff:0:0/96 -j DROP"
+    "-i $br -d ::ffff:0:0:0/96 -j DROP"
     "-i $br -d 64:ff9b::/96 -j DROP"
     "-i $br -d 64:ff9b:1::/48 -j DROP"
     "-i $br -d 100::/64 -j DROP"

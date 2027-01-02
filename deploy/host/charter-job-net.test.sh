@@ -46,8 +46,11 @@ WANT_DU="-A DOCKER-USER -i $B -d 0.0.0.0/8 -j DROP
 -A DOCKER-USER -i $B -d 169.254.0.0/16 -j DROP
 -A DOCKER-USER -i $B -d 172.16.0.0/12 -j DROP
 -A DOCKER-USER -i $B -d 192.0.0.0/24 -j DROP
+-A DOCKER-USER -i $B -d 192.0.2.0/24 -j DROP
 -A DOCKER-USER -i $B -d 192.168.0.0/16 -j DROP
 -A DOCKER-USER -i $B -d 198.18.0.0/15 -j DROP
+-A DOCKER-USER -i $B -d 198.51.100.0/24 -j DROP
+-A DOCKER-USER -i $B -d 203.0.113.0/24 -j DROP
 -A DOCKER-USER -i $B -d 224.0.0.0/4 -j DROP
 -A DOCKER-USER -i $B -d 240.0.0.0/4 -j DROP"
 WANT_IN="-A INPUT -i $B -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
@@ -70,6 +73,11 @@ check "ip6 INPUT" "$FAKE/ip6tables/INPUT" "$WANT_IN6"
 check "ip6 FORWARD" "$FAKE/ip6tables/FORWARD" "$WANT_FW"
 grep -qxF -- "-A DOCKER-USER -i $B -d fe80::/10 -j DROP" "$FAKE/ip6tables/DOCKER-USER" || { echo "  FAIL: ip6 link-local drop missing on fresh host"; fails=$((fails+1)); }
 grep -qxF -- "-A DOCKER-USER -i $B -d 64:ff9b::/96 -j DROP" "$FAKE/ip6tables/DOCKER-USER" || { echo "  FAIL: ip6 NAT64 drop missing"; fails=$((fails+1)); }
+# The IPv4-carrying forms the guard refuses when the embedded address is
+# private: compatible, mapped and SIIT-translated, dropped wholesale.
+for r in "::/96" "::ffff:0:0/96" "::ffff:0:0:0/96"; do
+  grep -qxF -- "-A DOCKER-USER -i $B -d $r -j DROP" "$FAKE/ip6tables/DOCKER-USER" || { echo "  FAIL: ip6 $r drop missing"; fails=$((fails+1)); }
+done
 grep -q -- "--dport 53 -j ACCEPT" "$FAKE/iptables/DOCKER-USER" && { echo "  FAIL: blanket DNS accept present"; fails=$((fails+1)); }
 grep -q -- "--dport 53 -j ACCEPT" "$FAKE/ip6tables/DOCKER-USER" && { echo "  FAIL: blanket ip6 DNS accept present"; fails=$((fails+1)); }
 
