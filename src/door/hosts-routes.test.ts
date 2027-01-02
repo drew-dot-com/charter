@@ -99,6 +99,7 @@ test('bad_offer when openPrice is not 0, and for every other offer the door will
     [at('id'), offerAt(at('id'), { id: 'i'.repeat(129) }), 'id'],
     [at('images'), offerAt(at('images'), { images: Array.from({ length: 17 }, () => 'm') }), 'images'],
     [at('junk'), 'not json', 'unparseable'],
+    [at('home'), offerAt(at('home'), { home: { diskGiB: 10, retentionDays: 30, slots: 2 } }), 'home_image'],
   ];
   const d = await door(new Map(cases.map(([u, a]) => [u, a])));
   try {

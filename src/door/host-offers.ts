@@ -1,4 +1,5 @@
 // The offers the door lists: each listed host's own `GET /v1/offer`, kept fresh.
+import { HOME_IMAGES } from '../images.js';
 import { FIRST_TICK_GRACE_MS } from '../lease.js';
 import { MAX_INTERVAL_SECONDS, offerFromJson } from '../offer.js';
 import type { Offer } from '../types.js';
@@ -21,7 +22,7 @@ export const MAX_OFFER_IMAGES = 16;
 const TICK_PRICE_END = 10n ** 18n;
 
 /** Why the door refuses a host's offer. */
-export type OfferRefusal = `status_${number}` | 'pay_to' | 'unparseable' | 'url_mismatch' | 'open_price' | 'status_price' | 'interval' | 'first_tick_grace' | 'id' | 'images' | 'tick_price';
+export type OfferRefusal = `status_${number}` | 'pay_to' | 'unparseable' | 'url_mismatch' | 'open_price' | 'status_price' | 'interval' | 'first_tick_grace' | 'id' | 'images' | 'tick_price' | 'home_image';
 
 const isShort = (name: string): boolean => Buffer.byteLength(name) <= MAX_OFFER_NAME_BYTES;
 
@@ -30,7 +31,9 @@ const isShort = (name: string): boolean => Buffer.byteLength(name) <= MAX_OFFER_
  * non-200 answer, a payTo that is not an address, one that does not parse, one that names another host (its
  * `url` or `hostId`), one that prices an open or a status read (the door pays ticks only), one whose tick
  * is not one hour (the door prices a tick as an hour everywhere, so a shorter tick is not a cheaper hour), or
- * one whose `id`, `images` or tick price is longer than the door keeps.
+ * one whose `id`, `images` or tick price is longer than the door keeps, or one whose home promise and home
+ * image disagree: a `home` block with no home image to run it on, or a home image listed with no `home`
+ * block (no slots, disk or retention) behind it.
  * Throws when the fetch does.
  */
 export async function checkHostOffer(url: string, f: typeof fetch): Promise<Offer | { refused: OfferRefusal }> {
@@ -59,6 +62,12 @@ export async function checkHostOffer(url: string, f: typeof fetch): Promise<Offe
   if (!isShort(o.id)) return { refused: 'id' };
   if (o.images.length > MAX_OFFER_IMAGES || !o.images.every(isShort)) return { refused: 'images' };
   if (o.tickPrice >= TICK_PRICE_END) return { refused: 'tick_price' };
+  // A home block and a home image are one promise: the block advertises slots, disk and retention, the image
+  // is what a home lease runs. Either alone advertises a home no lease can open (a host's own config refuses
+  // a home image with CHARTER_MAX_HOMES 0, and sets the block whenever homes are allowed), so refuse both.
+  // A block with slots <= 0 never reaches here: offerFromJson takes only a positive slot count, so such an
+  // offer is already refused 'unparseable' above.
+  if (!!o.home !== o.images.some((i) => HOME_IMAGES.includes(i))) return { refused: 'home_image' };
   return o;
 }
 

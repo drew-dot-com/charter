@@ -79,6 +79,39 @@ test('checkHostOffer refuses a tick price of more than 18 digits', async () => {
   assert.deepEqual(await check(10n ** 18n), { refused: 'tick_price' });
 });
 
+/** A `home` block promises a durable home; without a home image no home lease can open on the offer. */
+test('checkHostOffer refuses a home block with no home image listed', async () => {
+  const home = { diskGiB: 10, retentionDays: 30, slots: 2 };
+  assert.deepEqual(
+    await checkHostOffer(URL_A, answer(offerToJson(offerOf(URL_A, { home })))),
+    { refused: 'home_image' },
+    'home block, fetch image only',
+  );
+  for (const images of [['charter-home'], ['charter-hermes'], ['charter-rattle-home'], ['charter-job-fetch', 'charter-home']]) {
+    const o = offerOf(URL_A, { home, images });
+    assert.deepEqual(await checkHostOffer(URL_A, answer(offerToJson(o))), o, images.join(','));
+  }
+  // The converse mismatch: a home image listed with no home block behind it (no slots, disk or retention).
+  for (const images of [['charter-home'], ['charter-job-fetch', 'charter-hermes']]) {
+    assert.deepEqual(
+      await checkHostOffer(URL_A, answer(offerToJson(offerOf(URL_A, { images })))),
+      { refused: 'home_image' },
+      `home image, no home block: ${images.join(',')}`,
+    );
+  }
+  // A home block with no usable slots is refused before this check: offerFromJson takes only positive slots.
+  for (const slots of [0, -1]) {
+    assert.deepEqual(
+      await checkHostOffer(URL_A, answer(offerToJson(offerOf(URL_A, { home: { ...home, slots }, images: ['charter-home'] })))),
+      { refused: 'unparseable' },
+      `home slots ${slots}`,
+    );
+  }
+  // The listing path (fetchHostOffer, which listedOffers is built on) collapses the refusal to 'bad_offer',
+  // so a mismatched offer is never listed; registration surfaces the 'home_image' reason itself (hosts-routes).
+  assert.equal(await fetchHostOffer(URL_A, answer(offerToJson(offerOf(URL_A, { home })))), 'bad_offer');
+});
+
 test('listedOffers: listed hosts only, refetched at most every 60 s; a failing host keeps its offer 10 minutes, then is hidden until it answers', async () => {
   const reg = new HostRegistry(join(mkdtempSync(join(tmpdir(), 'hostoffers-')), 'hosts.json'));
   const clock = { t: 1_000_000 };
