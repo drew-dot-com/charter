@@ -83,6 +83,14 @@ export function observe(t: Timeline, lease: Lease, now: number, tickPrice?: stri
 
 /** The output was loaded. */
 export function noteOutput(t: Timeline, now: number, bytes: number): void {
-  const size = bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  // Pick the unit by the rounded value: one byte under a MiB is 1.0 MB, not 1024.0 KB.
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let value = bytes;
+  let unit = 0;
+  while (unit < units.length - 1 && Number((value / 1024).toFixed(1)) >= 1 && (value >= 1024 || Number(value.toFixed(1)) >= 1024)) {
+    value /= 1024;
+    unit++;
+  }
+  const size = unit === 0 ? `${bytes} B` : `${value.toFixed(1)} ${units[unit]}`;
   add(t, now, `Output received, ${size}.`);
 }

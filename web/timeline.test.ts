@@ -70,3 +70,10 @@ test('a first state named like an Object.prototype member does not hide the mach
   assert.equal(texts(s).filter((t) => t === 'Machine started. The job is running.').length, 1, texts(s).join(' | '));
   assert.ok(texts(s).includes('Job finished.'), texts(s).join(' | '));
 });
+test('an output one byte under a MiB reads 1.0 MB, not 1024.0 KB', () => {
+  const s = newTimeline();
+  noteOutput(s, 1_000, 1024 * 1024 - 1);
+  noteOutput(s, 2_000, 1023);
+  noteOutput(s, 3_000, 1024);
+  assert.deepEqual(texts(s), ['Output received, 1.0 MB.', 'Output received, 1023 B.', 'Output received, 1.0 KB.']);
+});
