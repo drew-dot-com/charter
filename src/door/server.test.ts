@@ -2275,7 +2275,7 @@ test('what a call to a host cost is that call\'s own: an hour that fails after a
   const cases: Array<[name: string, status: number, answer: () => Response | Promise<Response>, timeoutMs?: number]> = [
     ['refused', 502, () => Response.json({ error: 'boom' }, { status: 500, ...charged })],
     ['duplicate', 409, () => Response.json({ paidIntervals: 1, paidThrough: 31_000, duplicate: true }, charged)],
-    ['timed out', 502, () => new Promise<Response>(() => undefined), 500],
+    ['timed out', 502, () => new Promise<Response>(() => undefined), 2000],
   ];
   for (const [name, status, answer, timeoutMs] of cases) {
     await t.test(name, async () => {
