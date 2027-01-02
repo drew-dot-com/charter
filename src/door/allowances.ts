@@ -222,8 +222,8 @@ export class AllowanceStore {
       updatedAt: t,
       hoursPaid: 0,
     };
-    this.keep(a);
     this.append(a);
+    this.keep(a);
     return { ...a };
   }
 
@@ -275,8 +275,8 @@ export class AllowanceStore {
     const next: Allowance = { ...cur };
     for (const [k, v] of Object.entries(patch)) if (v !== undefined) (next as unknown as Record<string, unknown>)[k] = v;
     next.updatedAt = this.now();
-    this.keep(next);
     this.append(next);
+    this.keep(next);
     return { ...next };
   }
 

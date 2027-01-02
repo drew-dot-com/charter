@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, statSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ALLOWANCES_MAX_BYTES, AllowanceStore, BadMove, EXPIRE_MS, billerView, ownerView, pageView, permissionKey, validatePermission, validateRequest } from './allowances.js';
@@ -331,4 +331,15 @@ test('dropExpiredKeys: a rewrite that failed is made at the next call, and then 
   const { ino } = statSync(file);
   s.dropExpiredKeys();
   assert.equal(statSync(file).ino, ino, 'nothing is due: the file is left alone');
+});
+
+test('a failed append changes nothing in memory: no phantom record, no unbooked move', () => {
+  const { s, file } = store();
+  const a = s.add(req(), 'a');
+  rmSync(file);
+  mkdirSync(file); // appending to a folder fails, as a full or read-only disk would
+  assert.throws(() => s.update(a.allowanceId, { state: 'expired' }));
+  assert.equal(s.get(a.allowanceId)!.state, 'waiting', 'the move that did not reach the file is not held');
+  assert.throws(() => s.add(req(), 'b'));
+  assert.equal(s.all().length, 1, 'the record that did not reach the file does not exist');
 });
