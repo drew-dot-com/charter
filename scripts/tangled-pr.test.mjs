@@ -8,7 +8,8 @@ const HEAD = 'a'.repeat(40);
 const BASE = 'b'.repeat(40);
 const body = 'Closes https://github.com/drew-dot-com/charter/issues/5';
 
-function world({ forks = [{ did: FORK, owner: account.did }], state = 'open', pulls = [], refuse, files = 'src/a.ts\0', pushed = HEAD, branch = 'fix/a' } = {}) {
+function world({ forks = [{ did: FORK, owner: account.did }], state = 'open', pulls = [], pullPages, commentPages, refuse, files = 'src/a.ts\0', pushed = HEAD, branch = 'fix/a' } = {}) {
+  const paged = (pages, flat) => (url) => pages ? pages[url.searchParams.get('cursor') ? Number(url.searchParams.get('cursor')) : 0] : { items: flat };
   const writes = [];
   const sentPasswordTo = [];
   const answers = {
@@ -18,13 +19,13 @@ function world({ forks = [{ did: FORK, owner: account.did }], state = 'open', pu
       items: forks.map(({ did, owner }) => ({ uri: `at://${did}/org.tangled.repo.manifest/self`, value: { declaration: { owner } } })),
     }),
     'org.tangled.repo.getRepoByRepoDid': () => ({ value: { declaration: { owner: 'did:plc:owner' } } }),
-    'org.tangled.repo.listPulls': () => ({ items: pulls }),
+    'org.tangled.repo.listPulls': paged(pullPages, pulls),
     'com.atproto.repo.getRecord': (url) => ({
       uri: `at://${UPSTREAM}/org.tangled.track.ticket/${url.searchParams.get('rkey')}`,
       cid: 'cid-1',
       value: { title: { text: 'fix: a' }, state, 'x-tngl-editor': account.did },
     }),
-    'org.tangled.feed.listComments': () => ({ items: [{ editor: 'did:plc:owner', createdAt: '2027-01-02T00:00:00Z', body: { text: 'Please add a test.' } }] }),
+    'org.tangled.feed.listComments': paged(commentPages, [{ editor: 'did:plc:owner', createdAt: '2027-01-02T00:00:00Z', body: { text: 'Please add a test.' } }]),
     'com.atproto.repo.createRecord': () => ({ uri: `at://${UPSTREAM}/org.tangled.track.ticket/7` }),
     'com.atproto.repo.putRecord': () => ({}),
     'org.tangled.review.submitPatch': () => ({}),
@@ -138,4 +139,23 @@ test('a password is offered only to an https server of an account that claims th
     ),
     refusal(/no https/),
   );
+});
+
+test('open refuses a duplicate title that is only on a later page of pulls, and writes nothing', async () => {
+  const other = { author: 'did:plc:bob', state: 'open', uri: 'at://x/y/1', value: { title: { text: 'fix: b' } } };
+  const mine = { author: account.did, state: 'open', uri: 'at://x/y/4242', value: { title: { text: 'fix: a' } } };
+  const { api, writes } = world({ pullPages: [{ items: [other], cursor: '1' }, { items: [mine] }] });
+  await assert.rejects(api.open('fix: a', body), refusal(/pull request 4242 open/));
+  assert.deepEqual(writes, []);
+});
+
+test('status reads comments past the first page', async () => {
+  const comment = (text) => ({ editor: 'did:plc:owner', createdAt: '2027-01-02T00:00:00Z', body: { text } });
+  const { api } = world({ commentPages: [{ items: [comment('first')], cursor: '1' }, { items: [comment('last')] }] });
+  assert.deepEqual((await api.status('7')).comments.map((c) => c.text), ['first', 'last']);
+});
+
+test('a list whose cursor repeats is refused, not followed for ever', async () => {
+  const { api } = world({ pullPages: [{ items: [], cursor: '1' }, { items: [], cursor: '1' }] });
+  await assert.rejects(api.open('fix: a', body), refusal(/repeats its cursor/));
 });

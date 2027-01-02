@@ -112,8 +112,29 @@ export function tangled({ fetcher, git, account }) {
       `pull request ${number} could not be read`,
     );
 
+  // Every page of a list, following its cursor as source() does for forks: the first page alone
+  // (1000 at most) can miss the pull request or comment that matters. A cursor that repeats is
+  // refused rather than followed for ever.
+  async function listed(method, params, what) {
+    const items = [];
+    const seen = new Set();
+    let cursor;
+    do {
+      const page = expect(
+        await call(fetcher, query(API, method, { ...params, limit: '1000', ...(cursor ? { cursor } : {}) })),
+        what,
+      );
+      items.push(...page.items);
+      cursor = page.cursor;
+      if (cursor && seen.has(cursor)) throw new Refused(`${what}: the list repeats its cursor`);
+      seen.add(cursor);
+    } while (cursor);
+    return items;
+  }
+
   async function source() {
     let cursor;
+    const seen = new Set();
     do {
       const page = expect(
         await call(
@@ -125,6 +146,8 @@ export function tangled({ fetcher, git, account }) {
       const mine = page.items.find((item) => item.value.declaration?.owner === account.did);
       if (mine) return mine.uri.split('/')[2];
       cursor = page.cursor;
+      if (cursor && seen.has(cursor)) throw new Refused('the forks could not be listed: the list repeats its cursor');
+      seen.add(cursor);
     } while (cursor);
     const own = expect(
       await call(fetcher, query(API, 'org.tangled.repo.getRepoByRepoDid', { repoDid: UPSTREAM })),
@@ -183,11 +206,8 @@ export function tangled({ fetcher, git, account }) {
         throw new Refused('name the issue in the body by its full address, https://github.com/drew-dot-com/charter/issues/<number>');
       const fork = await source();
       const change = round(fork);
-      const pulls = expect(
-        await call(fetcher, query(API, 'org.tangled.repo.listPulls', { subject: UPSTREAM, limit: '1000' })),
-        'the open pull requests could not be listed',
-      );
-      const same = pulls.items.find(
+      const pulls = await listed('org.tangled.repo.listPulls', { subject: UPSTREAM }, 'the open pull requests could not be listed');
+      const same = pulls.find(
         (item) => item.author === account.did && item.state === 'open' && item.value.title?.text === title,
       );
       if (same) throw new Refused(`you already have pull request ${same.uri.split('/').pop()} open with this title; use update`);
@@ -220,14 +240,11 @@ export function tangled({ fetcher, git, account }) {
     },
     async status(number) {
       const { uri, value } = await readTicket(number);
-      const comments = expect(
-        await call(fetcher, query(API, 'org.tangled.feed.listComments', { subject: uri, limit: '1000' })),
-        'the comments could not be read',
-      );
+      const comments = await listed('org.tangled.feed.listComments', { subject: uri }, 'the comments could not be read');
       return {
         title: value.title.text,
         state: value.state ?? 'open',
-        comments: comments.items.map((item) => ({ by: item.editor, at: item.createdAt, text: item.body.text })),
+        comments: comments.map((item) => ({ by: item.editor, at: item.createdAt, text: item.body.text })),
       };
     },
     async close(number) {
