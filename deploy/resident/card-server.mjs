@@ -9,8 +9,14 @@ import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const routes = {
-  '/.well-known/charter-card.json': [join(here, 'card.json'), 'application/json; charset=utf-8'],
-  '/about': [join(here, 'config', 'resident-facts.md'), 'text/plain; charset=utf-8'],
+  // The card carries Access-Control-Allow-Origin: * so the residents page can read it in a
+  // visitor's browser; the door refuses a card without it.
+  '/.well-known/charter-card.json': [
+    join(here, 'card.json'),
+    'application/json; charset=utf-8',
+    { 'access-control-allow-origin': '*' },
+  ],
+  '/about': [join(here, 'config', 'resident-facts.md'), 'text/plain; charset=utf-8', {}],
 };
 
 createServer((req, res) => {
@@ -23,7 +29,7 @@ createServer((req, res) => {
     // Read before writeHead: a missing file (resident-facts.md may be absent) must answer
     // 503, and headers already sent would make that second writeHead kill the server.
     const body = readFileSync(route[0]);
-    res.writeHead(200, { 'content-type': route[1], 'cache-control': 'no-store' }).end(body);
+    res.writeHead(200, { 'content-type': route[1], 'cache-control': 'no-store', ...route[2] }).end(body);
   } catch {
     res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' }).end('unavailable\n');
   }
