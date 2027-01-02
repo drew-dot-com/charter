@@ -60,8 +60,32 @@ export async function reloadAnon(d: AnonDeps): Promise<void> {
   (d.kill ?? process.kill)(pid, 'SIGHUP');
 }
 
+/**
+ * One home's publish and retire take turns. Two publishes of one home can run at once (the tick that
+ * starts it and the window tick that tends it), and without turns the loser's rollback removes the
+ * winner's conf: the onion stays down while the loop, having seen a publish succeed, never retries.
+ */
+const turns = new Map<string, Promise<void>>();
+function inTurn<T>(d: AnonDeps, homeId: string, work: () => Promise<T>): Promise<T> {
+  const key = `${d.hsDir}\0${homeId}`;
+  const run = (turns.get(key) ?? Promise.resolve()).then(work);
+  const settled = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  turns.set(key, settled);
+  void settled.then(() => {
+    if (turns.get(key) === settled) turns.delete(key);
+  });
+  return run;
+}
+
 /** Idempotent: an unchanged conf is left alone and sends no HUP. */
-export async function publishHiddenService(d: AnonDeps, homeId: string, port: number): Promise<void> {
+export function publishHiddenService(d: AnonDeps, homeId: string, port: number): Promise<void> {
+  return inTurn(d, homeId, () => publishOnce(d, homeId, port));
+}
+
+async function publishOnce(d: AnonDeps, homeId: string, port: number): Promise<void> {
   const dir = join(d.homesDir, homeId, 'hs');
   await mkdir(dir, { recursive: true, mode: 0o700 });
   // mkdir's mode is masked by umask and skipped on an existing dir; anon refuses a looser one.
@@ -92,9 +116,11 @@ export async function publishHiddenService(d: AnonDeps, homeId: string, port: nu
 }
 
 /** Drops the service from anon but keeps the keys, so the onion address survives a re-publish. */
-export async function retireHiddenService(d: AnonDeps, homeId: string): Promise<void> {
-  await rm(join(d.hsDir, `${homeId}.conf`), { force: true });
-  await reloadAnon(d);
+export function retireHiddenService(d: AnonDeps, homeId: string): Promise<void> {
+  return inTurn(d, homeId, async () => {
+    await rm(join(d.hsDir, `${homeId}.conf`), { force: true });
+    await reloadAnon(d);
+  });
 }
 
 /** The home's onion address once anon has published it; undefined before then. */

@@ -129,3 +129,18 @@ test('publishHiddenService rolls back conf on reloadAnon failure so a retry stil
   assert.equal(kills.length, 2);
   assert.match(await readFile(join(d.hsDir, 'h1.conf'), 'utf8'), /127\.0\.0\.1:2202/);
 });
+
+test('concurrent publishes of one home take turns: a failed reload never removes the conf a success wrote', async () => {
+  const { d } = await setup();
+  let hups = 0;
+  // Anon dies after the first HUP: a second publish that still tried to reload would fail and roll back.
+  const flaky: AnonDeps = {
+    ...d,
+    kill: () => {
+      if (++hups > 1) throw new Error('ESRCH');
+    },
+  };
+  await Promise.all([publishHiddenService(flaky, 'h1', 2201), publishHiddenService(flaky, 'h1', 2201)]);
+  assert.match(await readFile(join(d.hsDir, 'h1.conf'), 'utf8'), /127\.0\.0\.1:2201/);
+  assert.equal(hups, 1);
+});
