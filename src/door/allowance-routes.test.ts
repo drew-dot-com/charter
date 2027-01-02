@@ -150,17 +150,43 @@ test('a waiting allowance does not block a fresh link; an approved one does, wit
     const owner = await made(s);
     assert.notEqual(owner.allowanceId, squat.allowanceId);
     assert.ok(s.allowances.tokenOk(owner.allowanceId, owner.ownerToken));
-    // Approval is the claim: the other waiting link expires and can no longer be approved.
+    // Approval is not activation: the other waiting link stays usable as a fallback while the biller
+    // still has to redeem the permission. It cannot be approved into a second live allowance meanwhile.
     assert.equal((await s.call('POST', `/v1/allowances/${owner.allowanceId}/permission`, permission())).status, 200);
-    assert.equal(s.allowances.get(squat.allowanceId)!.state, 'expired');
+    assert.equal(s.allowances.get(squat.allowanceId)!.state, 'waiting');
     const late = await s.call('POST', `/v1/allowances/${squat.allowanceId}/permission`, permission({ salt: '0x02' }));
     assert.equal(late.status, 409);
+    assert.deepEqual(await late.json(), { error: 'already_live' });
     // Now issuing refuses, and never names the approved allowance.
     const r = await s.create();
     assert.equal(r.status, 409);
     const text = await r.text();
     assert.deepEqual(JSON.parse(text), { error: 'already_live' });
     assert.ok(!text.includes(owner.allowanceId));
+    // Activation is the claim: once the biller marks the approved allowance active, the kept link expires.
+    assert.equal((await s.bill('POST', `/v1/biller/allowances/${owner.allowanceId}`, { state: 'active' })).status, 200);
+    assert.equal(s.allowances.get(squat.allowanceId)!.state, 'expired');
+    const tooLate = await s.call('POST', `/v1/allowances/${squat.allowanceId}/permission`, permission({ salt: '0x02' }));
+    assert.equal(tooLate.status, 409);
+    assert.deepEqual(await tooLate.json(), { error: 'not_waiting' });
+  } finally {
+    s.close();
+  }
+});
+
+test('a refused approval leaves the other waiting link usable as a fallback', async () => {
+  const s = await start();
+  try {
+    const squat = await made(s);
+    const owner = await made(s);
+    assert.equal((await s.call('POST', `/v1/allowances/${owner.allowanceId}/permission`, permission())).status, 200);
+    // The biller refuses the permission (authorization refused, balance moved, biller stopped): the
+    // home has no live allowance, so the link the owner already holds must still work.
+    assert.equal((await s.bill('POST', `/v1/biller/allowances/${owner.allowanceId}`, { state: 'refused' })).status, 200);
+    assert.equal(s.allowances.get(owner.allowanceId)!.state, 'refused');
+    assert.equal(s.allowances.get(squat.allowanceId)!.state, 'waiting');
+    assert.equal((await s.call('POST', `/v1/allowances/${squat.allowanceId}/permission`, permission({ salt: '0x02' }))).status, 200);
+    assert.equal(s.allowances.get(squat.allowanceId)!.state, 'approved');
   } finally {
     s.close();
   }
