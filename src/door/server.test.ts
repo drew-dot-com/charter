@@ -263,10 +263,13 @@ test('a home body reaches the host and its access comes back through the door', 
     assert.equal(open.status, 200);
     assert.deepEqual(host.opened, [{ image: 'charter-home', args: { SSH_KEYS: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' } }]);
     const st = (await (await d.get(`/v1/leases/${LEASE}`)).json()) as { lease: Lease; offer: { home?: unknown } };
-    assert.deepEqual(st.lease.access, access);
+    assert.equal(st.lease.access, undefined, 'access is withheld until tick 0 settles');
     assert.equal(st.lease.restarts, 2);
     assert.equal(st.lease.homeId, '0123456789abcdef');
     assert.deepEqual(st.offer.home, { diskGiB: 10, retentionDays: 30, slots: 2, tested: false }, 'no tick paid: not yet a tested home');
+    assert.equal((await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 })).status, 200);
+    const paid = (await (await d.get(`/v1/leases/${LEASE}`)).json()) as { lease: Lease };
+    assert.deepEqual(paid.lease.access, access);
     assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: ['not a key'] } })).status, 400);
   } finally {
     d.close();
@@ -288,6 +291,7 @@ test('the REST lease read repeats only a host-sent way in that checks out', asyn
   const d = await start(host, { offers: async () => [home] });
   try {
     assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: [key] } })).status, 200);
+    assert.equal((await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 })).status, 200);
     const body = await (await d.get(`/v1/leases/${LEASE}`)).text();
     const st = JSON.parse(body) as { lease: Lease };
     assert.deepEqual(st.lease.access, { onion: { host: onion, port: 22, user: 'tenant' } });
@@ -465,6 +469,122 @@ test('settlement fails after the host was paid: loss recorded, lease stopped, ne
   }
 });
 
+test('settlement fails on tick 0: output parts answer 409 unpaid and status hides outputParts and home access', async () => {
+  // Job lease: host finishes and exposes outputParts after receiving the door's tick, while renter settle fails.
+  let jobTicked = false;
+  const jobHost = fakeHost({
+    tick: async () => {
+      jobTicked = true;
+      return { paidIntervals: 1, paidThrough: 31_000, duplicate: false };
+    },
+    // The host also invents fields of its own naming output/access; neither may ride through unpaid.
+    status: async () =>
+      jobTicked
+        ? ({ ...DONE(), output: 'the answer', sshAccess: 'ssh tenant@host.example.com' } as unknown as Lease)
+        : lease({ state: 'awaiting_first_tick', paidIntervals: 0 }),
+  });
+  const dJob = await start(jobHost, { testHooks: { settle: () => { throw new Error('facilitator down'); } } });
+  try {
+    await dJob.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    assert.equal((await dJob.post(`/v1/leases/${LEASE}/ticks`, { index: 0 })).status, 402);
+    dJob.clock.t += 6_000;
+    const st = (await (await dJob.get(`/v1/leases/${LEASE}`)).json()) as { lease: Lease; stopped: boolean };
+    assert.equal(st.stopped, true);
+    assert.equal(st.lease.outputParts, undefined, 'unpaid lease hides outputParts');
+    assert.equal((st.lease as Record<string, unknown>).output, undefined, 'unpaid lease hides a host-invented output field');
+    assert.equal((st.lease as Record<string, unknown>).sshAccess, undefined, 'unpaid lease hides a host-invented access field');
+
+    jobHost.calls.length = 0;
+    const out = await dJob.get(`/v1/leases/${LEASE}/output/0`);
+    assert.equal(out.status, 409);
+    assert.deepEqual(await out.json(), { error: 'unpaid' });
+    assert.deepEqual(jobHost.calls, [], 'unpaid output request never calls the host');
+  } finally {
+    dJob.close();
+  }
+
+  // Home lease: host starts the box and exposes SSH/HTTP access after receiving the door's tick, while renter settle fails.
+  const homeOffer: Offer = { ...OFFER, images: ['charter-job-python', 'charter-home'], home: { diskGiB: 10, retentionDays: 30, slots: 2, http: true } };
+  const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl you@host';
+  const access = {
+    ssh: { host: 'host.example.com', port: 22000, user: 'tenant' },
+    http: { url: 'https://h0123456789abcdef.example.com', port: 8080 },
+  };
+  let homeTicked = false;
+  const homeHost = fakeHost({
+    tick: async () => {
+      homeTicked = true;
+      return { paidIntervals: 1, paidThrough: 31_000, duplicate: false };
+    },
+    status: async () =>
+      homeTicked
+        ? lease({ state: 'running', job: { image: 'charter-home', args: { SSH_KEYS: key } }, homeId: '0123456789abcdef', access })
+        : lease({ state: 'awaiting_first_tick', paidIntervals: 0, job: { image: 'charter-home', args: { SSH_KEYS: key } }, homeId: '0123456789abcdef' }),
+  });
+  const dHome = await start(homeHost, {
+    offers: async () => [homeOffer],
+    testHooks: { settle: () => { throw new Error('facilitator down'); } },
+  });
+  try {
+    assert.equal((await dHome.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: [key] } })).status, 200);
+    assert.equal((await dHome.post(`/v1/leases/${LEASE}/ticks`, { index: 0 })).status, 402);
+    dHome.clock.t += 6_000;
+    const st = (await (await dHome.get(`/v1/leases/${LEASE}`)).json()) as { lease: Lease; stopped: boolean };
+    assert.equal(st.stopped, true);
+    assert.equal(st.lease.access, undefined, 'unpaid home hides live SSH and HTTP access');
+  } finally {
+    dHome.close();
+  }
+});
+
+test('in-flight tick 0 settlement hides access and refuses output until settlement succeeds', async () => {
+  let enteredSettle!: () => void;
+  const settleStarted = new Promise<void>((r) => (enteredSettle = r));
+  let releaseSettle!: () => void;
+  const settleGate = new Promise<void>((r) => (releaseSettle = r));
+  const access = { ssh: { host: 'host.example.com', port: 22000, user: 'tenant' } };
+  let ticked = false;
+  const host = fakeHost({
+    tick: async () => {
+      ticked = true;
+      return { paidIntervals: 1, paidThrough: 31_000, duplicate: false };
+    },
+    status: async () => (ticked ? lease({ state: 'done', outputParts: 2, access }) : lease({ state: 'awaiting_first_tick', paidIntervals: 0 })),
+  });
+  const d = await start(host, {
+    testHooks: {
+      settle: async () => {
+        enteredSettle();
+        await settleGate;
+      },
+    },
+  });
+  try {
+    await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    const tickPromise = d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 });
+    await settleStarted;
+    // Past the pre-tick status cache so GET reads the host's post-tick done/access state while settle is still in flight.
+    d.clock.t += 6_000;
+
+    // While settlement is still in flight, ticksPaidByRenter is 0 even though the host already ran tick 0.
+    const during = (await (await d.get(`/v1/leases/${LEASE}`)).json()) as { lease: Lease };
+    assert.equal(during.lease.access, undefined);
+    assert.equal(during.lease.outputParts, undefined);
+    assert.equal((await d.get(`/v1/leases/${LEASE}/output/0`)).status, 409);
+
+    releaseSettle();
+    assert.equal((await tickPromise).status, 200);
+
+    // Once tick 0 settles, status and output immediately become readable even from the cached status entry.
+    const after = (await (await d.get(`/v1/leases/${LEASE}`)).json()) as { lease: Lease };
+    assert.deepEqual(after.lease.access, access);
+    assert.equal(after.lease.outputParts, 2);
+    assert.equal((await d.get(`/v1/leases/${LEASE}/output/0`)).status, 200);
+  } finally {
+    d.close();
+  }
+});
+
 test('the renter goes silent: the host closes the lease, the door shows it, the ledger shows one renter tick', async () => {
   let closed = false;
   const host = fakeHost({
@@ -573,7 +693,7 @@ test('output parts are proxied as the host answers them; a host 409 unpaid passe
   const host = fakeHost({ status: async () => DONE() });
   const d = await start(host);
   try {
-    await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    await d.post('/v1/rent', { offerId: OFFER_ID, urls: URLS });
     const r = await d.get(`/v1/leases/${LEASE}/output/1`);
     assert.equal(r.status, 200);
     assert.equal(r.headers.get('access-control-allow-origin'), '*');
@@ -584,7 +704,7 @@ test('output parts are proxied as the host answers them; a host 409 unpaid passe
   }
   const d2 = await start(fakeHost({ status: async () => DONE(), outputPart: async () => { throw new HostError(409, 'unpaid'); } }));
   try {
-    await d2.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    await d2.post('/v1/rent', { offerId: OFFER_ID, urls: URLS });
     const r = await d2.get(`/v1/leases/${LEASE}/output/0`);
     assert.equal(r.status, 409);
     assert.deepEqual(await r.json(), { error: 'unpaid' });
@@ -597,7 +717,7 @@ test('C1: a part the host never listed, or any part before output exists, is 404
   const host = fakeHost({ status: async () => DONE() });
   const d = await start(host);
   try {
-    await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    await d.post('/v1/rent', { offerId: OFFER_ID, urls: URLS });
     assert.equal((await d.get(`/v1/leases/${LEASE}/output/0`)).status, 200);
     const before = host.calls.length;
     for (const n of [2, 3, 50, 99999, 4294967296]) assert.equal((await d.get(`/v1/leases/${LEASE}/output/${n}`)).status, 404);
@@ -608,7 +728,7 @@ test('C1: a part the host never listed, or any part before output exists, is 404
   const running = fakeHost();
   const d2 = await start(running);
   try {
-    await d2.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    await d2.post('/v1/rent', { offerId: OFFER_ID, urls: URLS });
     assert.equal((await d2.get(`/v1/leases/${LEASE}/output/0`)).status, 404);
     assert.equal(running.calls.filter((c) => c.startsWith('part:')).length, 0);
   } finally {
@@ -620,7 +740,7 @@ test('C1: each output part is fetched once, kept on disk, and served from disk a
   const host = fakeHost({ status: async () => DONE() });
   const d = await start(host);
   try {
-    await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    await d.post('/v1/rent', { offerId: OFFER_ID, urls: URLS });
     const first = await (await d.get(`/v1/leases/${LEASE}/output/0`)).json();
     d.clock.t += 3_600_000;
     assert.deepEqual(await (await d.get(`/v1/leases/${LEASE}/output/0`)).json(), first);
@@ -740,7 +860,7 @@ test('C1: host reads per lease are capped at 40 + 8 per renter tick; past it the
       d.clock.t += 6_000;
     }
     assert.equal(host.calls.filter((c) => c === 'status').length, 40);
-    assert.equal((await d.get(`/v1/leases/${LEASE}/output/0`)).status, 429);
+    assert.equal((await d.get(`/v1/leases/${LEASE}/output/0`)).status, 409);
     assert.equal(host.calls.filter((c) => c.startsWith('part:')).length, 0);
     // One renter tick settled buys eight more reads.
     assert.equal((await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 })).status, 200);
@@ -749,6 +869,8 @@ test('C1: host reads per lease are capped at 40 + 8 per renter tick; past it the
       await d.get(`/v1/leases/${LEASE}`);
     }
     assert.equal(host.calls.filter((c) => c === 'status').length, 48);
+    assert.equal((await d.get(`/v1/leases/${LEASE}/output/0`)).status, 429);
+    assert.equal(host.calls.filter((c) => c.startsWith('part:')).length, 0);
     assert.equal(host.calls.filter((c) => c === 'status:tick').length, 1, 'the tick read is paid by the tick, not the read budget');
     assert.equal(d.ledger.get(LEASE)!.hostReads, 48);
   } finally {
@@ -2498,7 +2620,7 @@ test('F-I1: past 500000 micro-USDC of unpaid spend in a UTC day, opens, ticks an
     d.clock.t += 6_000;
     const st = await d.get(`/v1/leases/${LEASE}`);
     assert.equal(st.status, 200, 'a cached status is still served');
-    assert.equal((await d.get(`/v1/leases/${LEASE}/output/0`)).status, 404);
+    assert.equal((await d.get(`/v1/leases/${LEASE}/output/0`)).status, 409);
     assert.deepEqual(host.calls, [], 'no host call past the cap');
     // The next UTC day.
     d.clock.t += 86_400_000;

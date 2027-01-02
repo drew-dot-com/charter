@@ -1587,8 +1587,20 @@ export function doorApp(deps: DoorDeps): express.Express {
       // dropped, never forwarded.
       const access = cleanAccess(read.access);
       const lease = { ...read, ...(access === undefined ? {} : { access }) };
+      // Output parts and home access are served only once the renter has paid at least one tick.
+      // Before that, only the known lease fields are shown: a host-invented field (say an `output`
+      // or `sshAccess` of its own) must not ride through the unpaid view either.
+      const view =
+        (rec?.ticksPaidByRenter ?? 0) >= 1
+          ? lease
+          : (({ id, offerId, job, state, createdAt, bootedAt, startedAt, paidIntervals, paidThrough, tickPrice, closedReason, homeId, restarts, sleep, landing }) =>
+              Object.fromEntries(
+                Object.entries({ id, offerId, job, state, createdAt, bootedAt, startedAt, paidIntervals, paidThrough, tickPrice, closedReason, homeId, restarts, sleep, landing }).filter(
+                  ([, v]) => v !== undefined,
+                ),
+              ))(lease);
       res.json({
-        lease,
+        lease: view,
         stopped: rec?.stopped ?? false,
         // The paid time ends no earlier than this, by the door's own record and not the host's word.
         ...(asked ? { paidAtLeast: floorOf(rec!, now()) } : {}),
@@ -1971,6 +1983,9 @@ export function doorApp(deps: DoorDeps): express.Express {
     }
     const id = known(req, res);
     if (!id) return;
+    // Output is paid compute: refuse before the renter has settled tick 0, even if the host already ran the job.
+    // known() above already 404s a lease with no ledger record; a record lost since then is unpaid, not a 500.
+    if ((ledger.get(id)?.ticksPaidByRenter ?? 0) < 1) return void res.status(409).json({ error: 'unpaid' });
     const part = Number(raw);
     try {
       // A valid part already fetched is never fetched again, even across a restart.

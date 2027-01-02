@@ -143,7 +143,7 @@ test('charter_lease reads a lease the door knows, with a finished job\'s output 
   const done: Lease = { leaseId: LEASE, state: 'done', createdAt: 1_000, paidIntervals: 1, paidThrough: 31_000, outputParts: 1 } as Lease;
   const d = await start({}, host({ status: async () => done }));
   try {
-    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
+    assert.equal((await d.post('/v1/rent', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
     const c = await d.client();
     const r = await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } });
     assert.equal(isError(r), false, textOf(r));
@@ -156,6 +156,20 @@ test('charter_lease reads a lease the door knows, with a finished job\'s output 
     assert.match(textOf(unknown), /does not know this lease/);
   } finally {
     await d.close();
+  }
+
+  // An unpaid lease (opened without settling tick 0) must not leak decoded job output through charter_lease.
+  const unpaid = await start({}, host({ status: async () => done }));
+  try {
+    assert.equal((await unpaid.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
+    const c = await unpaid.client();
+    const r = await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } });
+    assert.equal(isError(r), false, textOf(r));
+    const body = JSON.parse(textOf(r));
+    assert.equal(body.output, undefined);
+    assert.equal(body.lease.outputParts, undefined);
+  } finally {
+    await unpaid.close();
   }
 });
 
@@ -172,6 +186,7 @@ test('charter_lease repeats only a home way in that checks out, never a host-sen
   const d = await start({}, host({ status: async () => bad }));
   try {
     assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
+    assert.equal((await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 })).status, 200);
     const c = await d.client();
     const r = await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } });
     assert.equal(isError(r), false, textOf(r));
@@ -194,6 +209,7 @@ test('charter_lease repeats only a home way in that checks out, never a host-sen
   const d2 = await start({}, host({ status: async () => good }));
   try {
     assert.equal((await d2.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
+    assert.equal((await d2.post(`/v1/leases/${LEASE}/ticks`, { index: 0 })).status, 200);
     const c = await d2.client();
     const r = await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } });
     assert.equal(isError(r), false, textOf(r));
@@ -339,14 +355,18 @@ test('charter_receipt says so when the door signs no receipts', async () => {
 
 test('charter_lease shows a Rattle job\'s verdict without the program, and charter_how_to_rent shows its body', async () => {
   const result = { kind: 'rattle', prove: true, status: 'failed', built: false, proved: false, exitCode: 1, signal: null, timedOut: false, seconds: 3, axioms: null, log: 'goal: result = 3', logTruncated: false, program: 'f0VMRg==', programBytes: 4, run: null };
+  let ticked = false;
   const api = host({
-    status: async () => ({ leaseId: LEASE, state: 'done', createdAt: 1_000, paidIntervals: 1, paidThrough: 31_000, outputParts: 1 }) as unknown as Lease,
+    tick: async () => { ticked = true; return { paidIntervals: 1, paidThrough: 31_000, duplicate: false }; },
+    status: async () => ({ leaseId: LEASE, state: ticked ? 'done' : 'running', createdAt: 1_000, paidIntervals: ticked ? 1 : 0, paidThrough: 31_000, outputParts: 1 }) as unknown as Lease,
     outputPart: async (_id, part) => ({ part, parts: 1, data: Buffer.from(JSON.stringify(result)).toString('base64') }),
   });
   const d = await start({}, api);
   try {
     const c = await d.client();
     await d.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] });
+    await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 });
+    d.clock.t += 6_000;
     const shown = textOf(await c.callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } }));
     assert.match(shown, /Rattle reported: not proved/);
     assert.match(shown, /goal: result = 3/);
