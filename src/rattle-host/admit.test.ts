@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express reads a charset with no value as utf-8', 400, [
+    ['charset with an empty value', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=`] })],
+    ['charset with no =', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset`] })],
+    ['charset with an empty quoted value', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; charset=""`] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
