@@ -70,10 +70,31 @@ function linkProblem(link: string, ctx: LintCtx): string | undefined {
 }
 
 /** Numbers, with a leading minus when it directly precedes the digits and is not itself preceded by a digit (so a range like 5-10 still reads 5 and 10, and a date like 2026-12-06 stays unsigned). Commas are removed only inside proper thousands groups, any other comma separates numbers. */
+/**
+ * One spelling per value, exactly: '0.0070', '007', '1200.0' and '1.2e3' are the numbers the facts
+ * state as '0.007', '7', '1200' and '1200', so a draft is not refused for how it writes a known
+ * number. Digits are moved, never rounded, so no other value slips through.
+ */
+function canonicalNumber(n: string): string {
+  const m = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(n)!;
+  const frac = m[3] ?? '';
+  let digits = (m[2]! + frac).replace(/^0+/, '');
+  if (digits === '') return '0';
+  let exp = Number(m[4] ?? 0) - frac.length;
+  const trailing = /0*$/.exec(digits)![0].length;
+  digits = digits.slice(0, digits.length - trailing);
+  exp += trailing;
+  const point = digits.length + exp;
+  if (point < -20 || point > 40) return `${m[1]}${digits}e${exp}`;
+  if (point <= 0) return `${m[1]}0.${'0'.repeat(-point)}${digits}`;
+  if (point >= digits.length) return `${m[1]}${digits}${'0'.repeat(point - digits.length)}`;
+  return `${m[1]}${digits.slice(0, point)}.${digits.slice(point)}`;
+}
+
 function numbersIn(text: string): string[] {
   // an exponent tail is part of the number: without it '1e3' splits into '1' and '3', each separately known (#303)
   const re = /(?<!\d)-?\d{1,3}(?:,\d{3})+(?!\d)(?:\.\d+)?(?:[eE][+-]?\d+)?|(?<!\d)-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|(?<![\d.])-?\.\d+(?:[eE][+-]?\d+)?/g;
-  return (text.match(re) ?? []).map((n) => n.replace(/,/g, '').replace(/^(-?)\./, '$10.'));
+  return (text.match(re) ?? []).map((n) => canonicalNumber(n.replace(/,/g, '').replace(/^(-?)\./, '$10.')));
 }
 
 /**

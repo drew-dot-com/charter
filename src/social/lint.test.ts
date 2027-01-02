@@ -44,6 +44,16 @@ test('reads a leading-dot decimal as its own number, not the digits after the do
   assert.deepEqual(run('And the total is...5 leases.', { facts: sheet }), []);
 });
 
+test('reads a number by its value, not its spelling', () => {
+  const sheet: FactSheet = { facts: [{ id: 'f', text: 'Rate is 0.007 USDC. 1200 hours. 7 homes.' }], txLinks: [], mentionable: [] };
+  assert.deepEqual(run('Rate is 0.0070 USDC.', { facts: sheet }), []);
+  assert.deepEqual(run('1.2e3 hours', { facts: sheet }), []);
+  assert.deepEqual(run('1200.0 hours', { facts: sheet }), []);
+  assert.deepEqual(run('007 homes', { facts: sheet }), []);
+  rej('Rate is 0.0080 USDC.', 'number not in the facts: 0.008', { facts: sheet });
+  rej('1.3e3 hours', 'number not in the facts: 1300', { facts: sheet });
+});
+
 test('rejects every dash code point and --', () => {
   for (const d of ['\u2012', '\u2013', '\u2014', '\u2015', '--']) rej(`a ${d} b`, 'contains a dash');
 });
