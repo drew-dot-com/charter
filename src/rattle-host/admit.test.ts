@@ -187,6 +187,11 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
+  ['Express takes the first of repeated Content-Types beside a repeated unknown encoding, text/plain or charset=utf-16le', 400, [
+    ['text/plain first, then charset=utf-16le, an unknown Content-Encoding twice, signed as empty', 'yes', (now) => post(now, wide, { type: ['Content-Type: text/plain', 'Content-Type: application/json; charset=utf-16le', 'Content-Encoding: x', 'Content-Encoding: x'], signed: { body: '' } })],
+    ['charset=utf-16le first, then text/plain, an unknown Content-Encoding three times', 415, (now) => post(now, wide, { type: ['Content-Type: application/json; charset=utf-16le', 'Content-Type: text/plain', 'Content-Encoding: x', 'Content-Encoding: x', 'Content-Encoding: x'] })],
+    ['a HEAD with charset=utf-16le first, then text/plain, and an unknown Content-Encoding in capitals twice, no body', 'yes', (now) => get(now, { method: 'HEAD', headers: ['Content-Type: application/json; charset=utf-16le', 'Content-Type: text/plain', 'Content-Encoding: X', 'Content-Encoding: X'] })],
+  ]],
   ['Express reads an empty body as {}', 400, [
     ['an empty body', 'yes', (now) => post(now, '')],
   ]],
