@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, request, type IncomingMessage, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createServer as listenRaw, type AddressInfo } from 'node:net';
 import type { Lease } from '../types.js';
 import type { Site } from './site.js';
 import { HomeStore } from './homes.js';
@@ -70,6 +70,30 @@ test('a request for a running home\'s name reaches the server in that home, and 
     assert.equal(res.body, '{"ok":true}');
     // The home sees the public name as Host, so an app can build its own links and x402 resource URLs.
     assert.deepEqual(seen, [{ method: 'POST', url: '/pay?x=1', host: NAME, body: 'hello' }]);
+  } finally {
+    await r.close();
+    await new Promise((x) => home.close(x));
+  }
+});
+
+test('a 204 or 304 that says a length is answered whole, without the length', async () => {
+  // A home's server may say the length on a 304 (the length of the answer it stands for), and
+  // some say one on a 204 too. Neither has a body, so the length is dropped, as the Rattle
+  // host drops it: kept, the visitor's connection closed with no answer at all.
+  let answer = '';
+  const home = listenRaw((socket) => socket.on('data', () => socket.end(answer)));
+  const homePort = await new Promise<number>((resolve) => home.listen(0, '127.0.0.1', () => resolve((home.address() as AddressInfo).port)));
+  const r = await router((id) => (id === ID ? { port: homePort } : undefined));
+  try {
+    for (const [status, framing] of [[204, 'Content-Length: 2'], [304, 'Content-Length: 2'], [204, 'Transfer-Encoding: chunked'], [304, 'Transfer-Encoding: chunked']] as const) {
+      answer = `HTTP/1.1 ${status} No\r\n${framing}\r\nETag: "x"\r\n\r\nok`;
+      const res = await call(r.port, NAME);
+      assert.equal(res.status, status, answer);
+      assert.equal(res.headers['content-length'], undefined, answer);
+      assert.equal(res.headers['transfer-encoding'], undefined, answer);
+      assert.equal(res.headers.etag, '"x"', answer);
+      assert.equal(res.body, '', answer);
+    }
   } finally {
     await r.close();
     await new Promise((x) => home.close(x));

@@ -171,7 +171,22 @@ export function homeWebHandler(deps: HomeWebDeps): RequestListener {
         // The timeout is for starting to answer: a stream already under way (SSE, a slow
         // download) may idle far longer than that between chunks and must not be cut.
         up.setTimeout(0);
-        res.writeHead(answer.statusCode ?? 502, passed(answer.headers));
+        const headers = passed(answer.headers);
+        // A 204 or 304 has no body, whatever length the home said for it (a 304 may say the length
+        // of the answer it stands for). The length is dropped, as the Rattle host drops it, and
+        // nothing is piped: kept, Node ends the answer with none of that length, and bytes the
+        // home sent after the head are no answer either, so the visitor got no answer at all.
+        const status = answer.statusCode ?? 502;
+        if ((status >= 100 && status < 200) || status === 204 || status === 304) {
+          delete headers['content-length'];
+          delete headers['transfer-encoding'];
+          answer.on('error', () => undefined);
+          res.writeHead(status, headers);
+          res.end();
+          up.destroy();
+          return;
+        }
+        res.writeHead(answer.statusCode ?? 502, headers);
         answer.pipe(res);
         answer.on('error', () => res.destroy());
       },

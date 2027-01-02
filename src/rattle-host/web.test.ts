@@ -427,6 +427,26 @@ test('what the two hosts do in two ways: a header that comes twice, another Expe
   assert.deepEqual(got.ours, { home: ['x-a: 1', 'cookie: a=1', 'x-a: 2', 'cookie: b=2', 'user-agent: a', 'user-agent: b'], client: ['x-a: 1', 'x-a: 2', 'server: a', 'server: b', 'set-cookie: a', 'set-cookie: b'], expects: ['200', 1], half: '' });
 });
 
+test('a 204 or 304 that says a length is answered whole by both hosts, without the length', { skip, timeout: 60_000 }, async (t) => {
+  for (const kind of KINDS) {
+    const { w, port } = await webHost(t, kind);
+    const a = await up(w, 0);
+    let answer = '';
+    const home = await rawHome(t, a.port, (socket) => socket.end(answer));
+    for (const [status, framing] of [[204, 'Content-Length: 2'], [304, 'Content-Length: 2'], [204, 'Transfer-Encoding: chunked'], [304, 'Transfer-Encoding: chunked']] as const) {
+      answer = `HTTP/1.1 ${status} No\r\n${framing}\r\nETag: "x"\r\n\r\nok`;
+      const { text, isClosed } = await raw(port, `GET / HTTP/1.1\r\nHost: ${a.name}\r\nConnection: close\r\n\r\n`);
+      assert.match(text, new RegExp(`^HTTP/1\\.1 ${status} `), `${kind}: ${answer}`);
+      assert.doesNotMatch(text, /content-length|transfer-encoding/i, `${kind}: ${answer}`);
+      assert.match(text, /etag: "x"/i, `${kind}: ${answer}`);
+      assert.equal(text.slice(text.indexOf('\r\n\r\n') + 4), '', `${kind}: ${answer}`);
+      assert.ok(isClosed, `${kind}: ${answer}`);
+    }
+    await home.stop();
+    await w.kill();
+  }
+});
+
 test('a request is cut when another lease begins in the same home', { skip, timeout: 60_000 }, async (t) => {
   const { w, port } = await webHost(t, 'ours', [], { CHARTER_INTERVAL_SECONDS: '4' });
   const a = await up(w, 0);
